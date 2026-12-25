@@ -270,7 +270,8 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
    Supply chain and Migration also accept a directory, a public GitHub URL or `github:OWNER/REPO@REF`.
-   Use a full commit to pin a repository.
+   Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa).
+   These two checks run the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
    Use the repository to test policy and workspace files that a published crate omits.
 2. Start with one project. Check the time and the disk use before you increase the selection.
    Resolution needs a Unix host and reads all target tables. The commands require Python 3.11 or later.
@@ -289,8 +290,13 @@ The report omits empty diagnostic files.
 
 ### Supply chain and migration
 
-Both checks discover Cargo workspaces in disposable copies. Neither runs an agent or the migration skill.
+Both checks discover Cargo workspaces in disposable copies. Neither runs an agent.
 Each command freezes its own selection. Give both commands the same exact versions or commit to compare identical roots.
+
+A workspace that differs or has no verdict fails the command. An entry in `benches/exceptions.toml` excuses one known failure.
+It names the project, the workspace, the cause and the last day. The report also names each entry that nothing needs.
+The checks do not judge a workspace that Cargo refuses. They also skip a pinned workspace without a lock, because a new lock
+selects other versions each day.
 
 **Supply chain.** Run `cargo xtask tools supply-chain` one time to install Cargo Audit and Cargo Deny.
 Each batch uses the RustSec revision that the candidate pins.
@@ -299,16 +305,23 @@ The report identifies the tool versions, revision and snapshot checksum. Registr
 1. Compare `sr audit --offline --file Cargo.lock` with Cargo Audit outside the project. Exclude yanks and workspace rules from this comparison.
 2. Run Cargo Audit for `.cargo/audit.toml` and Cargo Deny for an existing Deny configuration.
    Use `sr audit --deny-exit-code` in the original Cargo workspace.
-   Compare package, version, rule, severity and exit bits. Keep both missing and additional findings.
-3. Run the workspace audit after import and again on the Cargo export. Repeat the original Cargo checks on the export.
+   `sr` must report each package, version and rule that a Cargo tool reports, with the same severity or a higher one.
+   It can report more, because it reads each package of the lock.
+3. Run the workspace audit after import and again on the Cargo export. The three audits must be equal.
+   An imported exception stops the audits of the Cargo files until a person reviews it (SR3003), so they give no verdict then.
+   Repeat the original Cargo checks on the export. They must give the first result.
    Review changed package counts even when all commands pass. A smaller scope can hide a finding.
    A matching refusal can show that a rule survived. A missing report cannot establish a match.
 
 **Migration.** The worker runs `sr import` and `sr export --locked` in two clean copies with separate stores.
 It compares diagnostics and file bytes after each command. It also compares locked Cargo metadata, enabled features and dependency bindings.
+Last, it runs `sr build --locked`. For a pinned repository that a free runner cannot build in time, it plans the build.
+On Windows, `pinned` leaves these repositories out.
+A failed build counts only when Cargo builds the project on the same machine.
+`cargo xtask migrate pinned` first runs each command of the [migration skill](skills/subrosa-migrate/SKILL.md) on one repository.
 The report separates repeatable imports, equivalent metadata and policy preservation.
 Both checks flag changes to Cargo policy text and new mandatory supply-chain checks. Neither check approves a stricter rule.
-Keep the original check until the team reviews each difference. These comparisons do not establish build or test equivalence.
+Keep the original check until the team reviews each difference. These comparisons do not run a test of a project.
 
 For collections, `before` and `after` show the removed and added entries. Unchanged dependencies and targets are absent.
 
@@ -321,7 +334,8 @@ The `toolchain_overrides` field of `summary.json` lists each affected project an
 If the archive has no lock, Cargo generates one at the selection cutoff.
 The existing `cargo xtask compat run` command also compares test targets and behavior.
 
-A complete run can have differences. The report gives them for review. Missing, duplicate or interrupted comparisons fail the command.
+These two checks can end with differences. The report gives them for review.
+A missing, duplicate or interrupted comparison fails each of the four commands.
 
 ## Tools
 

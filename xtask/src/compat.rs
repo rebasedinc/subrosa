@@ -55,7 +55,8 @@ use subrosa::{
 };
 
 use crate::{
-    bench, lab,
+    bench::{self, Oracle},
+    lab,
     oracle::Json,
     run::{self, RustcVersion, named, read, root, write},
 };
@@ -119,17 +120,33 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Compares a selection of public projects on this host.
+/// Compares a selection of public projects on this host, with the `sr` of `--sr` or that of this checkout.
 pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
+    let (args, sr) = match args {
+        [args @ .., flag, sr] if flag == "--sr" => {
+            let sr = Path::new(sr).with_extension(env::consts::EXE_EXTENSION);
+            (args, Some(fs::canonicalize(&sr).map_err(named(&sr))?))
+        }
+        _ => (args, None),
+    };
     let selector = match args {
         [] if operation == "resolution" => "all",
         [selector] => selector,
-        _ => return Err("give one project selection, such as top:100 or tokio,serde".into()),
+        _ => return Err("give one project selection, such as pinned, top:100 or tokio,serde, then --sr PATH".into()),
     };
-    let mut command = python("projects.py");
-    command.args([operation, selector]);
-    command.env("XTASK", env::current_exe().map_err(|error| error.to_string())?);
-    run::step(operation, run::qualified(&mut command))
+    let exe = env::current_exe().map_err(|error| error.to_string())?;
+    let run = |title: &str, script: &str, args: &[&str]| {
+        let mut command = python(script);
+        command.args(args).env("XTASK", &exe);
+        if let Some(sr) = &sr {
+            command.env("SR", sr);
+        }
+        run::step(title, run::qualified(&mut command))
+    };
+    if (operation, selector) == ("migration", "pinned") {
+        run("migration skill", "skill.py", &[])?;
+    }
+    run(operation, "projects.py", &[operation, selector])
 }
 
 /// Python with the program `script` of the comparisons. It keeps the working directory, which a selection can name.
@@ -143,7 +160,23 @@ fn python(script: &str) -> Command {
 fn selection(selector: &str) -> Result<(), String> {
     let published = cutoff()?;
     let mut roots = BTreeSet::new();
-    if let Some(text) = selector.strip_prefix("top:") {
+    if selector == "pinned" {
+        // Cargo alone builds none of these three, and their checkouts hold up to 150,000 files.
+        let projects = bench::CORPUS.iter().chain(bench::LARGE);
+        for project in projects.filter(|project| !["bun", "rust", "servo"].contains(&project.name)) {
+            let repository = project
+                .url
+                .trim_start_matches("https://github.com/")
+                .trim_end_matches(".git");
+            // A free machine cannot build the others in the time of a check. On Windows, their copies alone take too long.
+            let plan = match project.oracle {
+                Oracle::Build(_) => "",
+                _ if cfg!(windows) => continue,
+                _ => " plan",
+            };
+            roots.insert(format!("github:{repository} {}{plan}\n", project.rev));
+        }
+    } else if let Some(text) = selector.strip_prefix("top:") {
         let count: usize = number(text)?;
         if count > 100_000 {
             return Err("select at most 100000 crates by rank".into());

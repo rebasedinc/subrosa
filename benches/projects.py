@@ -62,11 +62,12 @@ def plan(operation, selection):
         if not all(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", part) for part in (owner, repo)):
             raise ValueError("Invalid GitHub repository")
         url = f"https://github.com/{owner}/{repo}.git"
-        data["repository"] = url
         projects = [f"github:{owner}/{repo} {revision(url, git[2] or 'HEAD')}"]
     elif workspace and (selection.startswith((".", "/", "~")) or Path(selection).is_absolute()):
         data["local"] = str(Path(selection).expanduser().resolve(strict=True))
         projects = [data["local"]]
+    elif selection == "pinned" and not workspace:
+        raise ValueError("Only migration and supply-chain read the pinned repositories")
     else:
         cutoff, *projects = execute([XTASK, "compat", "select", selection], seconds=2100).splitlines()
         data["published"] = cutoff

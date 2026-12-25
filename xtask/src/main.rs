@@ -60,8 +60,11 @@ Commands
   mutants release [--list]  Check hashing, version selection, signed reviews and advisory indexes
   mutants --since REV       Mutation audit since REV (--jobs N, repeat --file GLOB to select files, --filter REGEX, --shard I/N, --list)
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
-  migrate PROJECTS          Repeat import and compare Cargo metadata before and after export
-  supply-chain PROJECTS     Compare audit decisions before import, after import and after export
+  migrate PROJECTS [--sr PATH]
+                            Import and export each project two times, compare its Cargo metadata, and build it
+                            (`pinned` takes the repositories of xtask/src/bench.rs and runs the commands of the migration skill)
+  supply-chain PROJECTS [--sr PATH]
+                            Compare `sr audit` with cargo-deny and cargo-audit, before import, after import and after export
   resolve-compare [PROJECTS] Compare dependency graphs. Default to every non-yanked version on crates.io
   compat build PROJECTS     Compare plain Cargo and Subrosa builds. Use top:N or a list such as tokio,serde@1.0.228
   projects PROJECTS         Run migration, resolution and build checks against one selection

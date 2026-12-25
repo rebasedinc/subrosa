@@ -4,10 +4,11 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import date, timedelta
 from pathlib import Path
 
 from migration import changed_files, policy_changes
-from project_report import assigned, collect, label, report
+from project_report import assigned, collect, label, report, verdict
 from projects import batches
 from supply_chain import audit, cargo_audit, cargo_deny
 
@@ -101,11 +102,11 @@ class Projects(unittest.TestCase):
                       "cargo": refusal, "native": refusal, "exported": refusal, "exported-registry": clean}
             rows = [{"project": p, "workspaces": ["."], "audits": {".": checks.copy()},
                      "consistent": True, "snapshot": "a" * 64, "tools": ["audit", "deny"], "issues": []} for p in plan["projects"]]
-            rows[1]["consistent"] = False
+            rows[1] |= {"consistent": False, "failed": ["."]}
             rows[1]["issues"] = [{"workspace": ".", "issues": [{"stage": "import", "error": "New requirement"}]}]
             path = part / "rows.jsonl"
             path.write_text("\n".join(map(json.dumps, rows)))
-            with redirect_stdout(None):
+            with redirect_stdout(None), self.assertRaisesRegex(ValueError, r"b 2\.0\.0 \. · import · New requirement"):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertEqual((summary["complete"], summary["supply_chain_differences"]), (True, 1))
@@ -117,6 +118,17 @@ class Projects(unittest.TestCase):
             path.write_text("\n".join(map(json.dumps, rows)))
             with self.assertRaisesRegex(ValueError, "Missing audit"):
                 collect(plan, plan["jobs"], root, root / "out")
+
+    def test_exceptions(self):
+        """An exception excuses one workspace until its last day. It hides no other failure, and no failure after that day."""
+        day = date(2027, 1, 31)
+        entries = [{"project": "a/b", "workspace": "fuzz", "cause": "SR1003.", "until": day}]
+        items = [{"workspace": ".", "built": True}, {"workspace": "fuzz", "unavailable": True},
+                 {"workspace": "tools", "built": False}]
+        row = {"project": "github:a/b 0123456 plan"}
+        for today, failed, unavailable in ((day, ["tools"], False), (day + timedelta(1), ["fuzz", "tools"], True)):
+            verdict(row, items, ("built",), entries, today)
+            self.assertEqual((row["failed"], row["unavailable"]), (failed, unavailable))
 
     def test_independent_results(self):
         """A Cargo failure must preserve a Subrosa success. A duplicate cannot hide a missing project."""
@@ -221,12 +233,14 @@ class Projects(unittest.TestCase):
             error = {"stage": "export", "diagnostic": {"severity": "error", "message": "Missing lock"}}
             rows = [
                 {"project": "a 1.0.0", "imported": True, "deterministic": True, "exported": True, "equivalent": True,
-                 "policy_preserved": True, "workspaces": ["."], "issues": [{"workspace": ".", "issues": [warning]}]},
+                 "policy_preserved": True, "built": True, "workspaces": ["."],
+                 "issues": [{"workspace": ".", "issues": [warning]}]},
                 {"project": "b 2.0.0", "imported": True, "deterministic": True, "exported": False, "equivalent": False,
-                 "policy_preserved": False, "workspaces": ["."], "issues": [{"workspace": ".", "issues": [error]}]},
+                 "policy_preserved": False, "built": False, "workspaces": ["."], "failed": ["."],
+                 "issues": [{"workspace": ".", "issues": [error]}]},
             ]
             (part / "rows.jsonl").write_text("\n".join(map(json.dumps, rows)))
-            with redirect_stdout(None):
+            with redirect_stdout(None), self.assertRaisesRegex(ValueError, r"b 2\.0\.0 \. · export · Missing lock$"):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertEqual((summary["complete"], summary["findings"], summary["migration_failures"]), (True, 2, 1))

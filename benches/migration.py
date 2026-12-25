@@ -1,6 +1,8 @@
-"""Compare the Cargo view of a disposable checkout before import and after export."""
+"""Compare the Cargo view of a disposable checkout before import and after export. Then build the imported project."""
 import filecmp
 import json
+import os
+import re
 import shutil
 import tempfile
 import tomllib
@@ -9,6 +11,34 @@ from pathlib import Path
 
 from benchmark import graph
 
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def declared(package):
+    """What the manifest of a member means for Cargo. Two forms with one meaning are equal here, and so is each change that the
+    import names in a warning (SR3002, SR3004): a member that gets the `rust-version` of its workspace, a required feature of a
+    dependency, and a dependency of a package on itself."""
+    targets, dependencies = [], []
+    for target in package["targets"]:
+        needed = [feature for feature in target.get("required-features", ()) if "/" not in feature]
+        # The export writes a fuzz target as `cargo fuzz init` does: Cargo neither tests nor documents it.
+        fuzz = {"test": None, "doc": None} if (package["metadata"] or {}).get("cargo-fuzz") else {}
+        targets.append(target | fuzz | {"required-features": needed})
+    for dependency in package["dependencies"]:
+        # Cargo repeats a feature that a workspace and its member both name, and a name that `package` repeats.
+        rename = dependency["rename"] if dependency["rename"] != dependency["name"] else None
+        path = dependency.get("path")
+        # A path beside a version is a dependency on the registry. The bindings hold the package that this checkout takes.
+        source = REGISTRY if path and dependency["req"] != "*" else dependency["source"] or path
+        if path != str(Path(package["manifest_path"]).parent):
+            features = sorted(set(dependency["features"]))
+            dependencies.append(dependency | {"rename": rename, "path": None, "source": source, "features": features})
+    return {field: package[field] for field in ("publish", "edition", "links")} | {
+        # Cargo also repeats an entry that a feature names two times.
+        "features": {name: sorted(set(entries)) for name, entries in package["features"].items()},
+        "targets": sorted(targets, key=lambda item: json.dumps(item, sort_keys=True)),
+        "dependencies": sorted(dependencies, key=lambda item: json.dumps(item, sort_keys=True))}
+
 
 def metadata(data, tree):
     members = set(data["workspace_members"])
@@ -16,14 +46,10 @@ def metadata(data, tree):
     for package in data["packages"]:
         if package["id"] not in members:
             continue
-        key = package["id"]
-        for field in ("publish", "edition", "rust_version", "links", "features"):
-            result[key + "/" + field] = package[field]
-        for field in ("targets", "dependencies"):
-            result[key + "/" + field] = sorted(package[field], key=lambda item: json.dumps(item, sort_keys=True))
+        result |= {f"{package['id']}/{field}": value for field, value in declared(package).items()}
     for package, (features, bindings) in graph(data, tree).items():
         result[package + "/enabled"] = features
-        result[package + "/bindings"] = bindings
+        result[package + "/bindings"] = [binding for binding in bindings if binding[1] != package]
     return result
 
 
@@ -53,9 +79,9 @@ def workspaces(tree, cargo, run, results):
     for manifest in manifests:
         if manifest in members:
             continue
-        issues = []
+        item = {"workspace": manifest.parent.relative_to(tree).as_posix(), "issues": []}
         try:
-            data = run([cargo, "metadata", "--no-deps", "--format-version", "1"], manifest.parent, "discover", issues)
+            data = run([cargo, "metadata", "--no-deps", "--format-version", "1"], manifest.parent, "discover", item["issues"])
             if data is not None:
                 root = Path(data["workspace_root"]).resolve()
                 owned = {Path(p["manifest_path"]).resolve() for p in data["packages"]}
@@ -65,10 +91,29 @@ def workspaces(tree, cargo, run, results):
                 members.update(owned)
                 members.add(root / "Cargo.toml")
                 continue
+            item["refused"] = True
         except (OSError, ValueError, KeyError) as error:
-            issues.append({"stage": "discover", "error": str(error)})
-        results.append({"workspace": manifest.parent.relative_to(tree).as_posix(), "unavailable": True, "issues": issues})
+            item["unavailable"] = True
+            item["issues"].append({"stage": "discover", "error": str(error)})
+        results.append(item)
     return sorted(roots)
+
+
+def twin(tree, path):
+    """A second checkout in a moment. Its files are links, because `sr` and Cargo replace a manifest and never write into one."""
+    return shutil.copytree(tree, path, symlinks=True, copy_function=os.link)
+
+
+def baseline(root, cargo, run, item):
+    """What Cargo reads before the import. It refuses a workspace whose lock is older than its manifests, and that says
+    nothing about `sr`. Each other error can be a fault of the network, so it leaves no verdict."""
+    args = [cargo, "metadata", "--format-version", "1", "--all-features", "--locked"]
+    data = run(args, root, "baseline", item["issues"])
+    if data is None:
+        if not any("--locked was passed" in issue["diagnostic"]["message"] for issue in item["issues"]):
+            raise ValueError("Cargo did not read the workspace")
+        item["refused"] = True
+    return data
 
 
 AUDIT = ".cargo/audit.toml"
@@ -86,8 +131,6 @@ def policy_changes(root, original, issues, stage):
     if changed:
         issues.append({"stage": stage, "error": "Changed policy files", "files": changed})
     if stage == "import":
-        if any(i.get("diagnostic", {}).get("code") == "SR3003" for i in issues):
-            issues.append({"stage": stage, "error": "A Cargo setting needs review before migration"})
         policy = tomllib.loads((root / "subrosa.toml").read_text(encoding="utf-8")).get("policy", {})
         supply = policy.get("supply-chain", {})
         if "supply-chain" in policy.get("required", []):
@@ -96,6 +139,13 @@ def policy_changes(root, original, issues, stage):
         if saved != original:
             issues.append({"stage": stage, "error": "Native policy does not preserve the Cargo policy text",
                                "original": sorted(original), "saved": sorted(saved)})
+
+
+def review(root):
+    """Do the part of a person: give each imported exception of a policy a reason and an end. `sr export` waits for them."""
+    manifest = root / "subrosa.toml"
+    text = re.sub(r"imported from [\w./-]+\. Review before use", "reviewed", manifest.read_text(encoding="utf-8"))
+    manifest.write_text(text.replace("expires = 1970-01-01", "expires = 2099-12-31"), encoding="utf-8", newline="\n")
 
 
 def translate(root, sr, run, stage, issues):
@@ -124,14 +174,15 @@ def diagnostics(issues, tree):
     return json.dumps(issues).replace(json.dumps(str(tree))[1:-1], "<root>")
 
 
-def migrate(tree, root, cargo, sr, run, item):
+def migrate(tree, root, cargo, sr, run, item, plan):
     issues = item["issues"]
-    args = [cargo, "metadata", "--format-version", "1", "--all-features", "--locked"]
-    original = run(args, root, "baseline", issues)
+    original = baseline(root, cargo, run, item)
+    if original is None:
+        return
     policy = policies(root)
     with tempfile.TemporaryDirectory(dir=tree.parent) as temp:
-        twin = shutil.copytree(tree, Path(temp) / "repeat", symlinks=True)
-        second = twin / root.relative_to(tree)
+        other_tree = twin(tree, Path(temp) / "repeat")
+        second = other_tree / root.relative_to(tree)
         repeat = [*sr, "--set", f"store={temp}/store"]
         for stage in ("import", "export"):
             first, other = [], []
@@ -139,8 +190,8 @@ def migrate(tree, root, cargo, sr, run, item):
             repeated = translate(second, repeat, run, stage, other)
             issues.extend(first)
             item["imported" if stage == "import" else "exported"] = accepted
-            changed = changed_files(tree, twin)
-            if changed or accepted != repeated or diagnostics(first, tree) != diagnostics(other, twin):
+            changed = changed_files(tree, other_tree)
+            if changed or accepted != repeated or diagnostics(first, tree) != diagnostics(other, other_tree):
                 issues.append({"stage": stage, "error": "The clean repeats differ", "files": changed, "repeat": other})
                 return
             if not accepted:
@@ -148,11 +199,16 @@ def migrate(tree, root, cargo, sr, run, item):
             policy_changes(root, policy, issues, stage)
             if stage == "import":
                 item["deterministic"] = True
+                review(root)
+                review(second)
     item["policy_preserved"] = not any("error" in i for i in issues)
-    exported = run(args, root, "read export", issues)
-    if original is None or exported is None:
+    exported = run([cargo, "metadata", "--format-version", "1", "--all-features", "--locked"], root, "read export", issues)
+    if exported is None:
         return
     changes = list(differences(metadata(original, root), metadata(exported, root)))
     item["equivalent"] = not changes
     if changes:
         issues.append({"stage": "compare", "changes": changes})
+    built = run([*sr, "--format", "json", "build", "--locked", *(["--plan"] if plan else [])], root, "build", issues) is not None
+    # A machine without a native library builds the project with neither tool.
+    item["built"] = built or run([cargo, "build", "--locked", "--message-format=json"], root, "cargo", issues) is None

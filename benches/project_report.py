@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 SHARD = 1000
-MIGRATION = ("imported", "deterministic", "exported", "equivalent", "policy_preserved")
+MIGRATION = ("imported", "deterministic", "exported", "equivalent", "policy_preserved", "built")
 INDEX = {"index reader", "candidate"}
 GRAPH = {"other versions", "other features or bindings", "fewer duplicates"}
 FAILURES = {
@@ -18,19 +18,44 @@ FAILURES = {
 }
 
 
+def verdict(row, items, stages, exceptions, today):
+    """Judge each workspace. Only a named exception that has not ended excuses a failure or a missing verdict."""
+    project = row["project"].split()[0].removeprefix("github:")
+    failed = {item["workspace"] for item in items if not all(item.get(stage) for stage in stages)}
+    known = {entry["workspace"]: f"{entry['cause']} Ends {entry['until']}" for entry in exceptions
+             if entry["project"] == project and entry["until"] >= today}
+    for stage in stages:
+        row[stage] = all(item.get(stage, False) for item in items)
+    row["unavailable"] = any(item.get("unavailable") and item["workspace"] not in known for item in items)
+    row["failed"] = sorted(failed - known.keys())
+    row["known"] = {name: cause if name in failed else "Passed. Remove its exception" for name, cause in known.items()}
+
+
+def cause(issues):
+    """The stage, the code and the text of the first error. A change of the graph comes after an error."""
+    first = min(issues, key=lambda i: ("error" not in i, i.get("diagnostic", {}).get("severity") == "warning"))
+    diagnostic = first.get("diagnostic", {})
+    reason = diagnostic.get("message") or first.get("error")
+    if "changes" in first:
+        reason = "Changed " + ", ".join(sorted({c["field"].split("/")[-1] for c in first["changes"]}))
+    return f"{first['stage']} {diagnostic.get('code', '')}".strip() + " · " + reason
+
+
 def label(plan):
     """Use resolved inputs and a safe, bounded filename on every platform."""
     operations = {job["operation"] for job in plan["jobs"]}
     check = next(iter(operations)) if len(operations) == 1 else "comparisons"
     hosts = "+".join(dict.fromkeys(job["platform"] for job in plan["jobs"]))
     items = plan["projects"]
-    if "repository" in plan:
+    if len(items) == 1 and items[0].startswith("github:"):
         repo, commit = items[0].split()
         subject = repo.removeprefix("github:").replace("/", "-")[:64] + "-" + commit[:7]
     elif "local" in plan:
         subject = Path(plan["local"]).name[:64] or "local"
     elif not items:
         subject = "all-non-yanked"
+    elif plan["selection"] == "pinned":
+        subject = "pinned"
     elif plan["selection"].startswith("top:"):
         subject = f"top-{len(items)}"
     else:
@@ -144,13 +169,12 @@ def validate(row, operation):
         for workspace, checks in row["audits"].items():
             if not re.fullmatch("sha256:[0-9a-f]{64}", checks["lock"]):
                 raise ValueError(f"Invalid lock digest for {project}")
-            required = {"registry", "file", "cargo", "native", "exported", "exported-registry"}
+            # The audits of Cargo files, before import and after export, both wait when a policy needs a person.
+            required = {"registry", "file", "native", "exported-registry"}
             required.update("exported-" + k for k in ("cargo-audit", "cargo-deny") if k in checks)
-            if not required <= checks.keys():
-                blocked = any(w["workspace"] == workspace and w.get("blocked") for w in issues)
-                if row["consistent"] or not blocked:
-                    raise ValueError(f"Missing audit for {project} in {workspace}")
-            if row["consistent"] and (checks["cargo"] != checks["native"] or checks["cargo"] != checks["exported"]
+            if row["consistent"] and (not required <= checks.keys() or ("cargo" in checks) != ("exported" in checks)):
+                raise ValueError(f"Missing audit for {project} in {workspace}")
+            if row["consistent"] and (any(checks.get(k, checks["native"]) != checks["native"] for k in ("cargo", "exported"))
                                       or checks["registry"] != checks["exported-registry"]):
                 raise ValueError(f"Unreported audit difference for {project}")
             for name, check in checks.items():
@@ -163,7 +187,7 @@ def validate(row, operation):
     else:
         stages = [row.get(key) for key in MIGRATION]
         if (not all(type(value) is bool for value in stages) or stages[:3] != sorted(stages[:3], reverse=True)
-                or (not row["exported"] and (row["equivalent"] or row["policy_preserved"]))
+                or (not row["exported"] and (row["equivalent"] or row["policy_preserved"] or row["built"]))
                 or (not all(stages) and not issues) or not row.get("workspaces")):
             raise ValueError(f"Missing or inconsistent migration result for {project}")
 
@@ -213,7 +237,7 @@ def collect(plan, jobs, parts, out, examples=None):
         summary["counts"] = dict(outcomes)
         summary["cargo_only"] = outcomes["cargo pass, sr failed"]
     elif operation == "supply-chain":
-        differences = sum(not row["consistent"] for row in rows.values() if not row.get("unavailable"))
+        differences = sum(bool(row.get("failed")) for row in rows.values() if not row.get("unavailable"))
         summary["supply_chain_differences"] = differences
         summary["counts"] = {"consistent": summary["completed"] - differences, "different or blocked": differences}
         inputs = {(row["snapshot"], tuple(row["tools"])) for row in rows.values() if "snapshot" in row}
@@ -228,12 +252,18 @@ def collect(plan, jobs, parts, out, examples=None):
     else:
         for stage in MIGRATION:
             summary[stage] = sum(bool(row.get(stage)) for row in rows.values())
-        summary["migration_failures"] = sum(
-            not all(row.get(k) for k in MIGRATION) and not row.get("unavailable") for row in rows.values()
-        )
+        summary["migration_failures"] = sum(bool(row.get("failed")) for row in rows.values())
         roots = {p: r["workspaces"] for p, r in rows.items() if r.get("workspaces") and r["workspaces"] != ["."]}
         if roots:
             summary["workspaces"] = roots
+    # Each failure has its cause here, and each exception. The slowest projects set the time of the check.
+    for key in ("failed", "known"):
+        entries = [(f"{p} {name}", name, row) for p, row in sorted(rows.items()) for name in row.get(key, ())]
+        if entries:
+            summary[key] = {title: row["known"][name] if key == "known" else
+                            cause(next(item["issues"] for item in row["issues"] if item["workspace"] == name))
+                            for title, name, row in entries}
+    summary["slowest"] = dict(sorted(((p, row.get("seconds", 0)) for p, row in rows.items()), key=lambda i: -i[1])[:10])
     affected = [row for _, row in sorted(rows.items()) if row["issues"]]
     summary["affected"] = len(affected)
     if affected:
@@ -250,13 +280,7 @@ def collect(plan, jobs, parts, out, examples=None):
                     if diagnostic.get("severity") == "warning":
                         warnings[diagnostic.get("code") or entry["stage"]] += 1
                 if entries and len(examples) < 5:
-                    first = min(entries, key=lambda i: ("error" not in i, i.get("diagnostic", {}).get("severity") == "warning"))
-                    diagnostic = first.get("diagnostic", {})
-                    reason = diagnostic.get("message") or first.get("error")
-                    if "changes" in first:
-                        reason = "Changed " + ", ".join(sorted({c["field"].split("/")[-1] for c in first["changes"]}))
-                    stage = first["stage"] + " " + diagnostic.get("code", "")
-                    examples.append(f"{row['project']} · {stage.strip()} · {reason}")
+                    examples.append(f"{row['project']} · {cause(entries)}")
                 print(json.dumps(row, separators=(",", ":")), file=stream)
         if warnings:
             summary["warnings"] = dict(warnings)
@@ -323,5 +347,8 @@ def report(plan, parts, out):
         lines.append(f"Registry commit `{plan['index']}`. Equal graphs have no detail record.")
     (out / "summary.md").write_text("\n".join(lines + details) + "\n", encoding="utf-8")
     print("\n".join(lines), out, sep="\n")
+    failed = [f"{name} · {text}" for item in summaries.values() for name, text in item.get("failed", {}).items()]
+    if failed:
+        raise ValueError("\n".join(["Failed without an exception in benches/exceptions.toml:", *failed]))
     if not summary["complete"]:
         raise ValueError("Incomplete comparison. Keep the evidence and rerun failed jobs.")

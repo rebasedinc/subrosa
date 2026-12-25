@@ -10,17 +10,20 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date
 from pathlib import Path
 
 from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
-from migration import migrate, workspaces
-from project_report import MIGRATION
+from migration import migrate, twin, workspaces
+from project_report import MIGRATION, verdict
 from supply_chain import DATABASE, supply_chain
 
 INDEX = "https://github.com/rust-lang/crates.io-index.git"
 XTASK = Path(os.environ.get("XTASK", ROOT / "target/debug" / ("xtask" + EXE)))
+SR = Path(os.environ.get("SR", ROOT / "target/debug" / ("sr" + EXE)))
 CHANNEL = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+EXCEPTIONS = tomllib.loads((ROOT / "benches/exceptions.toml").read_text(encoding="utf-8"))
 # A project never gets a token, a control file or a compiler override of this session.
 ENV = {k: v for k, v in os.environ.items() if k.upper() in {
     "PATH", "HOME", "USER", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TMPDIR", "TMP", "TEMP",
@@ -116,8 +119,12 @@ def source(plan, project, work):
     tree = work / "project"
     if "local" in plan:
         shutil.copytree(plan["local"], tree, symlinks=True, ignore=shutil.ignore_patterns(".git", "target"))
-    elif "repository" in plan:
-        checkout(plan["repository"], project.split()[-1], tree)
+    elif project.startswith("github:"):
+        repository, commit, *_ = project.removeprefix("github:").split()
+        checkout(f"https://github.com/{repository}.git", commit, tree)
+        # A pinned project without a lock has one here, so each run reads the same dependencies.
+        for lock in (ROOT / "benches/locks").glob(f"*-{commit}.lock"):
+            shutil.copyfile(lock, tree / "Cargo.lock")
     else:
         execute([XTASK, "compat", "unpack", *project.split(), work])
         # The registry store protects its contents. Only this disposable copy can change.
@@ -180,7 +187,7 @@ def prepare_reference(plan, directory):
     checkout("https://github.com/RustSec/advisory-db", plan["rustsec"], directory / DATABASE)
     lock = directory / "Cargo.lock"
     lock.write_text('version = 4\n[[package]]\nname = "seed"\nversion = "1.0.0"\n', encoding="utf-8")
-    report = json.loads(execute([ROOT / "target/debug" / ("sr" + EXE), "--set", f"store={directory / 'store'}",
+    report = json.loads(execute([SR, "--set", f"store={directory / 'store'}",
                                  "--format", "json", "audit", "--file", lock], directory))
     if report["type"] != "supply-chain" or report["packages"] != 0:
         raise ValueError("Cannot verify the RustSec snapshot")
@@ -202,12 +209,16 @@ def compare_workspaces(row, plan, tree, cargo, sr, run, env):
         try:
             with tempfile.TemporaryDirectory(dir=tree.parent) as temp:
                 # Never import a nested workspace in a checkout changed by another import.
-                checkout = tree if len(roots) == 1 else shutil.copytree(tree, Path(temp) / "source", symlinks=True)
+                checkout = tree if len(roots) == 1 else twin(tree, Path(temp) / "source")
                 root = checkout / relative
                 if (root / "subrosa.toml").exists():
                     raise ValueError("The selected workspace already has a native manifest")
                 lock = root / "Cargo.lock"
                 if not lock.exists():
+                    if plan["selection"] == "pinned":
+                        # A new lock reads other versions each day, so its verdict says nothing about this release.
+                        item["refused"] = True
+                        continue
                     cutoff = ["--publish-time", plan["published"]] if "published" in plan else []
                     execute([cargo, "-Zunstable-options", "generate-lockfile", *cutoff], root, env=env)
                 if auditing:
@@ -215,25 +226,35 @@ def compare_workspaces(row, plan, tree, cargo, sr, run, env):
                     item["audits"] = {}
                     supply_chain(root, cargo, sr, run, item, env, plan, digest)
                 else:
-                    migrate(checkout, root, cargo, sr, run, item)
+                    migrate(checkout, root, cargo, sr, run, item, row["project"].endswith(" plan"))
         except (OSError, RuntimeError, ValueError, KeyError) as error:
             item["unavailable"] = True
             item["issues"].append({"stage": "workspace", "error": str(error)})
-    row["workspaces"] = [item["workspace"] for item in results]
-    if any(item.get("unavailable") for item in results):
-        row["unavailable"] = True
-    stages = ("consistent",) if auditing else MIGRATION
-    for stage in stages:
-        row[stage] = all(item.get(stage, False) for item in results)
+    # Cargo itself refuses some manifests, such as the input of a test. They say nothing about `sr`.
+    judged = [item for item in results if not item.get("refused")]
+    if not judged:
+        raise ValueError("Cargo refuses each workspace of the project")
+    row["workspaces"] = [item["workspace"] for item in judged]
     if auditing:
         row["snapshot"] = plan["snapshot"]
         row["tools"] = plan["tools"]
-        row["audits"] = {item["workspace"]: dict(lock=item.get("lock"), **item.pop("audits", {})) for item in results}
+        row["audits"] = {item["workspace"]: dict(lock=item.get("lock"), **item.pop("audits", {})) for item in judged}
+    stages, exceptions = (("consistent",), "supply-chain") if auditing else (MIGRATION, "migration")
+    verdict(row, judged, stages, EXCEPTIONS.get(exceptions, []), date.today())
     row["issues"] = [item for item in results if item["issues"]]
 
 
+def channels(tree):
+    """Each toolchain that the project names. The check gives its own compiler for each one, as `RUSTUP_TOOLCHAIN` does for Cargo."""
+    names = {"stable", CHANNEL}
+    for file in (*tree.rglob("rust-toolchain"), *tree.rglob("rust-toolchain.toml")):
+        text = file.read_text(encoding="utf-8")
+        names.add(tomllib.loads(text)["toolchain"].get("channel", "stable") if "[toolchain]" in text else text.strip())
+    return sorted(names)
+
+
 def compare(plan, operation, project, sysroot, jobs):
-    row = {"project": project, "issues": []}
+    row, began = {"project": project, "issues": []}, time.monotonic()
     try:
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp).resolve()
@@ -244,8 +265,9 @@ def compare(plan, operation, project, sysroot, jobs):
             env = ENV | {"PATH": str(cargo.parent) + os.pathsep + ENV["PATH"], "CARGO_HOME": str(home / ".cargo"),
                          "HOME": str(home), "USERPROFILE": str(home),
                          "CARGO_BUILD_JOBS": str(jobs)}
-            sr = [ROOT / "target/debug" / ("sr" + EXE), "--set", f"store={work / 'store'}", "--set", "dist=",
-                  "--set", f"jobs={jobs}", "--set", f"toolchains.stable={sysroot}", "--set", f"toolchains.{CHANNEL}={sysroot}"]
+            sr = [SR, "--set", f"store={work / 'store'}", "--set", "dist=", "--set", f"jobs={jobs}"]
+            for channel in channels(tree):
+                sr += ["--set", f"toolchains.{channel}={sysroot}"]
             # Both trial builds and imports report Cargo and rustup overrides as project settings.
             native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_"))}
 
@@ -266,13 +288,14 @@ def compare(plan, operation, project, sysroot, jobs):
     except (ValueError, RuntimeError, OSError) as error:
         row["unavailable"] = True
         row["issues"].append({"stage": "prepare", "error": str(error)})
-    return row
+    return row | {"seconds": round(time.monotonic() - began)}
 
 
 def packages(plan, operation, projects, out):
     # Each command also has its own deadline.
     deadline = time.monotonic() + 1350 * 60
-    execute(["cargo", "build", "--locked", "--quiet", "--workspace", "--bin", "xtask", "--bin", "sr"], seconds=1800)
+    if "SR" not in os.environ:
+        execute(["cargo", "build", "--locked", "--quiet", "--bin", "sr"], seconds=1800)
     sysroot = Path(execute(["rustc", "--print", "sysroot"]))
     cores = os.cpu_count() or 1
     workers = min(len(projects), max(1, cores // 2), 8)

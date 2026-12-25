@@ -1,11 +1,12 @@
-"""Compare audit decisions on one Cargo lock. Never add a policy to a project."""
+"""Compare the audits of one Cargo lock. `sr` can report more than the Cargo tools, because it reads each package of a lock.
+It must miss no finding about a package. Never add a policy to a project."""
 import json
 import re
 import shutil
 from pathlib import Path
 
 from benchmark_checks import EXE
-from migration import AUDIT, DENY, policies, policy_changes, translate
+from migration import AUDIT, DENY, baseline, policies, policy_changes, review, translate
 
 # cargo-deny 0.22.3 names its default database by the hash of its URL.
 DATABASE = "advisory-db-3157b0e258782691"
@@ -43,6 +44,8 @@ def cargo_audit(result):
 
 def cargo_deny(result):
     status, _, stderr = result
+    if status == 101:
+        raise ValueError(f"Cargo Deny crashed. {stderr[-1024:]}")
     events = [json.loads(line) for line in stderr.splitlines() if line]
     summaries = [e["fields"] for e in events if e["type"] == "summary"]
     if len(summaries) != 1:
@@ -85,7 +88,8 @@ def audit(result, snapshot, stage, issues):
         else:
             findings.append(finding(event["message"], "", event["code"], event["severity"]))
     if len(reports) != 1 or reports[0]["snapshot"] != snapshot:
-        raise ValueError(f"{stage} needs one report for the selected RustSec snapshot. {stderr[-512:]}")
+        cause = next((f"{f[2]} {f[0]}" for f in findings if f[3] == "error" and not f[1]), stderr[-512:])
+        raise ValueError(f"{stage} gave no report for the selected RustSec snapshot. {cause}")
     if not 0 <= status <= 15 or bool(status) != any(f[-1] == "error" for f in findings):
         raise ValueError(f"{stage} exit status contradicts its diagnostics")
     return {"exit": status, "findings": sorted(findings), "packages": reports[0]["packages"]}
@@ -100,62 +104,65 @@ def supply_chain(root, cargo, sr, run, item, env, plan, digest):
     database = reference / DATABASE
     stock = [reference / ("cargo-audit" + EXE), "audit", "--db", database, "--no-fetch", "--json"]
     command = [*sr, "--format", "json", "audit"]
-
-    def check(name, answer, baseline=None):
-        evidence[name] = answer
-        if baseline:
-            before = evidence[baseline]
-            changed = [k for k in before if before[k] != answer[k]]
-            if changed:
-                issues.append({"stage": name, "error": f"Audit differs from {baseline} in {', '.join(changed)}"})
-
     deny = next((name for name in DENY if name in policy), None)
+
+    def keep(name, answer, baseline=None):
+        evidence[name] = answer
+        changed = [k for k, v in evidence.get(baseline, answer).items() if v != answer[k]]
+        if changed:
+            issues.append({"stage": name, "error": f"The audit differs from {baseline} in {', '.join(changed)}"})
+
+    def missed(stage, *tools):
+        found = {(*item, level) for *item, level in evidence[stage]["findings"]}
+        # An error of `sr` covers a warning. A finding without a version is about the configuration of a Cargo tool.
+        found |= {(*item, "warning") for *item, level in found if level == "error"}
+        lost = {f for tool in tools for f in evidence.get(tool, {}).get("findings", ()) if f[1]} - found
+        if lost:
+            issues.append({"stage": stage, "error": "`sr audit` misses findings of the Cargo tools", "missing": sorted(lost)})
 
     def references(prefix):
         # Detached mode ignores workspace policy and yanks. Keep its reference outside the checkout.
-        registry = cargo_audit(run([*stock, "--file", lock, "--no-yanked"], Path(env["HOME"])))
-        check(prefix + "registry", registry, "registry" if prefix else None)
+        keep(prefix + "registry", cargo_audit(run([*stock, "--file", lock, "--no-yanked"], Path(env["HOME"]))), "registry")
         if AUDIT in policy:
-            check(prefix + "cargo-audit", cargo_audit(run(stock, root)), "cargo-audit" if prefix else None)
+            keep(prefix + "cargo-audit", cargo_audit(run(stock, root)), "cargo-audit")
         if deny:
             args = [reference / ("cargo-deny" + EXE), "--workspace", "--frozen", "--config", deny,
                     "--format", "json", "check", "--feature-depth", "0", "all"]
-            check(prefix + "cargo-deny", cargo_deny(run(args, root)), "cargo-deny" if prefix else None)
+            keep(prefix + "cargo-deny", cargo_deny(run(args, root)), "cargo-deny")
 
-    if deny:
-        # Populate only this project's Cargo cache before the frozen graph check.
-        args = [cargo, "metadata", "--format-version", "1", "--locked", "--all-features"]
-        if run(args, root, "baseline", issues) is None:
-            item["blocked"] = "baseline"
+    def decide(stage):
+        """The decision of the workspace policy. An exception that waits for a person stops the audit of Cargo files."""
+        result = run([*command, "--deny-exit-code"], root)
+        errors = {event["code"] for event in map(json.loads, result[1].splitlines()) if event.get("severity") == "error"}
+        if stage != "native" and errors == {"SR3003"}:
             return
-        dest = Path(env["CARGO_HOME"]) / "advisory-dbs" / DATABASE
-        if not dest.exists():
-            shutil.copytree(database, dest)
+        keep(stage, audit(result, snapshot, stage, issues), "cargo" if stage == "native" else "native")
+        missed(stage, "cargo-audit", "cargo-deny")
+
+    # This also fills the Cargo home of the project before the frozen graph check.
+    if baseline(root, cargo, run, item) is None:
+        return
+    if deny:
+        # A project can name the place of the older versions of cargo-deny.
+        for place in ("advisory-dbs", "advisory-db"):
+            shutil.copytree(database, Path(env["CARGO_HOME"]) / place / DATABASE, dirs_exist_ok=True)
     references("")
-    check("file", audit(run([*command, "--offline", "--file", lock], root), snapshot, "file", issues), "registry")
-    check("cargo", audit(run([*command, "--deny-exit-code"], root), snapshot, "cargo", issues))
-    if deny or AUDIT in policy:
-        tools = [evidence[k] for k in ("cargo-audit", "cargo-deny") if k in evidence]
-        expected = set().union(*(t["findings"] for t in tools))
-        actual = set(evidence["cargo"]["findings"])
-        status = evidence.get("cargo-deny", {}).get("exit", 0) | evidence.get("cargo-audit", {}).get("exit", 0)
-        if expected != actual or status != evidence["cargo"]["exit"]:
-            issues.append({"stage": "cargo", "error": "Workspace policy differs from the Cargo tools",
-                           "missing": sorted(expected - actual), "extra": sorted(actual - expected), "expected_exit": status})
+    keep("file", audit(run([*command, "--offline", "--file", lock], root), snapshot, "file", issues))
+    missed("file", "registry")
+    decide("cargo")
     if (policies(root) != policy or digest(lock) != item["lock"] or (root / "Cargo.toml").read_bytes() != manifest
             or (root / "subrosa.toml").exists()):
-        item["blocked"] = "cargo"
-        issues.append({"stage": "cargo", "error": "The Cargo trial changed its manifest, lock or policy"})
-        return
+        raise ValueError("The Cargo trial changed its manifest, lock or policy")
     for stage, name in (("import", "native"), ("export", "exported")):
         if not translate(root, sr, run, stage, issues):
-            item["blocked"] = stage
             return
         policy_changes(root, policy, issues, stage)
-        if stage == "export":
+        if stage == "import":
+            review(root)
+        else:
             # A native root would make the last audit read the native policy again.
             (root / "subrosa.toml").unlink()
             (root / "subrosa.lock").unlink()
-        check(name, audit(run([*command, "--deny-exit-code"], root), snapshot, name, issues), "cargo")
+        decide(name)
     references("exported-")
     item["consistent"] = not any("error" in issue for issue in issues)

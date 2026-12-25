@@ -5,7 +5,8 @@ of Subrosa.
 
 ## What you get
 
-- Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
+- Syntax errors, highlighting, folding, selection ranges and document symbols while you type.
+- Formatting of a file or of the selected code.
 - The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
 - Go to definition, type definition and implementation, find references, highlights of a name, call hierarchy, workspace
   symbols and hover, from the compiler facts of the saved check.

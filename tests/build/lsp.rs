@@ -426,17 +426,6 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
         assert_eq!(agent.get("channel").text(), pinned::channel());
         assert_eq!(agent.get("project"), data.get("project"));
         assert_eq!(agent.get("result").get("items"), &Json::Array(vec![]));
-        let format = server.call(
-            "textDocument/formatting",
-            &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"options":{{"tabSize":4,"insertSpaces":true}}}}"#),
-        );
-        let edits = format.get("result").items();
-        assert_eq!(edits.len(), 2);
-        for (edit, at) in edits.iter().zip([start - 1, end]) {
-            assert_eq!(edit.get("range").get("start").get("character"), &Json::Number(at));
-            assert_eq!(edit.get("range").get("end").get("character"), &Json::Number(at + 1));
-            assert_eq!(edit.get("newText").text(), "\n");
-        }
         let stop = end + 1;
         server.notify(
             "textDocument/didChange",
@@ -473,7 +462,7 @@ fn a_draft_takes_the_format_that_sr_fmt_writes() {
     cargo.write("rustfmt.toml", style);
     cargo.write("src/lib.rs", "");
     let draft = "pub fn f() {\nlet _x = 1;\n}\n";
-    let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"pub fn f()\n{\n    let _x = 1;\n}\n"}]"#;
+    let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":0}},"newText":"pub fn f()\n{\n    let _x = 1;\n"}]"#;
     for (root, file) in [(&project, "util/src/lib.rs"), (&cargo, "src/lib.rs")] {
         let uri = uri(root, file);
         let mut server = Server::new(root);
@@ -491,6 +480,40 @@ fn a_draft_takes_the_format_that_sr_fmt_writes() {
     let reply = server.formats(&uri(&project, "util/src/lib.rs"), draft);
     assert!(reply.contains(r#""message":"SR8202: "#), "{reply}");
     server.close();
+}
+
+/// Contract: with each engine, a format of a selection changes only the code that the selection touches, and a format of
+/// the document changes no other row. A selection can end behind the last line, as those of some clients do. Catches a
+/// format of the complete file for a selection, and an edit that replaces unchanged rows.
+/// Oracle: the Rust style guide puts one space between the parameters and the body of a function.
+#[test]
+fn a_selection_formats_only_its_code() {
+    let root = Scratch::new("lsp-range");
+    let uri = uri(&root, "util/src/lib.rs");
+    let place = |(line, column)| format!(r#"{{"line":{line},"character":{column}}}"#);
+    let selected = |from, to| format!(r#""range":{{"start":{},"end":{}}},"#, place(from), place(to));
+    let edit = |line, text| format!(r#"{{{}"newText":"{text}\n"}}"#, selected((line, 0), (line + 1, 0)));
+    let (first, last) = (edit(0, "fn a() {}"), edit(2, "fn c() {}"));
+    for engine in ["", NATIVE] {
+        root.root(&["util", "app"], engine);
+        let mut server = Server::new(&root);
+        server.initialize("utf-16");
+        let draft = "fn a()  {}\nfn b() {}\nfn c()  {}\n";
+        server.notify("textDocument/didOpen", &opened(&uri, draft));
+        for (method, range, edits) in [
+            ("formatting", String::new(), format!("{first},{last}")),
+            ("rangeFormatting", selected((0, 4), (0, 4)), first.clone()),
+            ("rangeFormatting", selected((1, 0), (1, 9)), String::new()),
+            ("rangeFormatting", selected((1, 0), (9, 0)), last.clone()),
+        ] {
+            let options = r#""options":{"tabSize":4,"insertSpaces":true}"#;
+            let params = format!(r#"{{"textDocument":{{"uri":"{uri}"}},{range}{options}}}"#);
+            let reply = server.call(&format!("textDocument/{method}"), &params);
+            let expected = Json::parse(&format!("[{edits}]"));
+            assert_eq!(reply.get("result"), &expected, "{engine} {method} {range}");
+        }
+        server.close();
+    }
 }
 
 /// Contract: each document reads the settings of its own package, also when the server reuses the verified engine of

@@ -38,7 +38,7 @@ use crate::{
         editor::{
             check, collect,
             facts::{self, Asked, Facts},
-            syntax::{Action, Changes, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
+            syntax::{Action, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
             workspace::{Formatter, Workspace},
         },
         query::{Build, Request},
@@ -91,9 +91,19 @@ impl From<Error> for Fault {
     }
 }
 
+/// The range of a request: the line and the column of its start and of its end.
+type Points = [(usize, usize); 2];
+
+/// The points of the `range` of a request.
+fn points(call: &Call) -> Result<Points, Fault> {
+    let range = object(&call.params, ["range"]).and_then(|p| text::points(p[0]?));
+    range.ok_or(Fault::PARAMS)
+}
+
 enum Method {
     Diagnostics,
-    Format,
+    /// The edits that format the code of a range, or the complete text.
+    Format(Option<Points>),
     Folds,
     Symbols,
     Selection(Vec<(usize, usize)>),
@@ -104,7 +114,8 @@ impl Method {
     fn of(call: &Call) -> Result<Self, Fault> {
         Ok(match call.method.as_str() {
             "textDocument/diagnostic" => Self::Diagnostics,
-            "textDocument/formatting" => Self::Format,
+            "textDocument/formatting" => Self::Format(None),
+            "textDocument/rangeFormatting" => Self::Format(Some(points(call)?)),
             "textDocument/foldingRange" => Self::Folds,
             "textDocument/documentSymbol" => Self::Symbols,
             "textDocument/semanticTokens/full" => Self::Tokens,
@@ -126,7 +137,7 @@ enum Coded {
     At(Asked, (usize, usize)),
     Complete((usize, usize)),
     Signature((usize, usize)),
-    Hints((usize, usize), (usize, usize)),
+    Hints(Points),
     Runs,
     Symbols(String),
     Calls(Asked, String, (usize, usize)),
@@ -155,12 +166,7 @@ impl Coded {
             "textDocument/documentHighlight" => at(Asked::Highlights),
             "textDocument/hover" => at(Asked::Hover),
             "textDocument/implementation" => at(Asked::Implementations),
-            "textDocument/inlayHint" => {
-                let range = object(&call.params, ["range"]).and_then(|p| object(p[0]?, ["start", "end"]));
-                let [start, end] = range.ok_or(Fault::PARAMS)?.map(|point| point.and_then(text::position));
-                let (start, end) = start.zip(end).ok_or(Fault::PARAMS)?;
-                Ok(Some(Self::Hints(start, end)))
-            }
+            "textDocument/inlayHint" => Ok(Some(Self::Hints(points(call)?))),
             "textDocument/prepareCallHierarchy" => at(Asked::Item),
             "textDocument/signatureHelp" => Ok(Some(Self::Signature(position()?))),
             "textDocument/typeDefinition" => at(Asked::Type),
@@ -186,11 +192,8 @@ impl Coded {
         (file, text, document): (&Path, &str, Option<&Document<'_>>),
         encoding: Encoding,
     ) -> Result<facts::Answer, Diagnostic> {
-        let offset = |(line, column)| {
-            Lines::new(text, encoding)
-                .offset(line, column)
-                .ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))
-        };
+        let outside = || Diagnostic::error("SR0004", "the position is outside the file");
+        let offset = |(line, column)| (Lines::new(text, encoding).offset(line, column)).ok_or_else(outside);
         match self {
             Self::Symbols(query) => Ok(facts.symbols(runtime, open, &query).await),
             Self::At(asked, position) => facts.answer(runtime, open, (file, offset(position)?), asked).await,
@@ -202,11 +205,9 @@ impl Coded {
                 let at = offset(position)?;
                 facts.signature(runtime, open, (file, text), at, document).await
             }
-            Self::Hints(start, end) => {
-                let lines = Lines::new(text, encoding);
-                // The range of a client can end after the last line.
-                let [start, end] = [start, end].map(|(line, column)| lines.offset(line, column).unwrap_or(text.len()));
-                Ok(facts.hints(runtime, open, (file, text), start..end, document).await)
+            Self::Hints(points) => {
+                let range = Lines::new(text, encoding).bytes(points).ok_or_else(outside)?;
+                Ok(facts.hints(runtime, open, (file, text), range, document).await)
             }
             Self::Runs => facts.runs(runtime, open, file).await,
             Self::Calls(asked, name, position) => {
@@ -779,8 +780,8 @@ impl<'s> Client<'s> {
         let uri = call.uri().ok_or(Fault::PARAMS)?;
         let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
         let lines = Lines::new(&buffer.text, self.encoding);
-        let [range, context] = object(&call.params, ["range", "context"]).ok_or(Fault::PARAMS)?;
-        let range = range.and_then(|range| lines.bytes(range)).ok_or(Fault::PARAMS)?;
+        let range = lines.bytes(points(call)?).ok_or(Fault::PARAMS)?;
+        let context = object(&call.params, ["context"]).ok_or(Fault::PARAMS)?[0];
         // A client can ask for other kinds only, such as those that it applies at each save. The empty kind is each kind.
         let only = context.and_then(|context| object(context, ["only"])?[0]);
         let fix = |kinds: &str| [r#""quickfix""#, "\"\""].iter().any(|kind| kinds.contains(kind));
@@ -1070,7 +1071,7 @@ impl Buffer<'_> {
         let mut reference = None;
         let action = match method {
             Method::Diagnostics => source.lint(),
-            Method::Format => match source.formatter.as_ref().map_err(|errors| failed(errors))? {
+            Method::Format(_) => match source.formatter.as_ref().map_err(|errors| failed(errors))? {
                 Formatter::Native(options) => Action::Format(*options),
                 Formatter::Rustfmt(tool) => {
                     reference = Some(tool);
@@ -1103,7 +1104,7 @@ impl Buffer<'_> {
             }
             let (_, bytes) = self.layout.as_ref().expect("a completed format has output");
             report.revision = tool.key(&report.revision);
-            report.result = ResultKind::Format(Changes::new(snapshot.bytes, Some(bytes)));
+            report.result = ResultKind::Format(bytes);
         }
         let id = match (&report.result, previous) {
             (ResultKind::Unchanged, Some((id, _))) => id.clone(),
@@ -1144,17 +1145,6 @@ impl Buffer<'_> {
         out.string(&source.channel);
         out.key("positionEncoding");
         out.string(encoding.name());
-        if let ResultKind::Format(changes) = &report.result {
-            out.key("byteRanges");
-            out.array_start();
-            for (range, _) in changes.edits() {
-                out.array_start();
-                out.u64(range.start as u64);
-                out.u64(range.end as u64);
-                out.array_end();
-            }
-            out.array_end();
-        }
         out.key("result");
         out.raw(&result);
         out.object_end();
@@ -1322,7 +1312,7 @@ pub(super) async fn query(
     let position = position(parsed);
     let method = match (parsed.value("operation"), parsed.value("position").is_some()) {
         (Some("diagnostics") | None, false) => Method::Diagnostics,
-        (Some("format"), false) => Method::Format,
+        (Some("format"), false) => Method::Format(None),
         (Some("tokens"), false) => Method::Tokens,
         (Some("folds"), false) => Method::Folds,
         (Some("symbols"), false) => Method::Symbols,

@@ -57,7 +57,7 @@ fn full(report: Report<'_>) -> &Findings {
     findings
 }
 
-/// The editor contract fixes the bytes, columns, deadlines and two edits. Shared path keys can leak the draft.
+/// The editor contract fixes the bytes, columns and deadlines. Shared path keys can leak the draft.
 /// A version-only result identifier can suppress a removal or authorize an edit after a reconnect.
 #[test]
 fn one_edit_and_ten_agents() {
@@ -167,16 +167,7 @@ fn one_edit_and_ten_agents() {
             person.read(&warning, &mut inputs, seven, b, None).await.unwrap_err(),
             Error::Stale
         );
-        let format = Action::Format(OPTIONS);
-        let edits = person.request(format, editor()).await.unwrap();
-        let result = person.read(&edits, &mut inputs, seven, format, None).await.unwrap();
-        let ResultKind::Format(changes) = result.result else {
-            panic!("{result:?}")
-        };
-        assert_eq!(
-            changes.edits().collect::<Vec<_>>(),
-            [(8..9, b"\n".as_slice()), (28..29, b"\n")]
-        );
+        let edits = person.request(Action::Format(OPTIONS), editor()).await.unwrap();
         assert_eq!(
             person.apply(&edits, &mut inputs, seven, OPTIONS).await.unwrap(),
             "/*🦀*/\n#[allow(dead_code)]\nfn f() {}\n".as_bytes()

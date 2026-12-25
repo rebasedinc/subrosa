@@ -297,20 +297,24 @@ pub(super) fn result(
     let root = report.tree.root();
     match method {
         Method::Diagnostics => Diagnostics { lines, source, report }.write(&mut out, id)?,
-        Method::Format => {
-            let changes = match &report.result {
-                ResultKind::Format(changes) => changes,
+        Method::Format(points) => {
+            let layout = match report.result {
+                ResultKind::Format(layout) => layout,
                 ResultKind::Incomplete(errors) => return Err(super::failed(errors)),
                 _ => return Err(Fault::STALE),
             };
+            let range = match points {
+                Some(points) => lines.bytes(*points).ok_or(Fault::PARAMS)?,
+                None => 0..report.tree.source().len(),
+            };
             out.array_start();
-            for (range, text) in changes.edits() {
-                let value = std::str::from_utf8(text).map_err(|_| Fault::failed("SR8201: invalid format output"))?;
+            for (range, new) in rsc_fmt::edits(&report.tree, layout, range) {
+                let value = layout.get(new).and_then(|text| std::str::from_utf8(text).ok());
                 out.object_start();
                 out.key("range");
                 lines.range(&mut out, range);
                 out.key("newText");
-                out.string(value);
+                out.string(value.ok_or_else(|| Fault::failed("SR8201: invalid format output"))?);
                 out.object_end();
                 fits(&out)?;
             }

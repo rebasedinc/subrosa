@@ -240,6 +240,8 @@ function register(caps) {
     shown.parameters = s.parameters.map((p) => new vscode.ParameterInformation(p.label));
     return shown;
   };
+  const format = (method, params, o, t) => ask(`textDocument/${method}`,
+    { ...params, options: { tabSize: o.tabSize, insertSpaces: o.insertSpaces } }, t, (r) => r.map(edit));
   const providers = [
     caps.definitionProvider && l.registerDefinitionProvider(RUST, {
       provideDefinition: (d, p, t) => ask('textDocument/definition', at(d, p), t, (r) => r.map(location)),
@@ -313,8 +315,10 @@ function register(caps) {
         ask('textDocument/selectionRange', { ...document(d), positions: ps.map(point) }, t, (r) => r.map(selection)),
     }),
     caps.documentFormattingProvider && l.registerDocumentFormattingEditProvider(RUST, {
-      provideDocumentFormattingEdits: (d, o, t) => ask('textDocument/formatting',
-        { ...document(d), options: { tabSize: o.tabSize, insertSpaces: o.insertSpaces } }, t, (r) => r.map(edit)),
+      provideDocumentFormattingEdits: (d, o, t) => format('formatting', document(d), o, t),
+    }),
+    caps.documentRangeFormattingProvider && l.registerDocumentRangeFormattingEditProvider(RUST, {
+      provideDocumentRangeFormattingEdits: (d, r, o, t) => format('rangeFormatting', { ...document(d), range: span(r) }, o, t),
     }),
     caps.semanticTokensProvider && l.registerDocumentSemanticTokensProvider(RUST, {
       provideDocumentSemanticTokens: (d, t) => ask('textDocument/semanticTokens/full', document(d), t,

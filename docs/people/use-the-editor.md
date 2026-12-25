@@ -44,6 +44,18 @@ The editor formats a file with the rustfmt of the project toolchain and the `rus
 In a Subrosa project, `sr fmt` gives the same format.
 If a toolchain of rustup has no rustfmt, run `rustup component add rustfmt`.
 
+To format only a part of a file, select it and use the command of your editor:
+
+| Editor | Command |
+| --- | --- |
+| VS Code, Cursor | **Format Selection** |
+| Zed | `editor: format selections` |
+| Helix | `=` |
+| Neovim | `gq` |
+
+The edit covers complete items, statements, fields and match arms, so it can start above the selection and end below it.
+In Neovim, `gq` then wraps no comment. Use `gw` to wrap one.
+
 To try the native formatter (preview), set `engine = "native"` under `[format]` in the root `subrosa.toml`.
 It needs no rustfmt and reads the stable settings of `rustfmt.toml`. The nightly settings `imports_granularity` and `group_imports` work with each toolchain.
 `SR8202` names a setting that it does not support and gives the next step.

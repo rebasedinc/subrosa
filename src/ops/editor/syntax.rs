@@ -14,7 +14,7 @@ use std::{
 
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
-pub use analysis::{Action, Changes, Findings};
+pub use analysis::{Action, Findings};
 use analysis::{Key, Output};
 use storage::{Ledger, Revision};
 
@@ -211,8 +211,8 @@ pub enum ResultKind<'a> {
     Unchanged,
     /// A complete structural check.
     Lint(&'a Findings),
-    /// Formatting edits for the exact source.
-    Format(Changes<'a>),
+    /// The layout of the exact source.
+    Format(&'a [u8]),
     /// The operation could not produce a complete answer.
     Incomplete(&'a [crate::diagnostic::Diagnostic]),
 }
@@ -361,7 +361,8 @@ impl<'s> Document<'s> {
         inputs.verify(self.session.runtime, now.project, reply.deadline).await?;
         let result = match &answer.output {
             Output::Incomplete(errors) => ResultKind::Incomplete(errors),
-            Output::Format(bytes) => ResultKind::Format(Changes::new(tree.source(), bytes.as_deref())),
+            Output::Format(None) => ResultKind::Format(tree.source()),
+            Output::Format(Some(layout)) => ResultKind::Format(layout),
             _ if previous.is_some_and(|id| id.matches(&reply.id)) => ResultKind::Unchanged,
             Output::Lint(report) => ResultKind::Lint(report),
             Output::Syntax => ResultKind::Syntax,
@@ -391,7 +392,7 @@ impl<'s> Document<'s> {
             .await?
             .result
         {
-            ResultKind::Format(changes) => Ok(changes.text),
+            ResultKind::Format(layout) => Ok(layout),
             _ => Err(Error::NoEdit),
         }
     }

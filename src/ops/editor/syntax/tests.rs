@@ -40,10 +40,10 @@ fn last_reader_returns_syntax_and_answer_bytes() {
         let mut engine = crate::engine::Engine::new(runtime, crate::engine::inputs::Variables::of_process());
         let mut inputs = super::Inputs::new(&mut engine, draft.project);
         let result = second.read(&reply, &mut inputs, draft, format, None).await.unwrap();
-        let super::ResultKind::Format(changes) = result.result else {
-            panic!("{result:?}")
-        };
-        assert_eq!(changes.edits().collect::<Vec<_>>(), [(0..8, b"fn f() {}\n".as_slice())]);
+        assert!(
+            matches!(result.result, super::ResultKind::Format(b"fn f() {}\n")),
+            "{result:?}"
+        );
         drop(second);
         let _all = account.reserve(512 * 1024 * 1024).unwrap();
         let mut reopened = session.open(path).unwrap();

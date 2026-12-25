@@ -90,14 +90,11 @@ impl<'a> Lines<'a> {
         Some(end)
     }
 
-    /// The bytes of a protocol range.
-    pub(super) fn bytes(&self, range: &str) -> Option<Range<usize>> {
-        let [start, end] = object(range, ["start", "end"])?;
-        let at = |point| {
-            let (line, column) = position(point)?;
-            self.offset(line, column)
-        };
-        Some(at(start?)?..at(end?)?)
+    /// The bytes between two protocol positions. A range can end behind the last line. Then it ends with the text.
+    pub(super) fn bytes(&self, points: [(usize, usize); 2]) -> Option<Range<usize>> {
+        let end = (points[1].0 >= self.starts.len()).then_some(self.text.len());
+        let at = |(line, column)| self.offset(line, column);
+        Some(at(points[0])?..end.or_else(|| at(points[1]))?)
     }
 
     pub(super) fn range(&self, out: &mut Writer, bytes: Range<usize>) {
@@ -146,6 +143,12 @@ pub(super) fn position(value: &str) -> Option<(usize, usize)> {
     Some((line?.parse().ok()?, column?.parse().ok()?))
 }
 
+/// The start and the end of a protocol range.
+pub(super) fn points(value: &str) -> Option<[(usize, usize); 2]> {
+    let [start, end] = object(value, ["start", "end"])?;
+    Some([position(start?)?, position(end?)?])
+}
+
 /// A batch applies in order. Its owner discards the document if any edit fails.
 pub(super) fn change(text: &mut String, encoding: Encoding, changes: &str) -> Option<()> {
     let mut reader = Reader::new(changes.as_bytes()).ok()?;
@@ -163,7 +166,7 @@ pub(super) fn change(text: &mut String, encoding: Encoding, changes: &str) -> Op
         let replacement = string(replacement?)?;
         work = work.checked_sub(text.len() + replacement.len())?;
         let bytes = match range {
-            Some(range) => Lines::new(text, encoding).bytes(range)?,
+            Some(range) => Lines::new(text, encoding).bytes(points(range)?)?,
             None => 0..text.len(),
         };
         if bytes.start > bytes.end || text.len() - bytes.len() + replacement.len() > super::SOURCE_BYTES {

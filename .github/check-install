@@ -1,7 +1,14 @@
 #!/bin/sh
-# Check the signed archives of the directory $1, which hold the commit $2, as a user of this host meets them: update the
+# Check the signed archives of the directory $1, which hold the commit $2, as a user of the target $3 meets them: update the
 # public release and roll it back, install over it, install on a host with no `sr`, and format and run a new project.
 set -eux
+case $3 in
+*-musl)
+    # Alpine Linux takes the static archive.
+    [ -f /etc/alpine-release ] || exec docker run --rm --volume "$PWD:/subrosa:ro" --workdir /subrosa alpine:3.25 sh -c \
+        'apk add --quiet curl gcc musl-dev openssh-keygen && sh .github/check-install "$@"' - "$@"
+    ;;
+esac
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' subrosa.toml | head -n 1)
 expected="subrosa $version ($2)"
 # Git Bash on Windows gives a path that the programs of Windows read.

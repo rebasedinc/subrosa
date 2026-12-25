@@ -40,13 +40,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let number = |name: &str, default: u64| {
         std::env::var_os(name).map_or(Ok(default), |value| fuzz::number(name, &value.to_string_lossy()))
     };
-    let fuzz_runs =
-        number("SUBROSA_FUZZ_RUNS", FUZZ_RUNS).map_err(|error| match std::env::var("SUBROSA_FUZZ_RUNS") {
-            Ok(value) if value == "push" => {
-                format!("{error}. `cargo xtask fuzz --all --runs push` runs the push counts")
-            }
-            _ => error,
-        })?;
+    let fuzz_runs = number("SUBROSA_FUZZ_RUNS", FUZZ_RUNS)?;
     let fuzz_seed = number("SUBROSA_FUZZ_SEED", fuzz::DEFAULT_SEED)?;
     let started = Instant::now();
     let checked = commit()?;
@@ -63,7 +57,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if runs("lint") {
         export(&sr, fix)?;
         documents()?;
-        dependencies()?;
+        dependencies("all")?;
     }
     // Both test runs share compiled units. Line tables keep file and line information for failures.
     let tests = [
@@ -93,7 +87,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             &fuzz::Options {
                 targets: fuzz::targets()?,
                 budget: Budget::Runs {
-                    runs: fuzz::Runs::Each(fuzz_runs),
+                    runs: fuzz_runs,
                     seed: fuzz_seed,
                 },
             },
@@ -151,8 +145,8 @@ fn documents() -> Result<(), String> {
     Ok(())
 }
 
-/// The advisories, licenses, bans and sources of each workspace.
-fn dependencies() -> Result<(), String> {
+/// Checks the advisories, licenses, bans and sources of each workspace, or the one of them that `check` names.
+pub(crate) fn dependencies(check: &str) -> Result<(), String> {
     for manifest in WORKSPACES {
         let mut deny = cargo(&["deny", "--manifest-path", manifest, "--workspace", "--locked", "check"]);
         // The wrappers of `bans.deny` admit what the build of libFuzzer takes, and only the fuzz workspace builds it.
@@ -160,7 +154,7 @@ fn dependencies() -> Result<(), String> {
         if !manifest.starts_with("fuzz/") {
             deny.args(["--allow", "unused-wrapper"]);
         }
-        step(&format!("deny {manifest}"), deny.arg("all"))?;
+        step(&format!("deny {manifest}"), deny.arg(check))?;
     }
     Ok(())
 }

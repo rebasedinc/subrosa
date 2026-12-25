@@ -1,7 +1,6 @@
 name: Pre-release
 
-# `cargo xtask release` starts this run with each check of the signed archives that has not passed yet.
-# The table of the checks is in `xtask/src/release.rs`.
+# `cargo xtask release` starts this run with each check that has no pass yet. `CHECKS` in `xtask/src/release.rs` is the table.
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +14,7 @@ on:
         description: The signature of each archive, as a tar in Base64
         required: true
       checks:
-        description: The checks as a JSON list. Each one has a `name`, a `runner` and a `command`
+        description: The jobs as a JSON list
         required: true
 
 permissions: {}
@@ -28,8 +27,12 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.checks) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # A machine with a `=` in its name comes from RunsOn. The number of the job keeps it from the other jobs.
+    runs-on: >-
+      ${{ contains(matrix.runner, '=') && format('runs-on={0}-{1}/{2}', github.run_id, strategy.job-index, matrix.runner)
+      || matrix.runner }}
+    timeout-minutes: 45
+    # Some checks run foreign code. So no job gets a secret, a right to write, or a cache that another workflow reads.
     permissions:
       contents: read
       actions: read
@@ -39,6 +42,9 @@ jobs:
           ref: ${{ inputs.commit }}
           persist-credentials: false
 
+      - uses: ./.github/actions/rust
+        if: contains(matrix.command, 'cargo')
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           run-id: ${{ inputs.run }}
@@ -47,15 +53,34 @@ jobs:
           path: archives
           merge-multiple: true
 
-      - name: Add the signatures
+      - name: Add the signatures, and unpack the archive of the job
         shell: bash
         env:
           SIGNATURES: ${{ inputs.signatures }}
-        run: base64 -d <<<"$SIGNATURES" | tar -x --strip-components=1 -C archives
+          TARGET: ${{ matrix.target }}
+        run: |
+          base64 -d <<<"$SIGNATURES" | tar -x --strip-components=1 -C archives
+          cd archives
+          if [[ "$RUNNER_OS" == Windows ]]; then unzip -q "subrosa-$TARGET.zip"; else tar -xzf "subrosa-$TARGET.tar.gz"; fi
 
       - name: Run the check
         shell: bash
         env:
           COMMIT: ${{ inputs.commit }}
+          TARGET: ${{ matrix.target }}
+          SEED: ${{ matrix.seed }}
           COMMAND: ${{ matrix.command }}
         run: eval "$COMMAND"
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            results/
+            fuzz/artifacts/
+            benchmark_results/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90

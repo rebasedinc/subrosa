@@ -1,8 +1,6 @@
 //! `cargo xtask mutants --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]`: a focused mutation audit.
-//! The release audit also checks resolution, review criteria, expiry and the RustSec index.
 //! cargo-mutants mutates changed code in `src/`. Nextest runs each mutant's tests, three mutants at a time by default.
 //! Each audit requires the pinned cargo-mutants release.
-//! `cargo xtask mutants leaves` checks the leaf count and hash against their behavioral test.
 //!
 //! The audit tests a local clone of `HEAD` in `<out>/tree`. One worker runs in this clone.
 //! When the audit uses multiple workers, each copies a warm build. Builds omit debug info.
@@ -25,55 +23,11 @@ pub(crate) const VERSION: &str = "27.1.0";
 /// The outcomes of cargo-mutants, by the name of the file that lists them.
 const OUTCOMES: [&str; 4] = ["caught", "missed", "timeout", "unviable"];
 
-/// Each literal selects a reviewed operation. Both compiler compatibility and cooldown use a strict upper bound.
-/// Version 27.1.0 also deletes struct fields outside its filter. Count the intended deletion and reject any extra.
-const RELEASE: &[(&str, usize)] = &[
-    ("Leaves::count", 2),
-    ("Leaves::hash", 2),
-    (
-        "delete field kept from struct Filtered expression in ResolveRequest::filter",
-        1,
-    ),
-    ("replace > with >= in ResolveRequest::filter", 2),
-    ("replace <= with > in Review", 1),
-    ("replace >= with < in criteria", 1),
-    ("replace != with == in Database::decode", 2),
-    ("replace == with != in Database::decode", 2),
-];
-
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo xtask mutants leaves | release [--list] | --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]";
-    let leaves = args == ["leaves"];
-    let release = args == ["release"] || args == ["release", "--list"];
-    let focused = leaves || release;
+    let usage = "usage: cargo xtask mutants --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]";
     let (mut since, mut jobs, mut out) = (None, "3", root().join("target/mutants"));
     let (mut filter, mut shard, mut list) = (None, None, false);
     let mut files = Vec::new();
-    let selection;
-    let args = if focused {
-        since = Some("initial");
-        jobs = "1";
-        files.push("src/digest.rs");
-        filter = Some(if release {
-            list = args.len() == 2;
-            files.extend([
-                "src/resolve/policy.rs",
-                "src/format/log/review.rs",
-                "src/source/advisory.rs",
-            ]);
-            selection = RELEASE
-                .iter()
-                .map(|(pattern, _)| *pattern)
-                .collect::<Vec<_>>()
-                .join("|");
-            &selection
-        } else {
-            "Leaves::(count|hash)"
-        });
-        &[][..]
-    } else {
-        args
-    };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--list" {
@@ -131,8 +85,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             &format!("{since}^{{commit}}"),
         ]))?
     };
-    let paths: &[&str] = if focused { &files } else { &["src"] };
-    let diff = run::output(run::git(&tree).args(["diff", &base, "HEAD", "--"]).args(paths))?;
+    let diff = run::output(run::git(&tree).args(["diff", &base, "HEAD", "--", "src"]))?;
     let patch = out.join("since.diff");
     write(&patch, format!("{diff}\n"))?;
     let patch = patch.display().to_string();
@@ -163,18 +116,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     } else {
         args.extend(["--jobs", jobs, "--copy-target", "true"]);
     }
-    if focused {
-        args.push("--cargo-arg=--lib");
-        args.push(if release {
-            "--cargo-test-arg=--filterset=test(=digest::tests::leaves_hash_to_the_digest_of_the_whole_input) | \
-             test(=resolve::tests::filters_remove_what_the_policy_forbids) | \
-             test(=format::log::tests::version_review_binds_one_archive_and_canonical_criteria) | \
-             test(=source::advisory::tests::rustsec_waiver_dates_are_bound_to_the_sorted_index) | \
-             test(=source::advisory::tests::sparse_functions_need_a_real_row_and_a_complete_range)"
-        } else {
-            "--cargo-test-arg=--filterset=test(=digest::tests::leaves_hash_to_the_digest_of_the_whole_input)"
-        });
-    }
     for file in files {
         args.extend(["--file", file]);
     }
@@ -189,26 +130,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if selected.is_empty() {
         return Err("no mutants selected. Check --since, --file, and --filter.".to_owned());
     }
-    if leaves
-        && (selected.lines().count() > 6
-            || !["Leaves::count", "Leaves::hash"]
-                .iter()
-                .all(|name| selected.contains(name)))
-    {
-        return Err("the leaf audit requires mutations of both operations and at most six mutations".to_owned());
-    }
-    if release {
-        for &(pattern, count) in RELEASE {
-            if selected.lines().filter(|line| line.contains(pattern)).count() != count {
-                return Err(format!(
-                    "expected {count} mutations matching {pattern}. Inspect selected.txt."
-                ));
-            }
-        }
-        if selected.lines().count() != RELEASE.iter().map(|(_, count)| count).sum::<usize>() {
-            return Err("unexpected release mutation. Inspect selected.txt.".to_owned());
-        }
-    } else if filter.is_some() && selected.lines().any(|name| name.contains(": delete field ")) {
+    if filter.is_some() && selected.lines().any(|name| name.contains(": delete field ")) {
         return Err(
             "cargo-mutants cannot filter struct-field deletions by name. Select owner paths with --file.".to_owned(),
         );
@@ -233,12 +155,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if !matches!(status.code(), Some(0 | 2 | 3)) {
         return Err(format!("cargo-mutants failed ({status})"));
     }
-    let required = if focused {
-        selected.lines().count()
-    } else {
-        usize::from(shard.is_none())
-    };
-    report(&out.join("mutants.out"), &selected, required)?;
+    report(&out.join("mutants.out"), &selected, usize::from(shard.is_none()))?;
     if !status.success() {
         return Err(format!("cargo-mutants failed ({status})"));
     }

@@ -176,6 +176,7 @@ lto = "fat"
 codegen-units = 1
 
 [profile.fuzz]
+codegen-units = 16
 overflow-checks = true
 
 [profile.dist]

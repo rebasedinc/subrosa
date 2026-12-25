@@ -1,8 +1,8 @@
 //! `cargo xtask release` publishes one commit of `main`. This Mac controls each step, and GitHub holds no key.
 //!
-//! 1. The CI run of the commit must pass. It also builds and attests the six archives.
+//! 1. No crate has an advisory, and the CI run of the commit must pass. It also builds and attests the six archives.
 //! 2. This Mac checks the provenance of each archive and signs its checksum.
-//! 3. `pre-release.yml` runs each check of the signed archives that has not passed yet. This Mac runs the full gate.
+//! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet. This Mac runs the full gate.
 //! 4. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
 //!
 //! A check that passed does not run again, so a second start continues after a failure.
@@ -30,26 +30,118 @@ use crate::{
 /// The repository on GitHub.
 const REPOSITORY: &str = "rebasedinc/subrosa";
 
-/// The longest wait for a run. Each job ends in 90 minutes, but GitHub can hold it in a queue first.
+/// The longest wait for a run. Each job ends in 45 minutes, but GitHub can hold it in a queue first.
 const LIMIT: Duration = Duration::from_hours(3);
 
 /// The pause between two questions to GitHub.
 const PAUSE: Duration = Duration::from_secs(20);
 
-/// The checks of the signed archives: a name, a runner of GitHub, and a command. `pre-release.yml` runs each one as a job,
-/// in a checkout of `$COMMIT` with the archives and their signatures in `archives`.
-const CHECKS: [[&str; 3]; 6] = [
-    ["install x86_64-unknown-linux-gnu", "ubuntu-24.04", INSTALL],
-    ["install x86_64-unknown-linux-musl", "ubuntu-24.04", INSTALL_ALPINE],
-    ["install aarch64-unknown-linux-gnu", "ubuntu-24.04-arm", INSTALL],
-    ["install aarch64-unknown-linux-musl", "ubuntu-24.04-arm", INSTALL_ALPINE],
-    ["install x86_64-pc-windows-msvc", "windows-2025", INSTALL],
-    ["install aarch64-apple-darwin", "macos-latest", INSTALL],
+/// One check of a candidate. Each of its jobs must pass before the publication.
+struct Check {
+    name: &'static str,
+    /// The target of the archive that a job takes, its machine, and how many such jobs run.
+    /// A machine with a `=` in its name comes from RunsOn.
+    jobs: &'static [(&'static str, &'static str, u32)],
+    inputs: Inputs,
+    /// `pre-release.yml` runs it with bash in a checkout of `$COMMIT`. `archives` holds the signed archives, and
+    /// `archives/subrosa-$TARGET` the content of the one that the job takes. `$SEED` is a number that each job has alone, and
+    /// that changes with the inputs. The workflow keeps each file of `results`.
+    command: &'static str,
+}
+
+/// What a pass covers, besides the row of the check.
+enum Inputs {
+    /// These archives alone. They hold the commit, so they cover each file of the checkout.
+    Archives,
+    /// The [`product`], and these files, which define the check. The pass counts for each commit with the same ones.
+    Product(&'static [&'static str]),
+}
+
+const CHECKS: &[Check] = &[
+    // An installation, an update, a rollback and a first project, as a user of each platform meets them.
+    Check {
+        name: "install",
+        jobs: &[
+            ("x86_64-unknown-linux-gnu", "ubuntu-24.04", 1),
+            ("x86_64-unknown-linux-musl", "ubuntu-24.04", 1),
+            ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm", 1),
+            ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm", 1),
+            ("x86_64-pc-windows-msvc", "windows-2025", 1),
+            ("aarch64-apple-darwin", "macos-latest", 1),
+        ],
+        inputs: Inputs::Archives,
+        command: r#"sh .github/check-install archives "$COMMIT" "$TARGET""#,
+    },
+    // New inputs for each parser. No target holds code for one platform. A free machine compiles the targets for 15 minutes.
+    Check {
+        name: "fuzz",
+        jobs: &[(
+            "x86_64-unknown-linux-gnu",
+            "family=c8a/cpu=16/ram=32/spot=false/env=rebased-ci",
+            1,
+        )],
+        inputs: Inputs::Product(&["fuzz", "xtask/src/fuzz.rs"]),
+        command: r#".github/run-with-memory cargo xtask fuzz --all --seconds 120 --seed "$SEED""#,
+    },
+    // Parallel agents in worktrees of one project, against clean runs. The small store makes each run collect.
+    Check {
+        name: "soak",
+        jobs: &[
+            ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm", 5),
+            ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm", 4),
+            ("aarch64-apple-darwin", "macos-latest", 1),
+        ],
+        inputs: Inputs::Product(&["xtask/src/soak.rs"]),
+        command: r#"export SUBROSA_STORE_SIZE=2GiB XDG_STATE_HOME="$PWD/results"
+.github/run-with-memory cargo xtask soak --project semver --seed "$SEED" --hours 0.25 --least 40 \
+  --sr "$PWD/archives/subrosa-$TARGET/sr""#,
+    },
+    // Real repositories keep their graph through an import and an export, and then build. Windows exposed defects of its own.
+    Check {
+        name: "migrate",
+        jobs: &[
+            ("x86_64-unknown-linux-gnu", "ubuntu-24.04", 1),
+            ("x86_64-pc-windows-msvc", "windows-2025", 1),
+        ],
+        inputs: Inputs::Product(&["benches", "xtask/src/bench.rs", "xtask/src/compat.rs"]),
+        command: r#"cargo xtask migrate pinned --sr "archives/subrosa-$TARGET/sr""#,
+    },
+    // `sr audit` misses no finding of cargo-deny or cargo-audit in the same repositories.
+    Check {
+        name: "audit",
+        jobs: &[("x86_64-unknown-linux-gnu", "ubuntu-24.04", 1)],
+        inputs: Inputs::Product(&[
+            "benches",
+            "xtask/src/bench.rs",
+            "xtask/src/compat.rs",
+            "xtask/src/toolchain.rs",
+        ]),
+        command: r#"cargo xtask tools supply-chain
+cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
+    },
 ];
-const INSTALL: &str = r#"sh .github/check-install archives "$COMMIT""#;
-/// Alpine Linux takes the static archive.
-const INSTALL_ALPINE: &str = r#"docker run --rm --volume "$PWD:/subrosa:ro" --workdir /subrosa alpine:3.25 sh -c \
-  'apk add --quiet curl gcc musl-dev openssh-keygen && sh .github/check-install archives "$1"' - "$COMMIT""#;
+
+/// The entries of the root that no archive is built from. Each other one is the product, so a new directory counts until
+/// someone names it here. A text such as `README.md` never counts.
+const OTHER: &[&str] = &[
+    ".github",
+    ".zed",
+    "assets",
+    "benches",
+    "benchmarks",
+    "docs",
+    "editors",
+    "fuzz",
+    "installer",
+    "registry",
+    "scripts",
+    "tests",
+    "tools",
+    "xtask",
+];
+
+/// The files outside the product that build an archive from it.
+const RECIPE: &[&str] = &[".github/gnu-release", "xtask/src/dist.rs"];
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let (early, args) = match args {
@@ -86,6 +178,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         .map_err(|_| "set `user.signingkey` of Git to the public key file of the release key")?;
     // A wrong key must not stop the release after the wait for CI.
     sign(&root().join("target/dist/commit"), &commit, &key)?;
+    // A pass has no date, and an advisory of today can name a crate of the release.
+    gate::dependencies("advisories")?;
 
     let ci = newest("ci.yml", &format!("branch=main&head_sha={commit}"))?;
     if ci.is_empty() {
@@ -250,9 +344,8 @@ fn sign(path: &Path, text: &str, key: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The JSON list of the [`CHECKS`] that have not passed for the archives with `sums`. A pass is a job of `pre-release.yml`
-/// that this login started on `main`. The name of the job ends with a hash of all that can change the result: the archives,
-/// the script, the runner and the command.
+/// The JSON list of the jobs of [`CHECKS`] that have no pass. A pass is a job of `pre-release.yml` that this login started on
+/// `main`. The name of a job ends with its key: a hash of all that can change its result.
 fn missing(commit: &str, sums: &str) -> Result<String, String> {
     let login = output(gh().args(["api", "user", "--jq", ".login"]))?;
     let runs = api(
@@ -270,24 +363,70 @@ fn missing(commit: &str, sums: &str) -> Result<String, String> {
             r#".jobs[] | select(.conclusion == "success").name"#,
         )?);
     }
-    let script = user_git(&["rev-parse", &format!("{commit}:.github/check-install")])?;
+    let product = product(commit)?;
     let mut list = Writer::new();
     list.array_start();
-    for [name, runner, command] in CHECKS {
-        let hash = Sha256::of([sums, &script, runner, command].join("\n").as_bytes()).hex();
-        let name = format!("{name} {}", hash.digits(12));
-        if passed.iter().any(|jobs| jobs.lines().any(|job| job == name)) {
-            continue;
+    for check in CHECKS {
+        let inputs = match check.inputs {
+            Inputs::Archives => sums.to_owned(),
+            Inputs::Product(files) => format!("{product}\n{}", objects(commit, files)?),
+        };
+        for &(target, runner, parts) in check.jobs {
+            for part in 1..=parts {
+                let share = format!("{part}/{parts}");
+                let key = Sha256::of([&*inputs, target, runner, &share, check.command].join("\n").as_bytes()).hex();
+                // An artifact takes the name of its job, and that name can hold no `/`.
+                let place = if parts == 1 {
+                    String::new()
+                } else {
+                    format!("{part} of {parts} ")
+                };
+                let name = format!("{} {target} {place}{}", check.name, key.digits(12));
+                if passed.iter().any(|jobs| jobs.lines().any(|job| job == name)) {
+                    continue;
+                }
+                let seed = u32::from_str_radix(key.digits(8), 16).map_err(|error| error.to_string())?;
+                list.object_start();
+                for (key, value) in [
+                    ("name", &*name),
+                    ("target", target),
+                    ("runner", runner),
+                    ("seed", &seed.to_string()),
+                    ("command", check.command),
+                ] {
+                    list.key(key);
+                    list.string(value);
+                }
+                list.object_end();
+            }
         }
-        list.object_start();
-        for (key, value) in [("name", &*name), ("runner", runner), ("command", command)] {
-            list.key(key);
-            list.string(value);
-        }
-        list.object_end();
     }
     list.array_end();
     Ok(list.finish())
+}
+
+/// The Git objects of all that an archive of `commit` is built from.
+fn product(commit: &str) -> Result<String, String> {
+    let root = user_git(&["ls-tree", commit])?;
+    let mut entries: Vec<_> = (root.lines())
+        .filter(|entry| {
+            let name = entry.rsplit('\t').next().unwrap_or_default();
+            !OTHER.contains(&name) && !name.ends_with(".md")
+        })
+        .collect();
+    let recipe = objects(commit, RECIPE)?;
+    entries.push(&recipe);
+    Ok(entries.join("\n"))
+}
+
+/// The Git object of each of `files` in `commit`. A name that the commit does not hold is an error.
+fn objects(commit: &str, files: &[&str]) -> Result<String, String> {
+    let names: Vec<_> = files.iter().map(|file| format!("{commit}:{file}")).collect();
+    user_git(
+        &(["rev-parse"].into_iter())
+            .chain(names.iter().map(String::as_str))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// Publishes `files` with the sums and the installers. Only accounts with write access see the draft before the last call.

@@ -50,14 +50,12 @@ Commands
   release [--override] [NOTES]
                       Check the signed archives of the newest commit of main. Publish them when NOTES names the release
                       notes. --override starts the checks before CI is green, but only a green CI publishes
-  fuzz <target>...    Fuzz with libFuzzer and ASan (--all, --seconds N | --runs N|push --seed S)
+  fuzz <target>...    Fuzz with libFuzzer and ASan (--all, --seconds N | --runs N, --seed S)
   fixtures ...        Generate workspaces or platform-condition fixtures (generate|cfg)
   oracle --project DIR...   Compare the builds and test outcomes of subrosa with those of Cargo on vendored projects
                             (--features LIST after a project enables them in it; --corpus takes the oracle corpus,
                             and --project NAME one project of it; --plan-only compares the plans and builds nothing,
                             and --large takes the large projects)
-  mutants leaves            Check the leaf count and hash with their behavioral test
-  mutants release [--list]  Check hashing, version selection, signed reviews and advisory indexes
   mutants --since REV       Mutation audit since REV (--jobs N, repeat --file GLOB to select files, --filter REGEX, --shard I/N, --list)
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
   migrate PROJECTS [--sr PATH]
@@ -78,9 +76,10 @@ Commands
   lab fresh-tests --against SR PROJECT   Compare test scheduling with a previous release
   lab observer PROJECT              Measure the cost of collecting counters
   lab study [--count N]             Compare concurrent builds of registry crates
-  soak --seed N --hours H [--until STEP] [--sr PATH] [--project NAME]
+  soak --seed N --hours H [--until STEP] [--least N] [--sr PATH] [--project NAME]
                       The weighted soak of parallel agent work: sr in worktrees of one corpus project, with
-                      sampled results checked against clean runs. --until replays a seed up to that step
+                      sampled results checked against clean runs. --until replays a seed up to that step.
+                      --least fails a run with fewer than N comparisons, or with no collection of the store
   unicode <ucd-dir>   Regenerate the terminal width table from Unicode data
 ";
 

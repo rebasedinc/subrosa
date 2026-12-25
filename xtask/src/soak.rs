@@ -1,7 +1,7 @@
-//! `cargo xtask soak --seed <n> --hours <h> [--until <step>] [--sr <path>] [--project <name>]`: the weighted soak of
-//! parallel agent work, dev-only (task 06-4). It drives one `sr`, the release `sr` of this checkout by default, through
+//! `cargo xtask soak --seed <n> --hours <h> [--until <step>] [--least <n>] [--sr <path>] [--project <name>]`: the
+//! weighted soak of parallel agent work. It drives one `sr`, the release `sr` of this checkout by default, through
 //! the events of agents in worktrees of one corpus project ([`bench::CORPUS`], ripgrep by default). Each worktree and
-//! each command share one store and one machine admission root.
+//! each command share one store and one machine admission root. The pre-release runs it with the `sr` of each archive.
 //!
 //! The setup runs in the first worktree of the lab ([`bench::trial_worktrees`]). `cargo fetch` fills the archive cache
 //! of the Cargo home of the run, which gives each store its sources. `sr import` writes the native manifests, and a
@@ -39,7 +39,8 @@
 //! `soak-<date>/<seed>-<time>/steps.jsonl` under the user's qualification directory holds one line per step.
 //! At the end, `sr store gc` runs,
 //! and the store must hold at most its budget and 5% (disk promise 2). The run stops at the first of `--hours`,
-//! `--until`, and a failure.
+//! `--until`, and a failure. With `--least <n>`, a run also fails when it made fewer than `n` comparisons, or when no
+//! sweep took a store that was past its level back to it. A race of a build with the eviction shows only after that.
 
 use std::{
     collections::BTreeSet,
@@ -66,8 +67,7 @@ use crate::{
     run::{self, named, read, write},
 };
 
-const USAGE: &str =
-    "usage: cargo xtask soak --seed <n> --hours <h> [--until <step>] [--sr <absolute path>] [--project <name>]";
+const USAGE: &str = "usage: cargo xtask soak --seed <n> --hours <h> [--until <step>] [--least <n>] [--sr <absolute path>] [--project <name>]";
 
 /// The most hours of a run: two weeks, above the 7 days of the working-set qualification of 11.21.
 const HOURS: f64 = 14.0 * 24.0;
@@ -108,7 +108,8 @@ const SIGINT: i32 = 2;
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let usage = || USAGE.to_owned();
-    let (mut seed, mut hours, mut until, mut sr, mut project) = (None, None, None, None, "ripgrep");
+    let (mut seed, mut hours, mut until, mut least) = (None, None, None, None);
+    let (mut sr, mut project) = (None, "ripgrep");
     for pair in args.chunks(2) {
         let [flag, value] = pair else { return Err(usage()) };
         match flag.as_str() {
@@ -121,6 +122,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 hours = Some(parsed.ok_or_else(|| format!("--hours takes more than 0 and at most {HOURS}"))?);
             }
             "--until" => until = Some(value.parse::<u64>().map_err(|_| usage())?),
+            "--least" => least = Some(value.parse::<u64>().map_err(|_| usage())?),
             "--sr" if Path::new(value).is_absolute() => sr = Some(PathBuf::from(value)),
             "--project" => project = value.as_str(),
             _ => return Err(usage()),
@@ -133,6 +135,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         seed,
         limit: Duration::from_secs_f64(hours * 3600.0),
         until,
+        least,
         sr,
         project,
     };
@@ -146,6 +149,8 @@ struct Options<'a> {
     limit: Duration,
     /// The last step, from `--until`.
     until: Option<u64>,
+    /// The fewest comparisons of a run that counts, from `--least`.
+    least: Option<u64>,
     /// The `sr` of `--sr`, else the release `sr` of this checkout.
     sr: Option<PathBuf>,
     project: &'a str,
@@ -248,7 +253,7 @@ fn replayable(options: &Options<'_>, world: &World) -> Result<(), String> {
 /// Runs the steps of `options`, and then the sweep and the check of disk promise 2.
 fn steps(options: &Options<'_>, env: &Env, world: &mut World, record: &mut Record) -> Result<(), String> {
     let started = Instant::now();
-    let mut step = 0;
+    let (mut step, mut comparisons, mut evictions, mut held) = (0, 0, 0, 0);
     while started.elapsed() < options.limit && options.until.is_none_or(|until| step <= until) {
         let mut rng = Rng::new(options.seed, step);
         let seed = rng.0;
@@ -285,6 +290,11 @@ fn steps(options: &Options<'_>, env: &Env, world: &mut World, record: &mut Recor
             logs.push(("stats".to_owned(), env.work.join("stats")));
             record.failure(&format!("failure-{step}"), &logs, format!("step {step}: {error}"))
         })?;
+        comparisons += u64::from(compared.is_some());
+        // A sweep evicts until the store holds four fifths of its budget.
+        let level = store.size / 5 * 4;
+        evictions += u64::from(held > level && store.physical <= level);
+        held = store.physical;
         let services = services(&env.admission.1)?;
         let described = event.describe(world);
         eprintln!(
@@ -348,12 +358,15 @@ fn steps(options: &Options<'_>, env: &Env, world: &mut World, record: &mut Recor
     record.line(|w| {
         w.key("type");
         w.string("end");
-        w.key("steps");
-        w.u64(step);
+        for (key, value) in [("steps", step), ("comparisons", comparisons), ("evictions", evictions)] {
+            w.key(key);
+            w.u64(value);
+        }
         store.write(w);
     })?;
     println!(
-        "soak: {step} steps with no difference, store {} bytes after the last sweep, budget {} bytes: {}",
+        "soak: {step} steps, {comparisons} comparisons and {evictions} evictions with no difference, store {} bytes after \
+         the last sweep, budget {} bytes: {}",
         store.physical,
         store.size,
         record.dir.display()
@@ -364,7 +377,12 @@ fn steps(options: &Options<'_>, env: &Env, world: &mut World, record: &mut Recor
             store.physical, store.size
         ));
     }
-    Ok(())
+    match options.least {
+        Some(least) if comparisons < least || evictions == 0 => Err(format!(
+            "the run proves too little: it needs {least} comparisons and an eviction"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The `sr` of the run and what each of its commands shares.

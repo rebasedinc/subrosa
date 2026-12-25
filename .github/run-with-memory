@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Give the runner its own cgroup v2 memory controller. The minimal CI image has no system D-Bus.
+# Give the runner its own cgroup v2 memory controller. The minimal CI image has no system D-Bus. Only Linux has cgroups.
 set -euo pipefail
+[[ $(uname) == Linux ]] || exec "$@"
 if [[ ${1-} != --in-scope ]]; then
   controllers=memory
   if [[ ${1-} == --benchmark ]]; then controllers="memory io"; fi

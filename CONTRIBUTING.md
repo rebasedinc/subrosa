@@ -35,13 +35,13 @@ cargo xtask update [--check]        # the only command that changes lockfiles
 cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
 cargo xtask update NAME --precise VERSION # select a native package version and keep standalone Cargo locks
 cargo xtask explore                 # explore admission, cancellation and client disconnects with Loom
-cargo xtask fuzz --all --runs push --seed 1 # the manual qualification budget
+cargo xtask fuzz --all --seconds 120 # new inputs for each parser, as the pre-release runs them
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
 cargo xtask release                 # check the signed archives of the newest commit of `main` on the signing Mac
 cargo xtask lab run all all all --plan # inspect comparisons and native host budgets without reserving a machine
 cargo xtask lab run ripgrep deep macos-arm64 # reproduce one dependency edit on an Arm64 Mac (benches/README.md)
-cargo xtask soak --seed 1 --hours 168 # the soak of parallel agent work, a long gate (--until STEP replays a seed)
+cargo xtask soak --seed 1 --hours 0.25 --least 40 # parallel agent work against clean runs (--until STEP replays a seed)
 cargo run --locked -- --help        # the `sr` binary
 SUBROSA_BLESS=1 cargo test --locked --lib cli::   # rewrite CLI snapshots after an intended output change
 ```
@@ -119,15 +119,24 @@ A check that passed does not run again. The command does these steps:
 1. It waits for the CI run of the commit, which also builds and attests the six archives.
    If CI fails, the command names each failed job and stops. `--override` starts the next two steps before CI passes.
 2. It checks the GitHub provenance of each archive and signs its checksum. The private key stays on the Mac.
-3. It starts `pre-release.yml`, which gives each check of the signed archives its own job.
-   Each platform updates the public release, rolls it back and installs the new one. Then it formats a new project
-   without rustfmt, a toolchain or a network, and runs it.
+3. It starts `pre-release.yml` with each check that has no pass yet. Each job is one pass.
    At the same time, the Mac runs the full gate, unless the last gate that passed had the same commit.
 4. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.
    `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
 
-`CHECKS` in `xtask/src/release.rs` lists the checks. A new check needs only a name, a runner and a command there.
+`CHECKS` in `xtask/src/release.rs` is the table of the checks. A new check is one more row there.
+
+| Check | It proves that | It runs again after a change of |
+| --- | --- | --- |
+| `install` | Each platform updates the public release, rolls it back and installs the new one. Then it formats a new project without rustfmt, a toolchain or a network, and runs it | an archive |
+| `fuzz` | Each parser takes new inputs for two minutes | the product, `fuzz/` or `xtask/src/fuzz.rs` |
+| `soak` | Ten runs of parallel agent work give the results of clean runs while the store evicts | the product or `xtask/src/soak.rs` |
+| `migrate` | The pinned repositories keep their graph and their policy through an import and an export, and `sr` builds them. Each command of the migration skill works | the product, `benches/`, `xtask/src/bench.rs` or `xtask/src/compat.rs` |
+| `audit` | `sr audit` misses no finding of Cargo Audit or Cargo Deny in the same repositories | the same files or `xtask/src/toolchain.rs` |
+
+The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
+Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days.
 An archive build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
 
 CI also attests the dependencies of each archive as an SPDX document. Verify them with the downloaded archive:
@@ -159,7 +168,7 @@ It reports each version and each environment override it ignores. It also makes 
    On Unix, a positive `SUBROSA_FUZZ_RUNS` adds live fuzzing under AddressSanitizer. The default is zero.
    Each target starts with a fresh corpus and a fixed seed. Set `SUBROSA_FUZZ_SEED` to select another seed.
    The gate rejects nonnumeric values for either variable. Reproduce a failure with `cargo xtask fuzz <target> --runs N --seed S`.
-   The manual workflow runs the campaign under [Long gates](#long-gates).
+   The pre-release runs a longer campaign ([Long gates](#long-gates)).
    This part also runs the checksum log writer tests with Nextest and the registry workspace lockfile.
 3. **`unit`** runs the tests inside the libraries with `sr`, which the selector `kind:lib` takes.
 4. **`integration`** runs all other tests and the doctests with the opposite selector `!kind:lib`.
@@ -225,30 +234,23 @@ Each run on `main` also builds and attests the six release archives.
 
 ## Long gates
 
-The native CI lanes replay the committed fuzz inputs. Run the long checks on the reviewed commit.
+CI replays the committed fuzz inputs. The [pre-release](#release-subrosa) runs a campaign of each fuzz target and ten soaks.
+After a change to a parser, the store or the machine admission, run the matching check before the push.
 
-1. Dispatch `gh workflow run fuzz.yml --ref main` for one fuzz campaign on the standard Linux x64 runner.
-   Set the optional `sha` input to qualify an earlier commit on the same branch.
-   Setup, testing, and uploads share a 60-minute job limit. The test step has a 50-minute limit.
-   It runs `cargo xtask fuzz --all --runs push --seed 1`. Each target runs 20,000 inputs, except `nextest`, which runs 256 workspace imports.
-   The job checks the count, seed, exit status, and findings for every target in the manifest.
-2. Dispatch `gh workflow run fuzz.yml --ref main -f suite=mutation` for the release mutation audit.
-   One worker runs `cargo xtask mutants release` in a disposable clone. Preview the selection with `--list`.
-   The tests must catch every selected change to hashing, version selection, signed reviews and advisory indexes.
-   For a broader audit, use the previous qualified commit for later releases.
-   For the first release, list the selection with the command below.
-   Remove `--list` to run it. Keep the selection and outcomes. Investigate survivors, timeouts, and missing outcomes.
+- **Fuzz.** `cargo xtask fuzz TARGET --seconds 600` runs one target. It copies each input that it finds to `fuzz/artifacts/TARGET/`.
+  Correct the cause. Then copy the input into `fuzz/corpus/TARGET/` as a regression.
+- **Soak.** `cargo xtask soak --project semver --seed 1 --hours 0.25 --least 40` drives parallel commands in worktrees of one project.
+  It compares samples with clean runs. `--least` also requires that the store evicts. Set `SUBROSA_STORE_SIZE=2GiB` for that.
+  Find the records under `$XDG_STATE_HOME/subrosa/qualification`. The default state directory is `~/.local/state`.
+  Use the same seed and `--until <step>` to replay a difference.
+- **Mutation audit.** The tests must catch each selected change. Preview a selection with `--list`, then run it without that flag.
+  Keep the selection and the outcomes. Investigate survivors, timeouts and missing outcomes.
 
-   ```sh
-   cargo xtask mutants --since initial --file 'src/store/**' --file src/exec/reuse.rs \
-     --file src/ops/release.rs --file src/ops/release/receipt.rs --file 'src/format/**' \
-     --file src/digest.rs --file src/sys/net/tls.rs --list
-   ```
-
-3. Dispatch `qualification-hour.yml` with the full product commit SHA for four one-hour Arm64 soaks of `semver`.
-   Select one soak seed with `role`. Each seed must record a comparison with a clean run.
-   Find its records under `$XDG_STATE_HOME/subrosa/qualification`. The default state directory is `~/.local/state`.
-   Use the same seed and `--until <step>` to replay a difference.
+  ```sh
+  cargo xtask mutants --since initial --file 'src/store/**' --file src/exec/reuse.rs \
+    --file src/ops/release.rs --file src/ops/release/receipt.rs --file 'src/format/**' \
+    --file src/digest.rs --file src/sys/net/tls.rs --list
+  ```
 
 `benches/` contains the executable benchmark, pinned inputs, and reproduction commands.
 `benchmarks/` contains the current measurements and reports.
@@ -343,7 +345,7 @@ The pinned toolchain, rustup, two tools, and an old compiler. `TOOLS` in `xtask/
 is the only authority for their versions. `cargo xtask tools` installs them from source with the pinned nightly and
 `--locked`. `OLD_RUSTC` in the same file pins the old stable compiler that tests of an older toolchain use (rustc
 1.78.0). `cargo xtask tools` installs it through rustup, and `cargo xtask tools-check` requires it.
-The mutation job uses `cargo xtask tools mutation`. It installs only Nextest and the cargo-mutants version in `xtask/src/mutants.rs`.
+The mutation audit uses `cargo xtask tools mutation`. It installs only Nextest and the cargo-mutants version in `xtask/src/mutants.rs`.
 
 | Tool | Configuration |
 | --- | --- |

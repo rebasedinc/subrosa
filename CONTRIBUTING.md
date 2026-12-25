@@ -34,7 +34,6 @@ cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
 cargo xtask update [--check]        # the only command that changes lockfiles
 cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
 cargo xtask update NAME --precise VERSION # select a native package version and keep standalone Cargo locks
-cargo xtask explore                 # explore admission, cancellation and client disconnects with Loom
 cargo xtask fuzz --all --seconds 120 # new inputs for each parser, as the pre-release runs them
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
@@ -52,7 +51,7 @@ Each run checks for public library items that only tests use.
 Select the `build`, `cli`, or `formats` integration test binary with `--test`.
 The CLI and format suites use their module names as case prefixes.
 For example, `cargo xtask test -p subrosa --test cli -E 'test(/^lock::/)'` runs the lock suite.
-Nextest counts tests outside the filter as skipped. `cargo xtask explore` selects only the Loom models.
+Nextest counts tests outside the filter as skipped.
 
 Run the two ignored Windows tests only on a disposable host.
 One changes the certificate stores. The other needs a password logon for the credential vault.

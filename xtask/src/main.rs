@@ -34,7 +34,6 @@ Usage: cargo xtask <command>
 Commands
   fix [Cargo args]    Format, lint and fix. Use only -p NAME pairs to limit formatting to those packages
   test [Nextest args] Run tests in the selected packages
-  explore             Explore admission event ordering with Loom
   gate [--check] [lint | replay | unit | integration]
                       The full gate, or one part of it: each fix, then each check. --check writes no source file
   tools               Install or repair the pinned tools (cargo-nextest, cargo-deny, rustc 1.78.0)
@@ -150,7 +149,6 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
         "resolve-compare" => compat::projects("resolution", &args),
         "projects" => compat::projects("all", &args),
         "gate" => gate::run(&args),
-        "explore" if args.is_empty() => gate::explore(),
         "tools" => toolchain::install(&args),
         "tools-check" => toolchain::run(&args),
         "update" => update::run(&args),

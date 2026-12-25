@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(subrosa_loom)]
-mod exploration;
 use crate::{
     digest::B3,
     format::admission::{Unit, Work},
@@ -593,4 +591,80 @@ fn test_memory_respects_each_limit_while_the_last_cpu_is_busy() {
     assert_eq!(reasons(&policy, &room, false), [(key(2), Wait::Exclusive)]);
     policy.freed(0);
     assert_eq!(take(&mut policy, 64 * MIB), (2, vec![0], 64 * MIB));
+}
+
+/// Contract: a request that waits for memory starts one case at most, also when a lighter case of its run comes in, or
+/// when it ends, at any moment. Catches a second case after a late offer, a case that starts after the end of its
+/// request, and a case of another client. Oracle: one busy CPU row leaves row 1. The heavy case has a peak of 128 MiB, and
+/// 64 MiB are free. The light one has a peak of 8 MiB, which rounds to 16 MiB.
+#[test]
+fn a_waiting_place_grants_one_fitting_case_or_ends() {
+    const MIB: u64 = 1 << 20;
+    let unit = |byte| Unit {
+        key: B3::from_bytes([byte; 32]),
+        work: Work::Test,
+    };
+    let (heavy, light) = (unit(1), unit(2));
+    let waiting = || {
+        let mut policy = Policy::new(1, Vec::new(), 256 * MIB);
+        for (unit, peak) in [(heavy, 128 * MIB), (light, 8 * MIB)] {
+            policy.observe(Sample {
+                unit,
+                peak,
+                measure: Measure::ResidentSample,
+            });
+        }
+        policy.hold(0, Resource::Cpu);
+        let request = Demand {
+            cores: 0,
+            unit: Some(heavy),
+            ..demand(Class::Ordinary, 1, 0)
+        };
+        policy.ask(key(1), request, Vec::new()).unwrap();
+        assert!(policy.next(&room(64 * MIB), false).is_none());
+        policy
+    };
+    let ends = |mut policy: Policy, rows: &[u16]| {
+        assert_eq!(policy.release(key(1)), rows);
+        assert_eq!(policy.offer(key(1), &[light.key]), None);
+        assert!(policy.next(&room(256 * MIB), false).is_none());
+    };
+    ends(waiting(), &[]);
+    let mut offered = waiting();
+    assert_eq!(offered.offer(Key { client: 2, request: 1 }, &[light.key]), None);
+    assert_eq!(offered.offer(key(1), &[light.key]), Some(vec![light.key]));
+    ends(offered, &[]);
+    let mut started = waiting();
+    started.offer(key(1), &[light.key]).unwrap();
+    let grant = started.next(&room(64 * MIB), false).unwrap();
+    assert_eq!(
+        (grant.case, grant.memory, &grant.slots[..]),
+        (Some(light.key), 16 * MIB, &[1][..])
+    );
+    started.start(&grant);
+    assert_eq!(started.offer(key(1), &[light.key]), None);
+    assert!(started.next(&room(256 * MIB), false).is_none());
+    ends(started, &[1]);
+}
+
+/// Contract: the end of a client returns its slot, and the request of another client with the same number stays. Catches a
+/// slot that the ended client keeps, and the loss of the other request. That client then waits with no end. Oracle: one
+/// slot. The first client ends before its grant, or after it.
+#[test]
+fn a_disconnect_keeps_the_request_of_another_client() {
+    let (first, second) = (key(1), Key { client: 2, request: 1 });
+    for granted in [false, true] {
+        let mut policy = Policy::new(1, Vec::new(), 1000);
+        for request in [first, second] {
+            policy.ask(request, demand(Class::Ordinary, 1, 0), Vec::new()).unwrap();
+        }
+        if granted {
+            assert_eq!(take(&mut policy, 1000), (1, vec![0], 0));
+            assert!(policy.next(&room(1000), false).is_none());
+        }
+        assert_eq!(policy.keys(first.client), [first]);
+        assert_eq!(policy.release(first), if granted { &[0][..] } else { &[] });
+        let grant = policy.next(&room(1000), false).unwrap();
+        assert_eq!((grant.key, grant.slots), (second, vec![0]));
+    }
 }

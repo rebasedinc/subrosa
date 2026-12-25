@@ -312,6 +312,7 @@ persist!(DomainSet {
     place,
     role,
     triple,
+    given,
     features,
     cfg
 });

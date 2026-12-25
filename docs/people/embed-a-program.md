@@ -29,6 +29,26 @@ Read the variable while the script runs. As with Cargo, `env!` does not find it 
 let guest = std::env::var("CARGO_BIN_FILE_GUEST").unwrap();
 ```
 
+## Build the program for each processor
+
+A program such as an eBPF probe can depend on the processor of the application. Give it a `cfg`, and one entry for each value:
+
+```toml
+[deps]
+probe-x64 = { member = "probe", artifact = "bin", target = "bpfel-unknown-none", when = 'cfg(target_arch = "x86_64")', cfg = ['bpf_target_arch="x86_64"'] }
+probe-arm = { member = "probe", artifact = "bin", target = "bpfel-unknown-none", when = 'cfg(target_arch = "aarch64")', cfg = ['bpf_target_arch="aarch64"'] }
+```
+
+Declare the values in `probe/subrosa.toml`:
+
+```toml
+[cfg]
+bpf_target_arch = ["x86_64", "aarch64"]
+```
+
+Each build takes the entry of its target. The `cfg` reaches `probe` and each crate that it links, and their build scripts
+read it in `CARGO_CFG_BPF_TARGET_ARCH`. It reaches no crate of the application.
+
 ## Build the program with another compiler
 
 A program such as a code generator can need a nightly compiler while your project stays on stable.

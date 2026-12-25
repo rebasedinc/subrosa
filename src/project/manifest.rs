@@ -571,7 +571,7 @@ const DEP: &[ManifestKey] = &[
     key(
         "cfg",
         "The cfgs that the dependency compiles with: `<name>`, or `<name>=\"<value>\"`. Its package declares each one in \
-         its `[cfg]`.",
+         its `[cfg]`. With `artifact`, they reach each crate of the program.",
     ),
     key(
         "artifact",

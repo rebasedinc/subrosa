@@ -1252,6 +1252,7 @@ impl Query for DomainFeatures {
                     place: walk.pkgs[node.package].place,
                     role: node.target.role,
                     triple: cx.intern(&walk.facts[node.target.facts].1.target)?,
+                    given: walk.given[node.target.given].clone(),
                     features: node.features.clone(),
                     cfg: node.cfg.clone(),
                 })
@@ -1275,22 +1276,24 @@ pub(crate) struct DomainSets {
     pub(super) sets: Vec<DomainSet>,
 }
 
-/// The features and cfg of one third-party package and role in the domain context of one scope.
+/// The features and cfg of one third-party package and role in the domain context of one scope, for one list of cfgs of
+/// its program ([`Walk::given`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DomainSet {
     pub(super) dir: Sym,
     pub(super) place: Place,
     pub(super) role: Role,
     pub(super) triple: Sym,
+    pub(super) given: Vec<Sym>,
     pub(super) features: Vec<(Sym, Cause)>,
     pub(super) cfg: Vec<Sym>,
 }
 
-/// The domain sets of one scope, with the place of each set by its package directory, its place, its role, and its
-/// triple. So a seed finds the set of a node with no search of the sets.
+/// The domain sets of one scope, with the place of each set by its package directory, its place, its role, its triple,
+/// and the cfgs of its program. So a seed finds the set of a node with no search of the sets.
 struct Floor {
     sets: Value<DomainSets>,
-    at: FastMap<(Sym, Place, Role, Sym), usize>,
+    at: FastMap<(Sym, Place, Role, Sym, Vec<Sym>), usize>,
 }
 
 /// One package that a walk reaches.
@@ -1424,6 +1427,8 @@ struct Target {
     facts: usize,
     /// The index of the facts of the host of its compiler.
     host: usize,
+    /// The index of the cfgs that an artifact entry gives its program ([`Walk::given`]). The host takes none.
+    given: usize,
 }
 
 impl Target {
@@ -1432,6 +1437,7 @@ impl Target {
         role: Role::Target,
         facts: 1,
         host: 0,
+        given: 0,
     };
 
     /// The host of its compiler.
@@ -1440,6 +1446,7 @@ impl Target {
             role: Role::Host,
             facts: self.host,
             host: self.host,
+            given: 0,
         }
     }
 
@@ -1581,6 +1588,9 @@ struct Walk {
     files: Vec<String>,
     /// The package of each `links` value of each domain, from the packages outside the workspace that the walk checked.
     linked: FastMap<(usize, Sym), usize>,
+    /// Each `cfg` list of an artifact entry, after the empty one. It reaches each crate of the program for its target, as
+    /// `RUSTFLAGS` reach them in a build of the program alone.
+    given: Vec<Vec<Sym>>,
     nodes: Vec<Node>,
     index: FastMap<(usize, Target, bool, usize), usize>,
     queue: Vec<usize>,
@@ -1678,6 +1688,7 @@ impl Walk {
                 .map(|(index, domain)| resolve::file(index, &domain.name))
                 .collect(),
             linked: FastMap::default(),
+            given: vec![Vec::new()],
             nodes: Vec::new(),
             index: FastMap::default(),
             queue: Vec::new(),
@@ -1763,6 +1774,7 @@ impl Walk {
             role: Role::Target,
             facts,
             host,
+            given: 0,
         })
     }
 
@@ -2233,7 +2245,8 @@ impl Walk {
                 let mut at = FastMap::default();
                 // The first set of a key seeds its node.
                 for (index, set) in sets.sets.iter().enumerate() {
-                    at.entry((set.dir, set.place, set.role, set.triple)).or_insert(index);
+                    at.entry((set.dir, set.place, set.role, set.triple, set.given.clone()))
+                        .or_insert(index);
                 }
                 floor.insert(Floor { sets, at })
             }
@@ -2244,7 +2257,8 @@ impl Walk {
             self.nodes[node].target.role,
         );
         let triple = cx.intern(&self.facts[self.nodes[node].target.facts].1.target)?;
-        let Some(&at) = floor.at.get(&(dir, place, role, triple)) else {
+        let given = self.given[self.nodes[node].target.given].clone();
+        let Some(&at) = floor.at.get(&(dir, place, role, triple, given)) else {
             return Ok(());
         };
         let sets = floor.sets.clone();
@@ -2674,7 +2688,8 @@ impl Walk {
         cfg: (&str, Option<&str>),
     ) -> bool {
         (self.fuzzing && target.role == Role::Target && cfg == ("fuzzing", None))
-            || (self.nodes[node].cfg.iter()).any(|&passed| setting(names.text(passed)) == Some(cfg))
+            || (self.nodes[node].cfg.iter().chain(&self.given[target.given]))
+                .any(|&passed| setting(names.text(passed)) == Some(cfg))
             || (self.global.iter()).any(|(condition, cfgs)| {
                 cfgs.iter().any(|passed| setting(passed) == Some(cfg)) && facts.holds(condition, &|_, _| false)
             })
@@ -2878,6 +2893,7 @@ impl Walk {
             DepTarget::Crate(krate) => Some(pkg.package.crates[krate].name),
             _ => None,
         };
+        let given = entry.spec().cfg.clone();
         let selected = self.select(package, own, artifact)?;
         let (dev, domain) = (self.nodes[node].dev, pkg.domain.unwrap_or(self.nodes[node].domain));
         let host = self.compiler(cx, domain).await?;
@@ -2897,7 +2913,8 @@ impl Walk {
                 self.slot(cx, host, triple).await?
             }
         };
-        let to = self.node((package, target, dev, domain));
+        let given = distinct(&mut self.given, given).index();
+        let to = self.node((package, Target { given, ..target }, dev, domain));
         for krate in selected {
             self.activate(to, (krate, false));
             let file = File {
@@ -3262,7 +3279,7 @@ impl Walk {
             (kind == CrateKind::Lib && !harness && target.role == role).then(|| {
                 let mut features: Vec<Sym> = state.features.iter().map(|&(feature, _)| feature).collect();
                 features.sort_unstable();
-                let mut cfg = state.cfg.clone();
+                let mut cfg = self.cfgs(state, target);
                 cfg.sort_unstable();
                 let place = (self.facts[target.facts].0, triples[target.facts]);
                 (state.package, krate, place, features, cfg)
@@ -3293,6 +3310,12 @@ impl Walk {
                 *setting = distinct(codegen, Codegen { debug, lto, ..host });
             }
         }
+    }
+
+    /// The cfgs of a crate of `state` for `target`: those that its dependents pass, and those of its program.
+    fn cfgs(&self, state: &Node, target: Target) -> Vec<Sym> {
+        let given = self.given[target.given].iter().filter(|cfg| !state.cfg.contains(cfg));
+        state.cfg.iter().chain(given).copied().collect()
     }
 
     /// SR4015 for each package of a variant of `slots` that enables two features of one of its exclusive groups.
@@ -3513,7 +3536,7 @@ impl Walk {
             let target = state.target.for_crate(krate.kind);
             let mut features = state.features.clone();
             features.sort_by(|a, b| names.text(a.0).cmp(names.text(b.0)));
-            let mut cfg = state.cfg.clone();
+            let mut cfg = self.cfgs(state, target);
             cfg.sort_by(|a, b| names.text(*a).cmp(names.text(*b)));
             let inputs = ordered(&inputs[index], &position, (&units, &names));
             let triple = triples[target.facts];
@@ -3954,12 +3977,12 @@ type Slot = (usize, usize, bool);
 /// A variant of a slot: the slot, and whether it unwinds.
 type Variant = (usize, bool);
 
-/// The place of `settings` in `codegen`, which holds each distinct set once: its place there, else a new place.
-fn distinct(codegen: &mut Vec<Codegen>, settings: Codegen) -> Id<Codegen> {
-    let index = codegen.iter().position(|known| *known == settings);
+/// The place of `item` in `items`, which holds each distinct item once: its place there, else a new place.
+fn distinct<T: PartialEq>(items: &mut Vec<T>, item: T) -> Id<T> {
+    let index = items.iter().position(|known| *known == item);
     id(index.unwrap_or_else(|| {
-        codegen.push(settings);
-        codegen.len() - 1
+        items.push(item);
+        items.len() - 1
     }))
 }
 

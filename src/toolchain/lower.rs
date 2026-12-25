@@ -1572,11 +1572,11 @@ impl Lowering {
         let copy = private.then_some(Symbol::Out);
         let (place, below) = package_dir(names, b, copy);
         out.dir(place, &below);
-        // The environment, by name. The facts of the target come first, then each cfg that dependents pass and each
-        // legacy `--cfg` of `[target]`, as `rustc --print cfg` gives them with `--cfg`.
+        // The environment, by name. The facts of the target come first, then each cfg of the unit that needs the run and
+        // each legacy `--cfg` of `[target]`, as `rustc --print cfg` gives them with `--cfg`.
         let cfg: Vec<(&str, Option<&str>)> = (facts.cfg.iter())
             .map(|(name, value)| (name.as_str(), value.as_deref()))
-            .chain(b.cfg.iter().filter_map(|&cfg| setting(names.text(cfg))))
+            .chain(u.cfg.iter().filter_map(|&cfg| setting(names.text(cfg))))
             .chain(crate::project::cfgs(codegen.flags(names)).filter_map(setting))
             .collect();
         let mut cfg_names: Vec<&str> = Vec::new();

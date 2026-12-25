@@ -799,6 +799,47 @@ fn a_legacy_cfg_reaches_each_crate_and_warns() {
     );
 }
 
+/// Contract: the `cfg` list of an artifact entry reaches each crate of its program, as `RUSTFLAGS` do in a Cargo build of
+/// the program alone: a compile, the platform condition of a dependency, and the `CARGO_CFG_<NAME>` of a build script.
+/// Each entry gives its own program, and a library that the package of the entry links takes no cfg of it. Catches a list
+/// that stops at the package of the entry, and one program, or one run of a build script, for both entries. Oracle: the
+/// fixture, by hand.
+#[test]
+fn the_cfgs_of_an_artifact_entry_reach_its_whole_program() {
+    let scratch = Scratch::new("program-cfg");
+    scratch.root(&["util", "probe", "app"], "");
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\n\n[cfg]\nchip = [\"arm\", \"x64\"]\n");
+    scratch.write("util/subrosa.toml", &package("util"));
+    let script = "fn main() {\n    let chip = std::env::var(\"CARGO_CFG_CHIP\").unwrap_or_default();\n    \
+                  println!(\"cargo::rustc-env=CHIP={chip}\");\n}\n";
+    scratch.write("util/build.rs", script);
+    scratch.write(
+        "util/src/lib.rs",
+        "pub fn show() {\n    println!(\"{} {}\", env!(\"CHIP\"), cfg!(chip = \"x64\"));\n}\n",
+    );
+    let deps = "\n[deps]\nutil = true\nleaf = { path = \"../leaf\", when = 'cfg(chip = \"x64\")' }\n";
+    scratch.write("probe/subrosa.toml", &(package("probe") + deps));
+    let probe = "fn main() {\n    util::show();\n    #[cfg(chip = \"x64\")]\n    println!(\"{}\", leaf::NAME);\n}\n";
+    scratch.write("probe/src/main.rs", probe);
+    scratch.write(
+        "leaf/Cargo.toml",
+        "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write("leaf/src/lib.rs", "pub const NAME: &str = \"leaf\";\n");
+    let app = "[package]\nname = \"app\"\n\n[deps]\nutil = true\n\
+               arm = { member = \"probe\", artifact = \"bin\", cfg = ['chip=\"arm\"'] }\n\
+               x64 = { member = \"probe\", artifact = \"bin\", cfg = ['chip=\"x64\"'] }\n";
+    scratch.write("app/subrosa.toml", app);
+    let app = "fn main() {\n    util::show();\n    \
+               for program in [env!(\"CARGO_BIN_FILE_ARM_probe\"), env!(\"CARGO_BIN_FILE_X64_probe\")] {\n        \
+               assert!(std::process::Command::new(program).status().unwrap().success());\n    }\n}\n";
+    scratch.write("app/src/main.rs", app);
+    let run = scratch.sr(&["run", "-p", "app"]);
+    let printed = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+    let errors = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(printed, " false\narm false\nx64 true\nleaf\n", "{errors}");
+}
+
 /// Contract (overview §12.5, Configuration): `--set store=<relative path>` names a directory below the working
 /// directory, and each process of a build, which runs in another directory, writes into it. Catches a relative store
 /// that reaches rustc and the flush as relative: rustc then cannot write its dep-info, and the build fails with SR5002.

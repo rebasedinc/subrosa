@@ -223,7 +223,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR1014",
         summary: "undeclared or reserved cfg name",
         explanation: "The `cfg` list of a dependency passes cfgs, which the package of the target must declare in its \
-                      `[cfg]`: `name = []` for `name`, and `name = [\"value\"]` for `name=\"value\"`. `[cfg]` \
+                      `[cfg]`: `name = []` for `name`, and `name = [\"value\"]` for `name=\"value\"`. The other \
+                      crates of a program that an `artifact` entry builds take its cfgs with no declaration. `[cfg]` \
                       cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another \
                       cfg of rustc, it can add values. A `when` \
                       condition names platform facts of rustc (`target_*`, `unix`, `windows`), `miri`, and the declared cfgs \

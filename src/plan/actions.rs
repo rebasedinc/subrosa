@@ -539,8 +539,8 @@ impl Lowering {
         }
     }
 
-    /// One run for each build script and each context that needs it: the triple and the settings of the unit, or of its
-    /// twin. A host library and its twin thus share the run of their build script.
+    /// One run for each build script and each context that needs it: the triple, the settings, and the cfgs of the unit,
+    /// or of its twin. A host library and its twin thus share the run of their build script.
     fn runs(&mut self, units: &Units) {
         self.run_of = vec![None; units.units.len()];
         let mut contexts = FastMap::default();
@@ -551,7 +551,7 @@ impl Lowering {
                 if let Input::Run(build) = *input {
                     let next = u32::try_from(units.units.len() + self.runs.len()).unwrap_or(u32::MAX);
                     let run = *contexts
-                        .entry((build, settings.triple, settings.codegen))
+                        .entry((build, settings.triple, settings.codegen, &settings.cfg))
                         .or_insert(next);
                     if run == next {
                         self.runs.push((build, context));

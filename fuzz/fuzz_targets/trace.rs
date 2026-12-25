@@ -115,7 +115,7 @@ fn write(record: &Record<'_>) -> Vec<u8> {
             Event::Written(path) => text(b'W', &[path]),
             Event::RefusedWrite(path) => text(b'V', &[path]),
             Event::Linked(path) => text(b'K', &[path]),
-            Event::Variable(name) => text(b'E', &[name]),
+            Event::Variable(name, late) => text(if *late { b'e' } else { b'E' }, &[name]),
             Event::Socket(address) => text(b'N', &[address]),
             Event::Opened(socket) => [&b"I"[..], &socket.to_le_bytes()].concat(),
             Event::Listened(socket) => [&b"Y"[..], &socket.to_le_bytes()].concat(),

@@ -1725,7 +1725,13 @@ impl Exec<'_> {
         };
         if status != Status::Exited(0) {
             let name = self.documents(index - self.lowering.len());
-            let unsaid = emitted.unsaid(status).map(|unsaid| format!("`{name}` {unsaid}"));
+            let mut missing = ran.missing;
+            missing.extend(emitted.rendered.iter().filter_map(super::schedule::undefined));
+            let unsaid: Vec<String> = (emitted.unsaid(status).into_iter())
+                .chain(self.refusal(index, &ran.refused))
+                .chain(super::schedule::omitted(cx, false, &missing))
+                .map(|unsaid| format!("`{name}` {unsaid}"))
+                .collect();
             report(cx, |report| {
                 report.failed.push(name);
                 report.unsaid.extend(unsaid);

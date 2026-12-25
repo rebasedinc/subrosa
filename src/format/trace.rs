@@ -203,8 +203,9 @@ pub enum Event<'a> {
     RefusedWrite(&'a [u8]),
     /// `K`: it gave the file of the path another name (a hard link). That reads the path and moves its change time.
     Linked(&'a [u8]),
-    /// `E`: it read the variable.
-    Variable(&'a [u8]),
+    /// `E`: it read the variable. `e`, with `true`: code that the image loaded after its start read it, such as a proc
+    /// macro in rustc.
+    Variable(&'a [u8], bool),
     /// `N`: it made a socket that can reach past the tree (`socket`), used a socket with the address, or looked up the
     /// name.
     Socket(&'a [u8]),
@@ -536,7 +537,7 @@ impl<'a> Fields<'a> {
             b'W' => Event::Written(self.next()?),
             b'V' => Event::RefusedWrite(self.next()?),
             b'K' => Event::Linked(self.next()?),
-            b'E' => Event::Variable(self.next()?),
+            b'E' | b'e' => Event::Variable(self.next()?, tag == b'e'),
             b'N' => Event::Socket(self.next()?),
             b'I' => Event::Opened(self.number()?),
             b'Y' => Event::Listened(self.number()?),

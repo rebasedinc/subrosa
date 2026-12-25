@@ -992,6 +992,7 @@ async fn scope<'p>(
         tracer: trace::Tracing::Unneeded,
         impure: FastMap::default(),
         again: FastMap::default(),
+        own: Default::default(),
         identities: std::cell::RefCell::default(),
         bases: FastMap::default(),
         rejected: FastMap::default(),
@@ -1328,7 +1329,9 @@ impl Exec<'_> {
                 Some(observed) => report.needs_sources().then(|| sources(observed)).flatten(),
                 None => self.bases.get(&index).cloned(),
             };
-            if self.provisional(index) || recorded.is_some() && self.local_doc(index) {
+            // A compile that shares the `OUT_DIR` of its script can start again, and then says the same again.
+            let again = recorded.is_none() && index < self.lowering.len() && self.shares_out_dir(index);
+            if again || self.provisional(index) || recorded.is_some() && self.local_doc(index) {
                 self.deferred.borrow_mut().entry(index).or_default().push(Deferred {
                     reported: diagnostics.to_vec(),
                     named,

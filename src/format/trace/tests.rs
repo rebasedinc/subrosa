@@ -31,7 +31,7 @@ fn record(flags: u32, events: &[&[u8]]) -> Vec<u8> {
 /// treated as ended after failed starts. Oracle: the bytes by hand, in the form that the tracer writes.
 #[test]
 fn a_record_reads_each_event_of_the_table() {
-    let events: [&[u8]; 28] = [
+    let events: [&[u8]; 29] = [
         b"H0.1\0/bin/cc\0",
         b"R/a\0",
         // The file 0x0102 of 0x0304 bytes, which changed at 0x0506 and opened at 0x0708.
@@ -51,6 +51,7 @@ fn a_record_reads_each_event_of_the_table() {
         b"V/v\0",
         b"K/f\0",
         b"EPATH\0",
+        b"eKEY\0",
         b"Ninet\0",
         b"Qcc\0",
         b"P0.1.0\0/w\0/bin/ld\x002\0ld\0-o\0",
@@ -100,7 +101,8 @@ fn a_record_reads_each_event_of_the_table() {
                 Event::Written(b"/e"),
                 Event::RefusedWrite(b"/v"),
                 Event::Linked(b"/f"),
-                Event::Variable(b"PATH"),
+                Event::Variable(b"PATH", false),
+                Event::Variable(b"KEY", true),
                 Event::Socket(b"inet"),
                 Event::Searched(b"cc"),
                 start(b"0.1.0", b"/bin/ld", &[b"ld", b"-o"], None, false),

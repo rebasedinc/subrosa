@@ -81,7 +81,7 @@ impl Draft {
         };
         let (budget, writes, keeps) = (runtime.buffers().clone(), spec.writes.clone(), spec.keeps.clone());
         let read = move || {
-            let paths = trace::refused(&prefix, &budget, |_| {});
+            let paths = trace::refused(&prefix, &budget, |_, _| {});
             let ruled = action::refused(&paths, &writes, &keeps);
             (ruled.into_iter().next(), paths.len() == trace::REFUSED)
         };

@@ -2,7 +2,6 @@
 
 use super::Scratch;
 use super::assert_doc_crates;
-use super::await_file;
 use super::await_until;
 use super::doc_edit;
 use super::doc_fixture;
@@ -752,37 +751,21 @@ fn main() {
     assert!(stderr.contains(warning), "{stderr}");
 }
 
-/// A workspace for `sr doc` with members `a`, `b`, `c`, and the proc macro `m`. `b` uses `a`, and the crate root of `c`
-/// calls `m::gate!()`. Nothing links `c`, so only the step of `c` expands the macro. The macro writes `started`, then
-/// waits until `go` is there, both in `gate/` of the store, which no trace holds.
+/// The crate root of `c` of [`gate_fixture`]: its rustdoc marks `started`, then waits for `go`.
+const GATED: &str = "m::mark!(\"started\");\nm::wait!(\"go\");\n";
+
+/// A workspace for `sr doc` with members `a`, `b`, `c`, and the proc macro `m` ([`GATES`]). `b` uses `a`. Nothing links
+/// `c`, so only its step expands the macros.
 fn gate_fixture(name: &str) -> Scratch {
-    let scratch = Scratch::new(name);
-    scratch.root(&["a", "b", "c", "m"], "");
-    scratch.write("a/subrosa.toml", "[package]\nname = \"a\"\n");
-    scratch.write("a/src/lib.rs", "/// A thing.\npub struct A;\n");
-    scratch.write("b/subrosa.toml", "[package]\nname = \"b\"\n\n[deps]\na = true\n");
-    scratch.write(
-        "b/src/lib.rs",
-        "/// Makes an `A`.\npub fn make() -> a::A {\n    a::A\n}\n",
-    );
-    scratch.write("c/subrosa.toml", "[package]\nname = \"c\"\n\n[deps]\nm = true\n");
-    scratch.write("c/src/lib.rs", "m::gate!();\n");
-    scratch.write(
-        "m/subrosa.toml",
-        "[package]\nname = \"m\"\n\n[crates.m]\nkind = \"proc-macro\"\n",
-    );
-    scratch.write(
-        "m/src/lib.rs",
-        "//! The gate of the tests of `sr doc`.\n\nuse proc_macro::TokenStream;\n\n\
-         /// Writes `started` in `gate/` of the store, then waits until `go` is there.\n#[proc_macro]\n\
-         pub fn gate(_: TokenStream) -> TokenStream {\n    \
-         let root = std::path::PathBuf::from(std::env::var(\"CARGO_MANIFEST_DIR\").unwrap());\n    \
-         let gate = std::fs::canonicalize(root.join(\"../store\")).unwrap().join(\"gate\");\n    \
-         std::fs::create_dir_all(&gate).unwrap();\n    std::fs::write(gate.join(\"started\"), \"\").unwrap();\n    \
-         let start = std::time::Instant::now();\n    while !gate.join(\"go\").exists() {\n        assert!(start.elapsed().as_secs() < 300, \"the test did not release the fixture\");\n        std::thread::sleep(std::time::Duration::from_millis(10));\n    }\n    \
-         TokenStream::new()\n}\n",
-    );
-    scratch
+    let b = "/// Makes an `A`.\npub fn make() -> a::A {\n    a::A\n}\n";
+    gated(
+        name,
+        &[
+            ("a", "", "/// A thing.\npub struct A;\n"),
+            ("b", "a = true\n", b),
+            ("c", "m = true\n", GATED),
+        ],
+    )
 }
 
 /// Starts `sr <args>` in `scratch` with its standard error in `log`.
@@ -799,10 +782,10 @@ fn doc_child(scratch: &Scratch, args: &[&str], log: &Path) -> std::process::Chil
 #[test]
 fn a_step_whose_input_changes_while_it_runs_runs_again() {
     let scratch = gate_fixture("doc-drift");
-    let (log, gate) = (scratch.0.with_extension("drift.log"), scratch.0.join("store/gate"));
+    let log = scratch.0.with_extension("drift.log");
     let mut child = doc_child(&scratch, &["doc"], &log);
-    await_file(&gate.join("started"), &mut child, &log);
-    scratch.write("c/src/lib.rs", "m::gate!();\n\n/// Late.\npub struct Late;\n");
+    await_mark(&scratch, "started", &mut child, &log);
+    scratch.write("c/src/lib.rs", &format!("{GATED}\n/// Late.\npub struct Late;\n"));
     scratch.write("store/gate/go", "");
     child.wait().unwrap();
     let stderr = fs::read_to_string(&log).unwrap();
@@ -827,10 +810,8 @@ fn machine_lease_an_interrupted_rebuild_makes_a_directory_only_for_a_step_with_n
     scratch.write("store/gate/go", "");
     assert_eq!(scratch.sr(&["doc"]).status.code(), Some(0));
     let kept = scratch.outputs();
-    scratch.write("c/src/lib.rs", "m::gate!();\n\n/// More.\npub fn more() {}\n");
-    for file in ["go", "started"] {
-        fs::remove_file(scratch.0.join("store/gate").join(file)).unwrap();
-    }
+    scratch.write("c/src/lib.rs", &format!("{GATED}\n/// More.\npub fn more() {{}}\n"));
+    fs::remove_file(scratch.0.join("store/gate/go")).unwrap();
     let (out, log) = doc_files(&scratch, "interrupt");
     let mut command = scratch.command(&["--format", "json", "doc"]);
     command.stdout(fs::File::create(&out).unwrap());
@@ -850,7 +831,7 @@ fn machine_lease_an_interrupted_rebuild_makes_a_directory_only_for_a_step_with_n
         ended
     };
     await_until(|| ended() == ["a", "b", "m"], &mut child, &log);
-    await_file(&scratch.0.join("store/gate/started"), &mut child, &log);
+    await_mark(&scratch, "started", &mut child, &log);
     let new: Vec<PathBuf> = (scratch.outputs().into_iter())
         .filter(|dir| !kept.contains(dir))
         .collect();
@@ -874,7 +855,7 @@ fn two_sr_doc_in_one_worktree_take_turns() {
     let scratch = gate_fixture("doc-turns");
     let (one, two) = (scratch.0.with_extension("one.log"), scratch.0.with_extension("two.log"));
     let mut first = doc_child(&scratch, &["doc"], &one);
-    await_file(&scratch.0.join("store/gate/started"), &mut first, &one);
+    await_mark(&scratch, "started", &mut first, &one);
     let mut second = doc_child(&scratch, &["doc", "-p", "a", "--document-private-items"], &two);
     await_until(
         || fs::read_to_string(&two).unwrap_or_default().contains("SR5065"),
@@ -896,28 +877,43 @@ fn two_sr_doc_in_one_worktree_take_turns() {
     );
 }
 
-/// The source of the proc macro of the gates of the tests of `sr doc`. Its files are in `gate/` of the store, which no
-/// trace holds. `mark!("name")` writes the file `name` there. `wait!("name")` waits until the file `name` is there, and
-/// panics after 300 s, so a run that never comes fails the test and ends. `fail!("name")` panics when the file `name` is
-/// there, so a step fails with no change of its key.
+/// The source of the proc macro of the gates of the tests of `sr doc`. The files of a test are in `gate/` of the store,
+/// and `mark!("name")` writes the file `name` in the temporary directory, which each compile and each step of one `sr`
+/// shares. No trace holds either directory. `wait!("name")` waits until one of them holds the file `name`, and panics
+/// after 300 s, so a run that never comes fails the test and ends. `fail!("name")` panics when one of them holds the
+/// file, so a step fails with no change of its key.
 const GATES: &str = "//! The gates of the tests of `sr doc`.\n\nuse proc_macro::TokenStream;\n\n\
-     /// The directory of the gates: `gate/` of the store, above the crate that expands the macro.\n\
-     fn gate() -> std::path::PathBuf {\n    \
+     /// The files that the string literal `input` names: the mark, and the gate of the test.\n\
+     fn files(input: TokenStream) -> [std::path::PathBuf; 2] {\n    \
      let mut dir = std::path::PathBuf::from(std::env::var(\"CARGO_MANIFEST_DIR\").unwrap());\n    \
      while !dir.join(\"store\").is_dir() {\n        assert!(dir.pop());\n    }\n    \
-     let gate = std::fs::canonicalize(dir.join(\"store\")).unwrap().join(\"gate\");\n    \
-     std::fs::create_dir_all(&gate).unwrap();\n    gate\n}\n\n\
-     /// The file of the string literal `input`.\nfn file(input: TokenStream) -> std::path::PathBuf {\n    \
-     gate().join(input.to_string().trim_matches('\"'))\n}\n\n\
-     /// Writes the file of `input`.\n#[proc_macro]\npub fn mark(input: TokenStream) -> TokenStream {\n    \
-     std::fs::write(file(input), \"\").unwrap();\n    TokenStream::new()\n}\n\n\
-     /// Waits until the file of `input` is there, for at most 300 s.\n#[proc_macro]\n\
+     let store = std::fs::canonicalize(dir.join(\"store\")).unwrap();\n    \
+     [std::env::temp_dir(), store.join(\"gate\")].map(|dir| dir.join(input.to_string().trim_matches('\"')))\n}\n\n\
+     /// Writes the mark `input`.\n#[proc_macro]\npub fn mark(input: TokenStream) -> TokenStream {\n    \
+     std::fs::write(&files(input)[0], \"\").unwrap();\n    TokenStream::new()\n}\n\n\
+     /// Waits until a file of `input` is there, for at most 300 s.\n#[proc_macro]\n\
      pub fn wait(input: TokenStream) -> TokenStream {\n    \
-     let (path, start) = (file(input), std::time::Instant::now());\n    while !path.exists() {\n        \
-     assert!(start.elapsed().as_secs() < 300, \"no {}\", path.display());\n        \
+     let (files, start) = (files(input), std::time::Instant::now());\n    \
+     while !files.iter().any(|file| file.exists()) {\n        \
+     assert!(start.elapsed().as_secs() < 300, \"no {files:?}\");\n        \
      std::thread::sleep(std::time::Duration::from_millis(10));\n    }\n    TokenStream::new()\n}\n\n\
-     /// Panics when the file of `input` is there.\n#[proc_macro]\npub fn fail(input: TokenStream) -> TokenStream {\n    \
-     assert!(!file(input).exists(), \"the gate fails the crate\");\n    TokenStream::new()\n}\n";
+     /// Panics when a file of `input` is there.\n#[proc_macro]\npub fn fail(input: TokenStream) -> TokenStream {\n    \
+     assert!(!files(input).iter().any(|file| file.exists()), \"the gate fails the crate\");\n    \
+     TokenStream::new()\n}\n";
+
+/// Whether a compile or a step of a running `sr` wrote the mark `name` ([`GATES`]).
+fn marked(scratch: &Scratch, name: &str) -> bool {
+    (fs::read_dir(scratch.0.join("store/tmp"))
+        .into_iter()
+        .flatten()
+        .flatten())
+    .any(|operation| operation.path().join("tmp").join(name).exists())
+}
+
+/// Waits for the mark `name` while `child` runs ([`await_until`]).
+fn await_mark(scratch: &Scratch, name: &str, child: &mut std::process::Child, log: &Path) {
+    await_until(|| marked(scratch, name), child, log);
+}
 
 /// A workspace for `sr doc` of the members `members`, each with its dependencies and its crate root, beside the member
 /// `m`, the proc macro of the gates ([`GATES`]).
@@ -1051,7 +1047,7 @@ fn gated_events(scratch: &Scratch, name: &str, args: &[&str]) -> (Vec<String>, V
         .stdout(fs::File::create(&out).unwrap())
         .stderr(fs::File::create(&log).unwrap());
     let mut child = command.spawn().unwrap();
-    await_file(&scratch.0.join("store/gate/c"), &mut child, &log);
+    await_mark(scratch, "c", &mut child, &log);
     scratch.write("store/gate/go", "");
     assert_eq!(
         child.wait().unwrap().code(),
@@ -1103,9 +1099,7 @@ fn a_hot_step_of_a_rebuild_starts_after_the_base() {
     let local = legacy_indexes(&scratch, &["a", "c", "m"]);
     scratch.write("store/gate/go", "");
     assert_eq!(scratch.sr(&["doc", "--set", &local]).status.code(), Some(0));
-    for gate in ["go", "c"] {
-        fs::remove_file(scratch.0.join("store/gate").join(gate)).unwrap();
-    }
+    fs::remove_file(scratch.0.join("store/gate/go")).unwrap();
     scratch.write(
         "a/src/lib.rs",
         "/// A thing.\npub struct A;\n\n/// More.\npub struct More;\n",
@@ -1189,7 +1183,7 @@ fn machine_lease_a_base_that_cannot_be_copied_fails_sr_doc_and_keeps_each_record
         .stderr(fs::File::create(&log).unwrap());
     let mut child = command.spawn().unwrap();
     for name in ["c", "d"] {
-        await_file(&scratch.0.join("store/gate").join(name), &mut child, &log);
+        await_mark(&scratch, name, &mut child, &log);
     }
     scratch.write("target/doc/.subrosa/base", "");
     scratch.write("store/gate/go", "");
@@ -1224,7 +1218,7 @@ fn a_crate_with_no_key_leaves_the_docs_of_a_request_that_does_not_name_it() {
         .stdout(std::process::Stdio::null())
         .stderr(fs::File::create(&log).unwrap());
     let mut child = command.spawn().unwrap();
-    await_file(&scratch.0.join("store/gate/x"), &mut child, &log);
+    await_mark(&scratch, "x", &mut child, &log);
     scratch.write("x/src/lib.rs", &x.replace("The first text", "The second text"));
     scratch.write("store/gate/go", "");
     let status = child.wait().unwrap();
@@ -1356,8 +1350,6 @@ fn machine_lease_local_docs_overlap_the_metadata_needed_by_a_consumer() {
             ("b", "a = true\n", "pub fn make() -> a::A { a::A }\n"),
         ],
     );
-    // The compiler can read the gate, but cannot create it in the store.
-    fs::create_dir_all(scratch.0.join("store/gate")).unwrap();
     let (out, log) = doc_files(&scratch, "local");
     let mut child = doc_spawn(
         &scratch,
@@ -1400,10 +1392,9 @@ fn machine_lease_cold_documentation_starts_before_unrelated_compiler_inputs_fini
         ("consumer", &["slow"], "pub use slow::Slow;"),
     ];
     let scratch = grouped("doc-ready-input", &["one"], &crates, &["ready", "consumer"]);
-    fs::create_dir_all(scratch.0.join("store/gate")).unwrap();
     let (out, log) = doc_files(&scratch, "one");
     let mut child = doc_spawn(&scratch, "one", &["doc", "--set", "jobs=4"], (&out, &log));
-    await_file(&scratch.0.join("store/gate/ready"), &mut child, &log);
+    await_mark(&scratch, "ready", &mut child, &log);
     let public = scratch.0.join("one/target/doc");
     assert!(!public.join("ready/index.html").exists());
     scratch.write("store/gate/go", "");
@@ -1434,8 +1425,6 @@ fn machine_lease_two_cold_worktrees_document_each_dependency_once() {
         ("r", &["p", "q"], "/// The things.\npub use p::Thing;\n"),
     ];
     let scratch = grouped("doc-claim", &["one", "two"], &crates, &["r"]);
-    // The directory of the gates exists first: a compile that loads `g` makes no entry of the store.
-    fs::create_dir_all(scratch.0.join("store/gate")).unwrap();
     let (one, two) = (doc_files(&scratch, "one"), doc_files(&scratch, "two"));
     // The compiles of `p` and `q` whose start the whole records at `out` hold. A compile of the store writes no mark.
     let compiling = |out: &Path| -> Vec<String> {
@@ -1497,7 +1486,7 @@ fn machine_lease_a_key_that_waited_for_an_interrupted_run_documents_the_dependen
     let scratch = grouped("doc-claim-interrupted", &["one", "two"], &[("t", &["g"], t)], &["t"]);
     let (one, two) = (doc_files(&scratch, "one"), doc_files(&scratch, "two"));
     let mut first = doc_spawn(&scratch, "one", &["doc"], (&one.0, &one.1));
-    await_file(&scratch.0.join("store/gate/t"), &mut first, &one.1);
+    await_mark(&scratch, "t", &mut first, &one.1);
     let mut second = doc_spawn(&scratch, "two", &["doc"], (&two.0, &two.1));
     let waits = || {
         let stream = fs::read_to_string(&two.0).unwrap();
@@ -1522,15 +1511,15 @@ fn machine_lease_a_key_that_waited_for_an_interrupted_run_documents_the_dependen
     assert_eq!(outputs_with(&scratch, "t/index.html").len(), 1);
 }
 
-/// The text of a build script that first writes the gate `mark` when it is not empty, then waits for the gate `wait` for
-/// at most 300 s, then ends with `code`. It finds `store/gate` above the directory of its package.
+/// The text of a build script that first writes the mark `mark` when it is not empty, then waits for the mark or the gate
+/// `wait` for at most 300 s, then ends with `code`. Its files are those of [`GATES`].
 fn gate_script(mark: &str, wait: &str, code: i32) -> String {
     format!(
         "fn main() {{\n    let mut dir = std::path::PathBuf::from(std::env::var(\"CARGO_MANIFEST_DIR\").unwrap());\n    \
          while !dir.join(\"store\").is_dir() {{\n        assert!(dir.pop());\n    }}\n    \
-         let gate = dir.join(\"store/gate\");\n    std::fs::create_dir_all(&gate).unwrap();\n    \
-         if !{mark:?}.is_empty() {{\n        std::fs::write(gate.join({mark:?}), \"\").unwrap();\n    }}\n    \
-         let start = std::time::Instant::now();\n    while !gate.join({wait:?}).exists() {{\n        \
+         let (marks, start) = (std::env::temp_dir(), std::time::Instant::now());\n    \
+         if !{mark:?}.is_empty() {{\n        std::fs::write(marks.join({mark:?}), \"\").unwrap();\n    }}\n    \
+         while ![&marks, &dir.join(\"store/gate\")].iter().any(|dir| dir.join({wait:?}).exists()) {{\n        \
          assert!(start.elapsed().as_secs() < 300);\n        std::thread::sleep(std::time::Duration::from_millis(10));\n    \
          }}\n    std::process::exit({code});\n}}\n"
     )
@@ -1556,8 +1545,8 @@ fn machine_lease_a_failed_group_lets_the_claim_of_its_key_go_at_once() {
     scratch.write("one/s/build.rs", &gate_script("s", "two", 0));
     let (one, two) = (doc_files(&scratch, "one"), doc_files(&scratch, "two"));
     let mut first = doc_spawn(&scratch, "one", &["doc"], (&one.0, &one.1));
-    await_file(&scratch.0.join("store/gate/t"), &mut first, &one.0);
-    await_file(&scratch.0.join("store/gate/s"), &mut first, &one.0);
+    await_mark(&scratch, "t", &mut first, &one.0);
+    await_mark(&scratch, "s", &mut first, &one.0);
     let mut second = doc_spawn(&scratch, "two", &["doc"], (&two.0, &two.1));
     let text = |path: &Path| fs::read_to_string(path).unwrap_or_default();
     scratch.write("store/gate/go", "");
@@ -1656,8 +1645,11 @@ fn machine_lease_an_interrupt_of_two_shared_steps_leaves_no_record_of_the_group(
     let scratch = grouped("doc-interrupt-group", &["one"], &crates, &["x", "y"]);
     let (out, log) = doc_files(&scratch, "one");
     let mut child = doc_spawn(&scratch, "one", &["doc", "--set", "jobs=4"], (&out, &log));
-    let gate = scratch.0.join("store/gate");
-    await_until(|| gate.join("x").exists() && gate.join("y").exists(), &mut child, &log);
+    await_until(
+        || ["x", "y"].iter().all(|name| marked(&scratch, name)),
+        &mut child,
+        &log,
+    );
     super::signal(child.id(), "INT");
     let status = exit_of(child, "`sr doc` after SIGINT");
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
@@ -1778,7 +1770,6 @@ fn machine_lease_a_failed_shared_step_stops_each_other_shared_step() {
     started.sort_unstable();
     assert_eq!(started, ["bad", "g", "slow"]);
     // The rustdoc of `bad` again waits for the mark of `slow`, so both start.
-    fs::remove_file(scratch.0.join("store/gate/slow")).unwrap();
     scratch.write("store/gate/go", "");
     let (again, _) = doc_run(&scratch, "one", &["--format", "json", "doc"]);
     assert_eq!(again.status.code(), Some(1));
@@ -1826,14 +1817,7 @@ fn machine_lease_a_step_that_becomes_ready_after_a_stop_does_not_start() {
     );
     scratch.write("one/s/subrosa.toml", "[package]\nname = \"s\"\n");
     scratch.write("one/s/src/lib.rs", "//! The member `s`.\n");
-    scratch.write(
-        "one/s/build.rs",
-        "fn main() {\n    let mut dir = std::path::PathBuf::from(std::env::var(\"CARGO_MANIFEST_DIR\").unwrap());\n    \
-         while !dir.join(\"store\").is_dir() {\n        assert!(dir.pop());\n    }\n    \
-         let (leaf, start) = (dir.join(\"store/gate/leaf\"), std::time::Instant::now());\n    \
-         while !leaf.exists() {\n        assert!(start.elapsed().as_secs() < 300);\n        \
-         std::thread::sleep(std::time::Duration::from_millis(10));\n    }\n    std::process::exit(1);\n}\n",
-    );
+    scratch.write("one/s/build.rs", &gate_script("", "leaf", 1));
     let (out, log) = doc_files(&scratch, "one");
     let mut child = doc_spawn(
         &scratch,

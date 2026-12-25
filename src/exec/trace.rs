@@ -1115,7 +1115,7 @@ pub(super) fn read(
                 }
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
                 // each run. The test launch decides which variables the jobserver supplies.
-                Event::Variable(name)
+                Event::Variable(name, _)
                     if matches!(scope, Scope::Test)
                         || (name != trace::JOBSERVER_VARIABLE.as_bytes()
                             && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
@@ -1126,7 +1126,7 @@ pub(super) fn read(
                         seen.variables.insert(name.to_owned());
                     }
                 }
-                Event::Variable(_) => {}
+                Event::Variable(..) => {}
                 Event::Searched(name) => {
                     if let Some(name) = seen.native(name) {
                         seen.searched.push(name.into_owned());
@@ -1288,8 +1288,9 @@ fn killed(prefix: &Path) -> FastSet<(u32, u64)> {
 }
 
 /// Each path that a process of the run with records at `prefix` wrote, and that the host refused (`V`), as the process
-/// named it, at most [`REFUSED`]. Calls `variable` for each named variable read. Only a readable record explains a failure.
-pub(super) fn refused(prefix: &Path, budget: &rt::Budget, mut variable: impl FnMut(&str)) -> Vec<PathBuf> {
+/// named it, at most [`REFUSED`]. Calls `variable` for each variable read by name, with whether code that the image
+/// loaded after its start read it. Only a readable record explains a failure.
+pub(super) fn refused(prefix: &Path, budget: &rt::Budget, mut variable: impl FnMut(&str, bool)) -> Vec<PathBuf> {
     let (Some(dir), Some(name)) = (prefix.parent(), prefix.file_name()) else {
         return Vec::new();
     };
@@ -1307,10 +1308,10 @@ pub(super) fn refused(prefix: &Path, budget: &rt::Budget, mut variable: impl FnM
         };
         let events = trace::parse(&bytes).map(|record| record.events).unwrap_or_default();
         for event in events {
-            if let Event::Variable(name) = event
+            if let Event::Variable(name, late) = event
                 && let Ok(name) = std::str::from_utf8(name)
             {
-                variable(name);
+                variable(name, late);
             }
             if let Event::RefusedWrite(path) = event
                 && let Some(path) = native::name(path).map(|path| PathBuf::from(&*path))

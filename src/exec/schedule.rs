@@ -4,7 +4,7 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::{BinaryHeap, VecDeque},
+    collections::{BTreeSet, BinaryHeap, VecDeque},
     future::{Future, poll_fn},
     io,
     ops::ControlFlow,
@@ -283,14 +283,13 @@ struct PendingFailure {
     unsaid: Vec<String>,
 }
 
-/// Reports names that the compiler or build script read without receiving a value.
-fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
-    let names: Vec<_> = missing
-        .iter()
+/// Reports names that a build script, a proc macro, or `env!` read without receiving a value.
+pub(super) fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
+    let names: BTreeSet<_> = (missing.iter())
         .filter(|name| cx.has_variable(name))
-        .take(trace::REFUSED)
         .map(|name| format!("`{}`", name.escape_debug()))
         .collect();
+    let names: Vec<_> = names.into_iter().take(trace::REFUSED).collect();
     (!names.is_empty()).then(|| {
         let help = if run {
             "Declare each required variable with `cargo::rerun-if-env-changed` before reading it."
@@ -302,6 +301,14 @@ fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
             names.join(", ")
         )
     })
+}
+
+/// The variable of `env!` that `error` of rustc names. rustc reads it itself, so no trace tells it from a variable of
+/// rustc.
+pub(super) fn undefined(error: &Reported) -> Option<String> {
+    let message = error.message();
+    let (name, rest) = message.strip_prefix("environment variable `")?.split_once('`')?;
+    rest.starts_with(" not defined").then(|| name.to_owned())
 }
 
 /// The names of the artifact variables that the crate of compile `index` gets, after rustc found no variable with another
@@ -2011,6 +2018,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     return;
                 }
                 let ((duration, _), _) = self.schedule.ended(index);
+                if self.owns(index, &ran.refused) {
+                    return;
+                }
                 let work = doc::Work::Ended(Box::new(miss), Box::new(ran), messages, duration);
                 self.schedule.lane.push_back(Step::Doc(index, work));
             }
@@ -2169,6 +2179,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         self.beside.push(Some(index), work);
     }
 
+    /// Whether the compile or the doc step `index` starts again, because the write rule refused it a write into the
+    /// `OUT_DIR` that its build script left (`refused`). It then runs on its own copy ([`Exec::own`]).
+    fn owns(&mut self, index: usize, refused: &[PathBuf]) -> bool {
+        let own = !refused.is_empty() && self.exec.writes_out_dir(index, refused) && self.exec.own.insert(index);
+        if own {
+            let affected = self.schedule.descendants(index);
+            self.schedule.reset(affected.into_iter());
+        }
+        own
+    }
+
     fn ran(&mut self, index: usize, miss: Miss, ran: Ran) {
         if let Some(pending) = self.preparing_metadata.get_mut(&index) {
             *pending = Some((miss, ran));
@@ -2178,7 +2199,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             ended,
             token,
             refused,
-            missing,
+            mut missing,
         } = ran;
         if self.schedule.aborted(index) {
             if let Err(error) = ended {
@@ -2205,6 +2226,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             drop((miss, token, emitted));
             return;
         }
+        if self.owns(index, &refused) {
+            return;
+        }
+        missing.extend(emitted.rendered.iter().filter_map(undefined));
         // A successful compile without an unused dependency report cannot confirm the prediction.
         if self.exec.test_metadata.contains_key(&index)
             && let Ok(result) = &ended
@@ -2213,7 +2238,6 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             && result.cleaned
             && !result.leaked
             && result.stderr.complete()
-            && refused.is_empty()
             && emitted.rendered.iter().all(Reported::renders)
         {
             self.schedule.reset(std::iter::once(index));
@@ -2319,10 +2343,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         // equal keys are no findings. A link that names its directory gives another tree in another directory, so a run
         // again after its invocation record went is no finding.
         let moved = dir.is_some_and(|dir| dir != winner.dir)
-            && self
-                .exec
-                .lowering
-                .names_its_directory(self.exec.units, &self.exec.names.read(), index);
+            && (self.exec.own.contains(&index)
+                || (self.exec.lowering).names_its_directory(self.exec.units, &self.exec.names.read(), index));
         if winner.tree != tree
             && !moved
             && (self.exec.lowering)

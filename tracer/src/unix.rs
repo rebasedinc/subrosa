@@ -3556,12 +3556,20 @@ unsafe extern "C" fn getenv_at(name: *const c_char, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `getenv`, and the caller keeps its contract.
     let value = unsafe { call(&NEXT, c"getenv", ptr::null_mut(), |next: Getenv| next(name)) };
+    read_variable(name, at);
+    value
+}
+
+/// Records the read of the variable `name` in a call that returns to `at`.
+fn read_variable(name: *const c_char, at: usize) {
     if !name.is_null() {
         // SAFETY: the name ends with a NUL byte.
-        name_event(b'E', unsafe { CStr::from_ptr(name) }.to_bytes());
+        name_event(
+            if late(at) { b'e' } else { b'E' },
+            unsafe { CStr::from_ptr(name) }.to_bytes(),
+        );
         asked(at, 0);
     }
-    value
 }
 
 // Where the image runs. A process can take the path of its worktree with no read of a file: from its working directory,
@@ -4973,9 +4981,9 @@ mod glibc {
 
     use super::{
         AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, accessed, call,
-        descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, name_event, real::Open,
-        record, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags, stat_relative,
-        stat_result, tracing, written,
+        descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, real::Open, record,
+        reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags, stat_relative, stat_result,
+        tracing, written,
     };
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
@@ -5389,11 +5397,7 @@ mod glibc {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // SAFETY: the type is that of `secure_getenv`, and the caller keeps its contract.
         let value = unsafe { call(&NEXT, c"secure_getenv", ptr::null_mut(), |next: Getenv| next(name)) };
-        if !name.is_null() {
-            // SAFETY: the name ends with a NUL byte.
-            name_event(b'E', unsafe { CStr::from_ptr(name) }.to_bytes());
-            super::asked(at, 0);
-        }
+        super::read_variable(name, at);
         value
     }
 

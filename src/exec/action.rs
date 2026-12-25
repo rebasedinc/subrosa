@@ -134,7 +134,8 @@ pub(super) struct Exec<'p> {
     /// The provisional producers whose metadata can still change. Their consumers defer diagnostics and publication.
     /// Each action has one while a worker can take the build ([`Exec::saved_scripts`]).
     pub(super) speculative: Vec<u32>,
-    /// Diagnostics that depend on a provisional producer or a pending decision to reuse documentation.
+    /// Diagnostics that depend on a provisional producer, on a pending decision to reuse documentation, or on a compile
+    /// that can start again ([`Exec::shares_out_dir`]).
     pub(super) deferred: RefCell<FastMap<usize, Vec<super::Deferred>>>,
     /// Each library's closure digest for library consumers and metadata consumers. Available once each library in its
     /// closure has a result.
@@ -177,6 +178,9 @@ pub(super) struct Exec<'p> {
     pub(super) impure: FastMap<(B3, bool), String>,
     /// Each action that runs a second time beside its saved result, which `done` holds.
     pub(super) again: FastMap<usize, super::verify::Again>,
+    /// Each compile and each doc step whose proc macro writes into `OUT_DIR`. It runs on its own copy of that
+    /// directory, because each other action reads the one that the build script left.
+    pub(super) own: FastSet<usize>,
     /// The Cargo identity of the unit of each action that gave a diagnostic, by the action.
     pub(super) identities: RefCell<FastMap<usize, Arc<super::Named>>>,
     /// The sources of each running action for JSON records, from the digests that keying took from the newest path set.
@@ -369,16 +373,21 @@ pub(super) struct ScriptView {
 /// The directory of the output directory where a link that only proves that it links writes ([`Symbol::Proof`]).
 const PROOF: &str = "proof";
 
+/// The directory of the output directory of a compile that holds its own copy of `OUT_DIR` ([`Exec::own`]), at the
+/// depth of the first one. The name of an artifact holds no such extension.
+const OWN: &str = "out.own";
+
 /// What the run of an action left: what its process gave, and the token of the action, which pays for its publication
 /// too.
 #[derive(Debug)]
 pub(super) struct Ran {
     pub(super) ended: Result<ProcessResult, Diagnostic>,
     pub(super) token: Token,
-    /// Each path outside the write rule whose write the kernel refused, when the process failed under the rule
-    /// ([`refused`]).
+    /// Each path outside the write rule whose write the kernel refused ([`refused`]), when the process failed under the
+    /// rule, or when it can write into the `OUT_DIR` of its build script.
     pub(super) refused: Vec<PathBuf>,
-    /// Variable names the failed process read that its initial environment lacked.
+    /// Variable names that the failed script, or a proc macro of the failed compile, read and that its initial
+    /// environment lacked.
     pub(super) missing: Vec<String>,
 }
 
@@ -1196,6 +1205,16 @@ impl Exec<'_> {
         runs.sort_unstable();
         runs.dedup();
         let why = self.why(cx, index, invocation, &checked, (&lines, &consumed)).await;
+        // A compile starts on its own copy of `OUT_DIR` when the last one of its unit needed one.
+        if self.shares_out_dir(index)
+            && let Some(&last) = self.before.get(&self.identity(index))
+        {
+            let (store, workspace) = (self.store.clone(), self.workspace.clone());
+            let owned = move || super::recorded(&store, last, &workspace).is_some_and(|last| owns(&store, &last.dir));
+            if cx.runtime().blocking(0, owned).await {
+                self.own.insert(index);
+            }
+        }
         // The digests of the newest set are the base of each source that a diagnostic of the run names. A file that
         // changes while the run reads it has another digest, so an edit on that base is refused, never applied wrong.
         if cx.lent::<super::Report>().is_some_and(|report| report.needs_sources())
@@ -2485,13 +2504,9 @@ impl Exec<'_> {
     /// compile with no proc macro runs only the toolchain, so neither pays the rule at each start.
     fn others(&self, index: usize) -> bool {
         let (unit, run) = self.lowering.unit(index);
-        let unit = &self.units.units[unit];
         match run {
-            true => crate::toolchain::lower::base(unit) == Symbol::Store,
-            false => (unit.inputs.iter()).any(|input| match *input {
-                Input::Link { unit, .. } => self.units.units[unit.index()].kind == CrateKind::ProcMacro,
-                _ => false,
-            }),
+            true => crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Store,
+            false => self.lowering.expands[unit],
         }
     }
 
@@ -2534,6 +2549,28 @@ impl Exec<'_> {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether compile or doc step `index` has the `OUT_DIR` that its build script left, and can run a proc macro. When the
+    /// macro writes there, the compile or the step starts again ([`Exec::own`]).
+    pub(super) fn shares_out_dir(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        !run && self.lowering.expands[unit] && self.lowering.run_of[unit].is_some() && !self.own.contains(&index)
+    }
+
+    /// The write rule of action or doc step `index` in `miss`, which has a trace: `writes` ([`Exec::writes`]) and `keeps`
+    /// ([`Exec::keeps`]). The rule of Windows keeps only the store.
+    fn rule(&self, index: usize, miss: &Miss, writes: &[PathBuf], keeps: &[PathBuf]) -> Option<Rule> {
+        Some(Rule {
+            script: self.lowering.unit(index).1,
+            trace: miss.trace.clone()?,
+            writes: writes.to_vec(),
+            kept: match cfg!(windows) {
+                true => vec![self.store.root().to_path_buf()],
+                false => keeps.to_vec(),
+            },
+            shares: self.shares_out_dir(index),
+        })
     }
 
     /// The note of the failure of action `index`, whose write the kernel refused for its write rule at each path of
@@ -2583,6 +2620,22 @@ impl Exec<'_> {
         let tree = self.store.path(store::git_tree_of(dir).unwrap_or(dir));
         let package = self.package_at(&names, unit, None, out);
         (tree, package, self.package_at(&names, unit, Some(Symbol::Out), out))
+    }
+
+    /// The copy of the `OUT_DIR` of `unit` below `place` for a process whose proc macro writes there ([`Exec::own`]).
+    /// `None` for a package with no build script.
+    fn own_out_dir(&self, names: &Interner, unit: usize, place: &Path) -> Option<process::Own> {
+        let run = self.lowering.run_of[unit]? as usize;
+        let top = self.store.path(self.dir(run)?);
+        let [from, to] = [&top, place].map(|top| self.out_dir(names, run, top));
+        Some(process::Own { top, from, to })
+    }
+
+    /// Whether a real path of `refused` is in the `OUT_DIR` that the build script of action or doc step `index` left.
+    pub(super) fn writes_out_dir(&self, index: usize, refused: &[PathBuf]) -> bool {
+        let own = self.own_out_dir(&self.names.read(), self.lowering.unit(index).0, Path::new(""));
+        own.and_then(|own| crate::sys::fs::real(&own.from).ok())
+            .is_some_and(|left| refused.iter().any(|path| path.starts_with(&left)))
     }
 
     /// The ID of the unit of action `index`, and whether the action runs its build script.
@@ -2739,6 +2792,20 @@ impl Exec<'_> {
         self.linker(index, &names, &mut args);
         env.extend(tools.filter_map(|(name, path)| Some((name.into(), path?.into_os_string()))));
         env.extend(["CARGO_MAKEFLAGS", "MAKEFLAGS"].map(|name| (name.into(), OsString::from(makeflags))));
+        // The copy stays with the result, because its program can read a file by the path of `env!("OUT_DIR")`.
+        let place = self.store.path(&miss.dir).join(OWN);
+        let own = (self
+            .own
+            .contains(&index)
+            .then(|| self.own_out_dir(&names, unit, &place)))
+        .flatten();
+        // The prefix of versioned names covers the copy too, and rustc drops an incremental session whose prefixes change.
+        if own.is_some() && self.lowering.versioned_run(unit).is_none() {
+            let mut remap = OsString::from("--remap-path-prefix=");
+            remap.push(place);
+            remap.push("=target");
+            args.push(remap);
+        }
         if run {
             if let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
                 *path = super::materialize::search(self.tools(), path);
@@ -2858,18 +2925,8 @@ impl Exec<'_> {
             self.unruled.set(true);
         }
         let candidate = candidate.map(|candidate| (candidate, writes.clone()));
-        // A process that fails under the write rule, which the kernel of the host keeps, names each path that the rule
-        // refused it. A compile-fail case fails by its contract, so it reads no trace for that. The rule of Windows
-        // keeps only the store.
-        let rule = (miss.trace.clone())
-            .filter(|_| !self.ui(index) && (run || !writes.is_empty()))
-            .map(|prefix| {
-                let kept = match cfg!(windows) {
-                    true => vec![self.store.root().to_path_buf()],
-                    false => keeps.clone(),
-                };
-                (prefix, writes.clone(), kept)
-            });
+        // A compile-fail case fails by its contract, so it reads no trace for that.
+        let rule = (self.rule(index, miss, &writes, &keeps)).filter(|_| !self.ui(index) && (run || !writes.is_empty()));
         let output = miss
             .slot
             .as_ref()
@@ -2890,6 +2947,7 @@ impl Exec<'_> {
             stdout: run,
             writes,
             keeps,
+            own,
             ..ProcessSpec::new(program, args, env, dir)
         };
         spec.observation = observer;
@@ -3070,34 +3128,7 @@ impl Exec<'_> {
                 }
                 (ended, _) => ended,
             };
-            let (refused, missing) = match (&ended, rule) {
-                (Ok(result), Some((prefix, writes, kept))) if result.status != process::Status::Exited(0) => {
-                    let budget = runtime.buffers().clone();
-                    let read = move || {
-                        // Bound the names read from failed user code. Never copy a variable value into a diagnostic.
-                        let mut missing = std::collections::BTreeSet::new();
-                        let paths = trace::refused(&prefix, &budget, |name| {
-                            if missing.len() < 256
-                                && !missing.contains(name)
-                                && !spec
-                                    .env
-                                    .iter()
-                                    .any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
-                            {
-                                missing.insert(name.to_owned());
-                            }
-                        });
-                        let paths = if writes.is_empty() || !process::contains() {
-                            Vec::new()
-                        } else {
-                            refused(&paths, &writes, &kept)
-                        };
-                        (paths, missing.into_iter().collect())
-                    };
-                    runtime.read_trace(read).await
-                }
-                _ => (Vec::new(), Vec::new()),
-            };
+            let (refused, missing) = Rule::denied(runtime, rule, &ended, spec.env).await;
             Ran {
                 ended,
                 token,
@@ -3131,6 +3162,17 @@ impl Exec<'_> {
             ..
         } = resolved;
         self.loader(self.loaded(index), &mut env);
+        let unit = self.lowering.unit(index).0;
+        let own = (self.own.contains(&index))
+            .then(|| self.own_out_dir(&names, unit, &miss.operation.temporary().join(index.to_string())))
+            .flatten();
+        let writes = match self.others(index) {
+            true => (self.writes(unit, miss).into_iter()).chain(skip.clone()).collect(),
+            false => Vec::new(),
+        };
+        if !writes.is_empty() && !process::contains() {
+            self.unruled.set(true);
+        }
         miss.trace = None;
         let observer = if let trace::Tracing::Ready(Some(tracer)) = &self.tracer {
             let prefix = miss.operation.report("");
@@ -3143,8 +3185,11 @@ impl Exec<'_> {
         };
         // rustdoc takes its arguments from a file where a compile does ([`LINE`]).
         let file = argument_file(&miss.operation, &mut args);
+        let rule = self.rule(index, miss, &writes, &[]).filter(|_| !writes.is_empty());
         let mut spec = ProcessSpec {
             stdout: false,
+            writes,
+            own,
             ..ProcessSpec::new(program, args, env, dir)
         };
         spec.observation = observer;
@@ -3153,6 +3198,12 @@ impl Exec<'_> {
             let ended = async {
                 if let Some((path, text)) = file {
                     runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;
+                }
+                // The write rule takes a directory that exists.
+                if let Some(doc) = skip {
+                    runtime
+                        .blocking(0, move || std::fs::create_dir_all(&doc).at(&doc))
+                        .await?;
                 }
                 process::run(runtime, &spec, &token, stop.wait(), |line| {
                     messages.extend(message(line))
@@ -3163,12 +3214,13 @@ impl Exec<'_> {
             .map_err(|error| {
                 Diagnostic::error("SR5004", format!("cannot start `{}`: {error}", spec.program.display()))
             });
+            let (refused, missing) = Rule::denied(runtime, rule, &ended, spec.env).await;
             (
                 Ran {
                     ended,
                     token,
-                    refused: Vec::new(),
-                    missing: Vec::new(),
+                    refused,
+                    missing,
                 },
                 messages,
             )
@@ -3895,7 +3947,14 @@ impl Exec<'_> {
                 .env
                 .push(("SDKROOT".into(), xcode.sdk.clone().into_os_string()));
         }
-        ProcessSpec::new(resolved.program, resolved.args, resolved.env, resolved.dir)
+        // rustdoc expands the library again, so a proc macro that wrote into `OUT_DIR` in its compile writes there again.
+        let owned = (self.dir(lib.index())).is_some_and(|dir| owns(&self.store, dir));
+        let place =
+            (self.operation.as_ref().filter(|_| owned)).map(|operation| operation.temporary().join(at.to_string()));
+        ProcessSpec {
+            own: place.and_then(|place| self.own_out_dir(&names, lib.index(), &place)),
+            ..ProcessSpec::new(resolved.program, resolved.args, resolved.env, resolved.dir)
+        }
     }
 
     /// The path that the binary of `unit` takes among the final artifacts.
@@ -4042,6 +4101,62 @@ fn beside(root: &Path, store: &Path) -> Vec<PathBuf> {
         dir.push(level);
     }
     entries
+}
+
+/// Whether the compile whose output directory is `dir` ran on its own copy of `OUT_DIR` ([`Exec::own`]). It blocks.
+fn owns(store: &Store, dir: &str) -> bool {
+    store.path(dir).join(OWN).is_dir()
+}
+
+/// The write rule of a run, for what the rule refused it.
+struct Rule {
+    script: bool,
+    /// The prefix of the records of its trace.
+    trace: PathBuf,
+    writes: Vec<PathBuf>,
+    /// The directories that the rule keeps. With none, it keeps each path outside `writes`.
+    kept: Vec<PathBuf>,
+    /// Whether the run has the `OUT_DIR` that the build script left. A proc macro can ignore that the rule refused its
+    /// write there, so a run that passes also reads its trace.
+    shares: bool,
+}
+
+impl Rule {
+    /// Each path that the rule of a run refused it, when the run failed or `shares`, and each variable that a failed run
+    /// read and that its environment `env` lacks. A compile gives only the reads of its proc macros, because rustc and
+    /// the libraries of the host read variables at each start.
+    async fn denied(
+        runtime: &rt::Context,
+        rule: Option<Self>,
+        ended: &Result<ProcessResult, Diagnostic>,
+        env: Vec<(OsString, OsString)>,
+    ) -> (Vec<PathBuf>, Vec<String>) {
+        let failed = (ended.as_ref()).is_ok_and(|result| result.status != process::Status::Exited(0));
+        let Some(rule) = rule.filter(|rule| failed || rule.shares && ended.is_ok()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let budget = runtime.buffers().clone();
+        let read = move || {
+            // Bound the names read from failed user code. Never copy a variable value into a diagnostic.
+            let mut missing = std::collections::BTreeSet::new();
+            let paths = trace::refused(&rule.trace, &budget, |name, late| {
+                if (rule.script || late)
+                    && missing.len() < 256
+                    && !missing.contains(name)
+                    && !(env.iter()).any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
+                {
+                    missing.insert(name.to_owned());
+                }
+            });
+            let paths = if rule.writes.is_empty() || !process::contains() {
+                Vec::new()
+            } else {
+                refused(&paths, &rule.writes, &rule.kept)
+            };
+            (paths, missing.into_iter().collect())
+        };
+        runtime.read_trace(read).await
+    }
 }
 
 /// The real path of each path of `paths` below no directory of `writes`, which the write rule of an action lets it write

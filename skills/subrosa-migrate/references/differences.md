@@ -51,4 +51,6 @@ Check SR5011 for a build script that runs a Cargo command, SR4004 for ignored `R
 SR5072 reports a test that failed alone and passed after another test. Check shared state and intermittent failures.
 Keep the failure in the comparison. `sr fix` leaves the test configuration unchanged.
 SR5078 reports missing host write protection. Record it separately from a build or test failure.
+A procedural macro that writes into the `OUT_DIR` of its own package fails with SR5003, because other builds use that saved directory.
+Select a feature of its crate that stops the write, such as `hermetic` of `sailfish`.
 Keep every required check while comparing results.

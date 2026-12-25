@@ -95,8 +95,9 @@ fn a_script_that_reads_its_workspace_from_the_environment_runs_in_each_workspace
     }
 }
 
-/// A failed script and a failed macro name a shell variable that their build environment lacks.
+/// A failed script, a failed macro and a failed `env!` name a shell variable that their build environment lacks.
 /// Each diagnostic gives the declaration that makes the next build succeed. The value stays private.
+/// Catches the note for a variable that rustc or a library of the host reads at each start, such as `USER` on macOS.
 #[test]
 fn failed_build_code_names_the_missing_shell_variable() {
     let scratch = Scratch::new("missing-variable");
@@ -118,9 +119,12 @@ fn failed_build_code_names_the_missing_shell_variable() {
             .command(&["check"])
             .env("SCRIPT_INPUT", "private-script")
             .env("MACRO_INPUT", "private-macro")
+            .env("CRATE_INPUT", "private-crate")
+            .env("USER", "private-user")
             .output()
             .unwrap()
     };
+    let omitted = "omitted shell variables that the process read";
     for (code, name, help) in [
         ("SR5009", "SCRIPT_INPUT", "cargo::rerun-if-env-changed"),
         ("SR5003", "MACRO_INPUT", "root `[env]` table"),
@@ -132,11 +136,10 @@ fn failed_build_code_names_the_missing_shell_variable() {
             error.contains(code) && error.contains(&format!("`{name}`")) && error.contains(help),
             "{error}"
         );
-        assert!(
-            !error.contains("private-script") && !error.contains("private-macro"),
-            "{error}"
-        );
-        if name == "SCRIPT_INPUT" {
+        assert!(!error.contains("private-"), "{error}");
+        if name == "MACRO_INPUT" {
+            assert!(error.contains(&format!("{omitted} (`MACRO_INPUT`)")), "{error}");
+        } else {
             scratch.write(
                 "util/build.rs",
                 "fn main() { println!(\"cargo::rerun-if-env-changed=SCRIPT_INPUT\"); std::env::var(\"SCRIPT_INPUT\").unwrap(); }",
@@ -151,6 +154,17 @@ fn failed_build_code_names_the_missing_shell_variable() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let fails = |body: &str| {
+        scratch.write("app/src/main.rs", &format!("util::emit!(); fn main() {{ {body} }}"));
+        let result = check();
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{error}");
+        error
+    };
+    let error = fails("env!(\"CRATE_INPUT\");");
+    assert!(error.contains(&format!("{omitted} (`CRATE_INPUT`)")), "{error}");
+    let error = fails("let _: u8 = \"\";");
+    assert!(error.contains("E0308") && !error.contains(omitted), "{error}");
 }
 
 /// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
@@ -2803,10 +2817,11 @@ fn a_dependency_build_script_writes_no_other_package_of_its_tree() {
 /// also to a proc macro of a dependency that expands in a crate of the workspace. So a macro that writes its own package
 /// in the store fails the compile, and the tree that each project shares keeps its commit. A note of SR5003 names the
 /// path that the rule refused and what the rule lets the compile write. Catches a compile of the workspace that no rule
-/// contains, where the code of a dependency runs, and a refusal that gives only the message of the host. Oracle: the
-/// fixture by hand. `pen::write!()` writes `written` beside the manifest that `CARGO_MANIFEST_DIR` named when its crate
-/// compiled: its package in the store. The test needs a host whose kernel keeps the rule: macOS, Linux with Landlock of
-/// ABI 2 or later, or Windows.
+/// contains, where the code of a dependency runs, also when it gets the macro only through a library that exports it
+/// again, as `tauri` does. Catches a refusal that gives only the message of the host. Oracle: the fixture by hand.
+/// `util::write!()` is `pen::write!()`. It writes `written` beside the manifest that `CARGO_MANIFEST_DIR` named when its
+/// crate compiled: its package in the store. The test needs a host whose kernel keeps the rule: macOS, Linux with
+/// Landlock of ABI 2 or later, or Windows.
 #[test]
 fn a_proc_macro_writes_no_package_of_the_store() {
     let scratch = Scratch::new("macro-store");
@@ -2827,10 +2842,11 @@ fn a_proc_macro_writes_no_package_of_the_store() {
     let revision = git::run(&pen, &["rev-parse", "HEAD"]);
     let dep = format!("pen = {{ git = \"{}\", branch = \"main\" }}\n", git::file_url(&pen));
     scratch.write(
-        "app/subrosa.toml",
-        &format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\n{dep}"),
+        "util/subrosa.toml",
+        &format!("[package]\nname = \"util\"\n\n[deps]\n{dep}"),
     );
-    scratch.write("app/src/main.rs", "pen::write!();\n\nfn main() {}\n");
+    scratch.write("util/src/lib.rs", "pub use pen::write;\n");
+    scratch.write("app/src/main.rs", "util::write!();\n\nfn main() {}\n");
     let built = scratch.sr(&["build"]);
     let stderr = String::from_utf8_lossy(&built.stderr);
     assert_eq!(built.status.code(), Some(1), "{stderr}");
@@ -2852,6 +2868,79 @@ fn a_proc_macro_writes_no_package_of_the_store() {
         real(&tree).join("written").display()
     );
     assert!(stderr.contains(&note), "{stderr}");
+}
+
+/// Contract (`OUT_DIR` of Cargo, and a saved output that never changes): a proc macro can add a file to the `OUT_DIR` of
+/// its caller, also through a library that exports it again. `tauri` 2 does both. The compile, rustdoc and a doctest each
+/// add the file to a copy of their own, and that of the compile stays with its result. Catches a macro that changes the
+/// output of the build script in the store, so `sr store verify` gives SR5021. Catches a macro that finds no file, and
+/// one whose write fails, which `asset!(quiet)` ignores: the program then prints `none`. Catches an error of the first
+/// start in a build that passes, and a compile that starts twice in each later build. Oracle: the fixture by hand. The
+/// build script writes `given`, and the macro adds `asset` to it.
+#[test]
+fn a_proc_macro_adds_a_file_to_its_own_copy_of_out_dir() {
+    let scratch = Scratch::new("macro-out-dir");
+    scratch.root(&["app", "pen", "util"], "");
+    scratch.write(
+        "pen/subrosa.toml",
+        "[package]\nname = 'pen'\n[crates.pen]\nkind = 'proc-macro'\n",
+    );
+    scratch.write(
+        "pen/src/lib.rs",
+        r##"#[proc_macro]
+pub fn asset(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let text = std::fs::read_to_string(dir.join("given.txt")).unwrap() + " asset";
+    let added = std::fs::create_dir_all(dir.join("assets")).and_then(|()| std::fs::write(dir.join("assets/a.txt"), text));
+    match added {
+        Ok(()) => r#"include_str!(concat!(env!("OUT_DIR"), "/assets/a.txt"))"#.parse().unwrap(),
+        Err(_) if !input.is_empty() => "\"none\"".parse().unwrap(),
+        Err(error) => panic!("{error}"),
+    }
+}
+"##,
+    );
+    scratch.write("util/subrosa.toml", "[package]\nname = 'util'\n[deps]\npen = true\n");
+    scratch.write("util/src/lib.rs", "pub use pen::asset;\n");
+    scratch.write("app/subrosa.toml", "[package]\nname = 'app'\n[deps]\nutil = true\n");
+    scratch.write(
+        "app/build.rs",
+        "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+         std::fs::write(format!(\"{out}/given.txt\"), \"given\").unwrap();\n}\n",
+    );
+    scratch.write(
+        "app/src/lib.rs",
+        "/// ```\n/// assert_eq!(app::ASSET, \"given asset\");\n/// ```\npub const ASSET: &str = util::asset!();\n",
+    );
+    let program = |mark: &str| {
+        let text = format!("fn main() {{\n    println!(\"{mark}{{}} {{}}\", app::ASSET, util::asset!(quiet));\n}}\n");
+        scratch.write("app/src/main.rs", &text);
+    };
+    let passed = |args: &[&str]| {
+        let done = scratch.sr(args);
+        let stderr = String::from_utf8_lossy(&done.stderr);
+        assert_eq!(done.status.code(), Some(0), "{args:?}");
+        assert!(!stderr.contains("error"), "{stderr}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    program("");
+    assert_eq!(passed(&["run"]), "given asset given asset\n");
+    passed(&["check"]);
+    passed(&["doc"]);
+    passed(&["test"]);
+    passed(&["store", "verify"]);
+    // The next build remembers which compile takes a copy.
+    program("again ");
+    let trace = scratch.0.with_extension("trace.json");
+    let ran = passed(&["--trace", trace.to_str().unwrap(), "run"]);
+    assert_eq!(ran, "again given asset given asset\n");
+    let starts = fs::read_to_string(&trace)
+        .unwrap()
+        .matches("\"name\":\"attempt\"")
+        .count();
+    fs::remove_file(&trace).unwrap();
+    assert_eq!(starts, 1);
+    passed(&["store", "verify"]);
 }
 
 /// Contract (the write rule, SR5078): each command that runs the code of a dependency either keeps the write rule or

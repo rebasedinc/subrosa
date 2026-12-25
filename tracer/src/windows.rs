@@ -2619,15 +2619,20 @@ unsafe extern "system" fn set_information(
     result
 }
 
+/// Records the read of the variable `name`.
+fn read_variable(name: Option<&[u16]>) {
+    let mut out = Text::<PATH>::new();
+    if name.is_some_and(|units| text(&mut out, units)) {
+        event(if late() { b'e' } else { b'E' }, out.as_bytes());
+    } else {
+        gap();
+    }
+}
+
 unsafe extern "system" fn variable_u(env: Handle, name: *const Unicode, value: *mut Unicode) -> i32 {
     if let Some(_guard) = Guard::enter() {
-        let mut out = Text::<PATH>::new();
         // SAFETY: the intercepted function requires this counted name.
-        if unsafe { unicode(name) }.is_some_and(|units| text(&mut out, units)) {
-            event(b'E', out.as_bytes());
-        } else {
-            gap();
-        }
+        read_variable(unsafe { unicode(name) });
     }
     // SAFETY: forward the original ABI and arguments.
     unsafe { RtlQueryEnvironmentVariable_U(env, name, value) }
@@ -2642,15 +2647,9 @@ unsafe extern "system" fn variable(
     returned: *mut usize,
 ) -> i32 {
     if let Some(_guard) = Guard::enter() {
-        let mut out = Text::<PATH>::new();
-        if !name.is_null() && len <= PATH
-            // SAFETY: the intercepted function requires these counted UTF-16 units.
-            && text(&mut out, unsafe { core::slice::from_raw_parts(name, len) })
-        {
-            event(b'E', out.as_bytes());
-        } else {
-            gap();
-        }
+        let counted = !name.is_null() && len <= PATH;
+        // SAFETY: the intercepted function requires these counted UTF-16 units.
+        read_variable(counted.then(|| unsafe { core::slice::from_raw_parts(name, len) }));
     }
     // SAFETY: forward the original ABI and arguments.
     unsafe { RtlQueryEnvironmentVariable(env, name, len, value, capacity, returned) }
@@ -3274,13 +3273,13 @@ fn asked<const LATER: bool>(flag: u32) {
 unsafe extern "system" fn later_variable_w(name: *const u16, value: *mut u16, size: u32) -> u32 {
     asked::<true>(0);
     // SAFETY: forward the original ABI and arguments.
-    unsafe { GetEnvironmentVariableW(name, value, size) }
+    as_late(|| unsafe { GetEnvironmentVariableW(name, value, size) })
 }
 
 unsafe extern "system" fn later_variable_a(name: *const u8, value: *mut u8, size: u32) -> u32 {
     asked::<true>(0);
     // SAFETY: forward the original ABI and arguments.
-    unsafe { GetEnvironmentVariableA(name, value, size) }
+    as_late(|| unsafe { GetEnvironmentVariableA(name, value, size) })
 }
 
 unsafe extern "system" fn directory_w<const LATER: bool>(size: u32, path: *mut u16) -> u32 {
@@ -3415,9 +3414,9 @@ fn places() -> [(usize, [usize; 2]); 17] {
 }
 
 // The metadata of later code. An image that the process loaded after its start, as rustc loads a proc macro, gets a hook
-// of `lates` in each import slot of a query of metadata. The hook runs the query with `LATE` on its thread, and the
-// hooks of the native calls mark each reply of the query (`late`). This holds also when a library of the system makes
-// the native call, as `FindFirstFileExW` does.
+// of `lates` in each import slot of a query of metadata or of a variable. The hook runs the query with `LATE` on its
+// thread, and the hooks of the native calls mark each reply of the query (`late`). This holds also when a library of the
+// system makes the native call, as `FindFirstFileExW` does.
 //
 // rustc stats each path itself, and a compile keys only the kind of its replies. A proc macro gets each field of its
 // replies, and its compile keys them. The same rule applies to a lookup by export address.

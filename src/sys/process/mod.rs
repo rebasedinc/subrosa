@@ -59,7 +59,10 @@ use unix::{Tree, spool};
 #[cfg(windows)]
 use windows::{Tree, spool};
 
-use crate::sys::rt::{self, Budget, Charge, Context, Mutex, Reservation, Token};
+use crate::sys::{
+    fs::At,
+    rt::{self, Budget, Charge, Context, Mutex, Reservation, Token},
+};
 
 /// Check after 1, 2, 4, 8 and then at most 16 ms. Linux can scan all of /proc on each check.
 /// Even a busy scheduler makes at most ten more checks during the 100 ms linger.
@@ -654,6 +657,8 @@ pub struct ProcessSpec {
     /// directory of `writes`. With one, each other path stays as the user may write it. Only a host that protects
     /// saved files takes one (`protects_saved_files`). On Windows the observer of the child keeps them instead.
     pub keeps: Vec<PathBuf>,
+    /// The directory of which the child gets its own copy.
+    pub own: Option<Own>,
     /// The kernel read policy of a qualified team compiler. The child cannot remove it.
     #[cfg(target_os = "macos")]
     pub read_policy: Option<String>,
@@ -714,8 +719,37 @@ impl ProcessSpec {
             observation: None,
             writes: Vec::new(),
             keeps: Vec::new(),
+            own: None,
             read_policy: None,
         }
+    }
+}
+
+/// A directory of the store that a child writes ([`ProcessSpec::own`]). Each start makes the copy again, and each path
+/// of the environment in the directory then names its place in the copy.
+#[derive(Clone, Debug)]
+pub struct Own {
+    /// The tree that holds the directory. The copy has the same directories above it.
+    pub top: PathBuf,
+    /// The directory.
+    pub from: PathBuf,
+    /// The place of the copy, which the child may write.
+    pub to: PathBuf,
+}
+
+impl Own {
+    /// Makes the copy for a child with the environment `env`.
+    async fn make(&self, context: &Context, env: &mut [(OsString, OsString)]) -> io::Result<()> {
+        for (_, value) in env {
+            if let Ok(below) = Path::new(value).strip_prefix(&self.from) {
+                *value = (self.to.components().chain(below.components()))
+                    .collect::<PathBuf>()
+                    .into_os_string();
+            }
+        }
+        let own = self.clone();
+        let copy = move || crate::sys::fs::copy_stored(&own.top, &own.from, &own.to).at(&own.to);
+        context.blocking(usize::MAX, copy).await
     }
 }
 
@@ -1403,16 +1437,15 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     };
     #[cfg(unix)]
     let (starter, case_start) = unix::starter(launch, workload.is_none(), token.test_memory());
-    let environment = token.environment(context, &launch.env, case_start)?;
+    let mut environment = token.environment(context, &launch.env, case_start)?;
     #[cfg(unix)]
-    let environment = {
-        let mut environment = environment;
-        if let Some(path) = preload {
-            // Both Command and the direct Linux case launch keep the last value of a name.
-            environment.to_mut().push((crate::sys::tracer::PRELOAD.into(), path));
-        }
-        environment
-    };
+    if let Some(path) = preload {
+        // Both Command and the direct Linux case launch keep the last value of a name.
+        environment.to_mut().push((crate::sys::tracer::PRELOAD.into(), path));
+    }
+    if let Some(own) = &spec.own {
+        own.make(context, environment.to_mut()).await?;
+    }
     #[cfg(unix)]
     if launch.read_policy.is_some() && starter.is_none() {
         return Err(io::Error::other("cannot start the team compiler under its read policy"));

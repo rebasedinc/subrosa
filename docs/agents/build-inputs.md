@@ -28,6 +28,7 @@ Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](
 Build scripts and programs can write elsewhere. Treat their output as data.
 A build script also runs again when a file that it left in the checkout changes or is missing. That run replaces the file.
 This includes each file of a directory that the script created or moved there.
+A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
 
 For a Windows GNU x64 or gnullvm x64 or ARM64 cross-link, managed Rust supplies `rust-mingw` and `rust-lld`.
 An explicit linker takes precedence for plain triples. A glibc suffix conflicts with a linker override (`SR4031`). MSVC cross-links need `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.

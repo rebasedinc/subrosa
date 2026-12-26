@@ -32,21 +32,9 @@ cause = "SR1011. The workspace has members outside its directory."
 until = 2027-03-31
 
 [[supply-chain]]
-project = "astral-sh/ruff"
-workspace = "."
-cause = "SR6019. The audit of the Cargo files also reads `fuzz/Cargo.lock`, which is older than its manifests."
-until = 2027-03-31
-
-[[supply-chain]]
 project = "astral-sh/uv"
 workspace = "crates/uv-trampoline"
 cause = "SR1003. A profile sets the unstable `panic = \"immediate-abort\"`."
-until = 2027-03-31
-
-[[supply-chain]]
-project = "BurntSushi/ripgrep"
-workspace = "."
-cause = "SR6019. The audit of the Cargo files also reads `fuzz/Cargo.lock`, which is older than its manifests."
 until = 2027-03-31
 
 [[supply-chain]]

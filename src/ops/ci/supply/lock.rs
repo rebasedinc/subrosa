@@ -163,6 +163,7 @@ impl Graph {
     ) -> Result<(), Failure> {
         let mut ids = Vec::with_capacity(cargo.len());
         for r in cargo {
+            let mut version = &r.version;
             let (source, revision) = if let Some(s) = resolve::cargo_source(r, registries) {
                 s
             } else if let Some(index) = r
@@ -172,19 +173,26 @@ impl Graph {
             {
                 (Source::Registry(index.into()), None)
             } else if r.source.is_none() {
-                let dir = locals.get(&(r.name.clone(), r.version.clone())).ok_or_else(|| {
+                // The lock can name an older version than the manifest. Cargo then takes the one package of that name.
+                let named: Vec<_> = (locals.iter()).filter(|((name, _), _)| *name == r.name).collect();
+                let found = match named[..] {
+                    [only] => Some(only),
+                    _ => named.into_iter().find(|((_, version), _)| *version == r.version),
+                };
+                let ((_, held), dir) = found.ok_or_else(|| {
                     invalid(format!(
                         "Cargo.lock does not locate the manifest for {} {}",
                         r.name, r.version
                     ))
                 })?;
+                version = held;
                 (Source::Path(dir.clone()), None)
             } else {
                 return Err(invalid(format!("unknown source for {} {}", r.name, r.version)));
             };
             ids.push(self.insert(
                 r.name.clone(),
-                r.version.clone(),
+                version.clone(),
                 source,
                 revision,
                 r.checksum,
@@ -628,8 +636,8 @@ impl Graph {
     }
 }
 
-/// Cargo records a local package by name and version alone. Follow only declared paths to missing
-/// identities. Each new identity can extend the search once, even for a cycle of dev dependencies.
+/// Cargo records a local package by name and version alone. Follow only declared paths to the names of
+/// missing identities. Each new identity can extend the search once, even for a cycle of dev dependencies.
 async fn cargo_paths(
     cx: &mut Cx<'_>,
     root: &Root,
@@ -640,19 +648,18 @@ async fn cargo_paths(
     let missing: BTreeSet<_> = cargo
         .iter()
         .filter(|p| p.source.is_none() && !locals.contains_key(&(p.name.clone(), p.version.clone())))
-        .map(|p| (p.name.as_str(), &p.version))
+        .map(|p| p.name.as_str())
         .collect();
     if missing.is_empty() {
         return Ok(());
     }
-    let names: BTreeSet<_> = missing.iter().map(|(name, _)| *name).collect();
     let mut pending = BTreeSet::new();
     let paths = |cx: &Cx<'_>, package: &project::Package, pending: &mut BTreeSet<String>| {
         let interner = cx.names().read();
         for dep in &package.deps {
             if let project::Target::External(req) = &dep.target
                 && let Source::Path(path) = &req.source
-                && names.contains(interner.text(req.name))
+                && missing.contains(interner.text(req.name))
             {
                 pending.insert(path.clone());
             }
@@ -667,7 +674,7 @@ async fn cargo_paths(
                     .enumerate()
                     .any(|(i, d)| d.name == *name && outline.workspace(i) == workspace)
             })
-            && names.contains(patch.name.as_str())
+            && missing.contains(patch.name.as_str())
         {
             pending.insert(path.clone());
         }
@@ -686,7 +693,7 @@ async fn cargo_paths(
             .as_deref()
             .cloned()
             .unwrap_or_else(|| Version::new(0, 0, 0));
-        if !missing.contains(&(name.as_str(), &version)) {
+        if !missing.contains(name.as_str()) {
             continue;
         }
         match locals.entry((name, version)) {

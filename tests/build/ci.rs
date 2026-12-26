@@ -3762,6 +3762,7 @@ fn a_build_for_ci_takes_no_incremental_slot() {
 
 /// Cargo omits the directories of path dependencies from its lock. An audit must inspect a package outside
 /// the workspace through its declared path or patch, even when the dependency uses an alias.
+/// A lock can name older versions than the manifests, as that of a fuzz crate often does. Cargo then takes the manifests.
 /// An impossible condition cannot override a development-only license exclusion.
 /// A negated custom flag must still select the Windows support package.
 #[test]
@@ -3782,13 +3783,6 @@ fn full_lock_follows_external_cargo_paths() {
         "[package]\nname='external'\nversion='1.2.3'\nlicense='MIT'\n",
     );
     scratch.write("../external/src/lib.rs", "");
-    scratch.write(
-        "Cargo.lock",
-        concat!(
-            "version=4\n[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['external']\n",
-            "[[package]]\nname='external'\nversion='1.2.3'\n",
-        ),
-    );
     fs::write(
         scratch.0.join("snapshot.gz"),
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
@@ -3798,20 +3792,27 @@ fn full_lock_follows_external_cargo_paths() {
     // The resolver takes no denied crate, so the team denies this one after the lock.
     let denied = format!("{policy}deny=[{{package='external',reason='replace this crate'}}]\n");
     scratch.root(&["util"], &denied);
-    let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
-    assert_eq!(code, Some(1), "{stdout}");
-    let messages: Vec<_> = records(&stdout, "diagnostic")
-        .into_iter()
-        .map(|line| Json::parse(line).get("message").text().to_owned())
-        .collect();
-    assert_eq!(
-        messages,
-        [
-            "package `external 1.2.3` violates `denied-package`",
-            "package `external 1.2.3` violates `source`",
-        ],
-        "{stdout}"
-    );
+    for (util, external) in [("0.9.0", "1.2.2"), ("1.0.0", "1.2.3")] {
+        let lock = format!(
+            "version=4\n[[package]]\nname='util'\nversion='{util}'\ndependencies=['external']\n\
+             [[package]]\nname='external'\nversion='{external}'\n"
+        );
+        scratch.write("Cargo.lock", &lock);
+        let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
+        assert_eq!(code, Some(1), "{stdout}");
+        let messages: Vec<_> = records(&stdout, "diagnostic")
+            .into_iter()
+            .map(|line| Json::parse(line).get("message").text().to_owned())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "package `external 1.2.3` violates `denied-package`",
+                "package `external 1.2.3` violates `source`",
+            ],
+            "{stdout}"
+        );
+    }
     // An exact path can admit the parent package. The allowlist and license still apply to its actual version.
     let policy = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     let policy = policy.split("deny=[").next().unwrap();

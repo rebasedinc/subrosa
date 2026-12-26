@@ -85,6 +85,28 @@ fn checksum(digit: char) -> String {
     format!("{}{digit}", "a".repeat(63))
 }
 
+/// `document`, a CycloneDX document with no serial number, with the number that its BLAKE3 gives: the first 32 digits
+/// as a UUID, with an 8 at the places of the version and of the variant (RFC 9562).
+fn numbered(document: &str) -> String {
+    let mut serial = String::new();
+    for (at, digit) in subrosa::digest::B3::of(document.as_bytes())
+        .hex()
+        .digits(32)
+        .chars()
+        .enumerate()
+    {
+        if matches!(at, 8 | 12 | 16 | 20) {
+            serial.push('-');
+        }
+        serial.push(if matches!(at, 12 | 16) { '8' } else { digit });
+    }
+    document.replacen(
+        r#""version":1"#,
+        &format!(r#""serialNumber":"urn:uuid:{serial}","version":1"#),
+        1,
+    )
+}
+
 /// A tool locks its own dependencies. Changing its version preserves the application and each other tool.
 /// A version-matched tool takes the locked library version. An ambiguous or absent library preserves the last lock.
 #[test]
@@ -3381,20 +3403,22 @@ fn an_import_keeps_the_versions_of_cargo_lock() {
     );
 }
 
-/// Contract: `sr query inventory <format>` writes the document of the lock of a domain, from the lock alone. Each registry and git package has a package URL: crates.io by name and version, an alternative registry with
-/// the URL of its index, and a git source with its repository and revision. A path package has no package URL: the
-/// GitHub snapshot leaves it out, and CycloneDX names it by its identity in the lock. CycloneDX and SPDX give a member
-/// and a path package `pkg:cargo/<name>@<version>`, because Grype takes the ecosystem of a package from its package URL,
+/// Contract: `sr query inventory <format>` writes the document of the lock of a domain, from the lock alone. Each
+/// registry and git package has a package URL: crates.io by name and version, an alternative registry with the URL of
+/// its index, and a git source with its repository and revision. A path package has no package URL: the GitHub
+/// snapshot leaves it out, and CycloneDX names it by its identity in the lock. CycloneDX and SPDX give a member and a
+/// path package `pkg:cargo/<name>@<version>`, because Grype takes the ecosystem of a package from its package URL,
 /// and matched an SPDX member with none to advisories of npm and PyPI (2026-12-02). Each package names its lock. Each
-/// member is a root. A
-/// requirement of a member makes a package direct. Only a package that `[test-deps]` alone reach is development only.
-/// A build dependency keeps runtime scope, and so does `eta`, which `[test-deps]` and the edge of a path package reach.
-/// `SOURCE_DATE_EPOCH` sets the time of a document. In GitHub Actions, the snapshot names the commit, its ref, and the
-/// job, and the detector names its URL, as the API requires. Catches a snapshot that GitHub refuses for want of one of
-/// them, an inventory that reads the index for a lock that holds its inputs (SR7007 on an empty store with no
-/// network), a source identity lost from a package URL, a test dependency in runtime scope, a build dependency or a package that runtime reaches in development scope, a path
-/// package with the URL of a crates.io package or left out, and edges left out. Oracle: the GitHub dependency
-/// submission API, CycloneDX 1.6, and SPDX 2.3, read by hand over the fixture and the lock that `sr lock` writes.
+/// member is a root. A requirement of a member makes a package direct. Only a package that `[test-deps]` alone reach
+/// is development only. A build dependency keeps runtime scope, and so does `eta`, which `[test-deps]` and the edge
+/// of a path package reach. `SOURCE_DATE_EPOCH` sets the time of a document. In GitHub Actions, the snapshot names
+/// the commit, its ref, and the job, and the detector names its URL, as the API requires. Catches a snapshot that
+/// GitHub refuses for want of one of them, a CycloneDX document with no serial number, which the attest action of
+/// GitHub refuses, an inventory that reads the index for a lock that holds its inputs (SR7007 on an empty store with
+/// no network), a source identity lost from a package URL, a test dependency in runtime scope, a build dependency or
+/// a package that runtime reaches in development scope, a path package with the URL of a crates.io package or left
+/// out, and edges left out. Oracle: the GitHub dependency submission API, CycloneDX 1.6, and SPDX 2.3, read by hand
+/// over the fixture and the lock that `sr lock` writes.
 #[test]
 fn an_inventory_names_each_locked_package_for_dependency_tools() {
     /// One expected item: its name, version, package URL, checksum digit, whether a requirement binds it, whether it
@@ -3569,11 +3593,11 @@ fn an_inventory_names_each_locked_package_for_dependency_tools() {
             quoted(&mut item.deps.iter().copied())
         ));
     }
-    let cyclonedx = format!(
+    let cyclonedx = numbered(&format!(
         r#"{{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{{"tools":{{"components":[{{"type":"application","bom-ref":"sr","name":"sr","version":"{version}"}}]}},"component":{{"type":"application","bom-ref":"subrosa.lock","name":"subrosa.lock","components":[{{"type":"application","bom-ref":"app (member)","name":"app","purl":"pkg:cargo/app"}}]}}}},"components":[{}],"dependencies":[{}]}}"#,
         components.join(","),
         dependencies.join(",")
-    );
+    ));
     assert_eq!(run("cyclonedx"), format!("{cyclonedx}\n"));
     let packages: Vec<String> = (items.iter().enumerate())
         .map(|(at, item)| {
@@ -3718,11 +3742,11 @@ fn the_document_of_a_domain_names_each_member_that_it_reaches_and_its_closure() 
     };
     // An item of the lock of `lib` names that lock alone, also in the document of `fz`.
     let root = ["subrosa.lock"];
-    let cyclonedx = format!(
+    let cyclonedx = numbered(&format!(
         r#"{{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{{"tools":{{"components":[{{"type":"application","bom-ref":"sr","name":"sr","version":"{version}"}}]}},"component":{{"type":"application","bom-ref":"subrosa.fz.lock","name":"subrosa.fz.lock","components":[{{"type":"application","bom-ref":"fz (member)","name":"fz","purl":"pkg:cargo/fz"}}]}}}},"components":[{{"type":"library","bom-ref":"lib (member)","name":"lib","version":"0.2.0","scope":"required","purl":"pkg:cargo/lib@0.2.0"}},{},{}],"dependencies":[{{"ref":"subrosa.fz.lock","dependsOn":["fz (member)"]}},{{"ref":"fz (member)","dependsOn":["lib (member)"]}},{{"ref":"lib (member)","dependsOn":["{beta}"]}},{{"ref":"{beta}","dependsOn":["{alpha}"]}},{{"ref":"{alpha}","dependsOn":[]}}]}}"#,
         library(("beta", "0.3.1", '5'), "required", &root),
         library(("alpha", "1.1.0", '2'), "required", &root)
-    );
+    ));
     assert_eq!(fz("cyclonedx"), cyclonedx);
     let github = format!(
         r#"{{"version":0,"detector":{{"name":"sr","version":"{version}","url":"https://github.com/rebasedinc/subrosa"}},"scanned":"2026-01-01T00:00:00Z","manifests":{{"subrosa.fz.lock":{{"name":"subrosa.fz.lock","file":{{"source_location":"subrosa.fz.lock"}},"resolved":{{"{beta}":{{"package_url":"{beta}","relationship":"indirect","scope":"runtime","dependencies":["{alpha}"]}},"{alpha}":{{"package_url":"{alpha}","relationship":"indirect","scope":"runtime","dependencies":[]}}}}}}}}}}"#
@@ -3731,12 +3755,12 @@ fn the_document_of_a_domain_names_each_member_that_it_reaches_and_its_closure() 
     // With no `--lock`, one document holds each lock: each member, and each package once, with each lock that holds
     // it. `fz` names `lib`, a member of the document.
     let gamma = "pkg:cargo/gamma@1.0.0";
-    let merged = format!(
+    let merged = numbered(&format!(
         r#"{{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{{"tools":{{"components":[{{"type":"application","bom-ref":"sr","name":"sr","version":"{version}"}}]}},"component":{{"type":"application","bom-ref":"subrosa.lock","name":"subrosa.lock","components":[{{"type":"application","bom-ref":"lib (member)","name":"lib","version":"0.2.0","purl":"pkg:cargo/lib@0.2.0"}},{{"type":"application","bom-ref":"fz (member)","name":"fz","purl":"pkg:cargo/fz"}}]}}}},"components":[{},{},{}],"dependencies":[{{"ref":"subrosa.lock","dependsOn":["lib (member)","fz (member)"]}},{{"ref":"lib (member)","dependsOn":["{beta}","{gamma}"]}},{{"ref":"fz (member)","dependsOn":["lib (member)"]}},{{"ref":"{alpha}","dependsOn":[]}},{{"ref":"{beta}","dependsOn":["{alpha}"]}},{{"ref":"{gamma}","dependsOn":[]}}]}}"#,
         library(("alpha", "1.1.0", '2'), "required", &root),
         library(("beta", "0.3.1", '5'), "required", &root),
         library(("gamma", "1.0.0", '6'), "excluded", &root)
-    );
+    ));
     assert_eq!(document(&["cyclonedx"]), merged);
     let resolved = format!(
         r#""subrosa.lock":{{"name":"subrosa.lock","file":{{"source_location":"subrosa.lock"}},"resolved":{{"{alpha}":{{"package_url":"{alpha}","relationship":"indirect","scope":"runtime","dependencies":[]}},"{beta}":{{"package_url":"{beta}","relationship":"direct","scope":"runtime","dependencies":["{alpha}"]}},"{gamma}":{{"package_url":"{gamma}","relationship":"direct","scope":"development","dependencies":[]}}}}}}"#

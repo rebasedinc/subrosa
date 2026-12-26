@@ -615,9 +615,27 @@ fn manifest(w: &mut Writer, file: &str, inventory: &Inventory) {
 /// Each item is a library by its package URL, or by its identity in the lock for a path package. A member and a path
 /// package take `pkg:cargo/<name>@<version>`, as SPDX gives them. A development item has the scope
 /// `excluded`, which CycloneDX gives to a test component. The property `subrosa:lock` names each lock of an item, and
-/// `subrosa:unbound` marks an item that no edge of a solution binds.
+/// `subrosa:unbound` marks an item that no edge of a solution binds. `serialNumber` is a UUID of the BLAKE3 of the document
+/// with no such number, so an unchanged lock keeps it. The attest action of GitHub refuses a document that has none.
 #[must_use]
 pub fn cyclonedx(file: &str, inventory: &Inventory) -> String {
+    let body = cyclonedx_document(file, inventory, None);
+    let hash = B3::of(body.as_bytes());
+    let bits = u128::from_be_bytes(*hash.as_bytes().first_chunk().expect("a digest has 32 bytes"));
+    // Each digit 8 is fixed: version 8, for bits of an own choice, and the variant (RFC 9562, sections 4 and 5.8).
+    let serial = format!(
+        "urn:uuid:{:08x}-{:04x}-8{:03x}-8{:03x}-{:012x}",
+        bits >> 96,
+        bits >> 80 & 0xffff,
+        bits >> 64 & 0xfff,
+        bits >> 48 & 0xfff,
+        bits & 0xffff_ffff_ffff
+    );
+    cyclonedx_document(file, inventory, Some(&serial))
+}
+
+/// The CycloneDX document of [`cyclonedx`], with the serial number `serial` or with none.
+fn cyclonedx_document(file: &str, inventory: &Inventory, serial: Option<&str>) -> String {
     let items = &inventory.items;
     let members: Vec<String> = (inventory.members.iter())
         .map(|root| format!("{} (member)", root.name))
@@ -628,6 +646,10 @@ pub fn cyclonedx(file: &str, inventory: &Inventory) -> String {
     w.string("CycloneDX");
     w.key("specVersion");
     w.string("1.6");
+    if let Some(serial) = serial {
+        w.key("serialNumber");
+        w.string(serial);
+    }
     w.key("version");
     w.u64(1);
     w.key("metadata");

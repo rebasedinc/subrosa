@@ -1174,41 +1174,29 @@ fn own_machine_a_client_that_took_over_admission_and_died_gives_back_its_row_and
     assert!(held.exists());
 }
 
-/// Contract: a command whose admission service ends before it welcomes the command reaches the next service once more,
-/// and passes. Catches a start that fails with SR5023. Oracle: a query waits for the welcome of a [`Stopped`] service
-/// once its holder record names it, and the test then kills the service. Unix only: Windows has no signal that stops a
-/// process.
+/// Contract: a command whose admission service ends before it welcomes the command reaches the next service, and
+/// passes. Catches a start that fails with SR5023. Also catches a command that gives up while the endpoint of a killed
+/// service still takes connections: Linux closes the newest descriptor of a process first, so its connections end
+/// before its endpoint. Oracle: the test plays that service. It closes the first connection of a query, and then its
+/// endpoint and the second connection. Unix only: `std` makes no named pipe of Windows.
 #[cfg(unix)]
 #[test]
 fn own_machine_a_command_whose_service_ends_before_its_welcome_reaches_the_next_one() {
     let scratch = Scratch::new("start-reach");
-    // Whether the query waited for the welcome of a service that only the test ended.
-    let tried = || {
-        assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
-        let Some(stopped) = Stopped::new(admission_service()) else {
-            return false;
-        };
-        let piped = std::process::Stdio::piped;
-        let query = scratch.command(&["query"]).stdout(piped()).stderr(piped()).spawn();
-        let mut query = reaped::Reaped(Some(query.unwrap()));
-        let process = query.0.as_ref().unwrap().id();
-        let start = std::time::Instant::now();
-        // A query ends first only when another process killed the stopped service, and it reached the next one.
-        while ledger_row(process, &scratch.0).is_none() && query.0.as_mut().unwrap().try_wait().unwrap().is_none() {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(60),
-                "the query writes no holder record"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let alive = stopped.alive();
-        drop(stopped);
-        let output = query.0.take().unwrap().wait_with_output().unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!alive || output.status.code() == Some(0), "{stderr}");
-        alive
-    };
-    assert!(tried(), "another process killed the stopped service");
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+    scratch::end_services(&scratch::admission().unwrap().1).unwrap();
+    let endpoint = admission_namespaces()[0].join("control.sock");
+    fs::remove_file(&endpoint).unwrap();
+    let service = std::os::unix::net::UnixListener::bind(endpoint).unwrap();
+    std::thread::spawn(move || {
+        drop(service.accept().unwrap());
+        let second = service.accept().unwrap();
+        drop(service);
+        drop(second);
+    });
+    let queried = bounded(&mut scratch.command(&["query"]));
+    let stderr = String::from_utf8_lossy(&queried.stderr);
+    assert_eq!(queried.status.code(), Some(0), "{stderr}");
 }
 
 /// A stopped service, which its drop kills. It takes no connection from its queue and answers nothing.

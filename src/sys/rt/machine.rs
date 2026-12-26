@@ -42,9 +42,8 @@ use crate::{
 };
 
 /// Synchronous flush handoff. The caller still holds its operation lock until the acknowledgement arrives. A service
-/// that ends before it answers leaves the handoff to the next service, which the caller reaches once more
-/// ([`reached`]). That service answers also when it holds the handoff already, from the pending record of the service
-/// that ended.
+/// that ends before it answers leaves the handoff to the next service ([`reached`]). That service answers also when it
+/// holds the handoff already, from the pending record of the service that ended.
 pub(crate) fn flush(mark: &std::path::Path, filesystem: [u64; 2]) -> io::Result<()> {
     use crate::format::state::Persist;
     let namespace = host::Namespace::open()?;
@@ -429,14 +428,18 @@ fn connect_endpoint(namespace: &host::Namespace, endpoint: &str, args: &[&OsStr]
     }
 }
 
-/// Reaches the service through `reach`, and once more when the first reach fails with no invalid answer. A live
-/// service answers each valid request. So a connection that ends before its answer reached a service that ends, whose
-/// exit then closed its endpoint too, and the second reach finds the next service.
+/// Reaches the service through `reach`, at most three times while a reach fails with no invalid answer. A live service
+/// answers each valid request, so a connection that ends before its answer reached a service that ends. The host closes
+/// the connections of a killed service before its endpoint, which can take one more. The third reach finds the next
+/// service.
 fn reached<T>(mut reach: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    match reach() {
-        Err(error) if error.kind() != io::ErrorKind::InvalidData => reach(),
-        reached => reached,
+    for _ in 0..2 {
+        match reach() {
+            Err(error) if error.kind() != io::ErrorKind::InvalidData => {}
+            reached => return reached,
+        }
     }
+    reach()
 }
 
 #[cfg(windows)]

@@ -699,7 +699,7 @@ fn takeover(core: &Arc<Core>, ended: u32) -> Option<(u32, host::Stream)> {
 /// Reaches a service that another client started, or starts one ([`connect`]), and registers the row `row` there, with
 /// the ledger `ledger`. The connection is the lifetime connection of the row when `lifetime` holds, else its control
 /// connection. The first reach takes the connection `first` when it is given. A live service welcomes each registered
-/// row, so a connection that ends before its welcome reaches once more ([`reached`]). Gives the connection and the
+/// row, so a connection that ends before its welcome reaches the next one ([`reached`]). Gives the connection and the
 /// process ID of its service.
 fn registered(
     namespace: &host::Namespace,

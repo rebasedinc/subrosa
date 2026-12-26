@@ -7,7 +7,7 @@ use core::{
     cell::UnsafeCell,
     ffi::c_void,
     ops::{Deref, DerefMut},
-    ptr,
+    ptr::{self, NonNull},
     sync::atomic::{
         AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
         Ordering::{AcqRel, Acquire, Relaxed, Release},
@@ -497,7 +497,7 @@ fn path(out: &mut Text<PATH>, units: &[u16]) -> bool {
     true
 }
 
-/// Adds the path of the open `file` to `out`. A directory that a hook opened keeps the path of its open. Else the NT name
+/// Adds the path of the open `file` to `out`. A file that a hook opened keeps the path of its open. Else the NT name
 /// of the file gives an excluded path, or the DOS name of a known volume. Only the first path on each volume takes its
 /// DOS name from Windows, which asks the mount manager each time.
 fn handle_path(file: Handle, out: &mut Text<PATH>) -> bool {
@@ -1464,20 +1464,10 @@ unsafe fn opened(
         let handle = unsafe { *file };
         // SAFETY: object_path read these attributes and their name. They remain live through this call.
         let object = unsafe { &*object };
-        let call = if options & REPARSE == 0 {
-            Call::File
-        } else {
-            Call::Reparse
-        };
-        let validation = if ordinary(object) {
-            Validation::Repeat
-        } else {
-            Validation::Compare
-        };
         remember(
             handle,
             path.as_bytes(),
-            (call, validation),
+            (options & REPARSE != 0, ordinary(object)),
             object.attributes & 2 == 0,
             access & 0x0200_0000 == 0,
         );
@@ -1721,10 +1711,8 @@ unsafe extern "system" fn file_information(file: Handle, info: Handle) -> i32 {
     if let Some(result) = unsafe { draft::metadata(file, info) } {
         return result;
     }
-    let slot = place(file);
-    let held = !file.is_null() && !slot.busy.swap(true, Acquire);
-    let known = held && slot.handle.load(Acquire) == file as usize;
-    let result = guarded_call(
+    let opened = Reading::of(file);
+    guarded_call(
         // SAFETY: forward the caller's handle and result buffer.
         || unsafe { GetFileInformationByHandle(file, info) },
         |ok| {
@@ -1753,26 +1741,18 @@ unsafe extern "system" fn file_information(file: Handle, info: Handle) -> i32 {
             if ok == 0 && error == 5 {
                 return;
             }
-            // A close clears the handle. A new open cannot publish another path while this thread holds the slot.
-            if !known || slot.handle.load(Acquire) != file as usize {
+            let Some((path, call, validation)) = opened.as_ref().and_then(Reading::name) else {
                 // SAFETY: only success initialized the 52-byte result, which starts with the attributes of the file.
                 let direct = ok != 0 && unsafe { info.cast::<u32>().read_unaligned() } & 0x400 == 0;
                 return handle_metadata(file, direct.then_some(Call::File), &[], info.cast(), ok != 0, query);
-            }
-            // SAFETY: this thread holds the opening path and policy. Only success initialized the 52-byte result.
-            unsafe {
-                let path = &*slot.path.get();
-                if !skipped(path.as_bytes()) || serves(path.as_bytes()) {
-                    let (call, validation) = *slot.lookup.get();
-                    record::metadata(Some(call), (validation, late()), path.event(), info.cast(), error);
-                }
+            };
+            let name = &path[..path.len() - 1];
+            if !skipped(name) || serves(name) {
+                // SAFETY: only success initialized the 52-byte result.
+                unsafe { record::metadata(Some(call), (validation, late()), path, info.cast(), error) };
             }
         },
-    );
-    if held {
-        slot.busy.store(false, Release);
-    }
-    result
+    )
 }
 
 unsafe extern "system" fn file_information_ex(file: Handle, class: u32, info: Handle, len: u32) -> i32 {
@@ -1940,7 +1920,7 @@ unsafe extern "system" fn query_information(
             }
             // FileNameInformation (9) and FileNormalizedNameInformation (48) give the name alone.
             draft::only_names(file, matches!(class, 9 | 48));
-            let fixed = class == 18 && !file.is_null() && place(file).explicit.load(Acquire) == file as usize && len == crate::metadata::nt::ALL_BYTES && matches!(result.cast_unsigned(), 0 | 0x8000_0005)
+            let fixed = class == 18 && place(file).is_some_and(|opened| opened.explicit.load(Acquire)) && len == crate::metadata::nt::ALL_BYTES && matches!(result.cast_unsigned(), 0 | 0x8000_0005)
                 // SAFETY: each completed status supplies the caller's byte count and the corresponding output.
                 && unsafe { crate::metadata::nt::all_fields(info.cast(), result, (*status).information) };
             if result == 0 || fixed {
@@ -2025,10 +2005,6 @@ unsafe extern "system" fn directory_ex(
     })
 }
 
-/// The directory handles whose listing the record holds. A listing reads its entries in many calls on one handle, and
-/// the first call records the listing. A close forgets the handle before Windows can give its value to another file.
-static LISTED: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
-
 /// Records a query of the entries of `file`, with the search name `name` of its first call. Names without wildcards
 /// inspect individual entries, like stat, and record paths rather than listings. Recording parent listings for
 /// component lookups would key every ancestor directory. NTFS accepts a new filter on a restart. A query
@@ -2071,15 +2047,14 @@ unsafe fn listed(
     let path = named.then(|| path.as_bytes());
     let handle = file as usize;
     // The event of the query comes before the frames of its entries, so a reader knows the listing of each of them.
-    if !LISTED.iter().any(|slot| slot.load(Acquire) == handle) {
-        // A full table can observe a continuation without observing the start of its scan.
-        let tracked = (LISTED.iter()).any(|slot| slot.compare_exchange(0, handle, AcqRel, Relaxed).is_ok());
+    let seen = place(file).map(|opened| opened.listed.swap(true, AcqRel));
+    if seen != Some(true) {
         match exact {
             None => {
                 observed(b'L', path);
                 // The digest of the query names the directory as its listing does. No search name selects each entry.
                 let mut dir = Text::new();
-                if tracked && first && matches!(self::named(b'L', path, &mut dir), Named::Path) {
+                if seen.is_some() && first && matches!(self::named(b'L', path, &mut dir), Named::Path) {
                     let name = pattern.filter(|units| !units.is_empty()).unwrap_or(&[0x2a]);
                     listing::begin(handle, dir.as_bytes(), name);
                 }
@@ -2262,149 +2237,174 @@ fn file_entry(base: &[u8], exact: bool, entry: &[u8; 64], name: &[u8], later: bo
     true
 }
 
-/// Forgets a handle that a call is about to close: a directory handle, and a socket whose close has an event
-/// ([`socket::closing`]). A slot that another thread changed meanwhile loses its handle too, which only records that
-/// listing again, or queries Windows for that path.
+/// Forgets a handle that a call is about to close, before Windows can give its number to another file. A socket has an
+/// event for its close ([`socket::closing`]).
 fn forget(handle: Handle) {
     socket::closing(handle as usize as u64);
     listing::close(handle as usize);
-    for slot in &LISTED {
-        if slot.load(Relaxed) == handle as usize {
-            slot.store(0, Release);
-        }
+    if let Some(opened) = place(handle) {
+        opened.named.store(false, Release);
+        opened.listed.store(false, Release);
     }
     forget_private(handle);
-    let opened = &place(handle).handle;
-    if opened.load(Relaxed) == handle as usize {
-        opened.store(0, Release);
-    }
 }
 
-/// A file or directory that a hook opened, with its original path. A query of the handle takes the path from here, with no
-/// query of Windows. A compile of MSVC opens a directory to look for each header in it.
+/// What the hooks know of one handle. Zero bytes are a handle that no hook knows, so an unused entry takes no memory.
 struct Opened {
-    /// The handle, or 0. A close sets 0 with no lock.
-    handle: AtomicUsize,
-    /// A handle opened with explicit rights. MAXIMUM_ALLOWED can depend on the current access token.
-    explicit: AtomicUsize,
-    /// A new non-inheritable handle until its first directory query or duplication.
-    first: AtomicUsize,
-    /// The handle whose kernel query and recording are in progress, or zero.
-    querying: AtomicUsize,
-    /// Held by the one thread that writes or reads the path. A thread that finds it held does without the slot, so no
-    /// hook waits.
-    busy: AtomicBool,
-    path: UnsafeCell<Text<PATH>>,
-    /// The lookup and link policy of the file that supplied this handle.
-    lookup: UnsafeCell<(Call, Validation)>,
+    /// The threads that read `name`, or [`CHANGED`] while one thread changes it. No hook waits, because the end of a
+    /// process stops its other threads at each point. A thread that would wait does without the name. This needs an
+    /// image that closes a handle while another thread uses it.
+    users: AtomicU32,
+    /// Whether `name` is the name of the open handle. A close clears it at each time.
+    named: AtomicBool,
+    /// The open asked for explicit rights. MAXIMUM_ALLOWED can depend on the current access token.
+    explicit: AtomicBool,
+    /// No child inherits the new handle, and no call listed its directory or duplicated it.
+    first: AtomicBool,
+    /// A kernel query of the directory and its recording are in progress.
+    querying: AtomicBool,
+    /// The record holds the listing of the directory. A listing reads its entries in many calls on one handle, and the
+    /// first call records the listing.
+    listed: AtomicBool,
+    /// The close removes the file: the handle has a delete disposition, or FILE_DELETE_ON_CLOSE. Windows removes the
+    /// entry at that close, and not in the call that asks for the removal.
+    removes: AtomicBool,
+    name: UnsafeCell<Name>,
 }
 
-// SAFETY: only the thread that holds `busy` reads or writes the path.
+/// The original path of a file or directory that a hook opened, with a NUL byte, and how the hook opened it.
+struct Name {
+    path: Option<Heap<u8>>,
+    /// The open stopped at a reparse point.
+    reparse: bool,
+    /// Another lookup of the path finds the same file ([`ordinary`]).
+    ordinary: bool,
+}
+
+/// The value of `users` while one thread changes the name.
+const CHANGED: u32 = u32::MAX;
+
+// SAFETY: a thread writes `name` only while `users` is [`CHANGED`], and reads it only while `users` counts it.
 unsafe impl Sync for Opened {}
 
-/// The files and directories that hooks opened last, by handle. Windows gives handles in multiples of 4.
-static OPENED: [Opened; 16] = [const {
+/// The entry of each handle, by its number. The numbers are multiples of 4. Windows uses the number of a closed handle
+/// again, so the numbers stay near the most handles that were open at one time.
+static OPENED: [Opened; 1 << 14] = [const {
     Opened {
-        handle: AtomicUsize::new(0),
-        explicit: AtomicUsize::new(0),
-        first: AtomicUsize::new(0),
-        querying: AtomicUsize::new(0),
-        busy: AtomicBool::new(false),
-        path: UnsafeCell::new(Text::new()),
-        lookup: UnsafeCell::new((Call::File, Validation::Compare)),
+        users: AtomicU32::new(0),
+        named: AtomicBool::new(false),
+        explicit: AtomicBool::new(false),
+        first: AtomicBool::new(false),
+        querying: AtomicBool::new(false),
+        listed: AtomicBool::new(false),
+        removes: AtomicBool::new(false),
+        name: UnsafeCell::new(Name {
+            path: None,
+            reparse: false,
+            ordinary: false,
+        }),
     }
-}; 16];
+}; 1 << 14];
 
-fn place(handle: Handle) -> &'static Opened {
-    &OPENED[(handle as usize >> 2) % OPENED.len()]
+/// The entry of `handle`. None for a null handle, a pseudohandle, and a handle above the table, which each take their
+/// path from Windows.
+fn place(handle: Handle) -> Option<&'static Opened> {
+    OPENED.get((handle as usize >> 2).checked_sub(1)?)
 }
 
-/// A mismatch leaves the slot empty or owned by another handle. Neither case needs a retry.
-fn take_handle(slot: &AtomicUsize, handle: usize) -> bool {
-    handle != 0 && slot.compare_exchange(handle, 0, AcqRel, Relaxed).is_ok()
+/// One reader of the name of a handle. No open changes the name before the drop.
+struct Reading(&'static Opened);
+
+impl Reading {
+    fn of(handle: Handle) -> Option<Self> {
+        let opened = place(handle)?;
+        let read = (opened.users).try_update(Acquire, Relaxed, |users| (users != CHANGED).then(|| users + 1));
+        read.is_ok().then_some(Self(opened))
+    }
+
+    /// The path of the open with its NUL byte, and the lookup of the path that gives the fields of the file. None after
+    /// a close, and for a handle that no hook opened.
+    fn name(&self) -> Option<(&[u8], Call, Validation)> {
+        // SAFETY: `users` counts this reader.
+        let name = self.0.named.load(Acquire).then(|| unsafe { &*self.0.name.get() })?;
+        let call = if name.reparse { Call::Reparse } else { Call::File };
+        let validation = if name.ordinary {
+            Validation::Repeat
+        } else {
+            Validation::Compare
+        };
+        Some((name.path.as_deref()?, call, validation))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Release);
+    }
 }
 
 /// A closed or shared handle no longer has private access rights or a private directory cursor.
 fn forget_private(handle: Handle) {
-    let slot = place(handle);
-    take_handle(&slot.explicit, handle as usize);
-    take_handle(&slot.first, handle as usize);
+    if let Some(opened) = place(handle) {
+        opened.explicit.store(false, Release);
+        opened.first.store(false, Release);
+    }
 }
 
 /// A directory handle has one cursor. Concurrent calls can enter the kernel in a different order from their hooks.
 fn scanning(file: Handle, call: impl FnOnce(bool) -> i32) -> i32 {
-    if file.is_null() {
+    let Some(opened) = place(file) else {
+        return call(false);
+    };
+    if opened.querying.swap(true, AcqRel) {
+        record::unverified(true);
+        listing::forget(file as usize);
         return call(false);
     }
-    let handle = file as usize;
-    let slot = place(file);
-    let claim = slot.querying.compare_exchange(0, handle, AcqRel, Relaxed);
-    let first = take_handle(&slot.first, handle);
-    match claim {
-        Ok(_) => {
-            let result = call(first);
-            slot.querying.store(0, Release);
-            result
-        }
-        Err(other) => {
-            if other == handle {
-                record::unverified(true);
-                listing::forget(handle);
-            }
-            call(false)
-        }
-    }
+    let result = call(opened.first.swap(false, AcqRel));
+    opened.querying.store(false, Release);
+    result
 }
 
-/// Keeps the opening path and link policy of a file or directory when its slot is free.
+/// Keeps the opening path of a file or directory, and how the open gave it (`reparse` and `ordinary` of [`Name`]).
 /// A device, such as the directory of pipes, keeps the name that Windows gives it.
-fn remember(handle: Handle, path: &[u8], lookup: (Call, Validation), private: bool, explicit: bool) {
-    let slot = place(handle);
+fn remember(handle: Handle, path: &[u8], (reparse, ordinary): (bool, bool), private: bool, explicit: bool) {
     let named = path.get(1) == Some(&b':') || path.starts_with(b"//");
-    if !named || handle.is_null() || slot.busy.swap(true, Acquire) {
+    let Some(opened) =
+        place(handle).filter(|opened| named && opened.users.compare_exchange(0, CHANGED, Acquire, Relaxed).is_ok())
+    else {
         return;
-    }
-    slot.handle.store(0, Relaxed);
-    slot.explicit.store(0, Relaxed);
-    slot.first.store(0, Relaxed);
-    // SAFETY: this thread holds the slot.
-    let kept = unsafe { &mut *slot.path.get() };
-    kept.truncate(0);
+    };
     // A root keeps its separator, as `C:/`.
     let path = path
         .strip_suffix(b"/")
         .filter(|path| !path.ends_with(b":"))
         .unwrap_or(path);
-    if kept.push(path) {
-        // SAFETY: this thread holds the slot.
-        unsafe { *slot.lookup.get() = lookup };
-        if explicit && private {
-            slot.explicit.store(handle as usize, Release);
-        }
-        if private {
-            slot.first.store(handle as usize, Release);
-        }
-        slot.handle.store(handle as usize, Release);
+    let kept = Heap::new(path.len() + 1).map(|mut kept| {
+        kept[..path.len()].copy_from_slice(path);
+        kept
+    });
+    opened.explicit.store(private && explicit, Release);
+    opened.first.store(private, Release);
+    opened.named.store(kept.is_some(), Release);
+    // SAFETY: this thread alone uses the name (`users`).
+    unsafe {
+        *opened.name.get() = Name {
+            path: kept,
+            reparse,
+            ordinary,
+        };
     }
-    slot.busy.store(false, Release);
+    opened.users.store(0, Release);
 }
 
-/// Adds the path of the directory `handle` to `out` when a hook opened it and its slot still holds it.
+/// Adds the path of the open of `handle` to `out` when a hook made the open.
 fn recall(handle: Handle, out: &mut Text<PATH>) -> bool {
-    let slot = place(handle);
-    if handle.is_null() || slot.busy.swap(true, Acquire) {
-        return false;
-    }
-    let start = out.len();
-    // SAFETY: this thread holds the slot. A close of the handle meanwhile clears it, which the second load sees.
-    let found = slot.handle.load(Acquire) == handle as usize
-        && out.push(unsafe { &*slot.path.get() }.as_bytes())
-        && slot.handle.load(Acquire) == handle as usize;
-    slot.busy.store(false, Release);
-    if !found {
-        out.truncate(start);
-    }
-    found
+    Reading::of(handle).is_some_and(|opened| {
+        opened
+            .name()
+            .is_some_and(|(path, ..)| out.push(&path[..path.len() - 1]))
+    })
 }
 
 unsafe extern "system" fn close(handle: Handle) -> i32 {
@@ -2416,29 +2416,26 @@ unsafe extern "system" fn close(handle: Handle) -> i32 {
     draft::closing(handle, || unsafe { NtClose(handle) }, |status| status == 0)
 }
 
-/// The handles whose close removes their file: a handle with a delete disposition, and a handle of an open with
-/// FILE_DELETE_ON_CLOSE. Windows removes the entry at that close, and not in the call that asks for the removal.
-static REMOVING: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+/// The open handles whose close removes their file ([`Opened::removes`]).
+static REMOVING: AtomicU32 = AtomicU32::new(0);
 
-/// Keeps `handle`, whose close removes its file, so the close samples the directory of the file ([`removal`]). A
-/// full table leaves the removal with no sample, which marks the record ([`record::UNSAMPLED`]).
+/// Keeps `handle`, whose close removes its file, so the close samples the directory of the file ([`removal`]). A handle
+/// with no entry leaves the removal with no sample, which marks the record ([`record::UNSAMPLED`]).
 fn removes(handle: Handle) {
-    let value = handle as usize;
-    let kept = REMOVING.iter().any(|slot| slot.load(Acquire) == value)
-        || (REMOVING.iter()).any(|slot| slot.compare_exchange(0, value, AcqRel, Relaxed).is_ok());
-    if !kept {
-        record::mark(record::UNSAMPLED);
+    match place(handle).map(|opened| opened.removes.swap(true, AcqRel)) {
+        Some(true) => {}
+        Some(false) => {
+            REMOVING.fetch_add(1, AcqRel);
+        }
+        None => record::mark(record::UNSAMPLED),
     }
 }
 
-/// Takes `handle` out of [`REMOVING`]. Returns whether it was there.
+/// Whether the close of `handle` removes its file. The answer takes the handle out of [`REMOVING`].
 fn removing(handle: Handle) -> bool {
-    let mut found = false;
-    for slot in &REMOVING {
-        if !handle.is_null() && slot.load(Acquire) == handle as usize {
-            slot.store(0, Release);
-            found = true;
-        }
+    let found = place(handle).is_some_and(|opened| opened.removes.swap(false, AcqRel));
+    if found {
+        REMOVING.fetch_sub(1, AcqRel);
     }
     found
 }
@@ -2447,7 +2444,7 @@ fn removing(handle: Handle) -> bool {
 /// no sample.
 fn ended() {
     listing::finish();
-    if REMOVING.iter().any(|slot| slot.load(Acquire) != 0) {
+    if REMOVING.load(Acquire) != 0 {
         record::mark(record::UNSAMPLED);
     }
     end();
@@ -2855,7 +2852,7 @@ impl Unit for u16 {}
 /// Zeroed units on the process heap. A command line holds up to 32,767 UTF-16 units, too many for the stack of an
 /// arbitrary thread. A process start allocates on this heap itself.
 struct Heap<T: Unit> {
-    at: *mut T,
+    at: NonNull<T>,
     len: usize,
 }
 
@@ -2865,7 +2862,7 @@ impl<T: Unit> Heap<T> {
         let bytes = len.checked_mul(size_of::<T>())?.max(1);
         // SAFETY: HEAP_ZERO_MEMORY zeroes the block, and its alignment of 16 suits each unit.
         let at = unsafe { HeapAlloc(GetProcessHeap(), 8, bytes) }.cast::<T>();
-        (!at.is_null()).then_some(Self { at, len })
+        NonNull::new(at).map(|at| Self { at, len })
     }
 
     fn truncate(&mut self, len: usize) {
@@ -2878,21 +2875,21 @@ impl<T: Unit> Deref for Heap<T> {
 
     fn deref(&self) -> &[T] {
         // SAFETY: the block holds at least `len` initialized units until drop.
-        unsafe { core::slice::from_raw_parts(self.at, self.len) }
+        unsafe { core::slice::from_raw_parts(self.at.as_ptr(), self.len) }
     }
 }
 
 impl<T: Unit> DerefMut for Heap<T> {
     fn deref_mut(&mut self) -> &mut [T] {
         // SAFETY: this value owns the block, which holds at least `len` initialized units.
-        unsafe { core::slice::from_raw_parts_mut(self.at, self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
     }
 }
 
 impl<T: Unit> Drop for Heap<T> {
     fn drop(&mut self) {
         // SAFETY: the block came from HeapAlloc on this heap, and nothing borrows it now.
-        unsafe { HeapFree(GetProcessHeap(), 0, self.at.cast()) };
+        unsafe { HeapFree(GetProcessHeap(), 0, self.at.as_ptr().cast()) };
     }
 }
 

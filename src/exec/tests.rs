@@ -6586,6 +6586,41 @@ fn a_traced_name_in_another_case_is_below_its_prefix() {
     assert_eq!(warm, Vec::<String>::new());
 }
 
+/// Contract: on Windows, a query of an open file keys the path of its open, for each file that a program holds open. A
+/// build script opens 64 files by names in another case than their entries, and then takes the metadata of each file
+/// from its handle. Catches a tracer that loses the path of an open handle, and takes the name that Windows gives, in
+/// the case of the entry. The numbers of the handles of a linker change with its threads. So two equal links gave two
+/// sets of inputs, and `--verify-reuse` could not confirm the pass of a doctest. Oracle: the names in the script.
+#[cfg(windows)]
+#[test]
+fn a_query_of_an_open_file_keys_the_path_of_its_open() {
+    let scratch = Scratch::new();
+    let script = "fn main() {\n    \
+                  let open = |at| std::fs::File::open(format!(\"data/file{}\", at)).unwrap();\n    \
+                  let files: Vec<_> = (0..64).map(open).collect();\n    \
+                  assert!(files.iter().all(|file| file.metadata().is_ok()));\n}\n";
+    let root = scratch.write(
+        "held",
+        &[
+            ("subrosa.toml", "[package]\nname = \"held\"\n"),
+            ("build.rs", script),
+            ("src/lib.rs", ""),
+        ],
+    );
+    fs::create_dir(root.join("DATA")).unwrap();
+    for at in 0..64 {
+        fs::write(root.join(format!("DATA/FILE{at}")), "").unwrap();
+    }
+    scratch.plan(&root);
+    let (built, _) = scratch.build(&root);
+    let kept = record(&scratch.store(), built.done().find(|done| done.run).unwrap());
+    let named: std::collections::BTreeSet<String> = (kept.observed.paths.iter())
+        .map(|(path, ..)| path.to_str().unwrap().to_owned())
+        .filter(|path| path.to_lowercase().starts_with("data/"))
+        .collect();
+    assert_eq!(named, (0..64).map(|at| format!("data/file{at}")).collect());
+}
+
 /// Contract: on Windows, a read of a file that a program opens by its file ID keys the path that Windows names for the
 /// file, and the bytes that it read. A build script takes the file ID of `input` from its handle. It opens the file
 /// again by that ID (`OpenFileById`), and reads it. The next build reuses the result. A new file at `input` with the

@@ -914,6 +914,11 @@ pub(crate) const CARGO: &[Row] = &[
         "native profiles have no `rpath`",
     ),
     row(
+        Manifest("profile.<name>.rustflags"),
+        Later("write its flags into the native `rustflags` of the profile by hand"),
+        "the import does not write this unstable key of Cargo",
+    ),
+    row(
         Manifest("profile.<name>.split-debuginfo"),
         Lowered,
         "rustc takes the debug layout when the target supports it",

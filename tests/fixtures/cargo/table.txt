@@ -317,6 +317,7 @@ manifest profile.<name>.overflow-checks - profile.release.overflow-checks = true
 manifest profile.<name>.package - profile.release.package.b = { opt-level = 2 } => [profile.release.packages.b]\nopt-level = 2
 manifest profile.<name>.panic - profile.release.panic = "abort" => [profile.release]\npanic = "abort"
 manifest profile.<name>.rpath SR3002 profile.release.rpath = true
+manifest profile.<name>.rustflags SR3003 profile.release.rustflags = ["-C", "target-cpu=x86-64-v3"]
 manifest profile.<name>.split-debuginfo - profile.release.split-debuginfo = "off" => [profile.release]\nsplit-debuginfo = "off"
 manifest profile.<name>.split-debuginfo - profile.release.split-debuginfo = "packed" => [profile.release]\nsplit-debuginfo = "packed"
 manifest profile.<name>.split-debuginfo - profile.release.split-debuginfo = "unpacked" => [profile.release]\nsplit-debuginfo = "unpacked"

@@ -5,7 +5,91 @@
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use super::{DISTANCES, FIXED_LENGTHS, LENGTHS, ORDER, WINDOW, canonical};
+/// The window of deflate: the farthest back that a copy reaches.
+const WINDOW: usize = 32 << 10;
+
+/// The base length and the extra bits of each length symbol from 257 (RFC 1951, Section 3.2.5).
+const LENGTHS: [(u16, u8); 29] = [
+    (3, 0),
+    (4, 0),
+    (5, 0),
+    (6, 0),
+    (7, 0),
+    (8, 0),
+    (9, 0),
+    (10, 0),
+    (11, 1),
+    (13, 1),
+    (15, 1),
+    (17, 1),
+    (19, 2),
+    (23, 2),
+    (27, 2),
+    (31, 2),
+    (35, 3),
+    (43, 3),
+    (51, 3),
+    (59, 3),
+    (67, 4),
+    (83, 4),
+    (99, 4),
+    (115, 4),
+    (131, 5),
+    (163, 5),
+    (195, 5),
+    (227, 5),
+    (258, 0),
+];
+
+/// The base distance and the extra bits of each distance symbol.
+const DISTANCES: [(u16, u8); 30] = [
+    (1, 0),
+    (2, 0),
+    (3, 0),
+    (4, 0),
+    (5, 1),
+    (7, 1),
+    (9, 2),
+    (13, 2),
+    (17, 3),
+    (25, 3),
+    (33, 4),
+    (49, 4),
+    (65, 5),
+    (97, 5),
+    (129, 6),
+    (193, 6),
+    (257, 7),
+    (385, 7),
+    (513, 8),
+    (769, 8),
+    (1025, 9),
+    (1537, 9),
+    (2049, 10),
+    (3073, 10),
+    (4097, 11),
+    (6145, 11),
+    (8193, 12),
+    (12289, 12),
+    (16385, 13),
+    (24577, 13),
+];
+
+/// The order of the code length codes of a dynamic block.
+const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/// The symbols of the fixed code of the literals and lengths.
+const LITERALS: usize = 288;
+
+/// The code lengths of that code (RFC 1951, Section 3.2.6).
+const FIXED_LENGTHS: [u8; LITERALS] = {
+    let (mut lengths, mut symbol) = ([8; LITERALS], 144);
+    while symbol < 280 {
+        lengths[symbol] = if symbol < 256 { 9 } else { 7 };
+        symbol += 1;
+    }
+    lengths
+};
 
 /// The most symbols of a block, as zlib holds with its default memory level.
 const SYMBOLS: usize = 16_383;
@@ -636,4 +720,28 @@ fn code_lengths(counts: &[u32], longest: u8) -> Vec<u8> {
         }
     }
     lengths
+}
+
+/// The canonical code of each symbol of `lengths` (RFC 1951, Section 3.2.2), with its bits reversed: deflate sends
+/// a code first bit first. A symbol with no length has the code 0.
+fn canonical(lengths: &[u8]) -> [u16; LITERALS] {
+    let mut counts = [0; 16];
+    for &length in lengths {
+        counts[usize::from(length)] += 1;
+    }
+    counts[0] = 0;
+    // The next code of each length.
+    let mut next = [0u16; 16];
+    for length in 1..16 {
+        next[length] = (next[length - 1] + counts[length - 1]) << 1;
+    }
+    let mut codes = [0; LITERALS];
+    for (code, &length) in codes.iter_mut().zip(lengths) {
+        if length != 0 {
+            let next = &mut next[usize::from(length)];
+            *code = next.reverse_bits() >> (16 - length);
+            *next += 1;
+        }
+    }
+    codes
 }

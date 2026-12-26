@@ -85,18 +85,21 @@ fn broken_members_fail_with_their_rule() {
         (patched(&text, 10, 0x07), "a block has the reserved type"),
         (
             patched(&text, 10, text[10] | 0xf8),
-            "a dynamic block has too many codes",
+            "the code lengths of a block give no code",
         ),
         (
             patched(&stored, 13, stored[13] ^ 1),
             "the length of a stored block does not match its complement",
         ),
-        (block(&[0x05, 0x00, 0x02, 0x24]), "a repeat has no length before it"),
+        (
+            block(&[0x05, 0x00, 0x02, 0x24]),
+            "the code lengths of a block give no code",
+        ),
         (
             block(&[0x05, 0x01, 0x80, 0xe4, 0xff, 0x1f]),
-            "a repeat passes the last code length",
+            "the code lengths of a block give no code",
         ),
-        (block(&[0x03, 0x3e]), "a distance symbol is reserved"),
+        (block(&[0x03, 0x3e]), "a code names no length or distance"),
         (copy, "a copy reaches before the first byte"),
         (
             patched(&text, last - 7, text[last - 7] ^ 1),
@@ -128,10 +131,10 @@ fn broken_members_fail_with_their_rule() {
 }
 
 /// Contract: a sink that returns `Break` stops the member at once. The reader gives
-/// it no more bytes, and each later read and the finish fail with "the sink stopped the stream". After a sink stops
-/// an expansion bomb, inflation exceeds the stop by at most one delivery. That bound is 1 MiB plus one copy's final
-/// bytes, at most 258 bytes. Catches reading after `Break`, further sink calls after a stop, and successful finish
-/// after a sink stop. Oracle: `bomb-6.gz`, 16 MiB of zeros from zlib (`make.py`), and the bound of the design.
+/// it no more bytes, and each later read and the finish fail with "the sink stopped the stream". A give of an expansion
+/// bomb has 256 KiB, so inflation exceeds the stop by at most that. Catches reading after `Break`, further sink calls
+/// after a stop, and successful finish after a sink stop. Oracle: `bomb-6.gz`, 16 MiB of zeros from zlib (`make.py`),
+/// and the bound of the design.
 #[test]
 fn a_sink_stops_a_bomb_one_give_past_its_decision() {
     let bomb = fs::read(fixture("gzip/bomb-6.gz")).unwrap();
@@ -146,8 +149,7 @@ fn a_sink_stops_a_bomb_one_give_past_its_decision() {
         rule: "the sink stopped the stream",
     });
     assert_eq!((reader.read(&bomb, &mut stop), reader.finish()), (stopped, stopped));
-    assert_eq!(gives, 1);
-    assert!((1 << 20..(1 << 20) + 258).contains(&given), "{given}");
+    assert_eq!((gives, given), (1, 256 << 10));
 }
 
 /// Contract: `compress` gives one member that zlib inflates to its input. Equal inputs give equal bytes, at most 1.01

@@ -328,15 +328,9 @@ impl B3Stream {
     }
 }
 
-/// The CRC-32 of gzip (RFC 1952), as it streams: the check of each member that the gzip reader inflates.
+/// The CRC-32 of gzip (RFC 1952), as it streams: the check of each member that `sr` writes, and of each block of xz.
 #[derive(Clone, Debug, Default)]
 pub struct Crc32(rscrypto::checksum::Crc32);
-
-/// The checksum of a zlib stream before compression (RFC 1950).
-pub(crate) fn adler32(data: &[u8]) -> u32 {
-    use rscrypto::checksum::Checksum;
-    rscrypto::Adler32::checksum(data)
-}
 
 impl Crc32 {
     /// The zero-initialized JamCRC that LLVM writes in a COFF section definition.

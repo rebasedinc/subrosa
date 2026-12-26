@@ -47,22 +47,6 @@ fn the_path_of_an_observed_name_has_the_separator_of_the_host() {
     );
 }
 
-/// A tracer that leaves out the paths of `prefixes`. With `sdk`, it keys the SDK of macOS ([`Tracer::sdk`]).
-fn tracer(budget: &rt::Budget, prefixes: String, sdk: bool) -> Tracer {
-    Tracer {
-        library: PathBuf::new(),
-        prefixes,
-        embedded: Vec::new(),
-        entered: None,
-        sdk,
-        path: FastSet::default(),
-        programs: FastSet::default(),
-        budget: budget.clone(),
-        #[cfg(target_os = "macos")]
-        copies: None,
-    }
-}
-
 /// The trace of the run in `scope` whose records are `records`, each by its token, as `read` gives it. With `sdk`,
 /// the tracer keys the SDK of macOS ([`Tracer::sdk`]).
 fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> super::Trace {
@@ -72,7 +56,16 @@ fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> su
     }
     let prefix = dir.join("r-");
     rt::Runtime::new().unwrap().run(async |context| {
-        let tracer = tracer(context.buffers(), String::new(), sdk);
+        let tracer = Tracer {
+            library: PathBuf::new(),
+            prefixes: String::new(),
+            embedded: Vec::new(),
+            entered: None,
+            sdk,
+            path: FastSet::default(),
+            programs: FastSet::default(),
+            budget: context.buffers().clone(),
+        };
         read(
             &tracer,
             &prefix,
@@ -91,7 +84,16 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
     }
     let mut refused = None;
     rt::Runtime::new().unwrap().run(async |context| {
-        let tracer = tracer(context.buffers(), String::new(), false);
+        let tracer = Tracer {
+            library: PathBuf::new(),
+            prefixes: String::new(),
+            embedded: Vec::new(),
+            entered: None,
+            sdk: false,
+            path: FastSet::default(),
+            programs: FastSet::default(),
+            budget: context.buffers().clone(),
+        };
         let view = crate::engine::inputs::Candidate {
             saved: dir.join("saved"),
             edits: vec![PathBuf::from("source.rs")],
@@ -152,11 +154,16 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
         events.push(b"Z".to_vec());
         fs::write(dir.join("r-0"), record((7, 9), &events)).unwrap();
         let trace = rt::Runtime::new().unwrap().run(async |context| {
-            let tracer = tracer(
-                context.buffers(),
-                format!("{}/", crate::sys::fs::slashed(&store)),
-                false,
-            );
+            let tracer = Tracer {
+                library: PathBuf::new(),
+                prefixes: format!("{}/", crate::sys::fs::slashed(&store)),
+                embedded: Vec::new(),
+                entered: None,
+                sdk: false,
+                path: FastSet::default(),
+                programs: FastSet::default(),
+                budget: context.buffers().clone(),
+            };
             read(
                 &tracer,
                 &dir.join("r-"),

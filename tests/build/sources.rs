@@ -3698,7 +3698,7 @@ fn a_dependency_build_script_that_fails_runs_once() {
 }
 
 /// Contract: a dependency script that writes below its package through a program builds once on each Unix host, on its
-/// private copy. On macOS no tracer enters an Intel program, so the stamp of the copy shows the write, and no trace does.
+/// private copy. On macOS no tracer enters `/bin/sh`, so no trace shows its write, and the stamp of the copy shows it.
 /// A run that lacks a declared variable goes again with that variable. A run that changed nothing keeps a link in
 /// place of its copy, also when it started a program with no record. A script that fails after such a program fails
 /// its build after one run (SR5009).
@@ -3712,13 +3712,9 @@ fn a_dependency_build_script_that_fails_runs_once() {
 fn a_dependency_build_script_that_writes_through_a_shell_runs_once_on_its_private_copy() {
     let scratch = Scratch::new("script-shell");
     let shell = |command: &str| {
-        let intel = ["/usr/bin/arch", "-x86_64", "/bin/sh", "-c", command];
-        let words = &intel[if cfg!(target_os = "macos") { 0 } else { 2 }..];
         format!(
-            "fn main() {{\n    let status = std::process::Command::new({:?})\n        \
-             .args({:?})\n        .status()\n        .unwrap();\n    assert!(status.success());\n}}\n",
-            words[0],
-            &words[1..]
+            "fn main() {{\n    let status = std::process::Command::new(\"/bin/sh\")\n        \
+             .args([\"-c\", {command:?}])\n        .status()\n        .unwrap();\n    assert!(status.success());\n}}\n"
         )
     };
     let writes = shell("echo 'pub const WORD: &str = \"shell\";' > src/bindings.rs");
@@ -3781,45 +3777,6 @@ fn a_dependency_build_script_that_writes_through_a_shell_runs_once_on_its_privat
         "{stderr}"
     );
     assert_eq!(script_runs(&trace), 1);
-    fs::remove_file(&trace).unwrap();
-}
-
-/// Contract: on macOS, a build script that runs a `configure` script keeps its result, as on Linux. It runs again after a
-/// change of a file that only a tool of the shell read. The shell and each tool get their name, arguments, environment,
-/// and pipes, and give their exit code, as from the kernel. Catches a protected program that leaves no record, so that
-/// each build runs the script again, and a start that loses one of these. Oracle: the fixture, by hand.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_build_script_that_runs_a_configure_script_keeps_its_result() {
-    let scratch = Scratch::new("configure");
-    scratch.write(
-        "app/configure",
-        "#!/bin/sh -e\ntext=$(cat ../hidden.txt | tr a-z A-Z)\necho \"$0|$#|$1|$WORD|$text\" > \"$OUT_DIR/said\"\nexit 3\n",
-    );
-    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(scratch.0.join("app/configure"), executable).unwrap();
-    scratch.write(
-        "app/build.rs",
-        "fn main() {\n    let mut configure = std::process::Command::new(\"./configure\");\n    \
-         let status = configure.args([\"a b\", \"c\"]).env(\"WORD\", \"one\").status().unwrap();\n    \
-         assert_eq!(status.code(), Some(3));\n}\n",
-    );
-    scratch.write(
-        "app/src/main.rs",
-        "fn main() {\n    print!(\"{}\", include_str!(concat!(env!(\"OUT_DIR\"), \"/said\")));\n}\n",
-    );
-    let trace = scratch.0.with_extension("trace.json");
-    let said = || {
-        let built = scratch.sr(&["--trace", trace.to_str().unwrap(), "build"]);
-        assert_eq!(built.status.code(), Some(0));
-        let app = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
-        (script_runs(&trace), String::from_utf8(app.stdout).unwrap())
-    };
-    let text = |word: &str| format!("./configure|2|a b|one|{word}\n");
-    scratch.write("hidden.txt", "first\n");
-    assert_eq!([said(), said()], [(1, text("FIRST")), (0, text("FIRST"))]);
-    scratch.write("hidden.txt", "second\n");
-    assert_eq!(said(), (1, text("SECOND")));
     fs::remove_file(&trace).unwrap();
 }
 

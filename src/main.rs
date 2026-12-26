@@ -35,10 +35,6 @@ fn main() -> ExitCode {
     if let Some(exit) = subrosa::sys::process::supervise::enter(&args) {
         return exit;
     }
-    #[cfg(target_os = "macos")]
-    if let Some(exit) = subrosa::sys::process::copy::enter(&args) {
-        return exit;
-    }
     if let Some(code) = subrosa::view::cargo::serve(&args) {
         return ExitCode::from(code);
     }

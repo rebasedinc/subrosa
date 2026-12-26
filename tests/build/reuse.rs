@@ -1982,7 +1982,7 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
         .to_vec();
         cases.extend(if cfg!(windows) { windows } else { unix });
         cases.sort_unstable();
-        // On macOS, `/bin/sh` is bash, which reads the clock when it starts, so `starts_tool` always runs.
+        // On macOS, the tracer sees nothing of the protected `/bin/sh`, so `starts_tool` always runs.
         let known = |name| cfg!(not(target_os = "macos")) || name != "starts_tool";
         let run = |reused| Vec::from_iter(cases.iter().map(|&name| (name.to_owned(), reused && known(name))));
         assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{flags}");
@@ -2007,9 +2007,9 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
 }
 
 /// Contract: on Apple silicon, an Intel program runs as it does without subrosa: from a build script, as the interpreter of
-/// a script, as the part of a program that `arch` selects, and as the first process of a test. It loads no tracer, so its
-/// test runs each time. Catches the library of the tracer in its environment: dyld cannot load that library there, and
-/// ends the program with SIGABRT. Oracle: the program runs its arguments, by hand.
+/// a script, and as the first process of a test. It loads no tracer, so its test runs each time. Catches the library of
+/// the tracer in its environment: dyld cannot load that library there, and ends the program with SIGABRT. Oracle: the
+/// program runs its arguments, by hand.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn an_intel_program_runs_in_a_build_script_and_in_a_test() {
@@ -2030,9 +2030,9 @@ fn an_intel_program_runs_in_a_build_script_and_in_a_test() {
     scratch.write(
         "util/build.rs",
         &format!(
-            "fn main() {{\n    for words in [&[{program:?}][..], &[{script:?}], &[\"/usr/bin/arch\", \"-x86_64\"]] {{\n        \
-             let mut intel = std::process::Command::new(words[0]);\n        \
-             assert!(intel.args(&words[1..]).arg(\"/usr/bin/true\").status().unwrap().success());\n    }}\n}}\n"
+            "fn main() {{\n    for program in [{program:?}, {script:?}] {{\n        \
+             let mut intel = std::process::Command::new(program);\n        \
+             assert!(intel.arg(\"/usr/bin/true\").status().unwrap().success());\n    }}\n}}\n"
         ),
     );
     scratch.write("util/src/lib.rs", "#[test]\nfn passes() {}\n");
@@ -2645,7 +2645,8 @@ fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
     assert_eq!(explain(&scratch, "parent").get("result").text(), "incomplete-trace");
 }
 
-/// A cleared environment reaches the system program exactly. The trace still follows that program, so the pass is reused.
+/// A cleared environment reaches the system program exactly. A system program without
+/// a record cannot justify reuse, even when the assertion passes.
 #[cfg(unix)]
 #[test]
 fn a_cleared_environment_reaches_env() {
@@ -2663,7 +2664,7 @@ fn allowlist() {
     age(&scratch.0);
     let runs = reuses(&scratch, &[]);
     let expected = |reused| vec![("allowlist".to_owned(), reused)];
-    assert_eq!(runs, [expected(false), expected(true)]);
+    assert_eq!(runs, [expected(false), expected(cfg!(target_os = "linux"))]);
 }
 
 /// A grandchild inherits only caller settings and reads the only variable input.
@@ -2947,8 +2948,7 @@ fn a_conditional_clock_preserves_the_other_passes_and_explains_its_recovery() {
     assert_eq!(explain(&scratch, "listing").get("execution").text(), "disabled");
 }
 
-/// A listener alone is local. The system child requires a complete trace. Neither can exclude an independent pass. On
-/// macOS, `ps` gains privileges, so it loads no tracer.
+/// A listener alone is local. The system child requires a complete trace. Neither can exclude an independent pass.
 #[cfg(unix)]
 #[test]
 fn a_clock_a_listener_and_a_child_have_independent_decisions() {
@@ -2957,10 +2957,7 @@ fn a_clock_a_listener_and_a_child_have_independent_decisions() {
         r#"
 #[test] fn pure() { assert_eq!(1 + 1, 2); }
 #[test] fn reads_clock() { let _ = std::time::SystemTime::now(); }
-#[test] fn spawns_process() {
-    let program = if cfg!(target_os = "macos") { "/bin/ps" } else { "/usr/bin/true" };
-    assert!(std::process::Command::new(program).arg("-A").output().unwrap().status.success());
-}
+#[test] fn spawns_process() { assert!(std::process::Command::new("/usr/bin/true").status().unwrap().success()); }
 #[test] fn binds_socket() { let _ = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); }
 "#,
     );

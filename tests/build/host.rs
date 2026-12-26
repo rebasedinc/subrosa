@@ -471,9 +471,8 @@ fn a_traced_process_starts_sr_with_no_tracer_in_it() {
     );
 }
 
-/// An interpreter with no record can outlive its temporary script. The parent must report that start
+/// A protected interpreter can outlive its temporary script. The parent must report that start
 /// together with the other gaps. Two identical contexts need one run, even when no later command can reuse it.
-/// `osascript` has entitlements, and `ps` gains privileges, so neither one loads the tracer.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_check_reports_the_missing_children_of_a_deleted_script() {
@@ -488,12 +487,12 @@ fn a_check_reports_the_missing_children_of_a_deleted_script() {
         r##"use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 fn main() {
     let path = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("temporary");
-    fs::write(&path, "#!/usr/bin/osascript\nreturn\n").unwrap();
+    fs::write(&path, "#!/bin/sh -e\nexit 0\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(Command::new(&path).status().unwrap().success());
     fs::remove_file(path).unwrap();
     for _ in 0..2 {
-        assert!(Command::new("/bin/ps").arg("-A").output().unwrap().status.success());
+        assert!(Command::new("/usr/bin/uname").output().unwrap().status.success());
     }
 }"##,
     );
@@ -520,12 +519,12 @@ fn main() {
     }
     let [reason]: [String; 1] = scratch.why_scripts_ran().try_into().unwrap();
     assert!(reason.contains("package `util` has missing process records"));
-    assert!(reason.contains("/temporary` with interpreter `/usr/bin/osascript`"));
+    assert!(reason.contains("/temporary` with interpreter `/bin/sh`"));
     assert_eq!(
         reason
-            .matches("`build_script_build` started `/bin/ps`")
+            .matches("`build_script_build` started `/usr/bin/uname`")
             .collect::<Vec<_>>(),
-        ["`build_script_build` started `/bin/ps`"]
+        ["`build_script_build` started `/usr/bin/uname`"]
     );
 }
 

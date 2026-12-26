@@ -55,8 +55,8 @@ The timings cannot tell you how rustc used the value or how much time a change w
 
 ## Why does a build script run again on macOS?
 
-Run `sr why rebuild build-script-build`. Look for `missing process records` and a program or interpreter such as `/bin/ps`.
-macOS hides the inputs of a program with special rights. Subrosa can reuse the compiled script and still run it again.
+Run `sr why rebuild build-script-build`. Look for `missing process records` and a program or interpreter such as `/bin/sh`.
+macOS can hide inputs from a protected child process. Subrosa can reuse the compiled script and still run it again.
 
 ## Before the next build
 

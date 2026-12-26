@@ -1951,8 +1951,6 @@ impl Scanning<'_> {
             super::ENVIRONMENT_NOTES,
         ];
         let kept = ["CACHEDIR.TAG", super::EMPTY, super::LOG_NOTES];
-        #[cfg(target_os = "macos")]
-        let programs = super::programs();
         let mut replaced = Vec::new();
         for entry in self.scan.entries(&self.store.root) {
             let path = self.store.root.join(&entry);
@@ -1980,8 +1978,6 @@ impl Scanning<'_> {
                 // file with no other name counts here until the end of the sweep removes it.
                 _ if entry == super::SPLITS => self.scan.permanent(&path),
                 _ if kept.contains(&entry.as_str()) => self.scan.permanent(&path),
-                #[cfg(target_os = "macos")]
-                _ if programs.as_ref() == Some(&entry) => self.scan.permanent(&path),
                 _ if known.contains(&entry.as_str()) || scanned.contains(&entry) => {}
                 // An area of another format version, or another entry, is abandoned.
                 _ => self.scan.add(&path, entry, Class::Abandoned, (false, false, false)),

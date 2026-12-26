@@ -35,7 +35,7 @@ core::arch::global_asm!(
 
 #[cfg(target_os = "linux")]
 mod host {
-    use core::ffi::{c_int, c_void};
+    use core::ffi::c_int;
 
     pub(crate) const PRELOAD: &[u8] = b"LD_PRELOAD";
     pub(crate) const EINPROGRESS: c_int = 115;
@@ -81,16 +81,11 @@ mod host {
             _ => false,
         }
     }
-
-    /// Linux lets no start choose a processor.
-    pub(crate) const fn elsewhere(_: *const c_void) -> bool {
-        false
-    }
 }
 
 #[cfg(target_os = "macos")]
 mod host {
-    use core::ffi::{c_int, c_void};
+    use core::ffi::c_int;
 
     pub(crate) const PRELOAD: &[u8] = b"DYLD_INSERT_LIBRARIES";
     pub(crate) const EINPROGRESS: c_int = 36;
@@ -115,7 +110,7 @@ mod host {
     pub(crate) const GLOB_ALTDIRFUNC: c_int = 0x40;
     pub(crate) const GLOB_ABORTED: c_int = -2;
     pub(crate) const F_GETPATH: c_int = 50;
-    /// macOS reads no ELF image (see `supervised`).
+    /// macOS routes no program (see `supervised`).
     pub(crate) const ELF: usize = 0;
 
     /// Whether an open with `flags` takes a mode after them: one that creates a file.
@@ -127,24 +122,6 @@ mod host {
     /// a thread. Each other ID can give the time of day.
     pub(crate) const fn steady(id: c_int) -> bool {
         matches!(id, 4 | 5 | 6 | 8 | 9 | 12 | 16)
-    }
-
-    /// Whether the `attributes` of a start ask for a processor that the tracer does not serve, as `arch -x86_64` does.
-    pub(crate) fn elsewhere(attributes: *const c_void) -> bool {
-        unsafe extern "C" {
-            fn posix_spawnattr_getbinpref_np(
-                attributes: *const c_void,
-                count: usize,
-                processors: *mut u32,
-                found: *mut usize,
-            ) -> c_int;
-        }
-        let (mut processor, mut found) = (0, 0);
-        // SAFETY: these are the attributes of a start. The call writes one processor and the count.
-        let known = !attributes.is_null()
-            && unsafe { posix_spawnattr_getbinpref_np(attributes, 1, &raw mut processor, &raw mut found) } == 0;
-        // 0 names no processor, and `u32::MAX` is `CPU_TYPE_ANY`.
-        known && ![0, u32::MAX, crate::macho::HOST].contains(&processor)
     }
 }
 
@@ -224,17 +201,11 @@ const PROT_READ_WRITE: c_int = 3;
 const F_OK: c_int = 0;
 const X_OK: c_int = 1;
 const AF_UNIX: u16 = 1;
-/// The variable that names subrosa to the tracer, which starts subrosa in place of each program that loads no tracer
-/// (Linux), and in place of a protected program that has no copy yet (macOS).
+/// The variable that names subrosa to the tracer, which starts subrosa in place of each program that loads no tracer (Linux).
 const SUPERVISOR: &[u8] = b"SUBROSA_TRACE_SUPERVISOR";
 /// The variable that names the AppArmor profiles that confine a program, one on each line (Linux).
 #[cfg(target_os = "linux")]
 const CONFINED: &[u8] = b"SUBROSA_TRACE_CONFINED";
-/// The variable that names the directory of the signed copies of protected programs (macOS).
-const COPIES: &[u8] = b"SUBROSA_TRACE_COPIES";
-/// The argument that makes subrosa write a copy and run it.
-#[cfg(target_os = "macos")]
-const COPY: &CStr = c"--sr-copy";
 const SERVE: &[u8] = b"SUBROSA_TRACE_SERVE";
 const LOADER: &[u8] = b"SUBROSA_TRACE_LOADER";
 /// The variable that names the package of a run of a build script in the store, one prefix on each line.
@@ -330,7 +301,6 @@ struct State {
     supervisor: Text<PATH>,
     #[cfg(target_os = "linux")]
     confined: Text<PATH>,
-    copies: Text<PATH>,
     entropy: Text<96>,
     /// The stream of the entropy of the image, or none: the image serves no request.
     stream: Option<entropy::Stream>,
@@ -351,7 +321,6 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     supervisor: Text::new(),
     #[cfg(target_os = "linux")]
     confined: Text::new(),
-    copies: Text::new(),
     entropy: Text::new(),
     stream: None,
     pid: 0,
@@ -531,7 +500,6 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
             SUPERVISOR => state.supervisor.push(value),
             #[cfg(target_os = "linux")]
             CONFINED => state.confined.push(value),
-            COPIES => state.copies.push(value),
             ENTROPY => state.entropy.push(value),
             LOADER => {
                 loader = state.token.as_bytes() == b"0";
@@ -2116,14 +2084,6 @@ impl Start {
         if file.is_null() {
             return None;
         }
-        // macOS `posix_spawnp` calls the interposed `posix_spawn`, here with the start of a copy.
-        #[cfg(target_os = "macos")]
-        if strings(argv).nth(1) == Some(COPY.to_bytes())
-            // SAFETY: the file ends with a NUL byte.
-            && unsafe { CStr::from_ptr(file) }.to_bytes() == state.supervisor.as_bytes()
-        {
-            return None;
-        }
         let mut preload = None;
         let mut given = 0;
         for (index, text) in strings(env).enumerate() {
@@ -2170,7 +2130,7 @@ impl Start {
                 + 5 * PATH
                 + 2 * TOKEN
                 + arguments
-                + if cfg!(target_os = "macos") { 4 * PATH } else { 0 }
+                + if cfg!(target_os = "macos") { 513 } else { 0 }
                 + route
                 + 64
                 + preload.map_or(0, |(_, value)| value.len());
@@ -2200,11 +2160,7 @@ impl Start {
                 });
             }
             #[cfg(target_os = "macos")]
-            let mut head = [0; macho::BYTES];
-            #[cfg(target_os = "macos")]
-            let image = found.then(|| Image::new(&program, &mut head, &mut scratch)).flatten();
-            #[cfg(target_os = "macos")]
-            if image.as_ref().is_some_and(|image| image.foreign) {
+            if foreign(&program) {
                 return Some(Self {
                     token,
                     program,
@@ -2215,23 +2171,12 @@ impl Start {
                     scratch,
                 });
             }
-            #[cfg(target_os = "macos")]
-            let copy = image.and_then(|image| image.copy(&program, state, &mut scratch));
-            #[cfg(target_os = "macos")]
-            let preload = preload.filter(|_| copy.is_none());
             let list = scratch.pointers(given + 2)?;
-            let mut end = 0;
-            for entry in entries(env) {
-                // dyld takes its variables out of the environment of a protected program.
-                #[cfg(target_os = "macos")]
-                // SAFETY: the entry names a C string that lives for the call.
-                if copy.is_some() && unsafe { CStr::from_ptr(entry) }.to_bytes().starts_with(b"DYLD_") {
-                    continue;
-                }
-                // SAFETY: the list holds each entry of `env` and two more.
-                unsafe { *list.add(end) = entry };
-                end += 1;
+            if given != 0 {
+                // SAFETY: the first `given` entries are live until the call returns. Scratch is private.
+                unsafe { ptr::copy_nonoverlapping(env, list, given) };
             }
+            let mut end = given;
             let prefix = state.prefix.as_bytes();
             let marker = if matches!(preload, Some((_, []))) {
                 b".sr+"
@@ -2254,7 +2199,7 @@ impl Start {
                 Some((index, value)) => (index, b":".as_slice(), value),
                 None => {
                     end += 1;
-                    (end - 1, b"".as_slice(), b"".as_slice())
+                    (given, b"".as_slice(), b"".as_slice())
                 }
             };
             let entry = scratch.text(&[PRELOAD, b"=", prefix, marker, token.as_bytes(), separator, value])?;
@@ -2262,31 +2207,13 @@ impl Start {
             unsafe { *list.add(at) = entry };
             // SAFETY: the last slot terminates the array.
             unsafe { *list.add(end) = ptr::null() };
-            #[cfg(target_os = "macos")]
-            let route = match copy {
-                Some(copy) => {
-                    if !copy.made {
-                        // subrosa starts with no tracer, and gives the entry to the copy that it makes.
-                        // SAFETY: the entry is the last one.
-                        unsafe { *list.add(at) = ptr::null() };
-                    }
-                    let script = match searched && !file.to_bytes().contains(&b'/') {
-                        true => scratch.text(&[program.as_bytes()])?,
-                        false => file.as_ptr(),
-                    };
-                    Some(copy.route(state, script, argv, entry, &mut scratch)?)
-                }
-                None => None,
-            };
-            #[cfg(not(target_os = "macos"))]
-            let route = None;
             Some(Self {
                 token,
                 program,
                 argc,
                 arguments,
                 env: list.cast_const(),
-                route,
+                route: None,
                 scratch,
             })
         })();
@@ -2320,7 +2247,7 @@ impl Start {
         #[cfg(target_os = "macos")]
         let interpreter = {
             let saved = errno();
-            let head = start_of(self.program.as_ptr(), &mut bytes);
+            let head = start_of(&self.program, &mut bytes);
             set_errno(saved);
             macho::interpreter(head)
         };
@@ -2350,16 +2277,20 @@ impl Start {
     }
 }
 
-/// The first bytes of the file `program`. Empty for one that does not read, or that is no regular file.
+/// The first bytes of the file `program`. Empty for one that does not read, that is no regular file, or that macOS holds.
 #[cfg(target_os = "macos")]
-fn start_of(program: *const c_char, bytes: &mut [u8; macho::BYTES]) -> &[u8] {
+fn start_of<'a>(program: &Text<PATH>, bytes: &'a mut [u8; macho::BYTES]) -> &'a [u8] {
+    let path = program.as_bytes();
+    if path.is_empty() || path.starts_with(b"/bin/") || path.starts_with(b"/usr/bin/") {
+        return &[];
+    }
     // Darwin has the file type in the mode at byte four. Avoid opening devices and pipes.
     let mut stat = [0u64; 32];
-    if lookup(Call::Stat, program, stat.as_mut_ptr().cast()) != 0 || (stat[0] >> 32) & 0o170000 != 0o100000 {
+    if lookup(Call::Stat, program.as_ptr(), stat.as_mut_ptr().cast()) != 0 || (stat[0] >> 32) & 0o170000 != 0o100000 {
         return &[];
     }
     // SAFETY: the path ends in NUL. O_NONBLOCK (4) also covers a replacement pipe.
-    let fd = unsafe { real::open(program, O_CLOEXEC | 4, 0) };
+    let fd = unsafe { real::open(program.as_ptr(), O_CLOEXEC | 4, 0) };
     if fd < 0 {
         return &[];
     }
@@ -2372,123 +2303,17 @@ fn start_of(program: *const c_char, bytes: &mut [u8; macho::BYTES]) -> &[u8] {
     }
 }
 
-/// The program that the kernel of macOS runs for a start: the file, or the interpreter that a script names.
+/// Whether the kernel runs a program that loads no tracer for the file `program`: the file, or the interpreter of a script.
 #[cfg(target_os = "macos")]
-struct Image<'a> {
-    program: *const c_char,
-    /// The first line of the script. Empty for no script.
-    line: &'a [u8],
-    /// Whether the program loads no tracer ([`macho`]).
-    foreign: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl<'a> Image<'a> {
-    fn new(file: &Text<PATH>, bytes: &'a mut [u8; macho::BYTES], scratch: &mut Scratch) -> Option<Self> {
-        let own = start_of(file.as_ptr(), bytes);
-        let line = macho::line(own);
-        let mut bytes = [0; macho::BYTES];
-        let (program, head) = match macho::words(line).next() {
-            Some(path) => {
-                let program = scratch.text(&[path])?;
-                (program, start_of(program, &mut bytes))
-            }
-            None => (scratch.text(&[file.as_bytes()])?, own),
-        };
-        Some(Self {
-            program,
-            line,
-            foreign: macho::foreign(head),
-        })
-    }
-
-    /// The signed copy that runs in place of a program that the system protects (`SF_RESTRICTED`), because dyld loads no
-    /// library in the program itself. `None` for each other program, for one that gains privileges, and for one that
-    /// takes no copy: a file that nobody can execute then has the place of the copy. Also `None` for a script `file` that
-    /// this process cannot execute: the kernel refuses its start, and would not refuse the start of the copy.
-    fn copy(self, file: &Text<PATH>, state: &State, scratch: &mut Scratch) -> Option<Copied<'a>> {
-        let mut stat = [0u64; 32];
-        // The `struct stat` of Darwin has the mode at byte 4 and the flags at byte 116.
-        if state.copies.as_bytes().is_empty()
-            // SAFETY: the path ends with a NUL byte.
-            || unsafe { real::access(file.as_ptr(), X_OK) } != 0
-            || lookup(Call::Stat, self.program, stat.as_mut_ptr().cast()) != 0
-            || (stat[0] >> 32) & 0o176000 != 0o100000
-            || (stat[14] >> 32) & 0x80000 == 0
-        {
-            return None;
-        }
-        // The inode, the time of the last change, and the size name the file. A new macOS has another directory.
-        let mut identity = Text::<72>::new();
-        for number in [stat[1], stat[6], stat[12]] {
-            identity.push(b"-");
-            identity.number(number);
-        }
-        // SAFETY: the path ends with a NUL byte.
-        let path = unsafe { CStr::from_ptr(self.program) }.to_bytes();
-        let name = path.rsplit(|&byte| byte == b'/').next()?;
-        let copy = scratch.text(&[state.copies.as_bytes(), b"/", name, identity.as_bytes(), b"/", name])?;
-        // SAFETY: as above.
-        let [made, exists] = [X_OK, F_OK].map(|mode| unsafe { real::access(copy, mode) } == 0);
-        (made || !exists).then_some(Copied {
-            image: self,
-            copy,
-            made,
-        })
-    }
-}
-
-/// The signed copy of a protected program.
-#[cfg(target_os = "macos")]
-struct Copied<'a> {
-    image: Image<'a>,
-    copy: *const c_char,
-    /// Whether the copy exists. Else subrosa makes it.
-    made: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl Copied<'_> {
-    /// The program and the arguments that start the copy. The interpreter of `script` gets the words of the first line, the
-    /// script, and the arguments of `argv` after the first one, as from the kernel. subrosa gets `loader`, the entry of the
-    /// environment that loads the tracer in the copy that it makes.
-    fn route(
-        &self,
-        state: &State,
-        script: *const c_char,
-        argv: *const *const c_char,
-        loader: *const c_char,
-        scratch: &mut Scratch,
-    ) -> Option<(*const c_char, *const *const c_char)> {
-        let line = self.image.line;
-        let list = scratch.pointers(entries(argv).count() + line.len() + 7)?;
-        let mut end = 0;
-        let mut put = |text| {
-            // SAFETY: the list holds each argument and the null at the end.
-            unsafe { *list.add(end) = text };
-            end += 1;
-        };
-        let program = match self.made {
-            true => self.copy,
-            false => {
-                let subrosa = state.supervisor.as_ptr();
-                [subrosa, COPY.as_ptr(), loader, self.copy, self.image.program]
-                    .into_iter()
-                    .for_each(&mut put);
-                subrosa
-            }
-        };
-        for word in macho::words(line) {
-            put(scratch.text(&[word])?);
-        }
-        let scripted = !line.is_empty();
-        if scripted {
-            put(script);
-        }
-        entries(argv).skip(usize::from(scripted)).for_each(&mut put);
-        put(ptr::null());
-        Some((program, list.cast_const()))
-    }
+fn foreign(program: &Text<PATH>) -> bool {
+    let mut bytes = [[0; macho::BYTES]; 2];
+    let [own, other] = &mut bytes;
+    let head = start_of(program, own);
+    let Some(path) = macho::interpreter(head) else {
+        return macho::foreign(head);
+    };
+    let mut program = Text::new();
+    program.push(path) && macho::foreign(start_of(&program, other))
 }
 
 /// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).
@@ -3216,7 +3041,6 @@ fn replace(
 /// records the child.
 fn spawned(
     file: *const c_char,
-    attributes: *const c_void,
     argv: *const *const c_char,
     env: *const *const c_char,
     searched: bool,
@@ -3225,10 +3049,6 @@ fn spawned(
     let Some(mut start) = Start::new(file, argv, env, searched) else {
         return spawn(file, argv, env);
     };
-    if host::elsewhere(attributes) {
-        // No tracer loads there, so the program starts as it is, and writes no record.
-        (start.env, start.route) = (env, None);
-    }
     // The start is in the record before the child runs, so a kill of the image keeps the record of the child.
     let intent = record::intent([start.event(b'P', argv)]);
     // When subrosa does not start in place of the program, the program starts as it is, and writes no record.
@@ -4953,7 +4773,7 @@ unsafe extern "C" fn posix_spawn(
 ) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `posix_spawn`, and the caller keeps its contract.
-    spawned(path, attributes, argv, env, false, |path, argv, env| unsafe {
+    spawned(path, argv, env, false, |path, argv, env| unsafe {
         call(&NEXT, c"posix_spawn", ENOSYS, |next: Spawn| {
             next(pid, path, actions, attributes, argv, env)
         })
@@ -4971,7 +4791,7 @@ unsafe extern "C" fn posix_spawnp(
 ) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `posix_spawnp`, and the caller keeps its contract.
-    spawned(file, attributes, argv, env, true, |file, argv, env| unsafe {
+    spawned(file, argv, env, true, |file, argv, env| unsafe {
         call(&NEXT, c"posix_spawnp", ENOSYS, |next: Spawn| {
             next(pid, file, actions, attributes, argv, env)
         })

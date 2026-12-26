@@ -13,7 +13,7 @@ use std::{
 
 /// The rule by which a program loads no tracer, which the tracer follows too.
 #[path = "../../../tracer/src/macho.rs"]
-pub(super) mod macho;
+mod macho;
 
 /// Whether the kernel runs a program that loads no tracer for the file `program`: the file, or the interpreter of a script.
 pub(super) fn foreign(program: &Path) -> bool {

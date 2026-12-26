@@ -2997,13 +2997,6 @@ impl Exec<'_> {
             if run && !self.others(index) {
                 self.scripts.borrow_mut().push(prefix.clone());
             }
-            // The rule of the run lets no process of it write into the store, so it makes the copies of its own.
-            #[cfg(target_os = "macos")]
-            if !writes.is_empty()
-                && let Some((_, copies)) = settings.iter_mut().find(|(name, _)| name == process::copy::COPIES)
-            {
-                *copies = prefix.with_extension("copies").into_os_string();
-            }
             miss.trace = Some(prefix);
             Some(observation)
         } else {
@@ -4082,8 +4075,8 @@ impl Exec<'_> {
 
     /// The `rustdoc --test` of the doctests at `at` of `Units::doctests`: its program, directory, arguments,
     /// and variables. It reads its standard output. A default Mac link takes the `clang` of Xcode and its SDK, as the
-    /// compile of the library does ([`Exec::linker`]). Else rustc runs `/usr/bin/xcrun`, which writes no record, so no run
-    /// of the doctests is reused.
+    /// compile of the library does ([`Exec::linker`]). Else rustc runs `/usr/bin/cc` and `/usr/bin/xcrun`, SIP programs
+    /// that write no record, so no run of the doctests is reused.
     pub(super) fn doctest(&self, at: usize) -> ProcessSpec {
         let names = self.names.read();
         let (lib, inputs) = &self.units.doctests[at];

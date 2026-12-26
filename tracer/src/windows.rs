@@ -23,13 +23,29 @@ use crate::{
 
 use crate::metadata::{
     Call, FileApi, FileQuery, Identity, Validation,
-    nt::{ACCESS_DENIED, NtQueryAttributesFile, NtQueryFullAttributesFile, Object, Unicode, looked},
+    nt::{
+        ACCESS_DENIED, GET_REPARSE_POINT, NOT_A_REPARSE_POINT, NtQueryAttributesFile, NtQueryFullAttributesFile,
+        Object, Unicode, looked,
+    },
 };
 
 #[repr(C)]
 struct IoStatus {
     status: usize,
     information: usize,
+}
+
+/// The start of the block of a process, and of its parameters up to the handle of its working directory.
+#[repr(C)]
+struct Block {
+    _before: [usize; 4],
+    parameters: *const Parameters,
+}
+
+#[repr(C)]
+struct Parameters {
+    _before: [usize; 9],
+    directory: Handle,
 }
 
 #[repr(C)]
@@ -98,6 +114,19 @@ unsafe extern "system" {
         name: *const Unicode,
     ) -> i32;
     fn NtSetInformationFile(file: Handle, status: *mut IoStatus, info: Handle, len: u32, class: u32) -> i32;
+    fn NtFsControlFile(
+        file: Handle,
+        event: Handle,
+        apc: Handle,
+        context: Handle,
+        status: *mut IoStatus,
+        code: u32,
+        input: Handle,
+        input_len: u32,
+        output: Handle,
+        output_len: u32,
+    ) -> i32;
+    fn RtlGetCurrentPeb() -> *const Block;
     fn NtClose(handle: Handle) -> i32;
     fn NtQueryObject(file: Handle, class: u32, buffer: Handle, len: u32, returned: *mut u32) -> i32;
     fn NtTerminateProcess(process: Handle, status: u32) -> i32;
@@ -497,14 +526,28 @@ fn path(out: &mut Text<PATH>, units: &[u16]) -> bool {
     true
 }
 
-/// Adds the path of the open `file` to `out`. A file that a hook opened keeps the path of its open. Else the NT name
-/// of the file gives an excluded path, or the DOS name of a known volume. Only the first path on each volume takes its
-/// DOS name from Windows, which asks the mount manager each time.
+/// Adds the path of the open `file` to `out`. A file that a hook opened keeps the path of its open, and the working
+/// directory keeps the path that the process gave. Each other file has the path that Windows names ([`queried`]).
 fn handle_path(file: Handle, out: &mut Text<PATH>) -> bool {
-    recall(file, out) || queried(file, out)
+    recall(file, out) || working(file, out) || queried(file, out)
 }
 
-/// Adds the path that Windows names for the open `file` now to `out`.
+/// Adds the path of the working directory to `out` when `file` is its handle, which each relative Win32 open names. A
+/// link in that path stays, so a later change of the link shows.
+fn working(file: Handle, out: &mut Text<PATH>) -> bool {
+    // SAFETY: the block and the parameters stay mapped while the process runs. Another thread can change the handle.
+    let held = unsafe { ptr::read_volatile(&raw const (*(*RtlGetCurrentPeb()).parameters).directory) };
+    held == file && current(out)
+}
+
+/// Adds the path of the working directory to `out`, as the process gave it.
+fn current(out: &mut Text<PATH>) -> bool {
+    // SAFETY: the buffer holds `capacity` units.
+    win32_path(out, |units, capacity| unsafe { GetCurrentDirectoryW(capacity, units) })
+}
+
+/// Adds the path that Windows names for the open `file` now to `out`: an excluded path by its NT name, or its DOS name.
+/// Only the first path on each volume takes that name from Windows, which asks the mount manager each time.
 fn queried(file: Handle, out: &mut Text<PATH>) -> bool {
     // SAFETY: Windows checks the handle. Anonymous pipes have no filesystem path.
     if unsafe { GetFileType(file) } == 3 {
@@ -534,15 +577,19 @@ fn queried(file: Handle, out: &mut Text<PATH>) -> bool {
 /// FILE_NAME_OPENED: the name of a file as its open spelled it. Without it, Windows gives the long form of each name.
 const AS_OPENED: u32 = 8;
 
-/// Appends the name of the open file. Short paths fit on an application thread's stack.
-/// Windows returns the required size, including the terminator, when the first buffer is too short.
+/// Appends the name of the open file.
 fn final_path(file: Handle, flags: u32, out: &mut Text<PATH>) -> bool {
+    // SAFETY: Windows checks the handle. The buffer holds `capacity` units.
+    win32_path(out, |units, capacity| unsafe {
+        GetFinalPathNameByHandleW(file, units, capacity, flags)
+    })
+}
+
+/// Appends the path that `call` writes into a buffer of the given capacity. Short paths fit on an application thread's
+/// stack. Windows returns the required size, including the terminator, when the first buffer is too short.
+fn win32_path(out: &mut Text<PATH>, call: impl Fn(*mut u16, u32) -> u32) -> bool {
     let read = |units: &mut [u16]| {
-        let Ok(capacity) = u32::try_from(units.len()) else {
-            return 0;
-        };
-        // SAFETY: Windows checks the handle. The slice holds exactly capacity units.
-        unsafe { GetFinalPathNameByHandleW(file, units.as_mut_ptr(), capacity, flags) as usize }
+        u32::try_from(units.len()).map_or(0, |capacity| call(units.as_mut_ptr(), capacity) as usize)
     };
     let mut short = [0; 260];
     let len = read(&mut short);
@@ -1810,14 +1857,16 @@ unsafe extern "system" fn file_information_ex(file: Handle, class: u32, info: Ha
 
 /// Records the reply `info` of a query of the open `file` by the class `class` of `NtQueryInformationFile`, into a
 /// buffer of `query.capacity` bytes, which gave `status`. The position of a handle (14) is state of the process, and no field of
-/// a file. FileNameInformation (9) and FileNormalizedNameInformation (48) give the name of the file alone, and
-/// FileVolumeNameInformation (58) gives the name of its volume. The open of the file is the lookup of that name, and
-/// its event holds it, as the event of `realpath` does on Unix. Windows refuses a query for the rights of the handle
-/// (`STATUS_ACCESS_DENIED`), which the open of the image chose, so that reply holds no field of the file either.
+/// a file. Windows refuses a query for the rights of the handle (`STATUS_ACCESS_DENIED`), which the open of the image
+/// chose, so that reply holds no field of the file either. FileNameInformation (9), FileNormalizedNameInformation (48),
+/// and FileVolumeNameInformation (58) name the file or its volume, so they tell where the path of the open leads.
 /// FileBasicInformation (4) and FileNetworkOpenInformation (34) hold the fields of the attribute lookups of a path.
 fn handle_query(file: Handle, class: u32, info: *const u8, status: i32, query: FileQuery) {
-    if matches!(class, 9 | 14 | 48 | 58) || status.cast_unsigned() == ACCESS_DENIED {
+    if class == 14 || status.cast_unsigned() == ACCESS_DENIED {
         return;
+    }
+    if matches!(class, 9 | 48 | 58) {
+        return leads(file, late());
     }
     let ok = status == 0;
     let call = match (class, query.capacity) {
@@ -1854,16 +1903,20 @@ fn cover(class: u32, ok: bool) -> &'static [Call] {
 /// Records the reply `info` of a query of the open `file` by its handle, which succeeded when `ok` holds. `call` is
 /// the lookup of a path that gives the same fields, when one does. The file takes the name that Windows gives it
 /// now, and the validator repeats `call` there. With no such lookup, the tracer makes each lookup of `cover` there
-/// ([`covered`]). A pipe, the console, a device, and a path that the trace leaves out are no input: the run, or the
-/// process that started it, made the pipe for this execution, and no later run gets its fields again. Each other
-/// reply stays unverified.
+/// ([`covered`]). When the open named another path, a link led from there, which is an input too ([`leads`]). A pipe,
+/// the console, a device, and a path that the trace leaves out are no input: the run, or the process that started it,
+/// made the pipe for this execution, and no later run gets its fields again. Each other reply stays unverified.
 fn handle_metadata(file: Handle, call: Option<Call>, cover: &[Call], info: *const u8, ok: bool, query: FileQuery) {
-    // SAFETY: Windows checks the handle. A pipe or a character device is no file of a volume.
-    if matches!(unsafe { GetFileType(file) }, 2 | 3) {
+    if fileless(file) {
         return;
     }
     let (mut path, mut out) = (Text::new(), Text::new());
     let located = queried(file, &mut path);
+    let named_so =
+        |(name, ..): (&[u8], _, _)| case::strip_prefix(path.as_bytes(), &name[..name.len() - 1]) == Some(b"");
+    if located && Reading::of(file).is_some_and(|opened| !opened.name().is_none_or(named_so)) {
+        leads(file, late());
+    }
     match located.then(|| named(b'm', Some(path.as_bytes()), &mut out)) {
         Some(Named::Nothing) => {}
         // SAFETY: the successful query initialized the fields of `call` in the buffer of its caller.
@@ -1873,6 +1926,87 @@ fn handle_metadata(file: Handle, call: Option<Call>, cover: &[Call], info: *cons
         Some(Named::Path) if covered(cover, &out) => {}
         _ => record::unverified_query(late(), query, if located { path.as_bytes() } else { &[] }),
     }
+}
+
+/// Whether `file` is a pipe or a character device, which is no file of a volume.
+fn fileless(file: Handle) -> bool {
+    // SAFETY: Windows checks the handle.
+    matches!(unsafe { GetFileType(file) }, 2 | 3)
+}
+
+/// Gives `take` the path of the open `file`, whose reply a caller got, unless the file is no input. A file with no path
+/// leaves the reply unverified. `later` holds for a caller that the process loaded after its start.
+fn recorded(file: Handle, later: bool, take: impl FnOnce(&mut Text<PATH>)) {
+    if fileless(file) {
+        return;
+    }
+    let (mut path, mut out) = (Text::new(), Text::new());
+    match handle_path(file, &mut path).then(|| named(b'm', Some(path.as_bytes()), &mut out)) {
+        Some(Named::Nothing) => {}
+        Some(Named::Path) => take(&mut out),
+        _ => record::unverified(later),
+    }
+}
+
+/// Records where the path of the open `file` leads, because its caller got the real path, or a field of the file there.
+/// An open of a link itself follows only the links of its directory, so its event names that directory. The frame holds
+/// three paths, so it stays out of the frame of each other query.
+#[inline(never)]
+fn leads(file: Handle, later: bool) {
+    let itself = Reading::of(file).is_some_and(|opened| matches!(opened.name(), Some((_, Call::Reparse, _))));
+    recorded(file, later, |path| {
+        let mut real = Text::new();
+        if !final_path(file, 0, &mut real) {
+            return record::unverified(later);
+        }
+        for name in [&mut *path, &mut real].into_iter().filter(|_| itself) {
+            let end = name.as_bytes().iter().rposition(|&byte| byte == b'/');
+            name.truncate(end.map_or(0, |end| end + 1));
+        }
+        record::told(Call::Real, path, real.as_bytes(), later);
+    });
+}
+
+/// Records the text of a link that a program reads, or the status of that read. Each other control passes.
+unsafe extern "system" fn control(
+    file: Handle,
+    event: Handle,
+    apc: Handle,
+    context: Handle,
+    status: *mut IoStatus,
+    code: u32,
+    input: Handle,
+    input_len: u32,
+    output: Handle,
+    output_len: u32,
+) -> i32 {
+    // SAFETY: forward the original ABI and arguments.
+    let call = || unsafe {
+        NtFsControlFile(
+            file, event, apc, context, status, code, input, input_len, output, output_len,
+        )
+    };
+    if code != GET_REPARSE_POINT {
+        return call();
+    }
+    guarded_call(call, |result| {
+        recorded(file, late(), |path| match result.cast_unsigned() {
+            // SAFETY: success wrote this many bytes into the buffer of the caller.
+            0 => record::told(
+                Call::Link,
+                path,
+                unsafe { core::slice::from_raw_parts(output.cast(), (*status).information) },
+                late(),
+            ),
+            NOT_A_REPARSE_POINT => record::told(Call::Link, path, &[], late()),
+            _ => record::reply(
+                Call::Link,
+                (Validation::Repeat, late()),
+                &result.to_le_bytes(),
+                path.event(),
+            ),
+        });
+    })
 }
 
 /// Makes each lookup of `cover` at `path` now, and records each reply as one that the validator repeats. The frame
@@ -2516,7 +2650,7 @@ unsafe extern "system" fn duplicate(
         forget_private(source);
     }
     // SAFETY: forward the original ABI and arguments.
-    unsafe {
+    let status = unsafe {
         NtDuplicateObject(
             source_process,
             source,
@@ -2526,7 +2660,21 @@ unsafe extern "system" fn duplicate(
             attributes,
             options,
         )
+    };
+    // The second handle names its file by the path of the same open.
+    if status == 0
+        && !target.is_null()
+        && [source_process, target_process]
+            .iter()
+            .all(|process| process.addr() == usize::MAX)
+        && let Some(opened) = Reading::of(source)
+        && let Some((path, call, validation)) = opened.name()
+    {
+        let how = (call == Call::Reparse, validation == Validation::Repeat);
+        // SAFETY: a successful call wrote the handle.
+        remember(unsafe { *target }, &path[..path.len() - 1], how, false, false);
     }
+    status
 }
 
 unsafe extern "system" fn set_information(
@@ -2951,13 +3099,9 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
     let named = unsafe { QueryFullProcessImageNameW(process.process, 0, units.as_mut_ptr(), &raw mut size) } != 0
         && path(&mut program, &units[..size as usize]);
     let mut directory = Text::new();
-    let placed = dir.is_some_and(|dir| {
-        if !dir.is_empty() {
-            return path(&mut directory, dir);
-        }
-        // SAFETY: the buffer holds PATH units. This scope guards the tracer's own call.
-        let len = unsafe { GetCurrentDirectoryW(u32::try_from(PATH).unwrap_or(0), units.as_mut_ptr()) } as usize;
-        len > 0 && len < PATH && path(&mut directory, &units[..len])
+    let placed = dir.is_some_and(|dir| match dir {
+        [] => current(&mut directory),
+        dir => path(&mut directory, dir),
     });
     // No process writes into the memory of subrosa: subrosa loads this library itself, with the token that its ID
     // and creation time give. Defender quarantines a fresh subrosa that a traced process enters.
@@ -3129,7 +3273,7 @@ unsafe extern "system" fn create_process_a(
 }
 
 /// The real imported addresses and their replacements. Forwarded Win32 exports compare by their resolved addresses.
-fn hooks() -> [(usize, usize); 41] {
+fn hooks() -> [(usize, usize); 42] {
     [
         (NtCreateFile as *const () as usize, create_file as *const () as usize),
         (NtOpenFile as *const () as usize, open_file as *const () as usize),
@@ -3165,6 +3309,7 @@ fn hooks() -> [(usize, usize); 41] {
             NtSetInformationFile as *const () as usize,
             set_information as *const () as usize,
         ),
+        (NtFsControlFile as *const () as usize, control as *const () as usize),
         (NtClose as *const () as usize, close as *const () as usize),
         (NtDuplicateObject as *const () as usize, duplicate as *const () as usize),
         (
@@ -3330,8 +3475,11 @@ unsafe extern "system" fn final_path_w<const LATER: bool>(
     flags: u32,
 ) -> u32 {
     asked::<LATER>(record::PLACE);
-    // SAFETY: forward the original ABI and arguments.
-    unsafe { GetFinalPathNameByHandleW(file, path, capacity, flags) }
+    guarded_call(
+        // SAFETY: forward the original ABI and arguments.
+        || unsafe { GetFinalPathNameByHandleW(file, path, capacity, flags) },
+        |len| told_path::<LATER>(file, len, capacity),
+    )
 }
 
 unsafe extern "system" fn final_path_a<const LATER: bool>(
@@ -3341,8 +3489,18 @@ unsafe extern "system" fn final_path_a<const LATER: bool>(
     flags: u32,
 ) -> u32 {
     asked::<LATER>(record::PLACE);
-    // SAFETY: forward the original ABI and arguments.
-    unsafe { GetFinalPathNameByHandleA(file, path, capacity, flags) }
+    guarded_call(
+        // SAFETY: forward the original ABI and arguments.
+        || unsafe { GetFinalPathNameByHandleA(file, path, capacity, flags) },
+        |len| told_path::<LATER>(file, len, capacity),
+    )
+}
+
+/// The caller got the final path of `file` in `len` units, unless the call failed or needs a larger buffer.
+fn told_path<const LATER: bool>(file: Handle, len: u32, capacity: u32) {
+    if (1..capacity).contains(&len) {
+        leads(file, LATER);
+    }
 }
 
 unsafe extern "system" fn environment_w<const LATER: bool>() -> *mut u16 {
@@ -3503,11 +3661,19 @@ late! {
     late_attributes => GetFileAttributesW(name: *const u16) -> u32;
     late_attributes_ex => GetFileAttributesExW(name: *const u16, level: i32, info: Handle) -> i32;
     late_times => GetFileTime(file: Handle, created: *mut u64, accessed: *mut u64, written: *mut u64) -> i32;
+    late_control => control(
+        file: Handle, event: Handle, apc: Handle, context: Handle, status: *mut IoStatus, code: u32, input: Handle,
+        input_len: u32, output: Handle, output_len: u32
+    ) -> i32;
+    late_device => DeviceIoControl(
+        device: Handle, code: u32, input: Handle, input_len: u32, output: Handle, output_len: u32, returned: *mut u32,
+        overlapped: Handle
+    ) -> i32;
 }
 
 /// Each function that gives native metadata to its caller, with its hook for the import slot of an image that the
 /// process loaded after its start.
-fn lates() -> [(usize, usize); 18] {
+fn lates() -> [(usize, usize); 20] {
     macro_rules! slot {
         ($original:ident, $hook:ident) => {
             ($original as *const () as usize, $hook as *const () as usize)
@@ -3544,6 +3710,8 @@ fn lates() -> [(usize, usize); 18] {
         slot!(GetFileAttributesW, late_attributes),
         slot!(GetFileAttributesExW, late_attributes_ex),
         slot!(GetFileTime, late_times),
+        slot!(NtFsControlFile, late_control),
+        slot!(DeviceIoControl, late_device),
     ]
 }
 

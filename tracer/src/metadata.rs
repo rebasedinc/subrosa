@@ -309,11 +309,11 @@ impl Call {
 pub(crate) const RIGHTS: [(core::ffi::c_int, Call); 3] =
     [(4, Call::Readable), (2, Call::Writable), (1, Call::Executable)];
 
-/// Gives `take` the input of the digest of a reply to `call` for `path`. For [`Call::Link`], it is the text of the link.
+/// Gives `take` the input of the digest of a reply to `call` for `path`. For [`Call::Link`], it is the text of the link:
+/// on Windows, its whole reparse data.
 /// For [`Call::Real`], `text` is the real path. Its input is the way there from `path`: `../` for each part of `path`
 /// after the last directory that both share, then the other parts of `text`. So each checkout gives an equal digest for
 /// a link into the checkout.
-#[cfg(unix)]
 pub(crate) fn digested(call: Call, path: &[u8], text: &[u8], mut take: impl FnMut(&[u8])) {
     if call == Call::Link {
         return take(text);
@@ -436,6 +436,10 @@ pub(crate) mod nt {
 
     /// `STATUS_ACCESS_DENIED`.
     pub(crate) const ACCESS_DENIED: u32 = 0xc000_0022;
+    /// `FSCTL_GET_REPARSE_POINT`, which gives the text of a link.
+    pub(crate) const GET_REPARSE_POINT: u32 = 0x0009_00a8;
+    /// `STATUS_NOT_A_REPARSE_POINT`: the file is no link.
+    pub(crate) const NOT_A_REPARSE_POINT: u32 = 0xc000_0275;
 
     /// The tag of a lookup of the attributes of a path that gave `status`, by the class that the stat of subrosa gives
     /// again at the next build: `S` for a path that exists, also a directory where the lookup asked for a file, `A` for

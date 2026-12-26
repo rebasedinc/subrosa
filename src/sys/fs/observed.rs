@@ -2,7 +2,7 @@
 
 use crate::{
     digest::{B3, B3Stream},
-    format::trace::{Call, Validation},
+    format::trace::{Call, Validation, metadata::digested},
 };
 use std::path::Path;
 
@@ -243,10 +243,17 @@ pub(crate) fn observed(path: &Path, call: Call) -> Option<B3> {
     sample(path, call, |bytes| keyed(call, bytes))
 }
 
+/// The digest of the reply `text` to `call` for `path`, as the tracer records it ([`digested`]).
+fn told(call: Call, path: &[u8], text: &[u8]) -> [u8; 32] {
+    let mut hash = B3Stream::default();
+    digested(call, path, text, |part| hash.update(part));
+    *hash.digest().as_bytes()
+}
+
 #[cfg(unix)]
 #[expect(unsafe_code, reason = "stat writes the native result that the tracer encoded")]
 pub(crate) fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
-    use crate::format::trace::metadata::{RIGHTS, digested};
+    use crate::format::trace::metadata::RIGHTS;
     use std::{
         mem::MaybeUninit,
         os::unix::ffi::{OsStrExt, OsStringExt},
@@ -276,9 +283,7 @@ pub(crate) fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) ->
                 Err(Some(libc::EINVAL)) if call == Call::Link => Vec::new(),
                 Err(error) => return Some(take(&mut error?.to_le_bytes())),
             };
-            let mut hash = B3Stream::default();
-            digested(call, bytes, &text, |part| hash.update(part));
-            return Some(take(&mut { *hash.digest().as_bytes() }));
+            return Some(take(&mut told(call, bytes, &text)));
         }
         Call::Readable | Call::Writable | Call::Executable => {
             let (mode, _) = RIGHTS.into_iter().find(|(_, right)| *right == call)?;
@@ -342,9 +347,18 @@ fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Opti
     let error = match call {
         Call::Directory64 | Call::Named64 => return directory64(path, call, take),
         Call::Listing => return listing(path, take),
-        Call::File | Call::Reparse | Call::FileId | Call::RemoteDevice | Call::All => {
+        Call::Real => {
+            // A record names a file without the verbatim prefix.
+            let [path, real] = [path, &super::real(path).ok()?].map(|path| {
+                let bytes = super::slashed_bytes(path);
+                let rest = (bytes.strip_prefix(b"//?/UNC/")).or_else(|| bytes.strip_prefix(b"//?/"));
+                rest.unwrap_or(&bytes).to_vec()
+            });
+            return Some(take(&mut told(call, &path, &real)));
+        }
+        Call::File | Call::Reparse | Call::FileId | Call::RemoteDevice | Call::All | Call::Link => {
             const _: () = assert!(size_of::<BY_HANDLE_FILE_INFORMATION>() == 52);
-            let flags = if call == Call::Reparse {
+            let flags = if matches!(call, Call::Reparse | Call::Link) {
                 FILE_FLAG_OPEN_REPARSE_POINT
             } else {
                 0
@@ -354,6 +368,36 @@ fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Opti
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
                 .open(path)
                 .ok()?;
+            if call == Call::Link {
+                use crate::format::trace::metadata::nt::{GET_REPARSE_POINT, NOT_A_REPARSE_POINT};
+                use windows_sys::{
+                    Wdk::Storage::FileSystem::NtFsControlFile,
+                    Win32::{Storage::FileSystem::MAXIMUM_REPARSE_DATA_BUFFER_SIZE, System::IO::IO_STATUS_BLOCK},
+                };
+                let mut status = IO_STATUS_BLOCK::default();
+                let mut text = vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
+                // SAFETY: the synchronous file, the status, and the buffer of this size live through the call.
+                let result = unsafe {
+                    NtFsControlFile(
+                        file.as_raw_handle(),
+                        ptr::null_mut(),
+                        None,
+                        ptr::null(),
+                        &raw mut status,
+                        GET_REPARSE_POINT,
+                        ptr::null(),
+                        0,
+                        text.as_mut_ptr().cast(),
+                        MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+                    )
+                };
+                let text = match result.cast_unsigned() {
+                    0 => text.get(..status.Information)?,
+                    NOT_A_REPARSE_POINT => &[],
+                    _ => return Some(take(&mut result.to_le_bytes())),
+                };
+                return Some(take(&mut told(call, &[], text)));
+            }
             if call == Call::All {
                 use crate::format::trace::metadata::nt::{ALL_BYTES, all_fields};
                 use windows_sys::{

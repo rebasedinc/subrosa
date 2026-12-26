@@ -1072,7 +1072,7 @@ fn events(notification: &libc::seccomp_notif) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
                     Effect::Link => b'K',
                     Effect::Write => b'W',
                 };
-                if matches!(tag, b'S' | b'R') && leads(&path) {
+                if leads(tag, &path) {
                     events.push((reply(&path, Call::Real)?, path.clone()));
                 }
                 events.push((vec![tag], path));
@@ -1187,11 +1187,12 @@ fn reply(path: &[u8], call: Call) -> Option<Vec<u8>> {
     })
 }
 
-/// Whether `path` is a directory with another real path. The program names each entry that it finds there by the real
-/// path, so no event of the entry shows a link in `path`.
-fn leads(path: &[u8]) -> bool {
+/// Whether `path`, which gave `tag`, is a file that the program read, or a directory, with another real path. The program
+/// names an entry of the directory, and asks for the fields of the open file, by the real path, so no other event shows a
+/// link in `path`.
+fn leads(tag: u8, path: &[u8]) -> bool {
     let path = Path::new(OsStr::from_bytes(path));
-    path.is_dir() && crate::sys::fs::real(path).is_ok_and(|real| real != path)
+    (tag == b'R' || tag == b'S' && path.is_dir()) && crate::sys::fs::real(path).is_ok_and(|real| real != path)
 }
 
 /// Whether `name`, which `/proc` gives for an open file, is that of a file with no entry. The kernel adds ` (deleted)`

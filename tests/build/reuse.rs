@@ -5,10 +5,10 @@ use super::age;
 #[cfg(target_os = "linux")]
 use super::bounded;
 use super::json::Json;
+use super::link_dir;
 use super::pinned;
 use super::records;
 use std::fs;
-#[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -1788,22 +1788,60 @@ fn a_lookup_keeps_its_pass_when_the_directory_gains_an_entry() {
 }
 
 /// The cases of [`a_case_runs_again_after_a_change_of_a_link_or_of_a_right`]. Each asks about `link`, which leads to `a`,
-/// or about the rights of `tool`, and passes only before the change.
-#[cfg(unix)]
-const LINK_CASES: &str = r#"use std::{env, ffi::{CString, c_char}, fs, path::{Path, PathBuf}, process::Command};
+/// or about the rights of `tool`, and passes only before the change. The time of `a/same` is 10^9 s after the Unix epoch.
+const LINK_CASES: &str = r#"use std::{env, fs, path::{Path, PathBuf}, process::Command, time::{Duration, UNIX_EPOCH}};
 
+#[cfg(unix)]
 unsafe extern "C" {
-    fn access(path: *const c_char, right: i32) -> i32;
-    fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+    fn access(path: *const std::ffi::c_char, right: i32) -> i32;
+    fn openat(dir: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileInformationByHandleEx(file: *mut std::ffi::c_void, class: i32, info: *mut u64, len: u32) -> i32;
 }
 
 fn at(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
 }
 
+/// What Windows gives for `class` of the open file `link/same`.
+#[cfg(windows)]
+fn asked(class: i32) -> [u64; 128] {
+    use std::os::windows::io::AsRawHandle;
+    let (file, mut info) = (fs::File::open(at("link/same")).unwrap(), [0; 128]);
+    // SAFETY: the handle is open, and the buffer holds 1024 bytes.
+    assert_ne!(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class, info.as_mut_ptr(), 1024) }, 0);
+    info
+}
+
+/// `FileBasicInfo` holds the write time, in units of 100 ns since 1601.
+#[cfg(windows)]
+#[test]
+fn asks_fields() {
+    assert_eq!(asked(0)[2], 126_444_736_000_000_000);
+}
+
+/// `FileNameInfo` holds the real path after its length.
+#[cfg(windows)]
+#[test]
+fn asks_name() {
+    let units: Vec<u16> = asked(2).iter().flat_map(|word| [0, 16, 32, 48].map(|bit| (word >> bit) as u16)).collect();
+    assert!(String::from_utf16(&units[2..2 + units[0] as usize / 2]).unwrap().ends_with(r"\a\same"));
+}
+
+#[test]
+fn asks_time() {
+    let file = fs::File::open(at("link/same")).unwrap().try_clone().unwrap();
+    assert_eq!(file.metadata().unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(1_000_000_000));
+}
+
+#[cfg(unix)]
 #[test]
 fn checks_right() {
-    let tool = CString::new(at("tool").to_str().unwrap()).unwrap();
+    let tool = std::ffi::CString::new(at("tool").to_str().unwrap()).unwrap();
     // SAFETY: the name ends with a NUL byte.
     assert_eq!(unsafe { access(tool.as_ptr(), 1) }, 0);
 }
@@ -1814,6 +1852,7 @@ fn enters_link() {
     assert_eq!(fs::read("name").unwrap(), b"a\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn opens_link() {
     use std::{io::Read, os::fd::{AsRawFd, FromRawFd}};
@@ -1827,7 +1866,7 @@ fn opens_link() {
 
 #[test]
 fn reads_link() {
-    assert_eq!(fs::read_link(at("link")).unwrap(), Path::new("a"));
+    assert!(fs::read_link(at("link")).unwrap().ends_with("a"));
 }
 
 #[test]
@@ -1847,20 +1886,19 @@ fn starts_in_link() {
 
 #[test]
 fn starts_tool() {
-    assert!(Command::new(at("tool")).status().unwrap().success());
+    let tool = if cfg!(windows) { "link/tool.exe" } else { "tool" };
+    assert!(Command::new(at(tool)).output().unwrap().status.success());
 }
 "#;
 
 /// Contract (the reuse of a test case): the text of a link, the place where a path leads, and a right that the host gives
 /// are inputs of a case. `link` first leads to `a`, then to `b`, which has the same names, and `tool` loses its right to
-/// execute. Catches a stale pass: a case that enters `link` names each file by its real path, and the event of a lookup
-/// said only that its path is there, so no input of the case changed. Oracle: each case asserts the state before the
-/// change, so it must fail after it. On Linux, the same cases run as static programs too, whose calls `sr` supervises.
-#[cfg(unix)]
+/// execute. Catches a stale pass: a case that enters `link`, or asks for a field of a file that it opened there, names
+/// the file by its real path, and the event of a lookup said only that its path is there, so no input of the case
+/// changed. Oracle: each case asserts the state before the change, so it must fail after it. On Linux, the same cases run
+/// as static programs too, whose calls `sr` supervises. Windows has no right to execute, so `link` leads to the tool.
 #[test]
 fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
     let linked = "\n[target.\"cfg(all())\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
     for flags in ["", linked]
         .into_iter()
@@ -1873,27 +1911,53 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
             scratch.write(&format!("util/{dir}/name"), &format!("{dir}\n"));
             scratch.write(&format!("util/{dir}/same"), "");
         }
+        let [a, b, link, tool] = ["a", "b", "link", "tool"].map(|name| scratch.0.join("util").join(name));
+        let right = |mode: u32| {
+            #[cfg(unix)]
+            fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+            #[cfg(windows)]
+            let _ = (&tool, mode);
+        };
         scratch.write("util/tool", "#!/bin/sh\n");
-        let [link, tool] = ["link", "tool"].map(|name| scratch.0.join("util").join(name));
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        symlink("a", &link).unwrap();
+        right(0o755);
+        if let Some(system) = std::env::var_os("SystemRoot") {
+            fs::copy(Path::new(&system).join("System32/hostname.exe"), a.join("tool.exe")).unwrap();
+            scratch.write("util/b/tool.exe", "");
+        }
+        link_dir(&a, &link);
         age(&scratch.0);
-        let cases = [
-            "checks_right",
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        (fs::File::options()
+            .write(true)
+            .open(a.join("same"))
+            .unwrap()
+            .set_modified(time))
+        .unwrap();
+        let (windows, unix): (&[&str], &[&str]) = (&["asks_fields", "asks_name"], &["checks_right", "opens_link"]);
+        let mut cases = [
+            "asks_time",
             "enters_link",
-            "opens_link",
             "reads_link",
             "resolves_link",
             "starts_in_link",
             "starts_tool",
-        ];
+        ]
+        .to_vec();
+        cases.extend(if cfg!(windows) { windows } else { unix });
+        cases.sort_unstable();
         // On macOS, the tracer sees nothing of the protected `/bin/sh`, so `starts_tool` always runs.
-        let known = |name| cfg!(target_os = "linux") || name != "starts_tool";
-        let run = |reused| cases.map(|name| (name.to_owned(), reused && known(name))).to_vec();
+        let known = |name| cfg!(not(target_os = "macos")) || name != "starts_tool";
+        let run = |reused| Vec::from_iter(cases.iter().map(|&name| (name.to_owned(), reused && known(name))));
         assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{flags}");
-        fs::remove_file(&link).unwrap();
-        symlink("b", &link).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
+        // A junction goes as a directory goes.
+        (if cfg!(windows) {
+            fs::remove_dir(&link)
+        } else {
+            fs::remove_file(&link)
+        })
+        .unwrap();
+        link_dir(&b, &link);
+        right(0o644);
         let ran = scratch.sr(&["--format", "json", "test", "-p", "util"]);
         let stdout = String::from_utf8(ran.stdout).unwrap();
         let mut failed: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))

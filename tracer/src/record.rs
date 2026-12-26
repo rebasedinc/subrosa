@@ -595,6 +595,14 @@ pub(crate) fn reply(
     push([&[validation as u8, operation, len], value, path]);
 }
 
+/// Records the digest of the reply `text` to `call` for `path` ([`digested`](crate::metadata::digested)).
+pub(crate) fn told<const N: usize>(call: crate::metadata::Call, path: &Text<N>, text: &[u8], later: bool) {
+    let mut hash = crate::hash::Hasher::new();
+    crate::metadata::digested(call, path.as_bytes(), text, |part| hash.update(part));
+    let validation = (crate::metadata::Validation::Repeat, later);
+    reply(call, validation, &hash.finish(), path.event());
+}
+
 /// The record misses an event, so subrosa keeps no result of the run.
 pub(crate) fn gap() {
     if let Some(record) = record() {

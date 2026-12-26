@@ -65,8 +65,9 @@
 //! They hold the basic, standard, internal, extended-attribute, alignment, and name fields, without padding.
 //! The name contains its full byte length and the four bytes that the caller received. The length determines the status.
 //! Access, mode, and position belong to the open handle. The file's change time also tracks changes to its permissions.
-//! Operation 22 records the 32-byte BLAKE3 digest of the text of a link (Unix), or of no text for a path that is no link.
-//! Operation 23 records the BLAKE3 digest of the way from a path to its real path (Unix): `../` for each part of the path
+//! Operation 22 records the 32-byte BLAKE3 digest of the text of a link, or of no text for a path that is no link.
+//! The text on Windows is the whole reparse data.
+//! Operation 23 records the BLAKE3 digest of the way from a path to its real path: `../` for each part of the path
 //! after the last directory that both share, then each other part of the real path with a `/` after it.
 //! Operations 24 to 26 record the byte 1 when the host gives a right to a path (Unix): to read, to write, or to execute.
 //! A metadata frame starts with `m` for a repeatable lookup or `v` for comparison during this run only.

@@ -122,8 +122,8 @@ mod host {
 }
 
 use crate::{
-    hash::Hasher,
-    metadata::{Call, RIGHTS, Validation, digested},
+    metadata::{Call, RIGHTS, Validation},
+    record::told,
 };
 
 /// A hook `$name` that calls `$hook` with the arguments of the call and then the address that the call returns to,
@@ -1078,7 +1078,7 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(
         }
     };
     let fields = opened.and_then(|(file, at)| held(file, recorded.then(|| at.or_else(stamp)).flatten(), state));
-    if let (Some((file, _)), Some((_, true))) = (opened, fields) {
+    if let (Some((file, _)), Some(_)) = (opened, fields) {
         let mut name = Text::new();
         if !dir_of(file.descriptor(), &mut name) || name.as_bytes() != full.as_bytes() {
             entered(&full);
@@ -1207,15 +1207,8 @@ fn recorded(dirfd: c_int, path: *const c_char, take: impl FnOnce(&Text<PATH>)) {
     set_errno(saved);
 }
 
-/// Records the digest of the reply `text` of `call` for `path` ([`digested`]).
-fn told(call: Call, path: &Text<PATH>, text: &[u8], late: bool) {
-    let mut hash = Hasher::new();
-    digested(call, path.as_bytes(), text, |part| hash.update(part));
-    record::reply(call, (Validation::Repeat, late), &hash.finish(), path.event());
-}
-
-/// Records where the directory `path` leads. The image names each entry that it finds there by the real path of the
-/// directory, so no other event of the entry shows a link in `path`.
+/// Records where the open or entered `path` leads. The image names an entry of the directory, and asks for the fields or
+/// the path of the open file, by the real path, so no other event shows a link in `path`.
 fn entered(path: &Text<PATH>) {
     let mut real = Text::<PATH>::new();
     // SAFETY: the path ends with a NUL byte, and the buffer holds the longest path of the host.

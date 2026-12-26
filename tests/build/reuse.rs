@@ -1736,30 +1736,42 @@ fn a_case_whose_fixture_is_gone_at_its_end_keeps_no_pass() {
     run(1, "failed");
 }
 
-/// The case of [`a_case_keeps_its_pass_when_the_directory_of_an_absent_path_gains_an_entry`]: it looks for a file that
-/// is absent, then makes and removes another entry of the same directory through a link below the store.
+/// The cases of [`a_lookup_keeps_its_pass_when_the_directory_gains_an_entry`]: one finds a directory, and the other finds
+/// no file there. Each then makes and removes another entry of the directory through a link below the store.
 #[cfg(unix)]
-const ABSENT_CASE: &str = r#"#[test]
-fn finds_no_entry() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!dir.join("absent").exists());
-    let alias = dir.parent().unwrap().join("store").join("alias");
-    std::os::unix::fs::symlink(dir, &alias).unwrap();
-    std::fs::write(alias.join("other"), "").unwrap();
-    std::fs::remove_file(alias.join("other")).unwrap();
+const LOOKUP_CASES: &str = r#"const DIR: &str = env!("CARGO_MANIFEST_DIR");
+
+fn change(name: &str) {
+    let alias = std::path::Path::new(DIR).parent().unwrap().join("store").join(name);
+    std::os::unix::fs::symlink(DIR, &alias).unwrap();
+    std::fs::write(alias.join(name), "").unwrap();
+    std::fs::remove_file(alias.join(name)).unwrap();
     std::fs::remove_file(&alias).unwrap();
+}
+
+#[test]
+fn finds_the_directory() {
+    std::fs::canonicalize(DIR).unwrap();
+    change("one");
+}
+
+#[test]
+fn finds_no_entry() {
+    assert!(!std::path::Path::new(DIR).join("absent").exists());
+    change("two");
 }
 "#;
 
-/// Contract (the reuse of a test case): a lookup that found no entry keeps its pass while the path stays absent. Its
-/// directory can gain and lose each other entry, as `/tmp` does while a case runs. The case changes its directory
-/// through a link below the store, which the tracer does not record, as a process outside the run does. Catches a
-/// pass that the time of the directory of an absent path refuses, which never lets the case be reused beside
-/// another process. The first run records the clean pass. The second reuses it.
+/// Contract (the reuse of a test case): a lookup of a directory, or of a path that is absent from it, reads no other
+/// entry. So the case keeps its pass while the directory gains and loses other entries, as `/tmp` and
+/// `target/debug/deps` do while a case runs. The case changes its directory through a link below the store, which the
+/// tracer does not record, as a process outside the run does. Catches a pass that the time of the directory refuses,
+/// which never lets the case be reused beside another process. The first run records each clean pass. The second
+/// reuses it.
 #[cfg(unix)]
 #[test]
-fn a_case_keeps_its_pass_when_the_directory_of_an_absent_path_gains_an_entry() {
-    let scratch = reuse_cases("test-reuse-absent", ABSENT_CASE);
+fn a_lookup_keeps_its_pass_when_the_directory_gains_an_entry() {
+    let scratch = reuse_cases("test-reuse-lookup", LOOKUP_CASES);
     age(&scratch.0);
     for reused in [false, true] {
         let ran = scratch.sr(&["--format", "json", "test", "-p", "util"]);
@@ -1769,7 +1781,7 @@ fn a_case_keeps_its_pass_when_the_directory_of_an_absent_path_gains_an_entry() {
             .collect();
         assert_eq!(
             (ran.status.code(), cases),
-            (Some(0), vec![("passed".to_owned(), reused)]),
+            (Some(0), vec![("passed".to_owned(), reused); 2]),
             "{stdout}"
         );
     }

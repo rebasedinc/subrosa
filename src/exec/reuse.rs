@@ -725,24 +725,24 @@ impl Inputs<'_> {
         }
         // A path that changed at or after the start may hold another state than the case read. An entry that came and
         // went changed its directory. The time of a directory moves with each other entry, so a lookup keeps its own
-        // stat. A search reads `PATH`. The reader of the trace compared each metadata reply with the state after the
-        // run, so its path takes no time here: the directory of a path that is absent can gain an entry of another
-        // process.
+        // stat. A lookup of a directory reads none of its entries, so only a change of its parent can replace it. A
+        // search reads `PATH`. The reader of the trace compared each metadata reply with the state after the run, so
+        // its path takes no time here: the directory of a path that is absent can gain an entry of another process.
         let timed = |look: &Look| !matches!(look, Look::Search | Look::Metadata(_));
         let paths: Vec<(PathBuf, Look)> = (observed.paths.iter().filter(|(_, look, _)| timed(look)))
             .map(|(name, look, _)| (super::trace::path(&self.environment.root, name), *look))
             .collect();
         let late = move |(path, look): (PathBuf, Look)| {
-            let stat = crate::sys::fs::metadata(&path).ok();
-            let stat = match look {
-                Look::Kind => stat,
-                _ => stat.or_else(|| {
-                    path.ancestors()
-                        .skip(1)
-                        .find_map(|dir| crate::sys::fs::metadata(dir).ok())
-                }),
-            };
-            stat.is_some_and(|stat| stat.changed() >= started)
+            let mut stats = path.ancestors().map(|path| crate::sys::fs::metadata(path).ok());
+            let late = |stat: Option<Metadata>| stat.is_some_and(|stat| stat.changed() >= started);
+            let stat = stats.next().flatten();
+            match look {
+                Look::Kind if path.symlink_metadata().is_ok_and(|path| path.is_dir()) => {
+                    late(stat) && late(stats.next().flatten())
+                }
+                Look::Kind => late(stat),
+                _ => late(stat.or_else(|| stats.flatten().next())),
+            }
         };
         if each_read((runtime, "observed inputs"), paths, late)
             .await

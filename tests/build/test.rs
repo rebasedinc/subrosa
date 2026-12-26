@@ -195,13 +195,13 @@ fn doctests_use_the_target_linker_and_keep_raw_rustc_flags_private() {
     }
 }
 
-/// A doctest with reuse disabled uses rustc's default linker on GNU Linux x64.
-/// GNU readelf reports the linker signature that the bundled LLD writes into the ELF comment section.
+/// Contract: on GNU Linux x64, a doctest links with the default linker of rustc, the bundled LLD, as under Cargo. The
+/// linker of the system needs five times as long for each example. Catches an option that selects it. Oracle: the name
+/// that LLD writes into the ELF comment section, read by GNU readelf.
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
-fn a_doctest_with_reuse_disabled_uses_the_default_linker() {
+fn a_doctest_uses_the_default_linker() {
     let scratch = Scratch::new("doctest-default-linker");
-    scratch.root(&["util"], "[test]\nreuse = false\n");
     let binary = scratch.0.parent().unwrap().join("linked-doctest");
     scratch.write("util/src/lib.rs", &format!(
         "/// ```\n/// std::fs::copy(std::env::current_exe().unwrap(), {binary:?}).unwrap();\n/// ```\npub fn example() {{}}\n"

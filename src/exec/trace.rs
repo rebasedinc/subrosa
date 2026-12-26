@@ -962,7 +962,11 @@ pub(super) fn read(
         seen.unsampled |= record.unsampled;
         let parent = start.as_ref().map(|start: &Started| start.parent.as_str());
         let linker = linker(&record, parent, tracer.entered.as_deref());
-        (seen.clock, seen.entropy) = (seen.clock || record.clock && !linker, seen.entropy || record.entropy);
+        let named = start.as_ref().is_some_and(|start| names_its_draft(&record, start));
+        (seen.clock, seen.entropy) = (
+            seen.clock || record.clock && !linker,
+            seen.entropy || record.entropy && !named,
+        );
         seen.asked = seen.asked.and(Asked::of(&record, linker));
         seen.sockets.begin(record.process);
         // The tree killed a process that ran past the linger after its first process ended. Its record
@@ -1247,6 +1251,15 @@ fn linker(record: &trace::Record<'_>, parent: Option<&str>, developer: Option<&P
             b"clang" | b"clang++" => parent == Some("rustc") && !read_outside(),
             _ => false,
         }
+}
+
+/// Whether `record` is a link of the `rust-lld` of a toolchain, which its `ld.lld` became at `start`. rustc links each
+/// program of Linux x64 with it. It reads `/dev/urandom` for the name of the draft of its output, and no byte of the
+/// output depends on that name. `--build-id=uuid` writes a random number into the output, and a file of arguments (`@`)
+/// can hold that option.
+fn names_its_draft(record: &trace::Record<'_>, start: &Started) -> bool {
+    let plain = |arg: &Vec<u8>| !arg.starts_with(b"@") && !arg.ends_with(b"build-id=uuid");
+    start.parent == "ld.lld" && record.program.ends_with(b"/bin/rust-lld") && start.args.iter().all(plain)
 }
 
 /// Whether `program` is `VCTIP.EXE`, which the compiler and the linker of Microsoft (`parent`) start to send telemetry.

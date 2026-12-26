@@ -1128,7 +1128,6 @@ impl Lowering {
         units: &Units,
         names: &Interner,
         (lib, inputs): (usize, &[Input]),
-        system_linker: bool,
         sink: &mut impl Sink,
     ) {
         let mut out = Parts {
@@ -1162,9 +1161,6 @@ impl Lowering {
             );
             // A PE doctest can inspect its own header. Use the content hash in its timestamp field.
             out.option("-C", &["link-arg=/Brepro"]);
-        } else if system_linker && names.text(u.triple) == "x86_64-unknown-linux-gnu" {
-            // The bundled ELF linker reads system entropy. The system linker permits reuse of a traced doctest.
-            out.option("-C", &["linker-features=-lld"]);
         }
         self.rustdoc_crate(units, names, (lib, inputs), true, &mut out);
     }

@@ -205,8 +205,6 @@ pub(super) struct Compiler {
     /// Whether it is a nightly: a build script that sets `RUSTC_BOOTSTRAP` then gets a warning, not an error, as in
     /// Cargo.
     pub(super) nightly: bool,
-    /// Whether its native GNU doctests select the system linker for a reusable pass.
-    pub(super) system_doctest_linker: bool,
     /// The fact collector that each check of a member loads, for the key in the plan (`lower::Compiler::collector`).
     pub(super) collector: Option<PathBuf>,
 }
@@ -4056,13 +4054,8 @@ impl Exec<'_> {
         let names = self.names.read();
         let (lib, inputs) = &self.units.doctests[at];
         let mut resolved = self.resolved((&names, lib.index()), (Path::new(""), None), Vec::new());
-        self.lowering.doctest(
-            self.units,
-            &names,
-            (lib.index(), inputs),
-            self.compiler(lib.index()).system_doctest_linker,
-            &mut resolved,
-        );
+        self.lowering
+            .doctest(self.units, &names, (lib.index(), inputs), &mut resolved);
         let u = &self.units.units[lib.index()];
         #[cfg(target_os = "macos")]
         if self.lowering.macos(u) {

@@ -733,7 +733,6 @@ async fn executor<'p>(
     // target. A campaign needs the coverage of libFuzzer, which a profile based on `fuzz` gives.
     let instrumented = units.codegen.iter().any(|codegen| codegen.coverage);
     let tests = cx.lent::<Report>().and_then(|report| report.tests.as_ref());
-    let reuse = tests.is_some_and(|tests| tests.settings.reuse);
     let (asked, fuzzed) = tests.map_or((false, false), |tests| {
         (!tests.coverage.is_empty(), tests.fuzz.is_some())
     });
@@ -757,9 +756,6 @@ async fn executor<'p>(
         if lowered.collector.is_some() {
             compiler.collector = toolchain.collector(cx).await?.map(|(_, library)| library);
         }
-        compiler.system_doctest_linker = reuse
-            && toolchain.host == "x86_64-unknown-linux-gnu"
-            && (toolchain.release.major, toolchain.release.minor) >= (1, 90);
         compilers.push(compiler);
         toolchains.push(toolchain);
     }

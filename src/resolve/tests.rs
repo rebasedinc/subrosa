@@ -850,6 +850,29 @@ fn an_edge_that_matches_two_held_buckets_binds_the_newer() {
     );
 }
 
+/// Contract: an edge takes no held bucket that leads back to its dependent, because Cargo refuses a lock whose packages
+/// form a cycle. Catches an export that Cargo refuses: `errno 0.2.8` leads through `cc` to `signal-hook-registry`, which
+/// also accepts `errno 0.3`. Oracle: by hand.
+#[test]
+fn an_edge_takes_no_held_bucket_that_closes_a_cycle() {
+    let lines = [
+        "errno 0.2.8 | cc ^1",
+        "errno 0.3.0",
+        "cc 1.0.0 | signal ^1",
+        "signal 1.0.0 | errno >=0.2,<0.4",
+    ];
+    let (request, names) = ask("errno = \"0.2\"\nsignal = \"1\"\n", "");
+    assert_eq!(
+        recorded(&names, &resolution(&request, &names, &lines).outcome),
+        [
+            "cc 1.0.0 > signal signal 1.0.0",
+            "errno 0.2.8 > cc cc 1.0.0",
+            "errno 0.3.0 > ",
+            "signal 1.0.0 > errno errno 0.3.0",
+        ]
+    );
+}
+
 /// Contract: a lock holds the decision of each edge. An edge whose requirement matches two
 /// buckets keeps the bucket that the read lock binds for it, in both directions: the higher bucket where the solution
 /// holds a lower one, and the lower bucket where the solution holds a higher one. So does a requirement of a member,

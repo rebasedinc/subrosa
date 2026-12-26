@@ -12,7 +12,7 @@
 //! variable edges group by requirement. One fact covers every version with that edge. A conflict on that fact removes
 //! all those versions at once.
 
-use std::{num::NonZeroU32, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 use super::{
     Candidate, Prefer, ResolveRequest, Stop, narrow,
@@ -194,7 +194,7 @@ pub(super) struct Encoding<'a, I> {
     /// The rules of each new package variable with the others, which the next facts give.
     rules: Vec<Incompatibility>,
     /// The edges of each dependent on each package, by the dependent variable, its member for the root, and the package.
-    siblings: FastMap<(u32, u32, u32), Vec<Sibling>>,
+    siblings: BTreeMap<(u32, u32, u32), Vec<Sibling>>,
     /// The fact of each cause, by its index.
     pub(super) facts: Vec<Fact>,
     /// The warnings of the filters.
@@ -229,7 +229,7 @@ impl<'a, I: Index> Encoding<'a, I> {
             preferred: FastMap::default(),
             first: FastMap::default(),
             rules: Vec::new(),
-            siblings: FastMap::default(),
+            siblings: BTreeMap::new(),
             facts: Vec::new(),
             warnings: Vec::new(),
         };
@@ -701,6 +701,27 @@ impl<'a, I: Index> Encoding<'a, I> {
         edges.push(new);
     }
 
+    /// Whether the edges that `decided` holds lead from the package variable `start` to `end`.
+    fn leads(&self, start: u32, end: u32, decided: &[Option<u32>]) -> bool {
+        let (mut found, mut next) = (vec![start], 0);
+        while let Some(&from) = found.get(next) {
+            next += 1;
+            for (when, (first, _), choice, _) in
+                self.siblings.range((from, 0, 0)..(from + 1, 0, 0)).flat_map(|(_, e)| e)
+            {
+                let on = decided[when.var as usize].is_some_and(|at| when.set.contains(solve::value(at as usize)));
+                let bucket = choice.map_or(Some(0), |choice| decided[choice as usize]);
+                if let Some(bucket) = bucket.filter(|_| on) {
+                    let to = self.sets[(first + bucket) as usize].0;
+                    if !found.contains(&to) {
+                        found.push(to);
+                    }
+                }
+            }
+        }
+        found.contains(&end)
+    }
+
     /// Rule 10 for the requirements of the edges `first` and `second` of the root on one package: when they apply
     /// together, neither takes a bucket that the other does not take. Edges with one requirement share their choice.
     /// Two requirements that only a test crate links together and that match no common bucket state nothing.
@@ -1113,7 +1134,8 @@ impl<I: Index> Problem for Encoding<'_, I> {
                 .filter(|&held| Id::from_index(held).is_some_and(|held| left.contains(held)))
                 .unwrap_or(newest),
             // A choice keeps the bucket that the read lock binds for its edge. Else it prefers a bucket that the solution
-            // holds, then one with a preferred version, then the newest.
+            // holds, then one with a preferred version, then the newest. Cargo refuses packages that form a cycle, so it
+            // prefers no bucket that closes one.
             Key::Choice(from, package, ref requirement) => {
                 let buckets = self.list(var);
                 let entry = &self.packages[package as usize];
@@ -1129,7 +1151,10 @@ impl<I: Index> Problem for Encoding<'_, I> {
                     return kept.index();
                 }
                 let held = (left.iter())
-                    .filter(|bucket| decided[buckets[bucket.index()] as usize].is_some())
+                    .filter(|bucket| {
+                        let held = buckets[bucket.index()];
+                        decided[held as usize].is_some() && !self.leads(held, from, decided)
+                    })
                     .last();
                 let locked = || {
                     (left.iter())

@@ -1,6 +1,6 @@
 //! The history of a run unit: the outcome and the time of each case in its last runs.
 
-use super::{Case, Harness, Tested, units, unmarked};
+use super::{Case, Tested, units, unmarked};
 use crate::{
     digest::B3,
     exec::reuse::{Decision, Key, Reason},
@@ -197,7 +197,7 @@ impl History {
     /// Only a retry or different outcomes for one full result key can mark a case flaky.
     /// An untraced pass keeps the evidence that justified the skip. A failure clears that evidence.
     pub(super) fn of(tested: &Tested, earlier: Option<&History>) -> Self {
-        let each = tested.harness == Harness::Libtest && !tested.shared_process;
+        let each = tested.each_alone();
         let reports = tested
             .reports()
             .enumerate()

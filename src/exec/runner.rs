@@ -640,6 +640,11 @@ impl Tested {
         }
     }
 
+    /// Whether each case runs in a process of its own.
+    pub(crate) fn each_alone(&self) -> bool {
+        self.harness == Harness::Libtest && !self.shared_process
+    }
+
     /// Joins the ordered process, reuse, and verification records to the inventory by numeric case index.
     pub(crate) fn reports(&self) -> impl Iterator<Item = CaseReport<'_>> {
         let mut processes = self.alone.iter().peekable();

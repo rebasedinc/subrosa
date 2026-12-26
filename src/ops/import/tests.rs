@@ -353,7 +353,7 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          [profile.dev]\nopt-level = \"s\"\ndebug = \"line-tables\"\nlto = \"off\"\nstrip = false\n\
          overflow-checks = false\n\n[profile.dev.deps]\nopt-level = \"s\"\ndebug = \"line-tables\"\n\n\
          [profile.dist]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\ndebug = \"full\"\nlto = \"thin\"\nstrip = true\n\n\
-         [profile.profiling]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\ndebug = \"none\"\n\n\
+         [profile.profiling]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\ndebug = \"none\"\nframe-pointers = false\n\n\
          [profile.test]\nopt-level = \"s\"\nlto = \"off\"\nstrip = false\noverflow-checks = false\ndebug = \"none\"\n\n\
          [profile.test.deps]\nopt-level = \"s\"\ndebug = \"none\"\n\n\
          [profile.bench]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\nstrip = true\ndebug = \"full\"\nlto = false\n\n\
@@ -522,7 +522,8 @@ fn cargo_workspace_members_inherit_their_root_settings() {
              [workspace.deps]\ntool = { path = \"tool\" }\nside = { path = \"vendor/side\" }\n\
              lean = { version = \"1\", features = [\"x\"], default-features = false }\n\n\
              [lints]\nunsafe_code = \"forbid\"\nmissing_docs = \"allow\"\ndead_code = \"deny\"\n\n\
-             [profile.dist]\nopt-level = 1\n\n[profile.dev]\nopt-level = 1\n\n[profile.dev.deps]\nopt-level = 1\ndebug = \"full\"\n\n\
+             [profile.dist]\nopt-level = 1\ndebug = \"full\"\noverflow-checks = true\ndebug-assertions = true\n\
+             lto = false\ncodegen-units = 256\nstrip = false\n\n[profile.dev]\nopt-level = 1\n\n[profile.dev.deps]\nopt-level = 1\ndebug = \"full\"\n\n\
              [profile.test]\nopt-level = 1\n\n[profile.test.deps]\nopt-level = 1\ndebug = \"full\"\n\n[policy]\nunify-exempt = [\"*\"]\n\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\ncargo-policy = {}\n\n[package]\nname = \"p\"\n\
              version = \"0.0.0\"\nedition = \"2015\"\nlicense = \"MIT\"\ndescription = \"p\"\nkeywords = [\"x\"]\n\
              publish = []\ndiscover = [\"bin\", \"test\", \"bench\", \"example\", \"build\"]\n\n\
@@ -544,6 +545,20 @@ fn cargo_workspace_members_inherit_their_root_settings() {
                 .to_owned()
         )
     );
+}
+
+/// Contract: a Cargo profile with the name of a native profile keeps the settings that it has with Cargo. Catches the
+/// `strip` and the single codegen unit of the native `dist` in a project of cargo-dist: a panic of its release then names
+/// no function. Oracle: the profile that `dist init` writes, and the defaults of `release` in the Cargo book, by hand.
+#[test]
+fn a_cargo_profile_with_a_native_name_keeps_the_settings_of_cargo() {
+    let root = crate::scratch::Scratch::new("import-dist").unwrap();
+    let package =
+        "[package]\nname = \"p\"\npublish = false\n\n[profile.dist]\ninherits = \"release\"\nlto = \"thin\"\n";
+    write_files(&root, &[("Cargo.toml", package), ("src/lib.rs", "")]);
+    let text = &proposed(&root).1["subrosa.toml"];
+    let profile = "\n[profile.dist]\nlto = \"thin\"\ncodegen-units = 16\nstrip = false\n\n";
+    assert!(text.contains(profile), "{text}");
 }
 
 /// An absolute or relative member outside the root produces a diagnostic and writes no manifest there.

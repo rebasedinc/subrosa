@@ -546,11 +546,31 @@ pub(super) fn profiles_text(
                 writeln!(classes, "{setting} = {value}").unwrap_or_default();
             }
         }
+        let debug = if line_tables { "\"line-tables\"" } else { "\"full\"" };
+        // Cargo has no `dist` and no `profiling` of its own. So the profile holds each value of Cargo that the native
+        // defaults of the name change.
+        let dev = chain.last() == Some(&"dev");
+        let units = if dev { "256" } else { "16" };
+        let changed: &[(&str, &str)] = match name {
+            "dist" if !own.is_empty() => &[("lto", "false"), ("codegen-units", units), ("strip", "false")],
+            "profiling" if !own.is_empty() => &[("debug", "\"none\""), ("frame-pointers", "false")],
+            _ => &[],
+        };
+        let checks = [
+            ("opt-level", "0"),
+            ("debug", debug),
+            ("overflow-checks", "true"),
+            ("debug-assertions", "true"),
+        ];
+        for (setting, value) in (checks.iter().filter(|_| dev && !changed.is_empty())).chain(changed) {
+            if !body.lines().any(|held| held.split(" = ").next() == Some(*setting)) {
+                writeln!(body, "{setting} = {value}").unwrap_or_default();
+            }
+        }
         // Native development profiles give dependencies their own optimization and debug settings.
         let base = chain.iter().find(|name| BUILTIN_PROFILES.contains(name));
         let mut deps = text.part();
         if matches!(base, Some(&"dev" | &"test")) {
-            let debug = if line_tables { "\"line-tables\"" } else { "\"full\"" };
             if builtin && line_tables && !body.lines().any(|line| line.starts_with("debug = ")) {
                 writeln!(body, "debug = {debug}").unwrap_or_default();
             }

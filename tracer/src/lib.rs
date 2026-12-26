@@ -87,7 +87,6 @@ mod case;
 #[cfg(target_os = "linux")]
 mod elf;
 mod entropy;
-#[cfg(windows)]
 mod hash;
 #[cfg(windows)]
 mod inject;

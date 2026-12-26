@@ -178,6 +178,16 @@ pub enum Call {
     Listing,
     /// File fields and the returned name prefix of a Windows FILE_ALL_INFORMATION with its fixed ABI size.
     All,
+    /// The BLAKE3 digest of the text of a link. A path that is no link has no text.
+    Link,
+    /// The BLAKE3 digest of the way from a path to its real path.
+    Real,
+    /// The byte 1: POSIX access gave the right to read.
+    Readable,
+    /// The same reply for the right to write.
+    Writable,
+    /// The same reply for the right to execute, and for the start of a program.
+    Executable,
 }
 
 impl Call {
@@ -197,6 +207,11 @@ impl Call {
             19 => Self::RemoteDevice,
             20 => Self::Listing,
             21 => Self::All,
+            22 => Self::Link,
+            23 => Self::Real,
+            24 => Self::Readable,
+            25 => Self::Writable,
+            26 => Self::Executable,
             _ => return None,
         })
     }
@@ -214,8 +229,8 @@ impl Call {
             Self::File | Self::Reparse => &[(0, 52)],
             Self::Basic => &[(0, 36)],
             Self::FileId => &[(0, 24)],
-            Self::RemoteDevice => &[(0, 1)],
-            Self::Listing => &[(0, 32)],
+            Self::RemoteDevice | Self::Readable | Self::Writable | Self::Executable => &[(0, 1)],
+            Self::Listing | Self::Link | Self::Real => &[(0, 32)],
             Self::Directory64 | Self::Named64 => &[],
             Self::Network => &[(0, 52)],
             Self::All => &[(0, 36), (40, 62), (64, 76), (92, 104)],
@@ -287,6 +302,32 @@ impl Call {
         };
         valid.then_some((call, tag & LATER != 0, value, rest))
     }
+}
+
+/// Each right that POSIX access checks: its bit in the mode, and the call of its reply.
+#[cfg(unix)]
+pub(crate) const RIGHTS: [(core::ffi::c_int, Call); 3] =
+    [(4, Call::Readable), (2, Call::Writable), (1, Call::Executable)];
+
+/// Gives `take` the input of the digest of a reply to `call` for `path`. For [`Call::Link`], it is the text of the link.
+/// For [`Call::Real`], `text` is the real path. Its input is the way there from `path`: `../` for each part of `path`
+/// after the last directory that both share, then the other parts of `text`. So each checkout gives an equal digest for
+/// a link into the checkout.
+#[cfg(unix)]
+pub(crate) fn digested(call: Call, path: &[u8], text: &[u8], mut take: impl FnMut(&[u8])) {
+    if call == Call::Link {
+        return take(text);
+    }
+    let parts = |path| <[u8]>::split(path, |&byte| byte == b'/').filter(|part| !matches!(*part, b"" | b"."));
+    let (mut path, mut real) = (parts(path).peekable(), parts(text).peekable());
+    while path.peek().is_some_and(|part| real.next_if_eq(part).is_some()) {
+        path.next();
+    }
+    path.for_each(|_| take(b"../"));
+    real.for_each(|part| {
+        take(part);
+        take(b"/");
+    });
 }
 
 /// The largest single directory reply that can prove a whole lookup, in bytes.

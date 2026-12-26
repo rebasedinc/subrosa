@@ -121,7 +121,10 @@ mod host {
     }
 }
 
-use crate::metadata::{Call, Validation};
+use crate::{
+    hash::Hasher,
+    metadata::{Call, RIGHTS, Validation, digested},
+};
 
 /// A hook `$name` that calls `$hook` with the arguments of the call and then the address that the call returns to,
 /// which `$x86` or `$arm` holds: the argument register after the last argument of the function. The hook returns to
@@ -189,6 +192,7 @@ const EACCES: c_int = 13;
 const EROFS: c_int = 30;
 const ENOTDIR: c_int = 20;
 const EEXIST: c_int = 17;
+const EINVAL: c_int = 22;
 const PROT_READ_WRITE: c_int = 3;
 const F_OK: c_int = 0;
 const X_OK: c_int = 1;
@@ -1074,6 +1078,13 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(
         }
     };
     let fields = opened.and_then(|(file, at)| held(file, recorded.then(|| at.or_else(stamp)).flatten(), state));
+    if let (Some((file, _)), Some((_, true))) = (opened, fields) {
+        let mut name = Text::new();
+        if !dir_of(file.descriptor(), &mut name) || name.as_bytes() != full.as_bytes() {
+            entered(&full);
+        }
+        set_errno(saved);
+    }
     if recorded {
         let tag = match tag {
             FAILED => failure(saved, &full),
@@ -1177,6 +1188,95 @@ fn name_event(tag: u8, name: &[u8]) {
 /// Records what a lookup of `path` found, which succeeded when `ok` holds. Else `errno` holds why it failed.
 fn looked(dirfd: c_int, path: *const c_char, ok: bool) {
     path_event(if ok { b'S' } else { FAILED }, dirfd, path);
+}
+
+/// Gives `take` the absolute form of `path`, relative to the directory `dirfd`, unless the trace leaves it out. A path
+/// whose absolute form the image cannot know is a gap.
+fn recorded(dirfd: c_int, path: *const c_char, take: impl FnOnce(&Text<PATH>)) {
+    let Some(state) = tracing().filter(|_| !path.is_null()) else {
+        return;
+    };
+    let saved = errno();
+    let mut full = Text::new();
+    // SAFETY: the path ends with a NUL byte.
+    if !absolute(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
+        gap();
+    } else if !skipped(state, full.as_bytes()) {
+        take(&full);
+    }
+    set_errno(saved);
+}
+
+/// Records the digest of the reply `text` of `call` for `path` ([`digested`]).
+fn told(call: Call, path: &Text<PATH>, text: &[u8], late: bool) {
+    let mut hash = Hasher::new();
+    digested(call, path.as_bytes(), text, |part| hash.update(part));
+    record::reply(call, (Validation::Repeat, late), &hash.finish(), path.event());
+}
+
+/// Records where the directory `path` leads. The image names each entry that it finds there by the real path of the
+/// directory, so no other event of the entry shows a link in `path`.
+fn entered(path: &Text<PATH>) {
+    let mut real = Text::<PATH>::new();
+    // SAFETY: the path ends with a NUL byte, and the buffer holds the longest path of the host.
+    if unsafe { real::realpath(path.as_ptr(), real.buffer().as_mut_ptr().cast()) }.is_null() {
+        // The record holds the lookup of a path that is not there.
+        // SAFETY: as above.
+        if unsafe { real::access(path.as_ptr(), F_OK) } == 0 {
+            gap();
+        }
+        return;
+    }
+    // SAFETY: a success wrote a path that ends with a NUL byte.
+    unsafe { real.written() };
+    if real.as_bytes() != path.as_bytes() {
+        told(Call::Real, path, real.as_bytes(), LOADS.load(Relaxed));
+    }
+}
+
+/// Runs `call`, which makes `path` the working directory of the image or of a program that it starts later, and records
+/// the lookup of the directory, and where it leads. An action of a spawn looks for nothing, so the tracer looks.
+fn entering(path: *const c_char, ok: impl Fn(&c_int) -> bool, call: impl FnOnce() -> c_int) -> c_int {
+    let result = call();
+    path_event(if ok(&result) { LOOK } else { FAILED }, AT_FDCWD, path);
+    if ok(&result) {
+        recorded(AT_FDCWD, path, entered);
+    }
+    result
+}
+
+/// Records the text of the link `path`, relative to the directory `dirfd`, of which a call gave `len` bytes in `buffer`.
+/// The buffer can hold a part of the text, so the tracer reads the link again. A path that is no link has no text.
+fn linked(dirfd: c_int, path: *const c_char, buffer: *const c_char, len: isize) {
+    if len < 0 && errno() != EINVAL {
+        return looked(dirfd, path, false);
+    }
+    recorded(dirfd, path, |path| {
+        let mut text = Text::<PATH>::new();
+        // SAFETY: the path ends with a NUL byte, and the buffer holds `PATH - 1` bytes.
+        let read = unsafe { real::readlink(path.as_ptr(), text.buffer().as_mut_ptr().cast(), PATH - 1) };
+        // SAFETY: the link wrote its first `read` bytes.
+        unsafe { text.set_len(usize::try_from(read).unwrap_or(0)) };
+        let given = match usize::try_from(len) {
+            // SAFETY: the call wrote `len` bytes into its buffer.
+            Ok(len @ 1..) => unsafe { core::slice::from_raw_parts(buffer.cast(), len) },
+            _ => &[],
+        };
+        match text.as_bytes().starts_with(given) {
+            true => told(Call::Link, path, text.as_bytes(), LOADS.load(Relaxed)),
+            false => gap(),
+        }
+    });
+}
+
+/// Records the path `real` that a call resolved `path` to, or why it failed. The call returns to `at` ([`late`]).
+fn resolved(path: *const c_char, real: *const c_char, at: usize) {
+    if real.is_null() {
+        return looked(AT_FDCWD, path, false);
+    }
+    // SAFETY: the call gave a path that ends with a NUL byte.
+    let real = unsafe { CStr::from_ptr(real) };
+    recorded(AT_FDCWD, path, |path| told(Call::Real, path, real.to_bytes(), late(at)));
 }
 
 /// Records a native stat result while its caller still holds the buffer. A path that the trace leaves out is no input:
@@ -1752,10 +1852,18 @@ fn selected_event(tag: u8, dirfd: c_int, requested: *const c_char, file: Option<
     }
 }
 
-/// Asks for the access of `path`, relative to the directory `dirfd`, with `call`, and records the answer.
-fn accessed(dirfd: c_int, path: *const c_char, call: impl Fn(c_int, *const c_char) -> c_int) -> c_int {
+/// Asks for the rights `mode` of `path`, relative to the directory `dirfd`, with `call`, and records each right that the
+/// host gave, or else the lookup.
+fn accessed(dirfd: c_int, path: *const c_char, mode: c_int, call: impl Fn(c_int, *const c_char) -> c_int) -> c_int {
     let observe = |file: Option<&Text<PATH>>, result| {
-        selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file);
+        if result != 0 || mode == F_OK || file.is_some() {
+            return selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file);
+        }
+        recorded(dirfd, path, |path| {
+            for (_, call) in RIGHTS.into_iter().filter(|(right, _)| mode & right != 0) {
+                record::reply(call, (Validation::Repeat, LOADS.load(Relaxed)), &[1], path.event());
+            }
+        });
     };
     served(dirfd, path, |result| result < 0, call, observe)
 }
@@ -2936,6 +3044,7 @@ unsafe fn call<F: Copy, R>(slot: &AtomicUsize, name: &CStr, missing: R, call: im
 mod real {
     use core::{
         ffi::{c_char, c_int, c_uint},
+        ptr,
         sync::atomic::AtomicUsize,
     };
 
@@ -2994,11 +3103,27 @@ mod real {
     /// # Safety
     ///
     /// As `readlink`.
-    #[cfg(target_os = "linux")]
     pub(crate) unsafe fn readlink(path: *const c_char, buffer: *mut c_char, len: usize) -> isize {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // SAFETY: the type is that of `readlink`, and the caller keeps its contract.
         unsafe { call(&NEXT, c"readlink", -1, |next: super::Readlink| next(path, buffer, len)) }
+    }
+
+    /// # Safety
+    ///
+    /// As `realpath`.
+    pub(crate) unsafe fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        #[cfg(target_os = "linux")]
+        let name = c"realpath";
+        #[cfg(target_os = "macos")]
+        let name = c"realpath$DARWIN_EXTSN";
+        // SAFETY: the type is that of `realpath`, and the caller keeps its contract.
+        unsafe {
+            call(&NEXT, name, ptr::null_mut(), |next: super::Realpath| {
+                next(path, resolved)
+            })
+        }
     }
 }
 
@@ -3266,14 +3391,20 @@ unsafe extern "C" fn fstatat_at(
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn access(path: *const c_char, mode: c_int) -> c_int {
     // SAFETY: the caller keeps the contract of `access`, and a served path ends with a NUL byte.
-    accessed(AT_FDCWD, path, |_, path| unsafe { real::access(path, mode) })
+    accessed(AT_FDCWD, path, mode, |_, path| unsafe { real::access(path, mode) })
 }
 
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn faccessat(dirfd: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // The trace repeats no lookup of the rights of a link itself.
+    let rights = if stat_flags(flags) == Some(Call::Lstat) {
+        F_OK
+    } else {
+        mode
+    };
     // SAFETY: the type is that of `faccessat`, the caller keeps its contract, and a served path ends with a NUL byte.
-    accessed(dirfd, path, |dirfd, path| unsafe {
+    accessed(dirfd, path, rights, |dirfd, path| unsafe {
         call(&NEXT, c"faccessat", -1, |next: Faccessat| {
             next(dirfd, path, mode, flags)
         })
@@ -3282,16 +3413,9 @@ unsafe extern "C" fn faccessat(dirfd: c_int, path: *const c_char, mode: c_int, f
 
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn readlink(path: *const c_char, buffer: *mut c_char, len: usize) -> isize {
-    // SAFETY: the type is that of `readlink`, and the caller keeps its contract.
-    #[cfg(target_os = "linux")]
+    // SAFETY: the caller keeps the contract of `readlink`.
     let result = unsafe { real::readlink(path, buffer, len) };
-    #[cfg(target_os = "macos")]
-    let result = {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // SAFETY: as above.
-        unsafe { call(&NEXT, c"readlink", -1, |next: Readlink| next(path, buffer, len)) }
-    };
-    looked(AT_FDCWD, path, result >= 0);
+    linked(AT_FDCWD, path, buffer, result);
     result
 }
 
@@ -3304,7 +3428,7 @@ unsafe extern "C" fn readlinkat(dirfd: c_int, path: *const c_char, buffer: *mut 
             next(dirfd, path, buffer, len)
         })
     };
-    looked(dirfd, path, result >= 0);
+    linked(dirfd, path, buffer, result);
     result
 }
 
@@ -3315,15 +3439,10 @@ asking!(
 );
 
 unsafe extern "C" fn realpath_at(path: *const c_char, resolved: *mut c_char, at: usize) -> *mut c_char {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    #[cfg(target_os = "linux")]
-    let name = c"realpath";
-    #[cfg(target_os = "macos")]
-    let name = c"realpath$DARWIN_EXTSN";
     asked(at, record::PLACE);
-    // SAFETY: the type is that of `realpath`, and the caller keeps its contract.
-    let result = unsafe { call(&NEXT, name, ptr::null_mut(), |next: Realpath| next(path, resolved)) };
-    looked(AT_FDCWD, path, !result.is_null());
+    // SAFETY: the caller keeps the contract of `realpath`.
+    let result = unsafe { real::realpath(path, resolved) };
+    self::resolved(path, result, at);
     result
 }
 
@@ -3344,7 +3463,7 @@ unsafe extern "C" fn realpath_chk_at(path: *const c_char, resolved: *mut c_char,
             next(path, resolved, len)
         })
     };
-    looked(AT_FDCWD, path, !result.is_null());
+    self::resolved(path, result, at);
     result
 }
 
@@ -3365,7 +3484,7 @@ unsafe extern "C" fn canonical_at(path: *const c_char, at: usize) -> *mut c_char
             next(path)
         })
     };
-    looked(AT_FDCWD, path, !result.is_null());
+    resolved(path, result, at);
     result
 }
 
@@ -3475,6 +3594,8 @@ hooks! {
     creat(path: *const c_char, mode: c_uint) -> 0.. => written([(AT_FDCWD, path)]);
     mkdir(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
     mkdirat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => written([(dirfd, path)]);
+    /// The action of a spawn that starts its program in another directory. `current_dir` of std takes it.
+    posix_spawn_file_actions_addchdir_np(actions: *mut c_void, path: *const c_char) -> 0 => entering(path);
     mkfifo(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
     mknod(path: *const c_char, mode: c_uint, device: Device) -> 0 => written([(AT_FDCWD, path)]);
     // macOS has `mkfifoat` and `mknodat` since version 13. dyld of an older version refuses a table that names them.
@@ -3945,8 +4066,8 @@ unsafe extern "C" fn fcntl_at(command: c_int, at: usize) -> usize {
 unsafe extern "C" fn chdir(path: *const c_char) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `chdir`, and the caller keeps its contract.
-    let result = unsafe { call(&NEXT, c"chdir", -1, |next: OnePath| next(path)) };
-    looked(AT_FDCWD, path, result == 0);
+    let enter = || unsafe { call(&NEXT, c"chdir", -1, |next: OnePath| next(path)) };
+    let result = entering(path, |result| *result == 0, enter);
     if result == 0 {
         moved();
     }
@@ -5140,7 +5261,7 @@ mod glibc {
     unsafe extern "C" fn eaccess(path: *const c_char, mode: c_int) -> c_int {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // SAFETY: the type is that of `eaccess`, the caller keeps its contract, and a served path ends with a NUL byte.
-        accessed(AT_FDCWD, path, |_, path| unsafe {
+        accessed(AT_FDCWD, path, mode, |_, path| unsafe {
             call(&NEXT, c"eaccess", -1, |next: PathFlags| next(path, mode))
         })
     }
@@ -5149,7 +5270,7 @@ mod glibc {
     unsafe extern "C" fn euidaccess(path: *const c_char, mode: c_int) -> c_int {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // SAFETY: as `eaccess`.
-        accessed(AT_FDCWD, path, |_, path| unsafe {
+        accessed(AT_FDCWD, path, mode, |_, path| unsafe {
             call(&NEXT, c"euidaccess", -1, |next: PathFlags| next(path, mode))
         })
     }
@@ -5844,7 +5965,8 @@ mod interpose {
         utime, utimes, lutimes, utimensat, setattrlist,
         mkstemp, mkostemp, mkstemps, mkostemps, mkdtemp,
         getenv, environ_hook = "_NSGetEnviron", getcwd, chdir, fchdir, fcntl_hook = "fcntl",
-        execve, execv, execvp, posix_spawn, posix_spawnp, system, popen, _exit, _Exit,
+        execve, execv, execvp, posix_spawn, posix_spawnp, posix_spawn_file_actions_addchdir_np, system, popen, _exit,
+        _Exit,
         clock_gettime, clock_gettime_nsec_np, gettimeofday, time, timespec_get,
         getentropy, arc4random, arc4random_buf, arc4random_uniform, CCRandomGenerateBytes, CCRandomCopyBytes,
         getaddrinfo, socket, bind, listen, connect, accept, close, sendto, sendmsg,

@@ -65,6 +65,10 @@
 //! They hold the basic, standard, internal, extended-attribute, alignment, and name fields, without padding.
 //! The name contains its full byte length and the four bytes that the caller received. The length determines the status.
 //! Access, mode, and position belong to the open handle. The file's change time also tracks changes to its permissions.
+//! Operation 22 records the 32-byte BLAKE3 digest of the text of a link (Unix), or of no text for a path that is no link.
+//! Operation 23 records the BLAKE3 digest of the way from a path to its real path (Unix): `../` for each part of the path
+//! after the last directory that both share, then each other part of the real path with a `/` after it.
+//! Operations 24 to 26 record the byte 1 when the host gives a right to a path (Unix): to read, to write, or to execute.
 //! A metadata frame starts with `m` for a repeatable lookup or `v` for comparison during this run only.
 //! The tracer samples a directory around each call of the image that changed one of its entries.
 //! The frame of the sample before the call starts with `b`. The frame of the sample after it starts with `a`.
@@ -94,6 +98,16 @@ pub(crate) mod metadata;
 pub(crate) use metadata::Identity;
 pub use metadata::{Call, FileApi, FileQuery, LATER, Validation};
 pub use observation::OBSERVATION;
+
+impl Call {
+    /// Whether a reply holds times or an identity of a file. A new checkout gives other ones to each file.
+    pub(crate) const fn timed(self) -> bool {
+        !matches!(
+            self,
+            Self::Listing | Self::Link | Self::Real | Self::Readable | Self::Writable | Self::Executable
+        )
+    }
+}
 
 /// Private CPU-delegation capability. It is never an observed project input.
 pub(crate) const JOBSERVER_VARIABLE: &str = "SUBROSA_JOBSERVER";

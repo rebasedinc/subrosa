@@ -39,7 +39,7 @@ use std::{
     ptr,
 };
 
-use crate::format::trace::{self, Call};
+use crate::format::trace::{self, Call, metadata::RIGHTS};
 use crate::model::hash::FastSet;
 
 /// Private arguments select the supervisor. An application can supply any environment name.
@@ -83,12 +83,14 @@ enum Effect {
     Open(usize),
     /// It opens the path by the flags of the `struct open_how` that its argument points to.
     OpenHow(usize),
-    /// It looks for the path itself, also a symbolic link.
+    /// It reads the text of the path, which is a symbolic link.
     LookLink,
     /// It checks the rights of the process to the path for the mode in its first argument. It follows a symbolic link
     /// at the end, unless its second argument holds `AT_SYMLINK_NOFOLLOW`.
     Access(usize, Option<usize>),
-    /// It reads the path: the program of a start.
+    /// It makes the path the working directory.
+    Enter,
+    /// It executes the path: the program of a start.
     Read,
     /// It gives the file of the path another name (a hard link): it reads the path and moves its change time.
     Link,
@@ -135,6 +137,7 @@ const CALLS: &[(libc::c_long, Kind)] = &[
         Kind::Paths(&[(Some(0), 1, Effect::Access(2, Some(3)))]),
     ),
     (libc::SYS_readlinkat, Kind::Paths(&[(Some(0), 1, Effect::LookLink)])),
+    (libc::SYS_chdir, Kind::Paths(&[(None, 0, Effect::Enter)])),
     (libc::SYS_execve, Kind::Start(&[(None, 0, Effect::Read)])),
     (libc::SYS_execveat, Kind::Start(&[(Some(0), 1, Effect::Read)])),
     (libc::SYS_mkdirat, Kind::Paths(&[(Some(0), 1, Effect::Write)])),
@@ -890,7 +893,7 @@ impl Record {
         }
         match (valid, events) {
             (false, _) => {}
-            (true, Some(events)) => events.into_iter().for_each(|(tag, path)| self.event(tag, path)),
+            (true, Some(events)) => events.into_iter().for_each(|(head, path)| self.event(&head, &path)),
             (true, None) => self.gap = true,
         }
         match (valid, reply) {
@@ -900,16 +903,15 @@ impl Record {
         }
     }
 
-    /// Writes the event `tag` of `path` once, unless the path starts with a prefix of `SUBROSA_TRACE_SKIP`. A write
-    /// below the package of the run is in the record all the same: it starts with a prefix of `SUBROSA_TRACE_SOURCE`.
-    fn event(&mut self, tag: u8, path: Vec<u8>) {
+    /// Writes the event of `path` once, unless the path starts with a prefix of `SUBROSA_TRACE_SKIP`. The event starts
+    /// with `head`: its tag, or a reply ([`reply`]). A write below the package of the run is in the record all the same: it
+    /// starts with a prefix of `SUBROSA_TRACE_SOURCE`.
+    fn event(&mut self, head: &[u8], path: &[u8]) {
+        let tag = head[0];
         // An open of a random device of the kernel, or of the UUID that it draws for each read, requests entropy, as
         // the tracer takes it.
         if matches!(tag, b'R' | b'W')
-            && matches!(
-                &path[..],
-                b"/dev/random" | b"/dev/urandom" | b"/proc/sys/kernel/random/uuid"
-            )
+            && matches!(path, b"/dev/random" | b"/dev/urandom" | b"/proc/sys/kernel/random/uuid")
         {
             self.entropy = true;
         }
@@ -918,7 +920,7 @@ impl Record {
             return;
         }
         self.unsampled |= tag == b'W';
-        self.once([&[tag][..], &path, b"\0"].concat());
+        self.once([head, path, b"\0"].concat());
     }
 
     /// Writes `event`, unless the record holds it.
@@ -1019,18 +1021,21 @@ fn kind(data: &libc::seccomp_data) -> Option<Kind> {
     }
 }
 
-/// The events of the call of `notification`, each with its tag and its absolute path: `None` when subrosa cannot read
-/// what the call does.
-fn events(notification: &libc::seccomp_notif) -> Option<Vec<(u8, Vec<u8>)>> {
+/// The events of the call of `notification`, each with its start (a tag or a [`reply`]) and its absolute path: `None`
+/// when subrosa cannot read what the call does.
+fn events(notification: &libc::seccomp_notif) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let data = &notification.data;
     let pid = libc::pid_t::try_from(notification.pid).ok()?;
     let kind = kind(data)?;
     let arg = |index: usize| data.args[index];
     let mut events = Vec::new();
     match kind {
-        Kind::List => events.extend(link(&format!("/proc/{pid}/fd/{}", descriptor(arg(0))))?.map(|path| (b'L', path))),
-        Kind::Connect => events.push((b'N', socket(pid, arg(1), arg(2))?)),
-        Kind::Socket => events.push((b'N', b"socket".to_vec())),
+        Kind::List => {
+            let dir = link(&format!("/proc/{pid}/fd/{}", descriptor(arg(0))))?;
+            events.extend(dir.map(|path| (vec![b'L'], path)));
+        }
+        Kind::Connect => events.push((vec![b'N'], socket(pid, arg(1), arg(2))?)),
+        Kind::Socket => events.push((vec![b'N'], b"socket".to_vec())),
         Kind::Metadata | Kind::Random | Kind::Clock => {}
         Kind::Paths(paths) | Kind::Start(paths) => {
             for &(dir, at, effect) in paths {
@@ -1038,22 +1043,39 @@ fn events(notification: &libc::seccomp_notif) -> Option<Vec<(u8, Vec<u8>)>> {
                 let Some(path) = absolute(pid, dir.map(|dir| descriptor(arg(dir))), name)? else {
                     continue;
                 };
+                // The filter gives the server no reply, so the server makes each lookup itself, as [`sampled`] does.
                 let tag = match effect {
                     Effect::Open(flags) => open_tag(&path, arg(flags)),
                     Effect::OpenHow(how) => open_tag(&path, long(pid, arg(how))?),
-                    Effect::LookLink => look(&path, false),
+                    Effect::Enter => look(&path, true),
+                    Effect::LookLink => {
+                        events.push((reply(&path, Call::Link)?, path.clone()));
+                        look(&path, false)
+                    }
                     Effect::Access(mode, flags) => {
                         let follow = flags.is_none_or(|flags| arg(flags) & NOFOLLOW == 0);
                         // The kernel takes a mode of 0 to 7. A call with other bits fails before it looks for the path, so
                         // its event only adds a key.
                         let mode = u8::try_from(arg(mode) & 7).map_or(0, i32::from);
-                        refused(&path, mode, follow).unwrap_or_else(|| look(&path, follow))
+                        let tag = refused(&path, mode, follow).unwrap_or_else(|| look(&path, follow));
+                        for (right, call) in RIGHTS {
+                            if tag == b'S' && follow && mode & right != 0 {
+                                events.push((reply(&path, call)?, path.clone()));
+                            }
+                        }
+                        tag
                     }
-                    Effect::Read => b'R',
+                    Effect::Read => {
+                        events.push((reply(&path, Call::Executable)?, path.clone()));
+                        b'R'
+                    }
                     Effect::Link => b'K',
                     Effect::Write => b'W',
                 };
-                events.push((tag, path));
+                if matches!(tag, b'S' | b'R') && leads(&path) {
+                    events.push((reply(&path, Call::Real)?, path.clone()));
+                }
+                events.push((vec![tag], path));
             }
         }
     }
@@ -1150,14 +1172,26 @@ fn sampled(notification: &libc::seccomp_notif, skips: &[Vec<u8>]) -> Sampled {
     if skips.iter().any(|prefix| path.starts_with(prefix)) {
         return Sampled::Nothing;
     }
-    let reply = call.and_then(|call| {
-        crate::sys::fs::sample(Path::new(OsStr::from_bytes(&path)), call, |value| {
-            let len = u8::try_from(value.len()).expect("the trace bounds a native metadata result");
-            let head = [trace::Validation::Repeat as u8, call as u8, len];
-            [&head[..], value, &path, b"\0"].concat()
+    call.and_then(|call| reply(&path, call))
+        .map_or(Sampled::Unverified, |head| {
+            Sampled::Reply([&head, &*path, b"\0"].concat())
         })
-    });
-    reply.map_or(Sampled::Unverified, Sampled::Reply)
+}
+
+/// The start of the frame of the reply that the lookup `call` of `path` gives the server now. `None` when the trace has
+/// no such reply.
+fn reply(path: &[u8], call: Call) -> Option<Vec<u8>> {
+    crate::sys::fs::sample(Path::new(OsStr::from_bytes(path)), call, |value| {
+        let len = u8::try_from(value.len()).expect("the trace bounds a native metadata result");
+        [&[trace::Validation::Repeat as u8, call as u8, len], &*value].concat()
+    })
+}
+
+/// Whether `path` is a directory with another real path. The program names each entry that it finds there by the real
+/// path, so no event of the entry shows a link in `path`.
+fn leads(path: &[u8]) -> bool {
+    let path = Path::new(OsStr::from_bytes(path));
+    path.is_dir() && crate::sys::fs::real(path).is_ok_and(|real| real != path)
 }
 
 /// Whether `name`, which `/proc` gives for an open file, is that of a file with no entry. The kernel adds ` (deleted)`

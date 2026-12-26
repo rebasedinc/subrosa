@@ -270,13 +270,13 @@ fn a_socket_stays_inside_its_tree_only_with_its_peer_in_the_trace() {
     let accepted = |time| joined(b"T", 5, time, (server, client));
     let outside = |address: SocketAddr| Purity::Local(format!("`t` connected to `{address}` outside its tree"));
     let child = [
-        head("c"),
+        head("sh"),
         socket(b"I", 4, &[]),
         joined(b"J", 4, 10, (client, server)),
         socket(b"B", 4, &[20]),
         end.clone(),
     ];
-    let start = b"P0.1\0/w\0/bin/c\x001\0c\0".to_vec();
+    let start = b"P0.1\0/w\0/bin/sh\x001\0sh\0".to_vec();
     let cases = [
         (
             "a server and its client in one process",

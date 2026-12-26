@@ -46,7 +46,11 @@ fn access_time(call: Call) -> std::ops::Range<usize> {
         Call::Statx | Call::Lstatx => 62..74,
         Call::File | Call::Reparse => 12..20,
         Call::Basic | Call::Network | Call::All => 8..16,
-        Call::FileId | Call::Directory64 | Call::Named64 | Call::RemoteDevice | Call::Listing => 0..0,
+        Call::FileId | Call::Directory64 | Call::Named64 | Call::RemoteDevice => 0..0,
+        call => {
+            assert!(!call.timed(), "each other reply holds no time");
+            0..0
+        }
     }
 }
 
@@ -242,7 +246,11 @@ pub(crate) fn observed(path: &Path, call: Call) -> Option<B3> {
 #[cfg(unix)]
 #[expect(unsafe_code, reason = "stat writes the native result that the tracer encoded")]
 pub(crate) fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
-    use std::{mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    use crate::format::trace::metadata::{RIGHTS, digested};
+    use std::{
+        mem::MaybeUninit,
+        os::unix::ffi::{OsStrExt, OsStringExt},
+    };
     let bytes = path.as_os_str().as_bytes();
     // The tracer admits paths of at most 4095 bytes. One stack buffer also supplies the closing NUL.
     let mut name = [MaybeUninit::<u8>::uninit(); 4096];
@@ -255,7 +263,28 @@ pub(crate) fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) ->
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let mut extended = MaybeUninit::<libc::statx>::uninit();
+    let granted: &[u8; 1] = &[1];
     let (result, buffer) = match call {
+        Call::Link | Call::Real => {
+            let text = match call {
+                Call::Link => std::fs::read_link(path),
+                _ => super::real(path),
+            };
+            let text = match text.map_err(|error| error.raw_os_error()) {
+                Ok(text) => text.into_os_string().into_vec(),
+                // The path is no link.
+                Err(Some(libc::EINVAL)) if call == Call::Link => Vec::new(),
+                Err(error) => return Some(take(&mut error?.to_le_bytes())),
+            };
+            let mut hash = B3Stream::default();
+            digested(call, bytes, &text, |part| hash.update(part));
+            return Some(take(&mut { *hash.digest().as_bytes() }));
+        }
+        Call::Readable | Call::Writable | Call::Executable => {
+            let (mode, _) = RIGHTS.into_iter().find(|(_, right)| *right == call)?;
+            // SAFETY: the name ends with NUL.
+            (unsafe { libc::access(name, mode) }, granted.as_ptr())
+        }
         Call::Stat | Call::Lstat => {
             let query = if call == Call::Stat { libc::stat } else { libc::lstat };
             // SAFETY: the name ends with NUL. The output holds one aligned stat.

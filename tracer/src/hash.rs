@@ -1,4 +1,4 @@
-//! The digest of a reply that a trace cannot hold whole ([`crate::metadata::Call::Listing`]).
+//! The digest of a reply that a trace cannot hold whole: a listing, the text of a link, and a real path.
 
 use crate::blake3::{CHUNK_END, CHUNK_START, IV, PARENT, ROOT, compress};
 

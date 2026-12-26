@@ -1787,6 +1787,124 @@ fn a_lookup_keeps_its_pass_when_the_directory_gains_an_entry() {
     }
 }
 
+/// The cases of [`a_case_runs_again_after_a_change_of_a_link_or_of_a_right`]. Each asks about `link`, which leads to `a`,
+/// or about the rights of `tool`, and passes only before the change.
+#[cfg(unix)]
+const LINK_CASES: &str = r#"use std::{env, ffi::{CString, c_char}, fs, path::{Path, PathBuf}, process::Command};
+
+unsafe extern "C" {
+    fn access(path: *const c_char, right: i32) -> i32;
+    fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+}
+
+fn at(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+#[test]
+fn checks_right() {
+    let tool = CString::new(at("tool").to_str().unwrap()).unwrap();
+    // SAFETY: the name ends with a NUL byte.
+    assert_eq!(unsafe { access(tool.as_ptr(), 1) }, 0);
+}
+
+#[test]
+fn enters_link() {
+    env::set_current_dir(at("link")).unwrap();
+    assert_eq!(fs::read("name").unwrap(), b"a\n");
+}
+
+#[test]
+fn opens_link() {
+    use std::{io::Read, os::fd::{AsRawFd, FromRawFd}};
+    let dir = fs::File::open(at("link")).unwrap();
+    // SAFETY: the name ends with a NUL byte, and the file owns its new descriptor.
+    let mut file = unsafe { fs::File::from_raw_fd(openat(dir.as_raw_fd(), c"name".as_ptr(), 0)) };
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "a\n");
+}
+
+#[test]
+fn reads_link() {
+    assert_eq!(fs::read_link(at("link")).unwrap(), Path::new("a"));
+}
+
+#[test]
+fn resolves_link() {
+    assert!(fs::canonicalize(at("link/same")).unwrap().ends_with("a/same"));
+}
+
+#[test]
+fn starts_in_link() {
+    if env::var_os("CHILD").is_some() {
+        return assert_eq!(fs::read("name").unwrap(), b"a\n");
+    }
+    let mut child = Command::new(env::current_exe().unwrap());
+    child.args(["--exact", "starts_in_link"]).env("CHILD", "yes").current_dir(at("link"));
+    assert!(child.output().unwrap().status.success());
+}
+
+#[test]
+fn starts_tool() {
+    assert!(Command::new(at("tool")).status().unwrap().success());
+}
+"#;
+
+/// Contract (the reuse of a test case): the text of a link, the place where a path leads, and a right that the host gives
+/// are inputs of a case. `link` first leads to `a`, then to `b`, which has the same names, and `tool` loses its right to
+/// execute. Catches a stale pass: a case that enters `link` names each file by its real path, and the event of a lookup
+/// said only that its path is there, so no input of the case changed. Oracle: each case asserts the state before the
+/// change, so it must fail after it. On Linux, the same cases run as static programs too, whose calls `sr` supervises.
+#[cfg(unix)]
+#[test]
+fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let linked = "\n[target.\"cfg(all())\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
+    for flags in ["", linked]
+        .into_iter()
+        .take(if cfg!(target_os = "linux") { 2 } else { 1 })
+    {
+        let scratch = reuse_cases("test-reuse-links", LINK_CASES);
+        let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+        scratch.write("subrosa.toml", &(root + flags));
+        for dir in ["a", "b"] {
+            scratch.write(&format!("util/{dir}/name"), &format!("{dir}\n"));
+            scratch.write(&format!("util/{dir}/same"), "");
+        }
+        scratch.write("util/tool", "#!/bin/sh\n");
+        let [link, tool] = ["link", "tool"].map(|name| scratch.0.join("util").join(name));
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("a", &link).unwrap();
+        age(&scratch.0);
+        let cases = [
+            "checks_right",
+            "enters_link",
+            "opens_link",
+            "reads_link",
+            "resolves_link",
+            "starts_in_link",
+            "starts_tool",
+        ];
+        // On macOS, the tracer sees nothing of the protected `/bin/sh`, so `starts_tool` always runs.
+        let known = |name| cfg!(target_os = "linux") || name != "starts_tool";
+        let run = |reused| cases.map(|name| (name.to_owned(), reused && known(name))).to_vec();
+        assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{flags}");
+        fs::remove_file(&link).unwrap();
+        symlink("b", &link).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
+        let ran = scratch.sr(&["--format", "json", "test", "-p", "util"]);
+        let stdout = String::from_utf8(ran.stdout).unwrap();
+        let mut failed: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))
+            .filter(|case| case.get("outcome").text() == "failed")
+            .map(|case| case.get("name").text().to_owned())
+            .collect();
+        failed.sort();
+        assert_eq!(failed, cases, "{flags}{stdout}");
+    }
+}
+
 /// A failing selection still reports the reused pass. A fresh verification must never count as reuse.
 #[test]
 fn a_mixed_failure_reports_the_reused_pass() {

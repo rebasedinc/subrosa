@@ -275,10 +275,35 @@ pub(super) fn tracer<'r>(
     }
 }
 
+/// [`LIBRARY`] for the C library of this host. The tracer hooks a function that glibc has from version 2.29. std starts a
+/// program in another directory with it, or with a fork when no library of the process names it. So for an older glibc,
+/// the library does not name it.
+fn served() -> Cow<'static, [u8]> {
+    #[cfg(target_os = "linux")]
+    {
+        const NAME: &[u8] = b"posix_spawn_file_actions_addchdir_np\0";
+        /// The first bytes of a glibc, which hold the names of its functions.
+        const NAMES: u64 = 1 << 18;
+        let find = |bytes: &[u8]| bytes.windows(NAME.len()).position(|name| name == NAME);
+        let names = std::fs::canonicalize(crate::sys::process::LOADER).and_then(|loader| {
+            let mut names = Vec::new();
+            let library = std::fs::File::open(loader.with_file_name("libc.so.6"))?;
+            library.take(NAMES).read_to_end(&mut names)?;
+            Ok(names)
+        });
+        if let Some(at) = find(LIBRARY).filter(|_| !names.is_ok_and(|names| find(&names).is_some())) {
+            let mut library = LIBRARY.to_vec();
+            library[at] = b'-';
+            return library.into();
+        }
+    }
+    LIBRARY.into()
+}
+
 /// Selects a Linux tracer by architecture and ABI. Distributions can supply their own vendor name.
-fn tracer_bytes(host: &str) -> Option<&'static [u8]> {
+fn tracer_bytes(host: &str) -> Option<Cow<'static, [u8]>> {
     if host == SERVED {
-        return Some(LIBRARY);
+        return Some(served());
     }
     #[cfg(all(
         target_os = "linux",
@@ -290,8 +315,8 @@ fn tracer_bytes(host: &str) -> Option<&'static [u8]> {
         && let Some((_, abi)) = rest.split_once('-')
     {
         return match abi {
-            "linux-gnu" => Some(LIBRARY),
-            "linux-musl" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/tracer-musl"))),
+            "linux-gnu" => Some(served()),
+            "linux-musl" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/tracer-musl")).into()),
             _ => None,
         };
     }
@@ -306,11 +331,13 @@ fn tracer_bytes(host: &str) -> Option<&'static [u8]> {
 ///
 /// SR5014 when the library does not serve `toolchain_host`, and SR5002 when the store fails.
 async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &str) -> Result<PathBuf, Failed> {
-    let bytes = tracer_bytes(toolchain_host).ok_or_else(|| vec![unserved(toolchain_host)])?;
+    let host = toolchain_host.to_owned();
+    let bytes =
+        (runtime.blocking(0, move || tracer_bytes(&host)).await).ok_or_else(|| vec![unserved(toolchain_host)])?;
     let (store, library) = (&shared.store, file());
     let mut e = Encoder::new(Domain::Invocation);
     e.str("tracer");
-    e.digest(&B3::of(bytes));
+    e.digest(&B3::of(&bytes));
     let invocation = e.finish();
     let key = store::key(&invocation, &Observed::default().digest());
     let claims = rt::Claims::new(1);
@@ -368,7 +395,7 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
     let dir = std::env::temp_dir().join(format!("sr-probe-{}-{number}", fs::operation_id()));
     std::fs::create_dir(&dir).ok()?;
     let library = dir.join(file());
-    if std::fs::write(&library, LIBRARY).is_err() {
+    if std::fs::write(&library, served()).is_err() {
         // A directory that takes no library holds nothing of the probe.
         drop(std::fs::remove_dir_all(&dir));
         return None;
@@ -446,14 +473,14 @@ async fn write(
     operation: &Arc<Operation>,
     (invocation, key): (B3, B3),
     written: &mut Vec<PathBuf>,
-    bytes: &'static [u8],
+    bytes: Cow<'static, [u8]>,
 ) -> Result<String, Failed> {
     let library = file();
     let started = Instant::now();
     // The file starts in the private directory of the operation, so an interrupt leaves no output directory.
     let private = operation.file("tracer");
     let (shared, tokens, operation) = (store.clone(), runtime.tokens().clone(), Arc::clone(operation));
-    let budget = runtime.buffers().clone();
+    let (budget, len) = (runtime.buffers().clone(), bytes.len());
     let publish = move || {
         let store = shared;
         std::fs::write(&private, bytes).at(&private)?;
@@ -481,7 +508,7 @@ async fn write(
         written.push(record);
         Ok::<_, io::Error>((winner, written))
     };
-    let published = runtime.blocking(bytes.len(), publish).await;
+    let published = runtime.blocking(len, publish).await;
     let (winner, records) = published.map_err(|error| vec![store_error(&error)])?;
     written.extend(records);
     Ok(winner.dir)
@@ -957,7 +984,7 @@ pub(super) fn read(
         // Self-named image records indicate starts through unobserved C-library calls, such as `/bin/sh` inside
         // `system`. No start event names the program, so its own record does.
         if token.contains(&b'~') && !record.program.is_empty() {
-            seen.path(record.program, Look::Content);
+            seen.started(record.program, compile, &checkout);
         }
         // The tracer of this subrosa saw no start of the image, so the program of each image is an input of its run.
         if let Some(events) = seen.delegated.as_mut().filter(|_| !record.program.is_empty()) {
@@ -1125,7 +1152,7 @@ pub(super) fn read(
                     // its doctests.
                     let made = (skipped.iter()).any(|dir| after(start.program, dir.as_bytes()).is_some());
                     if !start.program.is_empty() && !made {
-                        seen.path(start.program, Look::Content);
+                        seen.started(start.program, compile, &checkout);
                     }
                     let started = native::name(start.program);
                     let stem = started.as_deref().and_then(|name| Path::new(name).file_stem());
@@ -1649,6 +1676,16 @@ impl Seen {
         }
     }
 
+    /// A process started `program`. Its bytes do not tell whether the host lets a run execute it, so a run that is no
+    /// `compile` also keys that right (Unix).
+    fn started(&mut self, program: &[u8], compile: bool, checkout: &[u8]) {
+        self.path(program, Look::Content);
+        if cfg!(unix) && !compile {
+            let reply = (trace::Call::Executable, trace::Validation::Repeat, false);
+            self.replied(reply, &[1], program, checkout);
+        }
+    }
+
     /// The result of the run serves its workspace only, for `reason`. The first reason stays.
     fn local(&mut self, reason: String) {
         self.local.get_or_insert(reason);
@@ -1961,7 +1998,7 @@ impl Seen {
                 if let Scope::Candidate(view, _, refused, ..) = &mut scope
                     && refused.is_none()
                     && !from_reader
-                    && call != trace::Call::Listing
+                    && call.timed()
                     && let Some(saved) = view.mismatch(&path, call, reply.repeatable().filter(|_| steady))
                 {
                     **refused = Some(
@@ -2056,7 +2093,7 @@ impl Seen {
                 _ => FastSet::default(),
             };
             for (&call, observed) in &mut metadata {
-                if call != trace::Call::Listing {
+                if call.timed() {
                     observed.retain(|name, _| {
                         if !read.contains(name) {
                             return true;

@@ -1171,7 +1171,10 @@ impl Candidate {
         if saved(&fs::normal(path)) {
             return true;
         }
-        let follow = !matches!(look, Look::Metadata(Call::Lstat | Call::Lstatx | Call::Reparse));
+        let follow = !matches!(
+            look,
+            Look::Metadata(Call::Lstat | Call::Lstatx | Call::Reparse | Call::Link)
+        );
         let resolved = match (follow, path.parent(), path.file_name()) {
             (false, Some(parent), Some(file)) => fs::real(parent).map(|dir| dir.join(file)),
             _ => fs::real(path),

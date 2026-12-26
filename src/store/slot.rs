@@ -857,7 +857,16 @@ impl Walk<'_> {
         }
         let (tuple, digest) = match read.or_else(|| self.known(tuple, metadata.len()).map(|digest| (tuple, digest))) {
             Some(known) => known,
-            None => hash_file(open()?, metadata.len(), None)?,
+            None => {
+                // rustc links a new object from its output directory, so the object has the access rule of that
+                // directory. The rule of the slot lets the next compile link it. Else rustc copies each object, and
+                // Windows Defender scans each copy.
+                #[cfg(windows)]
+                if let WalkKind::Seal(_) = self.kind {
+                    crate::sys::fs::grant_as(source, self.slot)?;
+                }
+                hash_file(open()?, metadata.len(), None)?
+            }
         };
         // The output now holds the original file. Retire its private copy only after rustc exits.
         if cfg!(unix)

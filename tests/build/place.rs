@@ -1679,6 +1679,43 @@ fn editing_a_binary_preserves_its_unchanged_library_links() {
     assert_ne!(fs::metadata(link).unwrap().ino(), before.1);
 }
 
+/// Contract: an edit keeps each object that it does not change, also in a crate that uses a proc macro. The write rule lets
+/// the compile of such a crate link only a file whose access list names its output directory or its slot. Catches an object
+/// whose list names only the output directory of an earlier compile: rustc then copies each object at each edit.
+/// Oracle: the creation time of a file, which a link keeps and a copy does not.
+#[cfg(windows)]
+#[test]
+fn an_edit_copies_no_object_of_a_crate_that_uses_a_proc_macro() {
+    let scratch = Scratch::new("kept-objects");
+    scratch.root(&["mac", "app"], "");
+    scratch.write(
+        "mac/subrosa.toml",
+        "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+    );
+    let one = "#[proc_macro]\npub fn one(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+               \"1\".parse().unwrap()\n}\n";
+    scratch.write("mac/src/lib.rs", one);
+    scratch.write("app/subrosa.toml", "[package]\nname = \"app\"\n\n[deps]\nmac = true\n");
+    scratch.write("app/src/kept.rs", "pub fn kept() -> u32 {\n    mac::one!()\n}\n");
+    // Each object of `app` in the slot, by its digest.
+    let objects = |edited: u32| {
+        let main = format!("mod kept;\nfn main() {{\n    println!(\"{{}}\", kept::kept() + {edited});\n}}\n");
+        scratch.write("app/src/main.rs", &main);
+        assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+        let slots = scratch.0.join("store/incr-v1");
+        (super::basics::tree(&slots).into_iter())
+            .filter(|(name, _)| name.contains("app-") && name.ends_with(".o"))
+            .map(|(name, digest)| (digest, file_identity(&fs::metadata(slots.join(name)).unwrap())))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let (first, second) = (objects(1), objects(2));
+    let kept: Vec<_> = (first.iter())
+        .filter_map(|(digest, made)| Some((made, second.get(digest)?)))
+        .collect();
+    assert!(!kept.is_empty(), "{first:?} {second:?}");
+    assert!(kept.iter().all(|(before, after)| before == after), "{kept:?}");
+}
+
 /// An edit in a new worktree reuses unchanged Linux objects and retains their original split debug names.
 /// A lost snapshot rebuilds every module. GNU readelf supplies the file name and the required DWARF ID.
 #[cfg(target_os = "linux")]

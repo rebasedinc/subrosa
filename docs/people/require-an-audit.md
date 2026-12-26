@@ -14,7 +14,7 @@ Enforce your dependency policy before Subrosa runs a native build or reuses earl
    scope = "full-lock"
    ```
 
-   The default scope covers selected build plans. Use `full-lock` to include every locked package.
+   The default scope covers selected build plans. Use `full-lock` to include every locked package, also those of your `[tools]`.
 3. Run `sr audit` again. Look for `full lock` and `required before builds`. Resolve findings before you build.
 
 Some rules also affect version selection. A ban can prevent resolution even when the report says `audit only`.

@@ -774,6 +774,14 @@ impl Query for Coverage {
             cargo_paths(cx, root, &cargo, paths, (&outline, workspace)).await?;
             graph.cargo(&cargo, paths, &outline.settings.registries)?;
         }
+        // Each project tool has a solution of its own, so its versions duplicate none of the project.
+        let own = graph.items.len();
+        for tool in &cx.get::<resolve::Audited>(&(root.clone(), 0)).await?.tools {
+            graph.native(&tool.packages, &[], &mut BTreeMap::new(), &members)?;
+        }
+        for item in &mut graph.items[own..] {
+            item.entry.skip_duplicates = true;
+        }
         graph.acquire(cx, root).await?;
         let default = project::supply::Supply::default();
         graph

@@ -2736,6 +2736,40 @@ fn an_audit_refuses_a_lock_without_a_new_dependency() {
     );
 }
 
+/// A project tool has a solution of its own in the lock. The full-lock audit checks its packages too, and its versions
+/// duplicate none of the project.
+#[test]
+fn full_lock_checks_the_packages_of_a_project_tool() {
+    let scratch = locked_archive("supply-tool", super::sources::CFG_IF);
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\ncfg-if='1'\n",
+    );
+    scratch.write(
+        "report/Cargo.toml",
+        "[package]\nname='report'\nversion='1.0.0'\nlicense='MIT'\n[dependencies]\ncfg-if={path='../old'}\n",
+    );
+    scratch.write(
+        "old/Cargo.toml",
+        "[package]\nname='cfg-if'\nversion='0.1.0'\nlicense='GPL-3.0-only'\n",
+    );
+    scratch.write("report/src/main.rs", "fn main() {}");
+    scratch.write("old/src/lib.rs", "");
+    scratch.root(&["util"], concat!(
+        "[tools]\nreport={path='report'}\n[policy.supply-chain]\nscope='full-lock'\nduplicates='deny'\n",
+        "licenses=['MIT','Apache-2.0']\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+    ));
+    let index = format!("index={}", scratch.0.join("registry").display());
+    assert_eq!(scratch.sr(&["lock", "--set", &index]).status.code(), Some(0));
+    let out = scratch.sr(&["audit", "--set", &index, "--format", "json"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let found: Vec<_> = (records(&text, "diagnostic").into_iter())
+        .map(|record| Json::parse(record).get("message").text().to_owned())
+        .collect();
+    assert_eq!(found, ["package `cfg-if 0.1.0` violates `license`"], "{text}");
+}
+
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
 /// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
 /// Moving the only affected record into an independent workspace must keep the refusal without cargo-fuzz metadata.

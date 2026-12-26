@@ -118,6 +118,12 @@ fn build() -> Result<(), String> {
     if os == "linux" {
         tracer(&target, &arch, &out, &out.join("tracer-musl"), true)?;
     }
+    if os == "windows" {
+        // Only the start of a restricted compiler calls this library. Its load takes 1 ms of each other command.
+        for option in ["/DELAYLOAD:user32.dll", "delayimp.lib"] {
+            println!("cargo::rustc-link-arg-bin=sr={option}");
+        }
+    }
     tracer(&target, &arch, &out, &library, false)
 }
 

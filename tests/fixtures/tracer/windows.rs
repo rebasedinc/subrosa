@@ -182,6 +182,10 @@ fn main() {
         // beside a variable that the run declares.
         drop(env::var_os("LOCALAPPDATA"));
         println!("cargo::rerun-if-env-changed=SUBROSA_TEST_UNSET");
+        // git starts the shell of MSYS for an alias, as for `git submodule`. That shell starts git again.
+        let alias = ["-c", "alias.shell=!git --version", "shell"];
+        let shell = std::process::Command::new("git").args(alias).output().unwrap();
+        assert!(shell.status.success(), "{shell:?}");
         let start = || {
             std::process::Command::new(env::current_exe().unwrap())
                 .arg("child")

@@ -6217,7 +6217,9 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
 /// under a device taken as a device or as a gap. Catches the wait for a pipe taken as a gap, which kept each MSBuild
 /// with worker nodes from reuse (`libz-ng-sys` 1.1.31). Catches a prefix of that root or a volume name compared by its
 /// bytes, which gave a gap, and a relative `UNC\x` taken for a share. Catches a process that another thread initializes,
-/// in which `fork` of the MSYS runtime hangs (`git submodule` in the build script of git2-rs).
+/// in which `fork` of the MSYS runtime hangs (`git submodule` in the build script of git2-rs). Also catches a tracer that
+/// refuses that runtime, whose import slots lie on 4 bytes, and a job that lets it start each child outside the tree. The
+/// script then ran again in each build.
 #[cfg(windows)]
 #[test]
 fn windows_children_keep_the_trace_and_each_effect() {

@@ -280,6 +280,7 @@ unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
     fn GetProcessId(process: Handle) -> u32;
     fn TerminateProcess(process: Handle, code: u32) -> i32;
+    fn QueryInformationJobObject(job: Handle, class: i32, info: Handle, size: u32, returned: *mut u32) -> i32;
     fn ResumeThread(thread: Handle) -> u32;
     fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut Handle) -> i32;
     fn GetModuleFileNameW(module: Handle, path: *mut u16, size: u32) -> u32;
@@ -2933,6 +2934,21 @@ impl Starting {
     }
 }
 
+/// The job of a tree lets a process leave it, for the helper of a nested subrosa. The runtime of MSYS and Cygwin asks for
+/// this limit, then starts each child outside the job: with no trace, and past the end of the tree. So a program gets the
+/// answer that the job of Cargo gives, which has no such limit.
+unsafe extern "system" fn query_job(job: Handle, class: i32, info: Handle, size: u32, returned: *mut u32) -> i32 {
+    // SAFETY: forward the original ABI and arguments.
+    let result = unsafe { QueryInformationJobObject(job, class, info, size, returned) };
+    // The basic (2) and the extended (9) limits begin with two times of 8 bytes. The flags of the limits follow.
+    if result != 0 && job.is_null() && matches!(class, 2 | 9) {
+        // SAFETY: the successful call filled the structure. The flags are 0x800 and 0x1000 (JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        // and JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).
+        unsafe { *info.cast::<u32>().add(4) &= !0x1800 };
+    }
+    result
+}
+
 /// The executor owns this thread's next CreateProcess. Library callers use the same protocol as sr.
 /// A null prefix ends the call.
 ///
@@ -3273,7 +3289,7 @@ unsafe extern "system" fn create_process_a(
 }
 
 /// The real imported addresses and their replacements. Forwarded Win32 exports compare by their resolved addresses.
-fn hooks() -> [(usize, usize); 42] {
+fn hooks() -> [(usize, usize); 43] {
     [
         (NtCreateFile as *const () as usize, create_file as *const () as usize),
         (NtOpenFile as *const () as usize, open_file as *const () as usize),
@@ -3327,6 +3343,10 @@ fn hooks() -> [(usize, usize); 42] {
         (
             TerminateProcess as *const () as usize,
             terminate_process as *const () as usize,
+        ),
+        (
+            QueryInformationJobObject as *const () as usize,
+            query_job as *const () as usize,
         ),
         (
             CreateProcessW as *const () as usize,
@@ -4519,13 +4539,15 @@ unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<bool> {
                 })
         });
         loop {
-            if at.checked_add(size_of::<usize>())? > size || !at.is_multiple_of(align_of::<usize>()) {
+            if at.checked_add(size_of::<usize>())? > size {
                 return None;
             }
-            // SAFETY: this aligned IAT slot belongs to the pinned image. Windows also updates it atomically.
-            #[expect(clippy::cast_ptr_alignment, reason = "the IAT slot alignment is checked above")]
-            let slot = unsafe { &*base.add(at).cast::<AtomicUsize>() };
-            let current = slot.load(Acquire);
+            // GNU ld can put a slot on 4 bytes, as in the runtime of MSYS2. x64 reads and writes it with one instruction.
+            // SAFETY: the checked slot belongs to the pinned image, which holds each import slot in readable memory.
+            #[expect(clippy::cast_ptr_alignment, reason = "each access of the slot is unaligned")]
+            let slot = unsafe { base.add(at) }.cast::<usize>();
+            // SAFETY: as above.
+            let current = unsafe { slot.read_unaligned() };
             if current == 0 {
                 break;
             }
@@ -4555,12 +4577,13 @@ unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<bool> {
                         .map(|(random, hook)| (random.original.load(Acquire), hook)),
                 );
             if let Some((_, hook)) = found.find(|(original, _)| *original == current) {
-                // SAFETY: the checked IAT slot lies within this live image.
-                let address = unsafe { base.add(at).cast() };
-                if !writable.as_ref().is_some_and(|page| page.holds(address)) {
-                    writable = Some(Writable::new(address)?);
+                if !writable.as_ref().is_some_and(|page| page.holds(slot.cast())) {
+                    // The pages of two slots can overlap, so the earlier ones get their protection back first.
+                    drop(writable.take());
+                    writable = Some(Writable::new(slot.cast())?);
                 }
-                slot.store(hook, Release);
+                // SAFETY: the page of the slot is writable now.
+                unsafe { slot.write_unaligned(hook) };
             }
             at += size_of::<usize>();
         }
@@ -4576,7 +4599,7 @@ struct Writable {
 }
 
 impl Writable {
-    /// Makes the page of the import slot `address` writable.
+    /// Makes each page of the import slot `address` writable.
     fn new(address: Handle) -> Option<Self> {
         let (mut start, mut bytes, mut old) = (address, size_of::<usize>(), 0);
         // NtProtectVirtualMemory rounds these in/out arguments to whole pages.
@@ -4586,9 +4609,9 @@ impl Writable {
         (changed >= 0).then_some(Self { address, old })
     }
 
-    /// Whether `address` lies on the page of 4 KiB of this one.
+    /// Whether the first and the last byte of the slot `address` lie on the page of 4 KiB of this one.
     fn holds(&self, address: Handle) -> bool {
-        self.address as usize >> 12 == address as usize >> 12
+        ([0, size_of::<usize>() - 1].iter()).all(|byte| (address as usize + byte) >> 12 == self.address as usize >> 12)
     }
 }
 

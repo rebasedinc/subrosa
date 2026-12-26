@@ -1082,6 +1082,49 @@ fn an_eviction_removes_the_output_of_an_earlier_edit_before_the_slot_of_the_last
     assert_eq!(items.map(|item| item.is_dir()), [false, false, true, true]);
 }
 
+/// Contract: a sweep keeps an invocation record as long as the newest output of its results. A lookup finds each result
+/// through that record, and a later compile of the invocation writes no new one. Catches a record that goes at the age
+/// of its first output, or at the last use of the idle workspace that holds that output: then no command finds the
+/// younger output, and each one compiles again. Oracle: three equal outputs in the order of their age, by hand. One
+/// invocation has the first and the last. A sweep to one and a half outputs leaves the last one and its records.
+#[test]
+fn an_invocation_record_stays_with_its_newest_output() {
+    use super::{PathSet, Roots, Store};
+    use crate::digest::B3;
+    for idle in [None, Some(("out/first".to_owned(), 1))] {
+        let dir = crate::scratch::Scratch::new("newest").unwrap();
+        let store = Store::new(dir.join("store"));
+        let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
+        let invocation = B3::of(b"twice");
+        let published = [
+            ("first", &invocation),
+            ("other", &B3::of(b"once")),
+            ("last", &invocation),
+        ];
+        for (name, invocation) in published {
+            let out = format!("out/{name}");
+            std::fs::create_dir_all(store.path(&out)).unwrap();
+            std::fs::write(store.path(&out).join("file"), [1u8; 256 << 10]).unwrap();
+            let sets = (store.sets(invocation), PathSet::default());
+            operation.observe(&store, invocation, sets, &[]).unwrap();
+            let tree = B3::of(name.as_bytes());
+            operation.first(&store, (&out, tree), invocation).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        operation.end(&store, Vec::new(), false).unwrap();
+        let roots = Roots {
+            items: idle.into_iter().collect(),
+            ..Roots::default()
+        };
+        store.sweep(&roots, |_, _| 384 << 10, false, None).unwrap();
+        let kept = published.map(|(name, _)| store.path(&format!("out/{name}")).is_dir());
+        assert_eq!(
+            (kept, store.invocation(&invocation).is_some()),
+            ([false, false, true], true)
+        );
+    }
+}
+
 /// A new publication must provide the executable when collection removed the previous output.
 /// Returning the old record can send a test to a missing file or give a reused directory the wrong digest.
 #[test]

@@ -1062,7 +1062,7 @@ struct Item {
     class: Class,
     /// Whether an operation reaches it by name, so it goes in a batch.
     batched: bool,
-    /// Its change time, in nanoseconds since the epoch.
+    /// Its change time, in nanoseconds since the epoch. An invocation record takes that of its newest result.
     changed: i64,
     /// The physical bytes of its files that no item before it holds.
     bytes: u64,
@@ -1082,13 +1082,15 @@ impl Item {
     }
 
     /// The newest last use of a root that holds the item, else its change time, and whether a root holds it. With
-    /// `ci`, no root holds a source or a blob.
+    /// `ci`, no root holds a source or a blob. An invocation record also serves each output that no root holds, so its
+    /// change time counts too.
     fn used(&self, roots: &Roots, ci: bool) -> (i64, bool) {
         let free = ci && matches!(self.class, Class::Sources | Class::Blobs);
-        let named = self.owners.iter().chain([&self.name]);
-        match named.filter_map(|name| roots.items.get(name)).max() {
-            Some(&used) if !free => (used, true),
-            _ => (self.changed, false),
+        let root = |name: &String| roots.items.get(name).copied().filter(|_| !free);
+        match self.owners.iter().chain([&self.name]).filter_map(root).max() {
+            Some(used) if self.owners.iter().all(|name| root(name).is_some()) => (used, true),
+            Some(used) => (used.max(self.changed), true),
+            None => (self.changed, false),
         }
     }
 }
@@ -1539,28 +1541,27 @@ impl Scanning<'_> {
         // A record goes in the batch of the output directory that it names, and takes its root and its last use. A
         // record of a cut operation goes at once.
         let mut invocations = FastSet::default();
-        let mut owners: FastMap<String, Vec<String>> = FastMap::default();
+        let mut owners: FastMap<String, (Vec<String>, i64)> = FastMap::default();
         for entry in &listed {
             let path = results.join(entry);
             let head = super::head(&path);
             let gone = records.contains(entry);
             let live = !gone && (self.ci || head.as_ref().is_some_and(|(dir, _)| outputs.contains(dir)));
-            let owner = head.map(|(dir, invocation)| {
-                let key = invocation.hex().digits(super::NAME).to_owned();
-                if live {
-                    invocations.insert(key.clone());
-                }
-                owners.entry(key).or_default().push(dir.clone());
-                dir
-            });
             self.scan.add(
                 &path,
                 format!("{}/{entry}", area_name(&results)),
                 Class::Outputs,
                 (!gone, live, gone),
             );
-            if let Some(item) = self.scan.items.last_mut() {
-                item.owners = owner.into_iter().collect();
+            if let (Some(item), Some((dir, invocation))) = (self.scan.items.last_mut(), head) {
+                let key = invocation.hex().digits(super::NAME).to_owned();
+                if live {
+                    invocations.insert(key.clone());
+                }
+                let (dirs, newest) = owners.entry(key).or_default();
+                dirs.push(dir.clone());
+                *newest = item.changed.max(*newest);
+                item.owners.push(dir);
             }
         }
         let invoked = self.store.area("invocations", super::INVOCATION);
@@ -1569,8 +1570,10 @@ impl Scanning<'_> {
             // A saved build can name an invocation even when it has no result record.
             let live = self.ci || invocations.contains(&entry) || self.rooted(&name);
             self.scan.add(&path, name, Class::Outputs, (true, live, false));
-            if let Some(item) = self.scan.items.last_mut() {
-                item.owners = owners.remove(&entry).unwrap_or_default();
+            // A lookup finds a result only through this record, so it goes after the newest one.
+            if let (Some(item), Some((dirs, newest))) = (self.scan.items.last_mut(), owners.remove(&entry)) {
+                item.changed = item.changed.max(newest);
+                item.owners = dirs;
             }
         }
         // A format record holds its blob while it is younger than the age of its class.

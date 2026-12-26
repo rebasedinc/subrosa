@@ -34,17 +34,16 @@ use crate::{
 const SETTINGS: &str = r#"[workspace]
 members = ["alloc"]
 
-[profile.library]
-inherits = "release"
-codegen-units = 1
-debug = "limited"
-rustflags = ["-Cembed-bitcode=yes"]
+[env]
+RUSTC_BOOTSTRAP = "1"
 
 [profile.library.packages.compiler_builtins]
 codegen-units = 10000
 
-[env]
-RUSTC_BOOTSTRAP = "1"
+[profile.library]
+inherits = "release"
+codegen-units = 1
+rustflags = ["-Cembed-bitcode=yes"]
 "#;
 
 /// The library of the target of `facts` for `compiler`, whose `toolchain` has none, from the sources of that toolchain,
@@ -137,8 +136,12 @@ impl Query for Sourced {
             .collect();
         // rustc takes a crate of this library from the sysroot alone, so a program can have its own `core`.
         let flags = std::iter::once("-Zforce-unstable-if-unmarked").chain(flags.iter().map(String::as_str));
-        let flags = format!("[target.{target}]\nrustflags = {}\n", string_array(flags));
-        let edits = [(Path::new(""), format!("{SETTINGS}\n{flags}")), (member, package)].map(|(at, text)| Edit {
+        let flags = string_array(flags);
+        // The kernel takes the types of a BPF program from its debug information. From limited debug information, rustc
+        // gives a function of the library a type that does not exist.
+        let debug = if target.starts_with("bpf") { "full" } else { "limited" };
+        let settings = format!("{SETTINGS}debug = \"{debug}\"\n\n[target.{target}]\nrustflags = {flags}\n");
+        let edits = [(Path::new(""), settings), (member, package)].map(|(at, text)| Edit {
             path: root.native().join(at).join(crate::MANIFEST),
             base: None,
             bytes: Some(text.into_bytes()),

@@ -668,6 +668,11 @@ fn a_plan_acquires_only_its_targets_and_a_check_embeds_a_complete_module(scratch
 /// The attributes of a crate of a guest, because the `core` of a guest is an empty file in the tests.
 const BARE: &str = "#![feature(no_core)]\n#![no_core]\n";
 
+/// The traits that a crate without `core` needs for a function with a parameter.
+const SIZED: &str = "#[lang = \"pointee_sized\"]\npub trait PointeeSized {}\n\
+                     #[lang = \"meta_sized\"]\npub trait MetaSized: PointeeSized {}\n\
+                     #[lang = \"sized\"]\npub trait Sized: MetaSized {}\n";
+
 /// Writes the member `page`, which needs `one` of the crate `word` in the library of its target. Its build script prints
 /// whether `RUSTC` finds that.
 fn page(scratch: &Scratch) {
@@ -843,19 +848,23 @@ fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
 /// Contract: for a target whose library the toolchain lacks and Rust does not publish, the build makes `core` and
 /// `alloc` from the sources in the toolchain, one time. Another profile and another checkout take that library. A
 /// changed source or `rustc` gives a new library, and each program compiles again. No build writes into the toolchain.
-/// An archive names its sources as an archive of Rust does. The error of a crate that needs `std` names the crate and
-/// the target. Catches a library for each profile or checkout, a program that keeps the library of old sources or of
-/// another compiler, files left in the toolchain, and an archive with a directory of its user. Oracle: rustc, which
-/// refuses `page` when `alloc` has no item `one`, the archives of `alloc` in the store, and the files of the toolchain.
+/// An archive names its sources as an archive of Rust does. The library for BPF has complete debug information, from
+/// which a kernel gets the types of a program. The error of a crate that needs `std` names the crate and the target.
+/// Catches a library for each profile or checkout, a program that keeps the library of old sources or of another
+/// compiler, files left in the toolchain, an archive with a directory of its user, and a BPF program that a kernel
+/// refuses for its types. Oracle: rustc, which refuses `page` when `alloc` has no item `one` and names the type of a
+/// parameter only in complete debug information, the archives of `alloc` in the store, and the files of the toolchain.
 #[test]
 fn a_build_makes_the_library_that_rust_does_not_publish() {
     let scratch = Scratch::new("library-source");
     let dir = scratch.0.parent().unwrap();
-    let (linked, guest) = (dir.join("linked"), "riscv32e-unknown-none-elf");
+    let (linked, guest, bpf) = (dir.join("linked"), "riscv32e-unknown-none-elf", "bpfel-unknown-none");
     // The names of the guests are bytes of `rustc`, so another list gives another `rustc`.
     let install = |guests: &[&str]| {
         super::support::linked(&linked, pinned::sysroot(), guests);
-        fs::remove_dir_all(linked.join("lib/rustlib").join(guest)).unwrap();
+        for guest in guests {
+            fs::remove_dir_all(linked.join("lib/rustlib").join(guest)).unwrap();
+        }
     };
     install(&[guest]);
     let alloc = linked.join("lib/rustlib/src/rust/library/alloc");
@@ -866,7 +875,9 @@ fn a_build_makes_the_library_that_rust_does_not_publish() {
     let library = |module: &str| {
         let stable = "stable(feature = \"fixture\", since = \"1.0.0\")";
         let text = format!(
-            "#![feature(no_core, staged_api)]\n#![no_core]\n#![{stable}]\n#[{stable}]\npub mod {module} {{}}\n"
+            "#![feature(no_core, lang_items, staged_api)]\n#![no_core]\n#![{stable}]\n#[{stable}]\n\
+             pub mod {module} {{}}\nmod typed {{\n{SIZED}#[unsafe(no_mangle)]\n\
+             extern \"C\" fn read(_: *const u32) {{}}\n}}\n"
         );
         fs::write(alloc.join("src/lib.rs"), text).unwrap();
     };
@@ -917,10 +928,14 @@ fn a_build_makes_the_library_that_rust_does_not_publish() {
         let stderr = String::from_utf8_lossy(&built.stderr);
         assert_eq!((&*summary(&built), archives()), (counts, made), "{package:?}: {stderr}");
     }
-    let archive = fs::read(&made()[0]).unwrap();
-    let holds = |text: &str| archive.windows(text.len()).any(|bytes| bytes == text.as_bytes());
+    let holding = |text: &str| {
+        let archives = made().into_iter().map(|path| fs::read(path).unwrap());
+        archives
+            .filter(|archive| archive.windows(text.len()).any(|bytes| bytes == text.as_bytes()))
+            .count()
+    };
     let source = ["/library", "alloc", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR);
-    assert_eq!((holds(&source), holds("library-source")), (true, false));
+    assert_eq!((holding(&source), holding("library-source")), (1, 0));
     let refused = build(&scratch.0, &["rich"]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     let note =
@@ -934,11 +949,14 @@ fn a_build_makes_the_library_that_rust_does_not_publish() {
         assert_eq!((built.status.code(), archives()), (Some(code), 2), "{module}: {stderr}");
     }
     fs::remove_dir_all(linked.join("bin")).unwrap();
-    install(&[guest, "other"]);
+    install(&[guest, bpf]);
     let built = build(&scratch.0, &["page"]);
     let stderr = String::from_utf8_lossy(&built.stderr);
     let compiled = "profile=dev · 1 compiled, 0 reused\n";
     assert_eq!((&*summary(&built), archives()), (compiled, 3), "{stderr}");
+    let built = scratch.sr(&["--set", &key, "build", "--target", bpf, "-p", "page"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!((&*summary(&built), holding("*const u32")), (compiled, 1), "{stderr}");
 }
 
 /// A program that a host program embeds holds the code of its entry point. With no entry point, the linker of a chip keeps
@@ -954,12 +972,11 @@ fn a_program_with_nothing_to_load_stops_the_build() {
         format!("[package]\nname = \"flasher\"\n\n[deps]\nfirm = {{ artifact = \"bin\", target = \"{chip}\" }}\n");
     scratch.root(&["firm", "flasher"], "");
     scratch.write("firm/subrosa.toml", "[package]\nname = \"firm\"\n");
-    let firm = "#![feature(no_core, lang_items)]\n#![no_core]\n#![no_main]\n\
-                #[lang = \"pointee_sized\"]\npub trait PointeeSized {}\n\
-                #[lang = \"meta_sized\"]\npub trait MetaSized: PointeeSized {}\n\
-                #[lang = \"sized\"]\npub trait Sized: MetaSized {}\n\
-                #[unsafe(no_mangle)]\npub extern \"C\" fn boot() {}\n";
-    scratch.write("firm/src/main.rs", firm);
+    let firm = format!(
+        "#![feature(no_core, lang_items)]\n#![no_core]\n#![no_main]\n{SIZED}\
+         #[unsafe(no_mangle)]\npub extern \"C\" fn boot() {{}}\n"
+    );
+    scratch.write("firm/src/main.rs", &firm);
     scratch.write("flasher/subrosa.toml", &embed);
     let program = "const FIRM: &[u8] = include_bytes!(env!(\"CARGO_BIN_FILE_FIRM_firm\"));\n\
                    fn main() {\n    println!(\"{}\", FIRM.windows(2).any(|code| code == [0x70, 0x47]));\n}\n";

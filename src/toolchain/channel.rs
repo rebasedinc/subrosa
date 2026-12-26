@@ -168,8 +168,8 @@ pub(crate) fn published(bytes: &[u8]) -> Option<(Version, String, String)> {
 
 /// Channel manifest `path` in `dist`, as a fresh lock reads it. Gives bytes and SHA-256 from the adjacent `.sha256`
 /// file, which static.rust-lang.org publishes for each manifest. The store keeps each manifest by its SHA-256, so the
-/// dist gives only the `.sha256` file while the store holds the manifest. The manifest of a date does not change, so the
-/// store also keeps its `.sha256` file, and the next lock sends no request.
+/// dist gives only the `.sha256` file while the store holds the manifest. The manifest of a date or of a complete version,
+/// such as `1.101.0`, does not change. So the store also keeps its `.sha256` file, and the next lock sends no request.
 ///
 /// # Errors
 ///
@@ -177,9 +177,11 @@ pub(crate) fn published(bytes: &[u8]) -> Option<(Version, String, String)> {
 /// Request failures use SR7001 to SR7004.
 pub(crate) async fn current(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Result<(Sha256, Vec<u8>), Failure> {
     let file = format!("{path}.sha256");
-    // Only the path of a date has a directory.
+    // Only the path of a date has a directory. `1.101` is no complete version, because it moves to each patch release.
+    let version = path.trim_start_matches("channel-rust-").trim_end_matches(".toml");
+    let fixed = path.contains('/') || Version::parse(version).is_ok_and(|version| version.pre.is_empty());
     let note = match (dist, cx.store()) {
-        (Location::Url(base), Some(store)) if path.contains('/') => {
+        (Location::Url(base), Some(store)) if fixed => {
             Some((Store::new(store.to_path_buf()), format!("{base}/{file}")))
         }
         _ => None,

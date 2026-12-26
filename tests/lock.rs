@@ -2679,12 +2679,12 @@ fn the_lock_of_a_domain_records_its_compiler() {
 /// Contract: the machine key `dist` takes the URL of a dist, such as a mirror, as it takes a
 /// directory. `sr lock` GETs the channel manifest's `.sha256` at its rustup-style path, then the manifest. Verifies
 /// SHA-256 and records the build toolchain. The store retains manifests by SHA-256. Fresh locks fetch only `.sha256`:
-/// 91 bytes versus the 943 KB 1.99.1 manifest. The manifest of a date does not change, so a fresh lock with it sends no
-/// request and works offline. Installation reuses manifests without requests. A manifest of other
-/// bytes is SR2004. Missing channel `.sha256` files (404) cause SR6006 naming dist and path. static.rust-lang.org
+/// 91 bytes versus the 943 KB 1.99.1 manifest. The manifest of a date or of a complete version does not change, so a fresh
+/// lock with it sends no request and works offline. `1.99` moves to each patch release, so each fresh lock asks for its
+/// digest. Installation reuses manifests without requests. A manifest of other bytes is SR2004. Missing channel `.sha256` files (404) cause SR6006 naming dist and path. static.rust-lang.org
 /// publishes one per manifest, and rustup requires it. Catches URLs treated as directories, incorrect manifest paths
 /// or store names, missing stored manifests, and redundant GETs, such as one in each new worktree of a dated nightly.
-/// Also catches omitted digest checks and 404 treated as request failure. Oracle: the fixture manifests and their
+/// Also catches a kept digest of `1.99`, omitted digest checks and 404 treated as request failure. Oracle: the fixture manifests and their
 /// SHA-256 (`shasum -a 256`), and the log of the origin.
 #[test]
 fn a_lock_records_the_build_toolchain_from_a_dist_at_a_url() {
@@ -2734,31 +2734,55 @@ fn a_lock_records_the_build_toolchain_from_a_dist_at_a_url() {
     assert_eq!(fresh.status.code(), Some(0), "{}", text(&fresh.stderr));
     assert_eq!(scratch.read("project/subrosa.lock"), stable);
     assert_eq!(origin::taken(&log), ["/dist/channel-rust-stable.toml.sha256 200"]);
-    // The first lock with a date asks the dist. The next fresh lock runs offline.
-    let dated = "2026-10-15/channel-rust-nightly.toml";
-    let sum = format!("{dated}.sha256");
+    // Two fresh locks of each channel, with the requests of each one. A lock that needs no request runs offline.
     fs::create_dir(served.join("dist/2026-10-15")).unwrap();
-    for name in [dated, &sum] {
-        fs::copy(fixtures.join(name), served.join("dist").join(name)).unwrap();
-    }
-    scratch.write(
-        "project/subrosa.toml",
-        "[package]\nname = \"app\"\n\n[toolchain]\nchannel = \"nightly-2026-10-15\"\n",
-    );
-    for (network, requests) in [
-        (None, vec![format!("/dist/{dated} 200"), format!("/dist/{sum} 200")]),
-        (Some("--offline"), Vec::new()),
+    let nightly = "release = \"1.101.0-nightly\"\ndate = \"2026-10-15\"\n\
+                   commit = \"7df81381d027710708209f36b98d11b1c88f8d2e\"\n\
+                   manifest = \"sha256:dca34741bcb5126567588eedd15432d8605928b0e6183447bac61a21be0a7b24\"\n";
+    let release = "release = \"1.99.1\"\ndate = \"2026-10-15\"\n\
+                   commit = \"58cf8f9c35b355199727627d07ae34a4e2846d67\"\n\
+                   manifest = \"sha256:325cf7c2e41279b82810dd5b019497cebb8e8a750cc7bd7071e4c73b135d3210\"\n";
+    for (channel, fixture, path, record, asked) in [
+        (
+            "nightly-2026-10-15",
+            "2026-10-15/channel-rust-nightly.toml",
+            "2026-10-15/channel-rust-nightly.toml",
+            nightly,
+            [&["", ".sha256"][..], &[]],
+        ),
+        (
+            "1.99.1",
+            "channel-rust-stable.toml",
+            "channel-rust-1.99.1.toml",
+            release,
+            [&[".sha256"], &[]],
+        ),
+        (
+            "1.99",
+            "channel-rust-stable.toml",
+            "channel-rust-1.99.toml",
+            release,
+            [&[".sha256"], &[".sha256"]],
+        ),
     ] {
-        fs::remove_file(scratch.0.join("project/subrosa.lock")).unwrap();
-        scratch.forget();
-        let args: Vec<&str> = ["lock", "--set", &dist].into_iter().chain(network).collect();
-        let output = scratch.sr("registry", &args);
-        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-        let record = "channel = \"nightly-2026-10-15\"\nrelease = \"1.101.0-nightly\"\ndate = \"2026-10-15\"\n\
-                      commit = \"7df81381d027710708209f36b98d11b1c88f8d2e\"\n\
-                      manifest = \"sha256:dca34741bcb5126567588eedd15432d8605928b0e6183447bac61a21be0a7b24\"\n";
-        assert_eq!(scratch.read("project/subrosa.lock"), toolchain_locked(record));
-        assert_eq!(origin::taken(&log), requests);
+        for end in ["", ".sha256"] {
+            let served = served.join(format!("dist/{path}{end}"));
+            fs::copy(fixtures.join(format!("{fixture}{end}")), served).unwrap();
+        }
+        let manifest = format!("[package]\nname = \"app\"\n\n[toolchain]\nchannel = \"{channel}\"\n");
+        scratch.write("project/subrosa.toml", &manifest);
+        for asked in asked {
+            fs::remove_file(scratch.0.join("project/subrosa.lock")).unwrap();
+            scratch.forget();
+            let mut args = vec!["lock", "--set", &dist];
+            args.extend(asked.is_empty().then_some("--offline"));
+            let output = scratch.sr("registry", &args);
+            assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+            let locked = toolchain_locked(&format!("channel = \"{channel}\"\n{record}"));
+            assert_eq!(scratch.read("project/subrosa.lock"), locked);
+            let asked: Vec<String> = asked.iter().map(|end| format!("/dist/{path}{end} 200")).collect();
+            assert_eq!(origin::taken(&log), asked);
+        }
     }
     // A manifest whose bytes differ from its `.sha256` file is refused.
     let channel = |name: &str| {
@@ -2767,15 +2791,15 @@ fn a_lock_records_the_build_toolchain_from_a_dist_at_a_url() {
         let output = scratch.sr("registry", &["lock", "--set", &dist]);
         (output.status.code(), text(&output.stderr))
     };
-    fs::write(served.join("dist/channel-rust-1.99.1.toml"), &manifest).unwrap();
+    fs::write(served.join("dist/channel-rust-1.98.1.toml"), &manifest).unwrap();
     let named = "1".repeat(64);
-    let line = format!("{named}  channel-rust-1.99.1.toml\n");
-    fs::write(served.join("dist/channel-rust-1.99.1.toml.sha256"), line).unwrap();
-    let (code, stderr) = channel("1.99.1");
+    let line = format!("{named}  channel-rust-1.98.1.toml\n");
+    fs::write(served.join("dist/channel-rust-1.98.1.toml.sha256"), line).unwrap();
+    let (code, stderr) = channel("1.98.1");
     let message = format!(
-        "error[SR2004]: the channel manifest `channel-rust-1.99.1.toml` of the dist has the SHA-256 \
+        "error[SR2004]: the channel manifest `channel-rust-1.98.1.toml` of the dist has the SHA-256 \
          sha256:325cf7c2e41279b82810dd5b019497cebb8e8a750cc7bd7071e4c73b135d3210, and \
-         `channel-rust-1.99.1.toml.sha256` names sha256:{named}\n"
+         `channel-rust-1.98.1.toml.sha256` names sha256:{named}\n"
     );
     assert_eq!((code, stderr.starts_with(&message)), (Some(1), true), "{stderr}");
     let (code, stderr) = channel("1.98.0");

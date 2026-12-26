@@ -8,6 +8,7 @@ Stdout carries one `finished` or `error` reply. Check stderr for action failures
 Use `sr --format json editor project [PATH]` for agents.
 Require exit 0 and a `project` record. Match `buildfile` to the expected manifest.
 Inspect `project.crates`, `sysroot` and `sysroot_src` inside the project object.
+The project holds the crates of one compiler, that of the package at the path.
 
 Keep `rustc` and `diagnostic` records. A usable graph can contain failed actions.
 Use [sr editor check](editor-check.md) to check the file.

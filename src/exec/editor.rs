@@ -11,8 +11,8 @@ use crate::{
     format::json::Writer,
     model::{Interner, Sym, hash::FastMap},
     plan::{Input, Lowered, Plan, Request, Role, Unit, Units},
-    project::{self, CrateKind, Rebase, Root, Selected},
-    toolchain::{self, Lowering, Mode, Tool},
+    project::{CrateKind, Rebase, Root},
+    toolchain::{self, Lowering, Mode, Tool, lower::Compiler},
 };
 
 /// The crates of `rust-src` that rust-analyzer stitches when it runs no cargo (`crates/project-model/src/sysroot.rs`),
@@ -50,8 +50,9 @@ type Library = (&'static str, &'static [&'static str], PathBuf);
 type Roots = FastMap<PathBuf, (Vec<PathBuf>, Vec<PathBuf>)>;
 
 /// The project file of rust-analyzer for `request` of the project at `root`, with the store at `store`:
-/// the text of its JSON object, whose `flycheck` runnable checks the request of the member manifest `manifest`. It runs
-/// each build-script run and each proc-macro compile of the plan in check mode, and each action that they need, and no
+/// the text of its JSON object, whose `flycheck` runnable checks the request of the member manifest `manifest`. The file
+/// names one sysroot, so it holds the crates of one compiler, that of the package of `manifest`. It runs each
+/// build-script run and each proc-macro compile of that compiler in check mode, and each action that they need, and no
 /// other action. An action that fails leaves its crate without its output. Its coded errors go to the `Report`, and the
 /// value reads `Drift`, so the next run runs it again.
 #[derive(Debug)]
@@ -65,7 +66,13 @@ impl Query for Editor {
     async fn compute(cx: &mut Cx<'_>, (root, request, (store, manifest)): &Self::Key) -> Result<String, Failure> {
         let units = cx.get::<Plan>(&Plan::key(root, request, Mode::Check)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), Mode::Check)).await?;
-        let sysroot = sysroot(cx, root, &lowering).await?;
+        let compiler = {
+            let names = cx.names().read();
+            let mut roots = units.roots.iter().map(|root| &units.units[root.index()]);
+            let own = roots.find(|unit| root.dir.join(names.text(unit.dir)).join(crate::MANIFEST) == *manifest);
+            own.map_or(&lowering.compilers[0], |unit| lowering.compiler(unit))
+        };
+        let sysroot = sysroot(cx, compiler).await?;
         let mut library = Vec::new();
         for &(name, deps) in SYSROOT {
             let path = sysroot
@@ -78,7 +85,7 @@ impl Query for Editor {
             }
         }
         let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
-        let wanted = wanted(&units, &lowering);
+        let wanted = wanted(&units, &lowering, compiler.name);
         let weights = weights(cx.runtime(), &exec, None).await;
         let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
         let errors = execute(cx, &mut exec, weights, (false, Some(&wanted))).await?;
@@ -86,36 +93,31 @@ impl Query for Editor {
             cx.get::<Drift>(&root.dir.to_path_buf()).await?;
         }
         report(cx, |report| report.failures.extend(errors));
-        Ok(project(&exec, root, (&sysroot, &library), manifest))
+        Ok(project(&exec, root, (&sysroot, &library), (manifest, compiler.name)))
     }
 }
 
-/// The sysroot of the project file for the actions `lowering` of the project at `root`: a local sysroot, or the view of
-/// the toolchain with `rust-src`, which subrosa installs. SR2005 for a toolchain with no `rust-src`.
-async fn sysroot(cx: &mut Cx<'_>, root: &Root, lowering: &Lowering) -> Result<PathBuf, Failure> {
-    let toolchain = project::toolchain(cx, root).await?;
-    let selection = cx.get::<Selected>(root).await?;
-    match toolchain::tool(
-        cx,
-        (&selection, &toolchain),
-        ("rust-src", "*", &toolchain::library_dir()),
-    )
-    .await?
-    {
+/// The sysroot of the project file for the crates of `compiler`: a local sysroot, or the view of the toolchain with
+/// `rust-src`, which subrosa installs. SR2005 for a toolchain with no `rust-src`.
+async fn sysroot(cx: &mut Cx<'_>, compiler: &Compiler) -> Result<PathBuf, Failure> {
+    let toolchain = cx.get::<toolchain::Find>(&compiler.selection).await?;
+    let source = ("rust-src", "*", &*toolchain::library_dir());
+    match toolchain::tool(cx, (&compiler.selection, &toolchain), source).await? {
         Tool::Local(_) => Ok(toolchain.sysroot.clone()),
         Tool::Installed(component) => {
-            let targets = lowering.targets().map(|(_, facts)| facts);
+            let targets = compiler.facts.iter().map(|(_, facts)| facts);
             Ok(toolchain::paths(cx, &toolchain, targets, &[component]).await?.1)
         }
     }
 }
 
-/// Each action that the project file reads, and each action that it needs: each run of a build script and each compile
-/// of a proc macro that is no test harness.
-fn wanted(units: &Units, lowering: &Lowering) -> Vec<bool> {
-    let starts = (0..lowering.len()).filter(|&index| match lowering.unit(index) {
-        (_, true) => true,
-        (unit, false) => dylib(&units.units[unit]),
+/// Each action that the project file of the crates of `compiler` reads, and each action that it needs: each run of a
+/// build script and each compile of a proc macro that is no test harness.
+fn wanted(units: &Units, lowering: &Lowering, compiler: usize) -> Vec<bool> {
+    let starts = (0..lowering.len()).filter(|&index| {
+        let (unit, run) = lowering.unit(index);
+        let unit = &units.units[unit];
+        unit.compiler == compiler && (run || dylib(unit))
     });
     lowering.wanted(units, starts)
 }
@@ -125,13 +127,14 @@ fn dylib(unit: &Unit) -> bool {
     unit.crate_types.has(unit.kind, "proc-macro") && !unit.harness && unit.role == Role::Host
 }
 
-/// The crates of the project file: the unit whose facts each crate takes, and the crate of each unit. Each crate of a
-/// member is one crate, whose facts are those of its test harness where the plan has one, else of its first unit. Each
-/// other unit that a crate links is a crate of its own.
-fn crates(units: &Units) -> (Vec<usize>, Vec<Option<usize>>) {
+/// The crates of the project file for `compiler`: the unit whose facts each crate takes, and the crate of each unit. Each
+/// crate of a member is one crate, whose facts are those of its test harness where the plan has one, else of its first
+/// unit. Each other unit that a crate links is a crate of its own.
+fn crates(units: &Units, compiler: usize) -> (Vec<usize>, Vec<Option<usize>>) {
     let (mut taken, mut crate_of) = (Vec::new(), vec![None; units.units.len()]);
     let mut members: FastMap<(Sym, Sym, CrateKind), usize> = FastMap::default();
-    for (index, unit) in units.units.iter().enumerate().filter(|(_, unit)| unit.member()) {
+    let member = |unit: &Unit| unit.member() && unit.compiler == compiler;
+    for (index, unit) in units.units.iter().enumerate().filter(|(_, unit)| member(unit)) {
         let at = *members.entry((unit.package, unit.krate, unit.kind)).or_insert_with(|| {
             taken.push(index);
             taken.len() - 1
@@ -157,14 +160,19 @@ fn crates(units: &Units) -> (Vec<usize>, Vec<Option<usize>>) {
 }
 
 /// The text of the project file (see [`Editor`]).
-fn project(exec: &Exec<'_>, root: &Root, (sysroot, library): (&Path, &[Library]), manifest: &Path) -> String {
+fn project(
+    exec: &Exec<'_>,
+    root: &Root,
+    (sysroot, library): (&Path, &[Library]),
+    (manifest, compiler): (&Path, usize),
+) -> String {
     let names = exec.names.read();
     // Each path below the real root takes the root as the request names it.
     let rebase = Rebase {
         from: &exec.root,
         to: &root.dir,
     };
-    let (taken, crate_of) = crates(exec.units);
+    let (taken, crate_of) = crates(exec.units, compiler);
     let compiled: Vec<Compiled> = taken.iter().map(|&unit| exec.compile(&names, unit)).collect();
     let roots = source_roots(exec, (&names, &rebase), (&taken, &compiled));
     let mut w = Writer::new();

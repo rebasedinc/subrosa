@@ -1289,6 +1289,46 @@ fn a_lock_domain_builds_its_program_with_its_own_compiler() {
     assert!(code == Some(1) && stderr.contains(refusal), "{stderr}");
 }
 
+/// Contract: the project file of an editor names one toolchain, so it holds the crates that one compiler builds: that of
+/// the package of the path. A package of a domain with its own compiler gets the library sources of that compiler.
+/// Catches the library of the project for a package of the domain, and a crate of the domain in the project file of its
+/// user, where it takes the wrong library. Oracle: the directory of each toolchain, and the crates of each package by hand.
+#[test]
+fn an_editor_gets_the_library_sources_of_the_compiler_of_the_package() {
+    let (release, old) = super::old_rustc();
+    let scratch = Scratch::new("two-compilers-editor");
+    let linked = scratch.0.parent().unwrap().join("linked");
+    super::support::linked(&linked, &old, &[]);
+    let core = linked.join("lib/rustlib/src/rust/library/core/src/lib.rs");
+    fs::create_dir_all(core.parent().unwrap()).unwrap();
+    fs::write(core, "").unwrap();
+    let domain = format!("\n[domains.gen]\nmembers = [\"gen\"]\ntoolchain = \"{release}\"\n");
+    scratch.root(&["app", "gen"], &domain);
+    let app = "[package]\nname = \"app\"\n\n[build-deps]\ngen = { artifact = \"bin\" }\n";
+    scratch.write("app/subrosa.toml", app);
+    let script = "fn main() {\n    std::env::var(\"CARGO_BIN_FILE_GEN\").unwrap();\n}\n";
+    scratch.write("app/build.rs", script);
+    scratch.write("app/src/main.rs", "fn main() {}\n");
+    scratch.write("gen/subrosa.toml", "[package]\nname = \"gen\"\nedition = \"2021\"\n");
+    scratch.write("gen/src/main.rs", "fn main() {}\n");
+    let key = format!("toolchains.{release}={}", linked.display());
+    let own = Path::new(pinned::sysroot());
+    for (package, sysroot, crates) in [
+        ("app", own, &["app", "build_script_build"][..]),
+        ("gen", &linked, &["gen"]),
+    ] {
+        let output = scratch.sr(&["--set", &key, "editor", "project", package]);
+        assert_eq!(output.status.code(), Some(0));
+        let line = Json::parse(&String::from_utf8(output.stdout).unwrap());
+        let project = line.get("project");
+        let items = project.get("crates").items();
+        let mut names: Vec<&str> = items.iter().map(|krate| krate.get("display_name").text()).collect();
+        names.sort_unstable();
+        let taken = fs::canonicalize(project.get("sysroot").text()).unwrap();
+        assert_eq!((taken, &names[..]), (fs::canonicalize(sysroot).unwrap(), crates));
+    }
+}
+
 /// Contract: `sr check --msrv` proves the `rust-version` of a member with the compiler of that release, also in a domain
 /// that names its compiler. A program of such a domain builds with the compiler of the domain for each of its users, so
 /// the `rust-version` of a user bounds nothing in it.

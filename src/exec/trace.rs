@@ -1016,41 +1016,7 @@ pub(super) fn read(
                         }
                         continue;
                     }
-                    let project = after(path, &checkout).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
-                    let state = fs::seen(call, value, project);
-                    let further = |seen: &mut Seen| {
-                        let states = seen.varied.entry(call).or_default().entry(path.to_vec()).or_default();
-                        !states.iter().any(|reply| reply.state == state) && {
-                            states.push(fs::Reply::of(call, validation, value, project));
-                            true
-                        }
-                    };
-                    let forward = match (validation, seen.metadata.entry(call).or_default().get_mut(path)) {
-                        (trace::Validation::After, _) => seen.made.insert((call, state)),
-                        (trace::Validation::Before, _) => further(&mut seen),
-                        (_, Some(first)) => {
-                            let (policy, varies) = (first.observe(validation), first.state != state);
-                            policy | (varies && further(&mut seen))
-                        }
-                        (_, None) => {
-                            let replies = seen.metadata.entry(call).or_default();
-                            replies.insert(path.to_vec(), fs::Reply::of(call, validation, value, project));
-                            true
-                        }
-                    };
-                    if forward && let Some(events) = &mut seen.delegated {
-                        let operation = call as u8 | if later { trace::LATER } else { 0 };
-                        events.extend_from_slice(&[validation as u8, operation]);
-                        if call.directory_page() {
-                            let len = u32::try_from(value.len()).expect("a validated directory page fits in 64 KiB");
-                            events.extend_from_slice(&len.to_le_bytes());
-                        } else {
-                            events.push(u8::try_from(value.len()).expect("fixed metadata fits in 188 bytes"));
-                        }
-                        events.extend_from_slice(value);
-                        events.extend_from_slice(path);
-                        events.push(0);
-                    }
+                    seen.replied((call, validation, later), value, path, &checkout);
                 }
                 #[cfg(windows)]
                 Event::Projected {
@@ -1635,6 +1601,51 @@ impl Seen {
     fn path(&mut self, path: &[u8], look: Look) {
         if let Some(path) = self.exact(path) {
             self.paths.push((path, look));
+        }
+    }
+
+    /// A process received the reply `value` of a lookup of `path`, or the tracer sampled it, in the project `checkout`.
+    fn replied(
+        &mut self,
+        (call, validation, later): (trace::Call, trace::Validation, bool),
+        value: &[u8],
+        path: &[u8],
+        checkout: &[u8],
+    ) {
+        let project = after(path, checkout).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
+        let state = fs::seen(call, value, project);
+        let further = |seen: &mut Self| {
+            let states = seen.varied.entry(call).or_default().entry(path.to_vec()).or_default();
+            !states.iter().any(|reply| reply.state == state) && {
+                states.push(fs::Reply::of(call, validation, value, project));
+                true
+            }
+        };
+        let forward = match (validation, self.metadata.entry(call).or_default().get_mut(path)) {
+            (trace::Validation::After, _) => self.made.insert((call, state)),
+            (trace::Validation::Before, _) => further(self),
+            (_, Some(first)) => {
+                let (policy, varies) = (first.observe(validation), first.state != state);
+                policy | (varies && further(self))
+            }
+            (_, None) => {
+                let replies = self.metadata.entry(call).or_default();
+                replies.insert(path.to_vec(), fs::Reply::of(call, validation, value, project));
+                true
+            }
+        };
+        if forward && let Some(events) = &mut self.delegated {
+            let operation = call as u8 | if later { trace::LATER } else { 0 };
+            events.extend_from_slice(&[validation as u8, operation]);
+            if call.directory_page() {
+                let len = u32::try_from(value.len()).expect("a validated directory page fits in 64 KiB");
+                events.extend_from_slice(&len.to_le_bytes());
+            } else {
+                events.push(u8::try_from(value.len()).expect("fixed metadata fits in 188 bytes"));
+            }
+            events.extend_from_slice(value);
+            events.extend_from_slice(path);
+            events.push(0);
         }
     }
 

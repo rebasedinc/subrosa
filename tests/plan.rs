@@ -7,9 +7,15 @@ use crate::support::{cargo, pinned, scratch, unwaited};
 
 /// External Cargo clients locate a runnable binary, identify a cache hit, and receive rustc errors as JSON.
 /// Maturin requests the cached binary with `cargo rustc`. The invalid source has a literal type mismatch, E0308.
+/// A profiler reads the debug level, which Cargo gives as 0, 1, 2 or the name of a line-only level.
 #[test]
 fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
     let fixture = Scratch::new("cargo-build-messages");
+    let root = fixture.read("subrosa.toml");
+    fixture.write(
+        "subrosa.toml",
+        &root.replace(r#"debug = "none""#, r#"debug = "line-tables""#),
+    );
     let args = ["build", "--message-format=json", "--package", "app", "--bin", "app"];
     for fresh in [false, true] {
         let mut command = args;
@@ -29,6 +35,7 @@ fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
             .find(|line| line.contains(r#""name":"app","kind":["bin"]"#))
             .unwrap();
         assert!(app.contains(r#""reason":"compiler-artifact""#), "{app}");
+        assert!(app.contains(r#""debuginfo":"line-tables-only""#), "{app}");
         assert!(app.ends_with(&format!(r#""fresh":{fresh}}}"#)), "{app}");
         let binary = fixture
             .0

@@ -19,7 +19,7 @@ use crate::{
     ops::query,
     project::CrateKind,
     sys::rt,
-    toolchain::Mode,
+    toolchain::{Mode, lower},
     view::cargo::{self, Ask},
 };
 
@@ -334,7 +334,7 @@ fn messages(
                     w.key("reason");
                     w.string("build-script-executed");
                     cargo::unit(w, &named, (root, store));
-                    let part_value = |w: &mut Writer, part: &crate::toolchain::lower::Part| {
+                    let part_value = |w: &mut Writer, part: &lower::Part| {
                         if let Some((at, symbol)) = part.at
                             && let Some((before, after)) = part.text.split_at_checked(at as usize)
                         {
@@ -401,11 +401,11 @@ fn messages(
             w.key("opt_level");
             w.string(code.opt_level);
             w.key("debuginfo");
-            w.u64(match code.debug {
-                "full" => 2,
-                "limited" => 1,
-                _ => 0,
-            });
+            let level = lower::debuginfo(code.debug);
+            match level.parse() {
+                Ok(number) => w.u64(number),
+                Err(_) => w.string(level),
+            }
             w.key("debug_assertions");
             w.bool(code.debug_assertions);
             w.key("overflow_checks");

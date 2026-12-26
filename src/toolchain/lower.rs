@@ -2405,6 +2405,17 @@ fn join<'a>(buffer: &'a mut String, parts: &[&'a str]) -> &'a str {
     buffer
 }
 
+/// The value of rustc and Cargo for the debug level `level` of a profile.
+pub(crate) fn debuginfo(level: &str) -> &'static str {
+    match level {
+        "none" => "0",
+        "line-directives" => "line-directives-only",
+        "line-tables" => "line-tables-only",
+        "limited" => "1",
+        _ => "2",
+    }
+}
+
 /// Writes the codegen flags of a unit for its profile and consumers. `holds` tells whether the unit holds its debug data
 /// itself ([`Lowering::holds_debug`]). `debugged` says that it keeps the debug information of the units that it links
 /// ([`Lowering::debugged`]). `shared` says that a host library links its object code ([`Lowering::shared`]).
@@ -2415,16 +2426,8 @@ fn codegen_flags(
     facts: &Facts,
 ) {
     let on = |on: bool| if on { "on" } else { "off" };
-    // The values that Cargo gives for each level.
-    let debuginfo = match codegen.debug {
-        "none" => "0",
-        "line-directives" => "line-directives-only",
-        "line-tables" => "line-tables-only",
-        "limited" => "1",
-        _ => "2",
-    };
     out.option("-C", &["opt-level=", codegen.opt_level]);
-    out.option("-C", &["debuginfo=", debuginfo]);
+    out.option("-C", &["debuginfo=", debuginfo(codegen.debug)]);
     if codegen.codegen_units != 0 {
         out.arg(&["-C"]);
         out.arg_fmt(format_args!("codegen-units={}", codegen.codegen_units));

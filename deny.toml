@@ -124,4 +124,4 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # Owned libraries come from their Git main branch.
-allow-git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/rebasedinc/rsc"]
+allow-git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rscodec", "https://github.com/rebasedinc/rsc"]

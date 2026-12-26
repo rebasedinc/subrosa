@@ -32,7 +32,7 @@ licenses = [
   "LicenseRef-Microsoft-Visual-Studio",
 ]
 registry-advisories-only = true
-git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/rebasedinc/rsc"]
+git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rscodec", "https://github.com/rebasedinc/rsc"]
 exceptions = [
   { package = "libfuzzer-sys", version = "=0.4.13", rule = "license:NCSA", reason = "Only the fuzz workspace builds LLVM libFuzzer.", expires = 2027-07-01 },
   { package = "rscrypto", version = "=0.15.0", rule = "license:ISC", reason = "The release LICENSE includes the ISC notice for the ChaCha20-Poly1305 assembly in rscrypto.", expires = 2027-07-01 },
@@ -215,6 +215,7 @@ rsc-fmt = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsc-lint = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-syntax = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false }
+rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["std", "base64", "hex"], default-features = false }
 # rscrypto and rscrypto-rustls come from one revision of the rscrypto repository, so one rscrypto links (owner,
 # 2026-10-22). rustls is the revision that rscrypto-rustls pins. Each returns to crates.io at 11.12.
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false }

@@ -198,11 +198,8 @@ pub struct Hex([u8; 64]);
 
 impl Hex {
     pub(crate) fn of(bytes: &[u8; 32]) -> Self {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let mut hex = [0; 64];
-        for (pair, byte) in hex.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-            *pair = [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
-        }
+        rscodec::hex::encode(bytes, &mut hex).expect("64 digits hold 32 bytes");
         Self(hex)
     }
 
@@ -647,19 +644,8 @@ fn parse(text: &str, prefix: &str) -> Option<[u8; 32]> {
 /// The bytes of an even count of lowercase hex digits, at most 64, at the start of 32 bytes, and zeros after them.
 /// Each other text gives `None`.
 pub(crate) fn unhex(hex: &str) -> Option<[u8; 32]> {
-    let hex = hex.as_bytes();
-    if hex.len() > 64 || hex.len() % 2 == 1 {
-        return None;
-    }
-    let digit = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
     let mut bytes = [0; 32];
-    for (byte, [high, low]) in bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
-        *byte = digit(*high)? << 4 | digit(*low)?;
-    }
+    rscodec::hex::decode(hex.as_bytes(), &mut bytes).ok()?;
     Some(bytes)
 }
 

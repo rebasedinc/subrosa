@@ -383,17 +383,10 @@ fn named(name: &str) -> bool {
 
 /// The 4 bytes of 8 lowercase hex digits.
 fn hex(text: &str) -> Option<[u8; 4]> {
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    };
-    let bytes: &[u8; 8] = text.as_bytes().try_into().ok()?;
-    let mut id = [0; 4];
-    for (at, pair) in bytes.chunks(2).enumerate() {
-        id[at] = digit(pair[0])? << 4 | digit(pair[1])?;
-    }
-    Some(id)
+    (text.len() == 8)
+        .then(|| crate::digest::unhex(text))??
+        .first_chunk()
+        .copied()
 }
 
 /// A checkpoint of a log (C2SP tlog-checkpoint): its origin, its tree size, and the root hash of that tree.

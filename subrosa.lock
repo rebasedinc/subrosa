@@ -28,6 +28,7 @@ requires.deps = [
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main" },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false },
+ { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["base64", "hex", "std"], default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["adler32", "blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std", "xxh32"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
@@ -119,6 +120,10 @@ deps = [
 version = "0.1.0"
 revision = "sha1:10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
 dir = "crates/rsc-syntax"
+
+[package."rscodec 0.3 (git https://github.com/loadingalias/rscodec branch main)"]
+version = "0.3.0"
+revision = "sha1:16dea169cf454ca16c7cd75197cd27e1140fc196"
 
 [package."rscrypto 0.15 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.15.0"

@@ -166,6 +166,10 @@ version = "0.1.0"
 revision = "sha1:10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
 dir = "crates/rsc-syntax"
 
+[package."rscodec 0.3 (git https://github.com/loadingalias/rscodec branch main)"]
+version = "0.3.0"
+revision = "sha1:16dea169cf454ca16c7cd75197cd27e1140fc196"
+
 [package."rscrypto 0.15 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.15.0"
 revision = "sha1:82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
@@ -266,6 +270,7 @@ requires = [
  { key = "deps.rsc-fmt", git = "https://github.com/rebasedinc/rsc", branch = "main" },
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main" },
+ { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["std", "base64", "hex"], default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
@@ -281,6 +286,7 @@ deps = [
  "rsc-fmt",
  "rsc-lint",
  "rsc-syntax",
+ "rscodec",
  "rscrypto",
  "rscrypto-rustls",
  "rustls",

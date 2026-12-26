@@ -47,6 +47,7 @@ rsc-analysis = { git = "https://github.com/rebasedinc/rsc", branch = "main", opt
 rsc-fmt = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsc-lint = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-syntax = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
+rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["std", "base64", "hex"], default-features = false }
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false }
 rscrypto-rustls = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false }
 rustls = { version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false }

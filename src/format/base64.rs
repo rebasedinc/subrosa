@@ -1,25 +1,16 @@
-//! Base64 (RFC 4648, section 4): the message of a program status report, and the keys and signatures of a checksum log.
+//! Base64 (RFC 4648, section 4) of rscodec: the message of a program status report, the keys and signatures of a
+//! checksum log, and the credentials of a proxy.
 
-/// The standard base64 of `bytes` (RFC 4648, section 4), with padding.
+use rscodec::{base64::Profile::Standard, with_dit};
+
+/// The standard base64 of `bytes` (RFC 4648, section 4), with padding. No branch and no memory address depends on
+/// `bytes`, because the password of a proxy takes this path too.
 #[must_use]
 pub fn encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |group, (at, &byte)| group | u32::from(byte) << (16 - 8 * at));
-        for at in 0..4 {
-            let index = (group >> (18 - 6 * at)) & 63;
-            out.push(if at <= chunk.len() {
-                char::from(ALPHABET[index as usize])
-            } else {
-                '='
-            });
-        }
-    }
-    out
+    let mut text = vec![0; Standard.encoded_len(bytes.len()).expect("the length fits `usize`")];
+    let encoded = with_dit(|dit| Standard.encode_secret(dit, bytes, &mut text).is_ok());
+    assert_eq!(encoded, Ok(true), "the buffer holds the text, and `std` knows the CPU");
+    String::from_utf8(text).expect("base64 is ASCII")
 }
 
 /// The bytes of the standard base64 `text` (RFC 4648, section 4), with padding. Returns `None` for invalid
@@ -27,40 +18,9 @@ pub fn encode(bytes: &[u8]) -> String {
 /// at most one decoding.
 #[must_use]
 pub fn decode(text: &str) -> Option<Vec<u8>> {
-    let text = text.as_bytes();
-    if !text.len().is_multiple_of(4) {
-        return None;
-    }
-    let groups = text.len() / 4;
-    let mut out = Vec::with_capacity(groups * 3);
-    for (at, group) in text.chunks(4).enumerate() {
-        let pad = group.iter().rev().take_while(|&&byte| byte == b'=').count();
-        if pad > 2 || (pad > 0 && at + 1 < groups) {
-            return None;
-        }
-        let mut bits = 0u32;
-        for &byte in &group[..4 - pad] {
-            bits = bits << 6 | u32::from(value(byte)?);
-        }
-        bits <<= 6 * pad;
-        if bits & ((1 << (8 * pad)) - 1) != 0 {
-            return None;
-        }
-        out.extend_from_slice(&bits.to_be_bytes()[1..4 - pad]);
-    }
-    Some(out)
-}
-
-/// The value of one character of the standard alphabet.
-const fn value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
+    let mut bytes = vec![0; Standard.decoded_len(text.as_bytes()).ok()?];
+    Standard.decode(text.as_bytes(), &mut bytes).ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]

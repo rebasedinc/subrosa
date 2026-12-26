@@ -126,7 +126,8 @@ fn an_uncertain_source_cannot_exclude_a_changed_extern() {
 }
 
 /// Check new sources and saved stamps in batches. Keep the recorded order in each checkout.
-/// Catch a serial read per source, a stale digest and a missing path that appeared.
+/// Catch a serial read per source, also in the second revision that a build takes when it makes `target/`. Catch a stale
+/// digest and a missing path that appeared.
 #[test]
 fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
     use crate::{
@@ -171,6 +172,7 @@ fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
         // A different order gives each request a new key with no saved dependencies.
         let key = |observed: &store::Observed| (root.clone(), observed.path_set());
         runtime.start_trace(&trace).unwrap();
+        engine.next_revision();
         assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
         expected.paths.reverse();
         engine.next_revision();

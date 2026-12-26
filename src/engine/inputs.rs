@@ -1727,8 +1727,8 @@ impl Cx<'_> {
     ) {
         use crate::store::Look;
 
-        // A new checkout has no stamps. Planning can already supply the crate root.
-        if self.engine.revision == 1 {
+        // A new checkout has no saved state, so no source has a stamp. Planning can already supply the crate root.
+        if self.engine.stored.is_none() {
             let files = paths.iter().filter_map(|(name, look)| {
                 if *look != Look::Content || Path::new(name).is_absolute() {
                     return None;
@@ -1738,9 +1738,8 @@ impl Cx<'_> {
                     .then_some(path)
             });
             self.runtime.digest_ahead(files, NOTED).await;
-            return;
         }
-        if paths.len() <= rt::BATCH {
+        if self.engine.revision == 1 || paths.len() <= rt::BATCH {
             return;
         }
         let Ok(mut jobs) = self.runtime.graph().vec(paths.len()) else {

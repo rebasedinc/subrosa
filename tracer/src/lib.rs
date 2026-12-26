@@ -88,6 +88,8 @@ mod case;
 mod elf;
 mod entropy;
 #[cfg(windows)]
+mod hash;
+#[cfg(windows)]
 mod inject;
 pub mod metadata;
 mod record;

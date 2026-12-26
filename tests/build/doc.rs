@@ -810,7 +810,9 @@ fn own_machine_an_interrupted_rebuild_makes_a_directory_only_for_a_step_with_no_
     scratch.write("store/gate/go", "");
     assert_eq!(scratch.sr(&["doc"]).status.code(), Some(0));
     let kept = scratch.outputs();
-    scratch.write("c/src/lib.rs", &format!("{GATED}\n/// More.\npub fn more() {{}}\n"));
+    // A mark of its own: the mark of the first run can still be there.
+    let more = "m::mark!(\"again\");\nm::wait!(\"go\");\n\n/// More.\npub fn more() {}\n";
+    scratch.write("c/src/lib.rs", more);
     fs::remove_file(scratch.0.join("store/gate/go")).unwrap();
     let (out, log) = doc_files(&scratch, "interrupt");
     let mut command = scratch.command(&["--format", "json", "doc"]);
@@ -831,7 +833,7 @@ fn own_machine_an_interrupted_rebuild_makes_a_directory_only_for_a_step_with_no_
         ended
     };
     await_until(|| ended() == ["a", "b", "m"], &mut child, &log);
-    await_mark(&scratch, "started", &mut child, &log);
+    await_mark(&scratch, "again", &mut child, &log);
     let new: Vec<PathBuf> = (scratch.outputs().into_iter())
         .filter(|dir| !kept.contains(dir))
         .collect();

@@ -103,15 +103,22 @@ const CHECKS: &[Check] = &[
 .github/run-with-memory cargo xtask soak --project semver --seed "$SEED" --hours 0.25 --least 40 \
   --sr "$PWD/archives/subrosa-$TARGET/sr""#,
     },
-    // Real repositories keep their graph through an import and an export, and then build. Windows exposed defects of its own.
+    // Real repositories keep their graph through an import and an export, and then build. Each system exposed defects of its
+    // own. No pinned repository has a `configure` script, whose shell macOS protects, so two crates bring one. As on the Mac
+    // of a user, another program changes the temporary directory while they build.
     Check {
         name: "migrate",
         jobs: &[
             ("x86_64-unknown-linux-gnu", "ubuntu-24.04", 3),
             ("x86_64-pc-windows-msvc", "windows-2025", 3),
+            ("aarch64-apple-darwin", "macos-latest", 3),
         ],
         inputs: Inputs::Product(&["benches", "xtask/src/bench.rs", "xtask/src/compat.rs"]),
-        command: r#"cargo xtask migrate "pinned:$PART/3" --sr "archives/subrosa-$TARGET/sr""#,
+        command: r#"case "$TARGET $PART" in *darwin\ 1)
+  for _ in {1..600}; do sleep 1; rmdir "$(mktemp -d)"; done &> /dev/null &
+  cargo xtask migrate tikv-jemalloc-sys,libffi-sys --sr "archives/subrosa-$TARGET/sr" ;;
+esac
+cargo xtask migrate "pinned:$PART/3" --sr "archives/subrosa-$TARGET/sr""#,
     },
     // `sr audit` misses no finding of cargo-deny or cargo-audit in the same repositories.
     Check {

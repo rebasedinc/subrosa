@@ -137,7 +137,7 @@ A check that passed does not run again. The command does these steps:
 | `install` | Each platform updates the public release, rolls it back and installs the new one. Then it formats a new project without rustfmt, a toolchain or a network, and runs it | an archive |
 | `fuzz` | Each parser takes new inputs for two minutes | the product, `fuzz/` or `xtask/src/fuzz.rs` |
 | `soak` | Ten runs of parallel agent work give the results of clean runs while the store evicts | the product or `xtask/src/soak.rs` |
-| `migrate` | The pinned repositories keep their graph and their policy through an import and an export, and `sr` builds them. Each command of the migration skill works | the product, `benches/`, `xtask/src/bench.rs` or `xtask/src/compat.rs` |
+| `migrate` | The pinned repositories keep their graph and their policy through an import and an export, and `sr` builds them on Linux, Windows and macOS. Each command of the migration skill works | the product, `benches/`, `xtask/src/bench.rs` or `xtask/src/compat.rs` |
 | `audit` | `sr audit` misses no finding of Cargo Audit or Cargo Deny in the same repositories | the same files or `xtask/src/toolchain.rs` |
 | `builds` | Cargo and `sr` have a result for the build and the tests of 1,000 crates and the pinned repositories. A difference between them stops no release | the same files as `migrate` |
 | `resolve` | `sr`, Cargo and Buck2 have a result for the dependency graph of each crate on crates.io. Cargo and `sr` also test 100 crates whose graphs differ, each with its own graph. A difference stops no release | the product, `benches/`, `tools/resolve-compare/` or `xtask/src/compat.rs` |

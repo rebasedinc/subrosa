@@ -1399,6 +1399,8 @@ fn own_machine_custody_reports_failed_cleanup_and_holds_the_slot_until_native_co
     };
     super::await_until(|| socket().is_some(), server.0.as_mut().unwrap(), &log);
     let socket = socket().unwrap();
+    // The server ends after two seconds with no client, and the start of `mkfifo` can take longer on a loaded host.
+    let mut guardian = Control::connect(&socket).unwrap();
     let dir = socket.parent().unwrap();
     let fifo = dir.join(format!("{endpoint}.done"));
     assert_eq!(
@@ -1412,7 +1414,6 @@ fn own_machine_custody_reports_failed_cleanup_and_holds_the_slot_until_native_co
     );
     let mut writer = fs::File::options().read(true).write(true).open(fifo).unwrap();
     let ask = |peer: &mut Control, message| asked(peer, &write(&message).unwrap()).unwrap();
-    let mut guardian = Control::connect(&socket).unwrap();
     assert_eq!(
         ask(&mut guardian, Message::Custody(pid, 0, endpoint.to_owned())),
         Message::Adopted(0)

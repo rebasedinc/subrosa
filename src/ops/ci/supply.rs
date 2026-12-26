@@ -182,8 +182,8 @@ pub(crate) async fn audit(
                 .await
                 .map_err(|error| vec![crate::ops::store::failed(&error)])?;
             root.trial = Some(dir.join("audit").into());
-            let (_, wrote) = crate::ops::import::trial_native(runtime, &mut session.engine, &root, true).await?;
-            if wrote {
+            let (_, moved) = crate::ops::import::trial_native(runtime, &mut session.engine, &root, true).await?;
+            if moved {
                 session.engine.next_revision();
             }
         }

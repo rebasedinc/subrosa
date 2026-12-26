@@ -5070,6 +5070,30 @@ fn a_doc_plan_reads_the_plan_of_its_check() {
     assert!(doc.iter().any(|query| query.starts_with("Lowered(")), "{doc:?}");
 }
 
+/// Contract (overview §3.3, "Trial"): two commands can lower one Cargo project at the same time, as an editor and a
+/// terminal do in a new checkout. A command that finds the project first, and the files of the other command after that,
+/// reads those files. Catches a first build that fails with SR1001 for a `subrosa.toml`, which the other command wrote.
+/// Oracle: the one package of the `Cargo.toml`.
+#[test]
+fn a_command_reads_the_trial_that_another_command_lowers() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let scratch = Scratch::new(&[("Cargo.toml", manifest), ("src/lib.rs", "")]);
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let request = scratch.request();
+        let (mut session, start) = Session::start(runtime, &request).await.unwrap();
+        let found = project::find(runtime, &mut session.engine, &start).await.unwrap();
+        let (mut other, _) = Session::start(runtime, &request).await.unwrap();
+        let mode = (crate::toolchain::Mode::Check, false);
+        other.build_root(runtime, &start, mode).await.unwrap();
+        let root = session.lower(runtime, (&start, false), found).await.unwrap();
+        let (project, _) = project::load_in(runtime, &mut session.engine, &root).await.unwrap();
+        let names: Vec<_> = (project.packages.iter())
+            .map(|package| project.names.read().text(package.decode().unwrap().name).to_owned())
+            .collect();
+        assert_eq!(names, ["app"]);
+    });
+}
+
 /// Contract (overview §12.5, Configuration): a relative `store` of the machine config file names a directory below the
 /// directory of that file, also when a command runs in another directory. Catches a relative store of the file that
 /// each command takes below its own working directory, so each project gets another store, and a build fails with

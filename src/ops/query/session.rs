@@ -249,8 +249,8 @@ impl Session {
     }
 
     /// Lowers the Cargo workspace of the trial at `root` into its own native files (overview §3.3, "Trial"), under
-    /// `--locked` when `locked` holds. Gives the root that a new revision finds from `start` when the lowering wrote a
-    /// file, so the next reads take those files.
+    /// `--locked` when `locked` holds. Gives the root that a new revision finds from `start` when a native file moved, so
+    /// the next reads take those files.
     pub(in crate::ops) async fn lower(
         &mut self,
         runtime: &rt::Context,
@@ -260,9 +260,9 @@ impl Session {
         if root.trial.is_none() {
             return Ok(root);
         }
-        let (lines, wrote) = crate::ops::import::trial_native(runtime, &mut self.engine, &root, locked).await?;
+        let (lines, moved) = crate::ops::import::trial_native(runtime, &mut self.engine, &root, locked).await?;
         self.trial_report = crate::project::import::ordered(lines);
-        if !wrote {
+        if !moved {
             return Ok(root);
         }
         self.engine.next_revision();

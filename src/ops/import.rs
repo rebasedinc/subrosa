@@ -98,8 +98,8 @@ pub(crate) async fn with_fixes(
 /// last trial. So a lock that a resolve of the trial completed stays while the translation of its `Cargo.lock` stays,
 /// also when a manifest changes, and also with no `Cargo.lock` (owner, 2026-12-02). A locked trial starts from the
 /// Cargo translation again if an unlocked trial moved a package version. The reads join the ledger of
-/// `engine`. Gives the report of the import, and whether the trial wrote a file, after which a new revision of `engine`
-/// reads them.
+/// `engine`. Gives the report of the import, and whether a new revision of `engine` must read the files: this trial wrote
+/// one, or another command wrote them after `engine` read the root manifest.
 ///
 /// # Errors
 ///
@@ -149,11 +149,14 @@ pub(crate) async fn trial_native(
     let stamp: String = (lowering.files.iter())
         .map(|(path, text)| format!("{} {path}\n", B3::of(text.as_bytes()).hex().digits(64)))
         .collect();
+    let found = *engine.get::<FileDigest>(runtime, &native.join(crate::MANIFEST)).await?;
+    let moved =
+        !(lowering.files.iter()).any(|(path, text)| path == crate::MANIFEST && found == Some(B3::of(text.as_bytes())));
     let written = native.join(project::TRIAL_STAMP);
     let held = engine.read(runtime, &written).await?;
     let held = held.as_deref().map_or(&[][..], |held| &held[..]);
     if !locked && held == stamp.as_bytes() {
-        return Ok((lowering.report.clone(), false));
+        return Ok((lowering.report.clone(), moved));
     }
     let last: FastSet<&str> = std::str::from_utf8(held).unwrap_or_default().lines().collect();
     let mut files = Vec::new();
@@ -171,7 +174,7 @@ pub(crate) async fn trial_native(
         files.push((target, index));
     }
     if files.is_empty() && held == stamp.as_bytes() {
-        return Ok((lowering.report.clone(), false));
+        return Ok((lowering.report.clone(), moved));
     }
     let given: FastSet<PathBuf> = lowering.files.iter().map(|(path, _)| native.join(path)).collect();
     for (path, _) in &files {
@@ -224,10 +227,11 @@ pub(crate) async fn trial_native(
                 .iter()
                 .map(|(path, index)| (path, lowering.files[*index].1.as_bytes()));
             for (path, bytes) in files.chain([(&written, stamp.as_bytes())]) {
-                if let Some(dir) = path.parent() {
-                    fs::create_dir_all(dir).map_err(|error| failed("create", dir, error))?;
-                }
-                fs::write(path, bytes).map_err(|error| failed("write", path, error))?;
+                let (dir, name) = (path.parent().unwrap_or(&dir), path.file_name().unwrap_or_default());
+                fs::create_dir_all(dir).map_err(|error| failed("create", dir, error))?;
+                // Another command can read the file at the same time.
+                crate::sys::fs::write_whole(dir, &name.to_string_lossy(), bytes)
+                    .map_err(|error| failed("write", path, error))?;
             }
             Ok(())
         })

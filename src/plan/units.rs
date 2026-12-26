@@ -1244,8 +1244,9 @@ impl Query for DomainFeatures {
         }
         walk.fetch(cx, trees.as_mut()).await?;
         walk.finish()?;
+        // A program that the domain takes as a file brings the nodes of its own domain into the walk.
         let mut sets: Vec<DomainSet> = (walk.nodes.iter())
-            .filter(|node| walk.pkgs[node.package].domain.is_none())
+            .filter(|node| node.domain == *domain && walk.pkgs[node.package].domain.is_none())
             .map(|node| {
                 Ok(DomainSet {
                     dir: walk.pkgs[node.package].dir,

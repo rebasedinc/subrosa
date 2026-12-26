@@ -338,6 +338,45 @@ fn a_member_that_another_workspace_links_by_its_path_is_one_unit() {
     }
 }
 
+/// Contract: a package that two domains use gets in each one only the features that the members of that domain request.
+/// Here `util` takes the program of the domain `gen` as a file, and that program requests `loud` of `words`. Catches
+/// `loud` in the build script of `app`: the `nightly` feature of a generator then reaches a crate for the stable compiler.
+/// Oracle: the manifests, by hand.
+#[test]
+fn a_domain_gets_no_feature_from_a_program_of_another_domain() {
+    let scratch = Scratch::new("domain-features");
+    let root = scratch.read("subrosa.toml").replace("\"util\"]", "\"util\", \"gen\"]");
+    scratch.write(
+        "subrosa.toml",
+        &format!("{root}\n[domains.gen]\nroot = \"gen\"\nmembers = [\"gen\"]\n"),
+    );
+    let words = "[package]\nname = \"words\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\n[features]\nloud = []\n";
+    scratch.write("words/Cargo.toml", words);
+    scratch.write("words/src/lib.rs", "");
+    scratch.write(
+        "gen/subrosa.toml",
+        "[package]\nname = \"gen\"\n\n[deps]\nwords = { path = \"../words\", features = [\"loud\"] }\n",
+    );
+    scratch.write("gen/src/main.rs", "fn main() {}\n");
+    for (member, entry) in [
+        ("util", "gen = { artifact = \"bin\" }"),
+        ("app", "words = { path = \"../words\" }"),
+    ] {
+        let manifest = format!("{member}/subrosa.toml");
+        scratch.write(
+            &manifest,
+            &format!("{}\n[build-deps]\n{entry}\n", scratch.read(&manifest)),
+        );
+        scratch.write(&format!("{member}/build.rs"), "fn main() {}\n");
+    }
+    let plan = scratch.stdout(&["build", "--plan", "--explain", "-p", "app"]);
+    let mut features: Vec<&str> = (plan.lines())
+        .filter_map(|line| Some(line.split_once(" words/words lib host <host> ")?.1))
+        .collect();
+    features.sort_unstable();
+    assert_eq!(features, ["[]", "[loud (the entry `words` of `gen` requests it)]"]);
+}
+
 /// Contract: a target specification file is SR0004. `sr check --plan` prints each unit
 /// and each action for people, and its summary line ends stderr. `--kind` selects the root
 /// crates: `app` is no root, so `util` lacks `fast`. `--explain` adds the cause of each feature, and the needs, key,

@@ -1460,8 +1460,8 @@ fn since_agrees_with_a_clean_evaluation_of_the_base() {
 /// Contract: `--since` selects each unit that read a changed
 /// file of the repository above the root, where the workspace is in a subdirectory of its checkout. Its cause is the
 /// path of the change from the top of the repository. Catches a name of an observed path above the root that no
-/// change matches, so that its reader is omitted. Oracle: the edit and the fixture, by hand. The library `util` and
-/// the binary `app` each include `shared.txt`, which is beside the root.
+/// change matches, so that its reader is omitted, and a changed link between the name and the file. Oracle: the edits
+/// and the fixture, by hand. The library `util` and the binary `app` each include `shared.txt`, which is beside the root.
 #[test]
 fn since_selects_each_reader_of_a_change_above_the_root() {
     let scratch = Scratch::new("since-above");
@@ -1501,6 +1501,28 @@ fn since_selects_each_reader_of_a_change_above_the_root() {
             "util lib selected changed shared.txt"
         ]
     );
+    // `shared.txt` leads to `way.txt`, whose change leads each reader to another file. The build after the change has
+    // read that file, so only the comparison knows of it.
+    #[cfg(unix)]
+    {
+        let lead = |link: &str, to: &str| {
+            fs::remove_file(top.join(link)).unwrap();
+            std::os::unix::fs::symlink(to, top.join(link)).unwrap();
+        };
+        for name in ["one.txt", "two.txt", "way.txt"] {
+            fs::write(top.join(name), name).unwrap();
+        }
+        lead("shared.txt", "way.txt");
+        lead("way.txt", "one.txt");
+        git::run(&top, &["add", "-A"]);
+        git::run(&top, &["commit", "-q", "-m", "links"]);
+        lead("way.txt", "two.txt");
+        checked(&["build"]);
+        assert_eq!(
+            selections(&checked(&["build", "--since", "HEAD", "--format", "json"])),
+            ["app bin selected changed way.txt", "util lib selected changed way.txt"]
+        );
+    }
 }
 
 /// Contract: `--since` in a working directory that names the project through a junction

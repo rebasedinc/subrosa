@@ -613,7 +613,6 @@ fn invocations(
 }
 
 /// The path that a lookup of `path` reaches now: its longest existing ancestor with each link resolved, then the rest.
-/// A link can lead a read of a path below the root elsewhere, or a read of another path below the root.
 fn resolved(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
         if let (Ok(found), Ok(rest)) = (real(ancestor), path.strip_prefix(ancestor)) {
@@ -621,6 +620,26 @@ fn resolved(path: &Path) -> PathBuf {
         }
     }
     normal(path)
+}
+
+/// Each path that a lookup of `path` passes now: `path`, the path after each link in it, and the path that it reaches.
+/// A link can lead a read of a path below the root elsewhere, or a read of another path below the root.
+fn passed(path: &Path) -> Vec<PathBuf> {
+    let (mut at, reached, mut passed) = (normal(path), resolved(path), Vec::new());
+    // No host follows more links than 40.
+    while at != reached && passed.len() < 40 {
+        let led = |link: &Path| {
+            let to = link.with_file_name(std::fs::read_link(link).ok()?);
+            Some(normal(&to.join(at.strip_prefix(link).ok()?)))
+        };
+        let Some(next) = at.ancestors().filter_map(led).last() else {
+            break;
+        };
+        passed.push(std::mem::replace(&mut at, next));
+    }
+    passed.extend([at, reached]);
+    passed.dedup();
+    passed
 }
 
 /// The path for a comparison, in ASCII lower case with a final separator.
@@ -750,7 +769,7 @@ impl Changed {
 
     /// Why the run of a unit that observed `observed`, below the root `real`, is selected. `stale` holds each sorted path
     /// with the input query that changed after the recorded build. `answers` gives the reason for a Cargo answer. Each
-    /// observed path matches as the run named it, and as a lookup of it resolves now. It reads the filesystem.
+    /// observed path matches as the run named it, and at each path that a lookup of it passes now. It reads the filesystem.
     fn reason(
         &self,
         observed: &Observed,
@@ -759,9 +778,7 @@ impl Changed {
     ) -> Option<Reason> {
         for (name, look, _) in &observed.paths {
             let path = real.join(name);
-            let (named, reached) = (normal(&path), resolved(&path));
-            let both = [Some(named.as_path()), (reached != named).then_some(reached.as_path())];
-            if let Some(reason) = (both.into_iter().flatten()).find_map(|at| self.observation(at, name, *look)) {
+            if let Some(reason) = (passed(&path).iter()).find_map(|at| self.observation(at, name, *look)) {
                 return Some(reason);
             }
             let exact = |path: &Path, query| {

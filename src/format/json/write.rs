@@ -228,7 +228,6 @@ impl Writer {
     }
 }
 
-/// Appends formatted text. Formatting into a `String` cannot fail.
 /// Writes `text` into `out` with the escapes of a JSON string, and with no quotes.
 fn escape(out: &mut String, text: &str) {
     let bytes = text.as_bytes();
@@ -265,6 +264,7 @@ impl fmt::Write for Escaping<'_> {
     }
 }
 
+/// Appends formatted text. Formatting into a `String` cannot fail.
 fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
     out.write_fmt(args)
         .expect("JSON number and digest formatting cannot fail");

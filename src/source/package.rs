@@ -30,8 +30,7 @@ use crate::{
     view::{self, cargo::Published},
 };
 
-/// The format of an archive of subrosa. A change of a rule of its tar, its gzip member, or its
-/// deflate stream is format 2.
+/// The format of an archive of subrosa. A changed rule of its tar, its gzip member or its deflate stream raises it.
 pub(crate) const FORMAT: u8 = 2;
 
 /// The archive of a member, keyed by the root, its name with the registry that the command names and the [`Listings`] of

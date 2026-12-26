@@ -2,6 +2,9 @@
 //! hash chains of 3 bytes, with lazy matching and the parameters of zlib at level 9. A block holds at most 16,383
 //! symbols. It takes the shortest of the stored, the fixed, and the dynamic codes, with ties in that order. The encoder
 //! is no copy of zlib: its stream is valid, and the same bytes always give the same stream.
+//!
+//! rscodec also has an encoder, but an upgrade of it can change its bytes. With this one, each release of `sr` gives a
+//! package the same archive and the same checksum, until the archive format changes.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 

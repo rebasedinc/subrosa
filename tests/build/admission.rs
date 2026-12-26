@@ -433,6 +433,59 @@ fn own_machine_a_light_case_in_a_second_binary_finishes_during_the_first_binarys
     assert_eq!(fs::read(&heavy).unwrap(), b"heavy");
 }
 
+/// Contract: the actions of one command that wait for memory share one CPU place, so each other place runs tests.
+/// Catches a place for each waiting compile: at `-j 2`, two of them then stop each test until one gets its memory.
+/// Oracle: the history gives two libraries a peak above the capacity, so none compiles beside the held build of another
+/// project. The case of `util` leaves its file before that build goes on. The log names the wait of each library.
+#[test]
+fn own_machine_a_test_starts_while_two_compiles_wait_for_memory() {
+    let tests = Scratch::new("waiting-compiles");
+    let ran = tests.0.join("store/ran");
+    let member = |name: &str, more: &str, source: &str| {
+        let manifest =
+            format!("[package]\nname = \"{name}\"\n[crates.{name}]\nkind = \"lib\"\ndoctest = false\n{more}");
+        tests.write(&format!("{name}/subrosa.toml"), &manifest);
+        tests.write(&format!("{name}/src/lib.rs"), source);
+    };
+    tests.root(&["util", "one", "two", "both"], "");
+    let source = format!("#[test] fn runs() {{ std::fs::write({ran:?}, []).unwrap(); }}\n");
+    member("util", "", &source);
+    member("one", "test = false\n", "pub fn answer() -> u32 { 1 }\n");
+    member("two", "test = false\n", "pub fn answer() -> u32 { 2 }\n");
+    let source = "#[test] fn adds() { assert_eq!(one::answer() + two::answer(), 3); }\n";
+    member("both", "[deps]\none = true\ntwo = true\n", source);
+    // A compile needs one of the two claims of `-j 2`, and the libraries hold both. So the harness of `util` exists first.
+    let built = bounded(&mut tests.command(&["test", "-p", "util", "--no-run"]));
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    let mut libraries = planned(&tests, "both");
+    libraries.retain(|unit| unit.get("test") == &Json::Bool(false));
+    let compiles = libraries.iter().map(|unit| Unit {
+        key: unit.get("id").text().parse().unwrap(),
+        work: Work::Compile,
+    });
+    seed_peaks(&tests, compiles);
+
+    let holder = Scratch::new("compile-beside-tests");
+    let mut gate = Gate::new(&holder);
+    let mut build = reaped::Reaped(Some(holder.command(&["build", "-j", "1"]).spawn().unwrap()));
+    gate.reached();
+    let log = tests.0.join("log.jsonl");
+    let mut command = tests.command(&["--format", "json", "test", "-j", "2"]);
+    command.stdout(fs::File::create(&log).unwrap());
+    let mut test = reaped::Reaped(Some(command.spawn().unwrap()));
+    started(test.0.as_mut().unwrap(), &ran);
+    gate.open();
+    for child in [&mut build, &mut test] {
+        let status = super::exit_of(child.0.take().unwrap(), "the released command");
+        assert_eq!(status.code(), Some(0));
+    }
+    let log = fs::read_to_string(log).unwrap();
+    for name in ["one", "two"] {
+        assert!(log.contains(&format!(r#""crate":"{name}","reason":"memory""#)), "{log}");
+    }
+}
+
 /// Two worktrees can each run a case on local CPU quota. Each case keeps its machine memory until native cleanup.
 /// An exclusive benchmark must see both holders and must acquire both case locks after one exit and one cancellation.
 #[test]

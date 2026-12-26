@@ -110,6 +110,8 @@ pub(super) struct Grant {
 struct Active {
     key: Key,
     slots: Vec<u16>,
+    /// The memory of the grant of a test process, which holds no CPU slot.
+    test: Option<u64>,
 }
 
 /// One owner of admission order and slot assignment. A grant holds its slots until release.
@@ -238,9 +240,30 @@ impl Policy {
         Some(self.pending[index].alternatives.iter().map(|&(case, _)| case).collect())
     }
 
-    /// Selects eligible work. A request that waits withholds no capacity. Each request that fits can start beside an
-    /// older request that does not fit, such as an exclusive one. So a holder that waits for another command, which
-    /// needs a grant, cannot stop the machine.
+    /// The bytes that `queued` can take now. A test gets none while only tests of its command keep an action of the
+    /// command from its memory. So the action waits at most for the tests that run now. While other work holds that
+    /// memory, the action waits in each case, and tests start.
+    fn free(&self, queued: &Queued, room: &Room) -> u64 {
+        let free = room.free(&queued.limits);
+        if queued.demand.cores > 0 {
+            return free;
+        }
+        let client = queued.key.client;
+        let (mut tests, mut bytes) = (0, 0_u64);
+        for memory in (self.active.iter().filter(|grant| grant.key.client == client)).filter_map(|grant| grant.test) {
+            (tests, bytes) = (tests + 1, bytes.saturating_add(memory));
+        }
+        let mut actions = (self.pending.iter()).filter(|other| other.key.client == client && other.demand.cores > 0);
+        let kept = actions.any(|action| match action.alone() {
+            true => tests > 0 && tests == self.held.len(),
+            false => action.memory() > free && action.memory() <= free.saturating_add(bytes),
+        });
+        if kept { 0 } else { free }
+    }
+
+    /// Selects eligible work. A request that waits withholds no capacity, except from the tests of its own command
+    /// ([`Policy::free`]). Each request that fits can start beside an older request that does not fit, such as an
+    /// exclusive one. So a holder that waits for another command, which needs a grant, cannot stop the machine.
     pub(super) fn next(&self, room: &Room, pressure: bool) -> Option<Grant> {
         if pressure || self.exclusive() {
             return None;
@@ -257,7 +280,7 @@ impl Policy {
             // request at the capacity never fits beside them. It runs once no other grant runs, with at most the free
             // bytes, so it never waits for those credits and leaves the runtime reserve to them. An explicit demand
             // below the capacity keeps its bytes, and fits only when they are free.
-            let free = room.free(&queued.limits);
+            let free = self.free(queued, room);
             count.max(1) <= free_rows
                 && count <= free_cpu
                 && (idle || queued.demand.class != Class::Exclusive)
@@ -301,7 +324,7 @@ impl Policy {
             .filter(|slot| !self.held.contains_key(slot))
             .take(count.max(1))
             .collect();
-        let (case, memory) = picked.choice(room.free(&picked.limits), idle)?;
+        let (case, memory) = picked.choice(self.free(picked, room), idle)?;
         Some(Grant {
             resource,
             case,
@@ -335,6 +358,7 @@ impl Policy {
         self.active.push(Active {
             key: grant.key,
             slots: grant.slots.clone(),
+            test: (grant.resource == Resource::TestMemory).then_some(grant.memory),
         });
     }
 
@@ -377,7 +401,7 @@ impl Policy {
         self.pending.iter().map(move |queued| {
             let first = queued.needed(idle);
             let requested = queued.alternatives.last().map_or(first, |&(_, bytes)| bytes.min(first));
-            let available = room.free(&queued.limits);
+            let available = self.free(queued, room);
             let reason = if exclusive || !idle && queued.demand.class == Class::Exclusive {
                 Wait::Exclusive
             } else if pressure {

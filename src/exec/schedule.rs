@@ -2,7 +2,7 @@
 //! tokens. The engine lane takes one step at a time, while each process and each publication runs beside it.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, VecDeque},
     future::{Future, poll_fn},
@@ -10,6 +10,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     pin::{Pin, pin},
+    rc::{self, Rc},
     sync::{Arc, Weak},
     task::{Context, Poll, Wake, Waker},
     time::Instant,
@@ -39,7 +40,7 @@ use crate::{
     sys::{
         fs::At,
         process::{self, ProcessResult, Status},
-        rt::{self, Listing, Mutex, Paid, Token},
+        rt::{self, Listing, Mutex, Owner, Paid, Token},
     },
     toolchain::{lower::artifact_variables, portable},
 };
@@ -1507,6 +1508,7 @@ pub(super) async fn run(
         token_for: None,
         granted: None,
         token: None,
+        place: rc::Weak::new(),
         finished: Vec::new(),
         preparing_metadata: FastMap::default(),
         script_environment: None,
@@ -1573,6 +1575,8 @@ struct Turn<'x, 'e, 'c, 'r> {
     token_for: Option<usize>,
     granted: Option<io::Result<Acquired>>,
     token: Option<Admission<'r>>,
+    /// The CPU place of the admission request while it waits for the machine.
+    place: rc::Weak<Cell<Option<Owner>>>,
     finished: Vec<Finished>,
     /// The file worker protects each announced metadata file before its producer can seal the output directory.
     preparing_metadata: FastMap<usize, Option<(Miss, Ran)>>,
@@ -2825,6 +2829,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             .filter(|_| threads.is_some())
             .map(|(_, cap)| Arc::clone(cap));
         let admission = &shared.admission;
+        let place = Rc::new(Cell::new(None));
+        self.place = Rc::downgrade(&place);
         self.token_for = Some(index);
         (self.memory_wait, self.backfilled) = (false, false);
         self.token = Some(Box::pin(async move {
@@ -2879,7 +2885,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     Ok(Acquired::Threads(runner::Grant { tokens, cap, count }))
                 }
                 None => {
-                    let token = runtime.tokens().request(demand, wait).await?;
+                    place.set(Some(runtime.tokens().local_slot().await?));
+                    let token = runtime.tokens().admit(&place, demand, wait).await?;
                     let token = token.with_reservation(reservation.await?);
                     Ok(match slots {
                         Some(Slots::Process) => Acquired::Threads(runner::Grant {
@@ -2895,7 +2902,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     }
 
     /// When the first action waits for memory, lets the machine admit another ready action that fits. Each request
-    /// needs its full reservation. A later link must leave room for a waiting link.
+    /// needs its full reservation. A later link must leave room for a waiting link. The requests share the CPU place of
+    /// the first action, so tests can start on each other place.
     fn backfill(&mut self) {
         if !self.memory_wait || self.backfilled {
             return;
@@ -2906,7 +2914,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if !matches!(self.schedule.nodes[head].runs, Runs::Action) || self.schedule.queue.len() <= 1 {
             return;
         }
-        let Some(primary) = self.token.take() else {
+        let Some((primary, place)) = self.token.take().zip(self.place.upgrade()) else {
             return;
         };
         let exec = &*self.exec;
@@ -2928,13 +2936,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.exec
                 .admission(index, self.schedule.nodes[index].miss(), &mut demand);
             demand.priority = priority;
+            let place = Rc::clone(&place);
             requests.push(Box::pin(async move {
                 let wait = |reason| notices.borrow_mut().push((index, Some(reason)));
-                runtime
-                    .tokens()
-                    .request(demand, wait)
-                    .await
-                    .map(|token| Acquired::Action(index, token))
+                let token = runtime.tokens().admit(&place, demand, wait).await?;
+                Ok(Acquired::Action(index, token))
             }));
         }
         self.token = Some(Box::pin(poll_fn(move |cx| {

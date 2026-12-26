@@ -478,6 +478,43 @@ fn a_request_that_waits_withholds_no_capacity() {
     assert_eq!(take(&mut policy, 1000), (3, vec![0], 500));
 }
 
+/// Contract: an action waits at most for the tests of its command that already run. While a compile holds the memory that
+/// the action needs, tests start beside that compile. Once only tests hold it, no other test of the command starts.
+/// Catches a queue of tests in which the action waits until the last one ran. Also catches a rule that starts no test
+/// while the compile runs. Oracle: two CPU slots and 1000 bytes. Request 1 compiles in 500 bytes, and request 2 needs
+/// 700 bytes, or the whole capacity. The test 3 takes 400 bytes beside the compile. After the compile, the test 4 fits
+/// and waits, and a test of another command can start. After the test 3, request 2 starts.
+#[test]
+fn an_action_waits_only_for_the_tests_that_run() {
+    let test = |memory| Demand {
+        cores: 0,
+        ..demand(Class::Ordinary, 1, memory)
+    };
+    for needed in [700, 1000] {
+        let mut policy = Policy::new(2, Vec::new(), 1000);
+        policy.ask(key(1), demand(Class::Ordinary, 2, 500), Vec::new()).unwrap();
+        assert_eq!(take(&mut policy, 1000), (1, vec![0], 500));
+        policy
+            .ask(key(2), demand(Class::Ordinary, 2, needed), Vec::new())
+            .unwrap();
+        policy.ask(key(3), test(400), Vec::new()).unwrap();
+        assert_eq!(take(&mut policy, 500), (3, vec![1], 400));
+        assert_eq!(policy.release(key(1)), [0]);
+        policy.ask(key(4), test(100), Vec::new()).unwrap();
+        assert!(policy.next(&room(600), false).is_none());
+        assert_eq!(
+            reasons(&policy, &room(600), false),
+            [(key(2), Wait::Memory), (key(4), Wait::Memory)]
+        );
+        let other = Key { client: 2, request: 4 };
+        policy.ask(other, test(100), Vec::new()).unwrap();
+        assert_eq!(policy.next(&room(600), false).unwrap().key, other);
+        policy.release(other);
+        assert_eq!(policy.release(key(3)), [1]);
+        assert_eq!(take(&mut policy, 1000), (2, vec![0], needed));
+    }
+}
+
 /// Contract: the starvation bound holds beside a waiter that does not fit. After eight other grants, the
 /// oldest waiter that fits wins one grant, also while an older exclusive request waits. Catches a fair grant that goes
 /// to the oldest waiter only, and only when that one fits. A bench that waits then ends the bound of each other

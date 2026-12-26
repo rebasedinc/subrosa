@@ -59,7 +59,8 @@ Commands
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
   migrate PROJECTS [--sr PATH]
                             Import and export each project two times, compare its Cargo metadata, and build it
-                            (`pinned` takes the repositories of xtask/src/bench.rs and runs the commands of the migration skill)
+                            (`pinned` takes the repositories of xtask/src/bench.rs and runs the commands of the migration skill.
+                            `pinned:K/N` takes the part K of N of them, and the first part runs those commands)
   skill REPOSITORY [--sr PATH]
                             Let Claude Code migrate the repository with the migration skill, and compare its tests with those of
                             Cargo. `release` needs such a run after a change of the skill, or of what an import or export writes

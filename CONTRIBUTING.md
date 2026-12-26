@@ -285,7 +285,8 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
    Supply chain, Migration and Builds also accept a public GitHub URL or `github:OWNER/REPO@REF`. The first two accept a directory.
    The migration by an agent takes one repository.
-   Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa) for these two.
+   Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa) for these two,
+   and `pinned:K/N` the part K of N of them.
    For Builds, `list:K/N` selects the part K of N of the 1,000 crates in `benches/compat/crates.txt` and of these repositories.
    Each command runs the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
    Use the repository to test policy and workspace files that a published crate omits.
@@ -335,6 +336,7 @@ It compares diagnostics and file bytes after each command. It also compares lock
 Last, it runs `sr build --locked`. When that build fails, Cargo builds the project too. Only the same errors from Cargo excuse it.
 For a pinned repository that a free runner cannot build in time, it plans the build. On Windows, `pinned` leaves out these repositories and axum, whose examples link `libpq`.
 `cargo xtask migrate pinned` first runs each command of the [migration skill](skills/subrosa-migrate/SKILL.md) on one repository.
+With parts, the first one does this.
 The report separates repeatable imports, equivalent metadata and policy preservation.
 Both checks flag changes to Cargo policy text and new mandatory supply-chain checks. Neither check approves a stricter rule.
 Keep the original check until the team reviews each difference. These comparisons do not run a test of a project.

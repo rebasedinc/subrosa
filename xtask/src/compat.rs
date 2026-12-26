@@ -97,7 +97,10 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
     };
     match (operation, selector) {
         ("benchmark", previous) => return run(operation, "speed.py", &[previous]),
-        ("migration", "pinned") => run("migration skill", "skill.py", &[])?,
+        // One part of the pinned repositories also runs the commands of the skill.
+        ("migration", part) if part == "pinned" || part.starts_with("pinned:1/") => {
+            run("migration skill", "skill.py", &[])?;
+        }
         _ => {}
     }
     run(operation, "projects.py", &[operation, selector])
@@ -110,13 +113,14 @@ pub(crate) fn python(script: &str) -> Command {
     command
 }
 
-/// Writes the publication cutoff and the exact roots: `pinned`, `top:N`, a list of crates, or the part `K` of `N` of [`LIST`]
-/// with the pinned repositories that `sr` builds (`list:K/N`).
+/// Writes the publication cutoff and the exact roots: `pinned` or its part `K` of `N` (`pinned:K/N`), `top:N`, a list of
+/// crates, or the part `K` of `N` of [`LIST`] with the pinned repositories that `sr` builds (`list:K/N`).
 fn selection(selector: &str) -> Result<(), String> {
     let mut published = now()?;
     let mut roots = BTreeSet::new();
-    let listed = selector.strip_prefix("list:");
-    if selector == "pinned" || listed.is_some() {
+    let (name, part) = selector.split_once(':').unwrap_or((selector, "1/1"));
+    let listed = selector.starts_with("list:");
+    if name == "pinned" || listed {
         // Cargo alone builds none of these three, and their checkouts hold up to 150,000 files.
         let projects = bench::CORPUS.iter().chain(bench::LARGE);
         for project in projects.filter(|project| !["bun", "rust", "servo"].contains(&project.name)) {
@@ -128,10 +132,10 @@ fn selection(selector: &str) -> Result<(), String> {
             // and neither tool builds axum, because its examples link `libpq`.
             let how = match project.oracle {
                 _ if cfg!(windows) && project.name == "axum" => continue,
-                Oracle::Build([feature]) if listed.is_some() => format!(" {feature}"),
+                Oracle::Build([feature]) if listed => format!(" {feature}"),
                 Oracle::Build(_) => String::new(),
                 _ if cfg!(windows) => continue,
-                _ if listed.is_none() => " plan".to_owned(),
+                _ if !listed => " plan".to_owned(),
                 // The machine of `list:` also has the CPUs for its C++ library. Each test program links that library, so
                 // the tests alone take more than ten minutes.
                 _ if project.name == "rust-rocksdb" => " build".to_owned(),
@@ -139,16 +143,16 @@ fn selection(selector: &str) -> Result<(), String> {
             };
             roots.insert(format!("github:{repository} {}{how}\n", project.rev));
         }
-        if let Some(part) = listed {
-            let (part, parts) = (part.split_once('/'))
-                .and_then(|(part, parts)| Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?)))
-                .filter(|(part, parts)| (1..=*parts).contains(part))
-                .ok_or("give a part of the list, such as `list:1/4`")?;
+        if listed {
             let crates;
             (published, crates) = read_list()?;
             roots.extend(crates);
-            roots = roots.into_iter().skip(part - 1).step_by(parts).collect();
         }
+        let (part, parts) = (part.split_once('/'))
+            .and_then(|(part, parts)| Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?)))
+            .filter(|(part, parts)| (1..=*parts).contains(part))
+            .ok_or("give a part of the selection, such as `list:1/4`")?;
+        roots = roots.into_iter().skip(part - 1).step_by(parts).collect();
     } else if let Some(text) = selector.strip_prefix("top:") {
         let count: usize = number(text)?;
         if count > 100_000 {

@@ -24,10 +24,11 @@ STEPS = ("help <command>", "explain <code>", "--format json --version", "skill i
 
 def inputs():
     """What decides an agent run: the skill, and each file that an import and an export write in the pinned repositories."""
-    found = [*(ROOT / "target/dist/results").rglob("trees.txt")]
-    if len(found) != 1 or execute(["git", "status", "--porcelain", SKILL]):
+    parts = sorted((ROOT / "target/dist/results").rglob("trees.txt"))
+    if not parts or execute(["git", "status", "--porcelain", SKILL]):
         raise ValueError("Commit the skill and start `cargo xtask release` first. It collects the results of the migration check")
-    return f"skill {execute(['git', 'rev-parse', 'HEAD:skills/subrosa-migrate'])}\n" + found[0].read_text(encoding="utf-8")
+    skill = f"skill {execute(['git', 'rev-parse', 'HEAD:skills/subrosa-migrate'])}\n"
+    return skill + "".join(part.read_text(encoding="utf-8") for part in parts)
 
 
 def record(covered, out):

@@ -107,11 +107,11 @@ const CHECKS: &[Check] = &[
     Check {
         name: "migrate",
         jobs: &[
-            ("x86_64-unknown-linux-gnu", "ubuntu-24.04", 1),
-            ("x86_64-pc-windows-msvc", "windows-2025", 1),
+            ("x86_64-unknown-linux-gnu", "ubuntu-24.04", 3),
+            ("x86_64-pc-windows-msvc", "windows-2025", 3),
         ],
         inputs: Inputs::Product(&["benches", "xtask/src/bench.rs", "xtask/src/compat.rs"]),
-        command: r#"cargo xtask migrate pinned --sr "archives/subrosa-$TARGET/sr""#,
+        command: r#"cargo xtask migrate "pinned:$PART/3" --sr "archives/subrosa-$TARGET/sr""#,
     },
     // `sr audit` misses no finding of cargo-deny or cargo-audit in the same repositories.
     Check {

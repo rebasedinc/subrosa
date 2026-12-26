@@ -382,7 +382,7 @@ def compare_workspaces(row, plan, tree, cargo, sr, run, env):
                     raise ValueError("The selected workspace already has a native manifest")
                 lock = root / "Cargo.lock"
                 if not lock.exists():
-                    if plan["selection"] == "pinned":
+                    if plan["selection"].startswith("pinned"):
                         # A new lock reads other versions each day, so its verdict says nothing about this release.
                         item["refused"] = True
                         continue

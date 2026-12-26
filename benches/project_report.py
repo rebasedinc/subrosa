@@ -56,8 +56,8 @@ def label(plan):
         subject = Path(plan["local"]).name[:64] or "local"
     elif not items:
         subject = "all-non-yanked"
-    elif plan["selection"] == "pinned":
-        subject = "pinned"
+    elif plan["selection"].startswith("pinned"):
+        subject = plan["selection"]
     elif plan["selection"].startswith("top:"):
         subject = f"top-{len(items)}"
     else:

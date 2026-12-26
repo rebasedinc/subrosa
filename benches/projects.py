@@ -72,7 +72,7 @@ def plan(operation, selection):
         projects = [data["local"]]
     elif operation == "skill":
         raise ValueError("Give the skill one repository, such as github:hyperium/hyper@v1.8.1")
-    elif selection == "pinned" and not workspace:
+    elif selection.startswith("pinned") and not workspace:
         raise ValueError("Only migration and supply-chain read `pinned`. A build takes the same repositories from `list:1/1`")
     else:
         cutoff, *projects = execute([XTASK, "compat", "select", selection], seconds=2100).splitlines()

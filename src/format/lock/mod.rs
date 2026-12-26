@@ -129,6 +129,18 @@ pub struct Toolchain {
     pub manifest: Sha256,
 }
 
+impl Toolchain {
+    /// The release. That of a nightly or a beta also names its date, because two of them can have one release.
+    #[must_use]
+    pub fn dated(&self) -> Version {
+        let dated = || Version::parse(&format!("{}+{}", self.release, self.date)).ok();
+        (!self.release.pre.is_empty())
+            .then(dated)
+            .flatten()
+            .unwrap_or_else(|| self.release.clone())
+    }
+}
+
 /// The inputs of one member and the records that its requirements bind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Member {

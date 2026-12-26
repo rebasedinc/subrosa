@@ -3787,20 +3787,12 @@ fn moves(old: Option<&Lock>, new: &Lock) -> Vec<Move> {
         .collect();
     identities.sort_unstable();
     identities.dedup();
-    // A nightly or a beta names its date, so a move inside one release shows what moved.
-    let release = |record: Option<&lock::Toolchain>| {
-        record.map(|record| match record.release.pre.is_empty() {
-            true => record.release.clone(),
-            false => (Version::parse(&format!("{}+{}", record.release, record.date)))
-                .unwrap_or_else(|_| record.release.clone()),
-        })
-    };
     let (from, to) = (old.and_then(|lock| lock.build.as_deref()), new.build.as_deref());
     let moved = |identity: &str, (from, to): (Option<&lock::Toolchain>, Option<&lock::Toolchain>)| {
         (from != to).then(|| Move {
             identity: identity.to_owned(),
-            from: release(from),
-            to: release(to),
+            from: from.map(lock::Toolchain::dated),
+            to: to.map(lock::Toolchain::dated),
             held: None,
             cause: Vec::new(),
         })
@@ -3819,8 +3811,8 @@ fn moves(old: Option<&Lock>, new: &Lock) -> Vec<Move> {
         )
         .map(|(from, to)| Move {
             identity: "toolchain msrv".to_owned(),
-            from: release(from),
-            to: release(to),
+            from: from.map(lock::Toolchain::dated),
+            to: to.map(lock::Toolchain::dated),
             held: None,
             cause: Vec::new(),
         });

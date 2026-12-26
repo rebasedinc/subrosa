@@ -839,19 +839,26 @@ enum State {
 
 impl Reader {
     /// The state now of the path `name`, which a case observed as `look`: the file of a content, the entries of a
-    /// directory with their kinds, the kind of a path, its kind, mode, and change time for `Rights`, or the first file
-    /// of its name in an absolute directory of `PATH`. A path that the host does not let subrosa reach has the kind
-    /// `DENIED`.
+    /// directory with their kinds, the kind of a path, its kind, mode, and change time for `Rights`, or the files that
+    /// a search of `PATH` meets. A path that the host does not let subrosa reach has the kind `DENIED`.
     fn state(&self, name: &OsStr, look: Look) -> io::Result<State> {
         use crate::sys::fs;
 
         if look == Look::Search {
-            let found = (std::env::split_paths(&self.dirs).filter(|dir| dir.is_absolute()))
-                .map(|dir| dir.join(name))
-                .find(|candidate| fs::metadata(candidate).is_ok_and(|metadata| metadata.kind == EntryKind::File));
-            return Ok(State::Digest(
-                found.map(|candidate| B3::of(&native::bytes(candidate.as_os_str()))),
-            ));
+            let mut found = Vec::new();
+            for dir in std::env::split_paths(&self.dirs).filter(|dir| dir.is_absolute()) {
+                let file = dir.join(name);
+                if fs::metadata(&file).is_ok_and(|metadata| metadata.kind == EntryKind::File)
+                    && super::action::meets(
+                        &mut found,
+                        &file,
+                        fs::observed(&file, crate::format::trace::Call::Executable),
+                    )
+                {
+                    break;
+                }
+            }
+            return Ok(State::Digest((!found.is_empty()).then(|| B3::of(&found))));
         }
         let path = super::trace::path(&self.root, name);
         if let Look::Metadata(call) = look {

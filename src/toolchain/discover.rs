@@ -2,17 +2,14 @@
 //! `subrosa.lock`. Each step reads engine inputs, so a warm run verifies it with stats. subrosa runs no rustup proxy, finds
 //! no toolchain through `PATH`, and otherwise installs the toolchain that `subrosa.lock` records.
 
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use super::{MANIFEST, Origin, Selection, install};
 use crate::{
     diagnostic::Diagnostic,
     engine::{
         Cx, Failure,
-        inputs::{DirEntries, EnvOs, Home, PathKind, Probe, RealPath, has_entry, kind_value},
+        inputs::{DirEntries, Home, PathKind, Probe, has_entry, kind_value},
     },
     format::lock,
     project::config::Machine,
@@ -219,25 +216,6 @@ pub fn named(pin: &lock::Toolchain) -> String {
         pre if pre.starts_with("beta") => format!("beta-{}", pin.date),
         _ => format!("nightly-{}", pin.date),
     }
-}
-
-/// The first file `name` in an absolute directory of `PATH`, as a child that runs `name` finds it: its path there and
-/// its real path.
-///
-/// # Errors
-///
-/// The failure of a read of `PATH` or of a real path.
-pub(crate) async fn on_path(cx: &mut Cx<'_>, name: &OsStr) -> Result<Option<(PathBuf, PathBuf)>, Failure> {
-    let path = cx.get::<EnvOs>(&"PATH".to_owned()).await?;
-    for dir in std::env::split_paths(path.as_deref().unwrap_or_default()).filter(|dir| dir.is_absolute()) {
-        let candidate = dir.join(name);
-        if *cx.get::<PathKind>(&candidate).await? == Some(kind_value(EntryKind::File))
-            && let Some(real) = (*cx.get::<RealPath>(&candidate).await?).clone()
-        {
-            return Ok(Some((candidate, real)));
-        }
-    }
-    Ok(None)
 }
 
 /// The toolchain whose sysroot is `sysroot`, or `None` when it has no `lib/rustlib`.

@@ -8434,7 +8434,8 @@ const SEARCH: &[(&str, &str)] = &[
 /// Also catches paths outside `PATH` incorrectly keyed as searches, which rerun scripts when matching programs appear
 /// on `PATH`. Oracle: the fixture, by hand. After the first builds, the test builds `sr-near`, `sr-maybe`, then
 /// `sr-which`, each a program that exits 0, into a new directory first on `PATH`. No run examined that directory, so
-/// only a search finds it, and no run searched for `sr-near`.
+/// only a search finds it, and no run searched for `sr-near`. On Unix, `sr-maybe` first has no right to run. The search
+/// passes over it, and the right changes the answer.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn a_search_keys_where_a_name_leads_and_not_the_value_of_path() {
@@ -8467,23 +8468,28 @@ fn a_search_keys_where_a_name_leads_and_not_the_value_of_path() {
     for program in ["sr-near", "sr-maybe", "sr-which"] {
         let dir = scratch.dir.join(program);
         fs::create_dir(&dir).unwrap();
-        let built = Command::new(&rustc)
-            .arg("-o")
-            .args([&dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX)), &source])
-            .output()
-            .unwrap();
+        let file = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(&rustc).arg("-o").args([&file, &source]).output().unwrap();
         assert!(built.status.success(), "{built:?}");
         first(&mut scratch, dir);
-        let (found, processes) = scratch.run(&root, Mode::Build);
-        let why = ("build-script-build", Why::Variable("PATH".to_owned()));
-        let expected = match program {
-            "sr-near" => (vec![], vec![]),
-            _ => (
-                vec![format!("build_script_build{}", std::env::consts::EXE_SUFFIX)],
-                vec![why],
-            ),
+        let modes = match program {
+            "sr-maybe" if cfg!(unix) => &[0o644, 0o755][..],
+            _ => &[0o755],
         };
-        assert_eq!((processes, reasons(&found)), expected, "{program}");
+        for mode in modes {
+            #[cfg(unix)]
+            fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(*mode)).unwrap();
+            let (found, processes) = scratch.run(&root, Mode::Build);
+            let why = ("build-script-build", Why::Variable("PATH".to_owned()));
+            let expected = match program {
+                "sr-near" => (vec![], vec![]),
+                _ => (
+                    vec![format!("build_script_build{}", std::env::consts::EXE_SUFFIX)],
+                    vec![why],
+                ),
+            };
+            assert_eq!((processes, reasons(&found)), expected, "{program} {mode:o}");
+        }
     }
 }
 

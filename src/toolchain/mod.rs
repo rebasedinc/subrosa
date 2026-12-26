@@ -24,7 +24,7 @@ pub(crate) use capability::{rustdoc_remap, unique_dwo};
 pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};
 pub use discover::named as locked_rustup_name;
-pub(crate) use discover::{RUSTC, has_local, on_path, trial as rustup_trial};
+pub(crate) use discover::{RUSTC, has_local, trial as rustup_trial};
 pub(crate) use facts::{ArtifactName, probed};
 pub use facts::{Facts, Library, Sanitizer, Target};
 #[cfg(feature = "editor")]

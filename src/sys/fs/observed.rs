@@ -82,6 +82,12 @@ fn keyed(call: Call, bytes: &[u8]) -> B3 {
     hash.digest()
 }
 
+/// Whether `reply`, the answer of the host to [`Call::Executable`], lets a process run the file. Windows has no such
+/// right, so each file runs there.
+pub(crate) fn runs(reply: Option<B3>) -> bool {
+    cfg!(windows) || reply == Some(keyed(Call::Executable, &[1]))
+}
+
 /// Whether the packed reply `bytes` holds the fields of an entry. The four bytes of a native error show none.
 fn entry(bytes: &[u8]) -> bool {
     bytes.len() != 4

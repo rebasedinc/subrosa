@@ -18,7 +18,9 @@ use crate::{
     digest::{self, B3, Domain, Encoder},
     engine::{
         Cx, Failure, Mark, Moment, Query,
-        inputs::{Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes},
+        inputs::{
+            Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes, kind_value,
+        },
     },
     evidence::collected::Collected,
     format::{
@@ -37,14 +39,13 @@ use crate::{
     project::{CrateKind, Root},
     store::{self, Look, Observed, Operation, PathSet, Purity, Recorded, Sealed, Slot, Store},
     sys::{
-        fs::{At, slashed},
+        fs::{At, EntryKind, slashed},
         process::{self, ProcessResult, ProcessSpec},
         rt::{self, Budget, Listing, Token, Tokens},
     },
     toolchain::{
         Arg, Found, Lowering, Mode, Sink, Symbol, Xcode,
         lower::{SlotPlan, artifact_variables},
-        on_path,
     },
     view,
 };
@@ -268,7 +269,22 @@ pub(super) async fn observed_digest(
             )
             .await?
         }
-        Look::Search => (on_path(cx, name).await?).map(|(found, _)| B3::of(&native::bytes(found.as_os_str()))),
+        Look::Search => {
+            let path = cx.get::<EnvOs>(&"PATH".to_owned()).await?;
+            let mut found = Vec::new();
+            for dir in std::env::split_paths(path.as_deref().unwrap_or_default()).filter(|dir| dir.is_absolute()) {
+                let file = dir.join(name);
+                if *cx.get::<PathKind>(&file).await? == Some(kind_value(EntryKind::File)) {
+                    let right =
+                        NativeMetadata::observed(cx, (file.clone(), crate::format::trace::Call::Executable), None)
+                            .await?;
+                    if meets(&mut found, &file, right) {
+                        break;
+                    }
+                }
+            }
+            (!found.is_empty()).then(|| B3::of(&found))
+        }
         Look::Sdk => crate::toolchain::sdk_answer(cx, name).await?,
         // subrosa names each answer and each served file with its own text.
         Look::Answer | Look::Served => {
@@ -276,6 +292,15 @@ pub(super) async fn observed_digest(
                 .await?
         }
     })
+}
+
+/// Adds `file`, which a search of `PATH` meets, to the answer `found` of the search. `right` is the answer of the host
+/// to `Call::Executable`. Gives whether the search ends there: it passes over a file that the host lets no process run.
+pub(super) fn meets(found: &mut Vec<u8>, file: &Path, right: Option<B3>) -> bool {
+    let runs = crate::sys::fs::runs(right);
+    found.extend_from_slice(&native::bytes(file.as_os_str()));
+    found.push(u8::from(runs));
+    runs
 }
 
 /// Reads the current value of each observed path in record order. The caller adds its environment.

@@ -30,7 +30,7 @@ A 2.44 build can require older symbols. Test the executable on the systems you d
 | --- | --- |
 | Static Linux x64 executable | `sr build -r --target x86_64-unknown-linux-musl` |
 | WASI module | `sr build --target wasm32-wasip1` |
-| Windows x64 executable | `sr build -r --target x86_64-pc-windows-gnu` |
+| Windows x64 executable | `sr build -r --target x86_64-pc-windows-gnullvm` |
 
 Rust publishes no library for some targets, such as `riscv32e-unknown-none-elf`.
 Subrosa then builds `core` and `alloc` from the Rust sources, once for all your projects. A crate that needs `std` cannot build there.

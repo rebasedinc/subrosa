@@ -28,6 +28,7 @@ Linux GNU x64 and ARM64 accept glibc versions 2.17 through 2.44. A linker overri
 The pure Rust fixture needs neither cross-GCC nor Docker. Native dependencies can require target headers, libraries and C or C++ tools.
 
 - With managed Rust, Windows GNU uses the MinGW libraries from the selected Rust distribution.
+  On Linux and macOS, crates such as `windows-sys` also need the `dlltool` of MinGW. Windows gnullvm does not need it.
 - For Android ARM64, set `ANDROID_NDK_HOME` to the local NDK.
 - For MSVC, supply `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.
 

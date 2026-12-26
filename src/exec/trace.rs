@@ -1909,10 +1909,16 @@ impl Seen {
         }
         let (mut paths, mut found) = (BTreeSet::new(), <[FastSet<OsString>; 3]>::default());
         let compatibility = compatibility();
+        let merged = |path: &[u8]| {
+            let [_, database, _] = compatibility.as_ref()?;
+            let name = case::strip_prefix(path, database.parent()?.to_str()?.as_bytes())?;
+            Some(case::strip_prefix(name.get(r"\01DA54B25CE0D000".len()..)?, b".sysmain.sdb")?.is_empty())
+        };
         let checked = |path: &Path| {
             let path = path.to_str().unwrap_or_default().as_bytes();
             (compatibility.iter().flatten())
                 .any(|file| file.to_str().and_then(|file| case::strip_prefix(path, file.as_bytes())) == Some(b""))
+                || merged(path) == Some(true)
         };
         for file in compatibility.iter().flatten().filter(|file| !skips(file)) {
             paths.insert((name(place, file), Look::Content));
@@ -2443,7 +2449,8 @@ fn exact(name: &OsStr) -> PathBuf {
 /// map `apphelp.dll` into the program that starts. A record holds these reads only on a miss of the cache, which is
 /// state of the host. So each observed set holds the files, in this spelling, and a change of the database keys each
 /// run again (lead, 2026-12-24). A record that spells them otherwise names the same files: the rule of `case` compares
-/// them. `None` on another host, and with no `SystemRoot`.
+/// them. Windows merges the two databases into `AppPatch\<stamp>.sysmain.sdb`, and a miss then reads that file. No set
+/// holds it, because each one holds its parts. `None` on another host, and with no `SystemRoot`.
 fn compatibility() -> Option<[PathBuf; 3]> {
     let root = std::env::var_os("SystemRoot").filter(|_| cfg!(windows))?;
     let root = Path::new(&root);

@@ -126,6 +126,7 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
 /// A generator can read the saved manifest and the generated manifest. Its trace must retain both inputs.
 /// The fixture needs both `Served` and `Content` lookups for the same logical path. Deduplicating by path loses
 /// one input. The generator starts no program. On Windows its trace still holds the files of the compatibility check.
+/// It leaves out the database that Windows merges from them, which a run reads only on a miss of the shim cache.
 #[test]
 fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
     let dir = crate::scratch::Scratch::new("trace-cargo-files").unwrap();
@@ -145,6 +146,10 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
         let mut events = vec![head.clone(), opened(&generated)];
         if both {
             events.push(opened(&saved));
+        }
+        if let Some(system) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+            let merged = Path::new(&system).join(r"apppatch\01DA54B25CE0D000.sysmain.sdb");
+            events.push(opened(&merged));
         }
         events.push(b"Z".to_vec());
         fs::write(dir.join("r-0"), record((7, 9), &events)).unwrap();

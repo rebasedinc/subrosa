@@ -17,6 +17,10 @@ use super::{
     action::{Exec, Failed},
     store_error,
 };
+#[cfg(target_os = "macos")]
+use crate::sys::process::copy;
+#[cfg(target_os = "linux")]
+use crate::sys::process::supervise;
 use crate::sys::{process::Observation, rt};
 use crate::{
     diagnostic::Diagnostic,
@@ -107,6 +111,9 @@ pub(super) struct Tracer {
     programs: FastSet<PathBuf>,
     /// The byte admission of the runtime, which each read of a record takes from.
     budget: rt::Budget,
+    /// The directory of the signed copies of protected programs, where the host runs them ([`copy::copies`]).
+    #[cfg(target_os = "macos")]
+    copies: Option<PathBuf>,
 }
 
 impl Tracer {
@@ -137,11 +144,15 @@ impl Tracer {
             env.push((ENTROPY.into(), key.hex().digits(64).into()));
         }
         // The subrosa binary supervises programs the tracer cannot enter. Other library callers lack that supervisor.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(sr) = crate::sys::process::program() {
-            use crate::sys::process::supervise;
-            env.push((supervise::SUPERVISOR.into(), sr.as_os_str().to_owned()));
+            env.push((crate::sys::process::SUPERVISOR.into(), sr.as_os_str().to_owned()));
+            #[cfg(target_os = "linux")]
             env.push((supervise::CONFINED.into(), supervise::confined().into()));
+            #[cfg(target_os = "macos")]
+            if let Some(copies) = &self.copies {
+                env.push((copy::COPIES.into(), copies.as_os_str().to_owned()));
+            }
         }
         // No process enters subrosa: each process of subrosa that a traced process starts loads the tracer itself.
         // The tracer compares this name, in the spelling of a record, with the program of each process that it starts.
@@ -264,6 +275,12 @@ pub(super) fn tracer<'r>(
     async move {
         let library = library(runtime, &shared, &toolchain_host).await?;
         let store = shared.store.path("");
+        #[cfg(target_os = "macos")]
+        let copies = {
+            let (store, library) = (store.clone(), library.clone());
+            let copies = move || crate::sys::process::program().and_then(|_| copy::copies(&store, &library));
+            runtime.blocking(0, copies).await
+        };
         let (prefixes, embedded) = runtime.blocking(0, move || prefixes(&store, &sysroots)).await;
         Ok(Tracer {
             library,
@@ -274,6 +291,8 @@ pub(super) fn tracer<'r>(
             path,
             programs: FastSet::default(),
             budget: runtime.buffers().clone(),
+            #[cfg(target_os = "macos")]
+            copies,
         })
     }
 }
@@ -301,6 +320,33 @@ fn served() -> Cow<'static, [u8]> {
         }
     }
     LIBRARY.into()
+}
+
+/// The library `part` with a second part for the programs of macOS itself, whose ABI is `arm64e`. The two parts differ
+/// only in the CPU subtype: the tracer signs each address that it gives the C library ([`copy`]).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn universal(part: &[u8]) -> Vec<u8> {
+    const PAGE: usize = 1 << 14;
+    let word = |value: usize| u32::try_from(value).expect("the library is small").to_be_bytes();
+    let subtypes = [0, 0x8000_0002];
+    // The header of a file with two parts, in big-endian words: for each part, its CPU type and subtype, its place, its
+    // length, and the alignment of its place as a power of two.
+    let mut file: Vec<u8> = [0xCAFE_BABE, 2].into_iter().flat_map(word).collect();
+    let size = part.len().next_multiple_of(PAGE);
+    for (index, subtype) in subtypes.into_iter().enumerate() {
+        file.extend(
+            [0x0100_000C, subtype, PAGE + index * size, part.len(), 14]
+                .into_iter()
+                .flat_map(word),
+        );
+    }
+    for subtype in subtypes {
+        file.resize(file.len().next_multiple_of(PAGE), 0);
+        file.extend_from_slice(&part[..8]);
+        file.extend(word(subtype).into_iter().rev());
+        file.extend_from_slice(&part[12..]);
+    }
+    file
 }
 
 /// Selects a Linux tracer by architecture and ABI. Distributions can supply their own vendor name.
@@ -369,6 +415,8 @@ async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &s
     let begun = runtime.blocking(0, move || begun.operation()).await;
     let operation = begun.map_err(|error| vec![store_error(&error)])?;
     let mut written = Vec::new();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let bytes = universal(&bytes).into();
     let wrote = write(runtime, store, &operation, (invocation, key), &mut written, bytes).await;
     // The claim kept each peer of the invocation out until the record.
     drop(claim);
@@ -413,6 +461,8 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
         path: FastSet::default(),
         programs: FastSet::default(),
         budget: budget.clone(),
+        #[cfg(target_os = "macos")]
+        copies: None,
     };
     Some(Probing {
         tracer,
@@ -487,6 +537,9 @@ async fn write(
     let publish = move || {
         let store = shared;
         std::fs::write(&private, bytes).at(&private)?;
+        // With no signature, the part for a protected program does not load, so `copies` gives none.
+        #[cfg(target_os = "macos")]
+        copy::sign(&private);
         let dir = store.create_out(&key)?;
         let path = store.path(&dir).join(library);
         std::fs::rename(&private, &path).at(&path)?;
@@ -1758,7 +1811,7 @@ impl Seen {
     }
 
     /// The record of the start `start` does not exist. Programs without a loaded tracer library write no record.
-    /// These include macOS SIP programs, set-user-ID programs, and unsupervised static programs. A
+    /// These include programs of macOS that take no copy, set-user-ID programs, and unsupervised static programs. A
     /// fork, and the first process of the run when subrosa started a program that the tracer could not enter, are other
     /// cases. A program of the developer directory of `tracer` must write one. The `xcrun` of the host that a build
     /// script asks about the SDK of macOS leaves no gap: the key of the run holds its answer ([`Tracer::sdk`]).

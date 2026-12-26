@@ -46,7 +46,6 @@ use crate::model::hash::FastSet;
 
 /// Private arguments select the supervisor. An application can supply any environment name.
 const STATIC: &str = "--sr-supervise";
-pub(crate) const SUPERVISOR: &str = "SUBROSA_TRACE_SUPERVISOR";
 pub(crate) const CONFINED: &str = "SUBROSA_TRACE_CONFINED";
 
 /// The names of the AppArmor profiles that confine a program of the host, one on each line. A profile has the file name
@@ -243,7 +242,7 @@ pub fn enter(args: &[OsString]) -> Option<ExitCode> {
 /// Only the supervisor receives the settings. The program inherits the caller's environment.
 pub(super) fn route(spec: &super::ProcessSpec) -> Option<super::ProcessSpec> {
     let observer = spec.observation.as_ref()?;
-    let (_, supervisor) = observer.settings.iter().find(|(name, _)| name == SUPERVISOR)?;
+    let (_, supervisor) = observer.settings.iter().find(|(name, _)| name == super::SUPERVISOR)?;
     let program = spec.program.as_os_str();
     if supervisor == program || !unhooked(&spec.program) {
         return None;

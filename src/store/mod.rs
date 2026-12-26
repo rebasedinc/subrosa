@@ -34,6 +34,7 @@
 //!   dwo-v1/<unit>-<mode>/                 the split debug files of the incremental Linux compiles of a unit
 //!   tmp/<operation-id>/                   the private files of an operation, and its lock
 //!   gc-v2/                                the sweep and growth records, their locks, and the trash
+//!   programs-v1-<macOS version>/<name>-<file>/<name>  the signed copy of a program that macOS protects (`copy.rs`)
 //! ```
 //!
 //! The name of each area of records carries the format version of its records. So two
@@ -1227,6 +1228,13 @@ pub(crate) fn source_dir(name: &str, version: impl std::fmt::Display, checksum: 
 }
 
 const GIT: &str = "git-v1";
+
+/// The area of the signed copies of the programs that macOS protects (`sys::process::copy`). Another version of macOS has
+/// other programs, so a sweep removes its area.
+#[cfg(target_os = "macos")]
+pub(crate) fn programs() -> Option<String> {
+    crate::sys::host::os_version().map(|version| format!("programs-v1-{version}"))
+}
 
 /// A commit names its content, so two origins of one revision share one tree.
 pub(crate) fn git_dir(revision: &str) -> String {

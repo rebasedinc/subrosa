@@ -5,6 +5,8 @@
 
 #[cfg(target_os = "linux")]
 mod case;
+#[cfg(target_os = "macos")]
+pub mod copy;
 #[cfg(target_os = "linux")]
 mod linux;
 pub(crate) mod startup;
@@ -127,6 +129,11 @@ pub(crate) use unix::{Completion, completion_info, trees};
 pub(crate) use unix::{receive_descriptor, send_descriptor};
 #[cfg(windows)]
 pub(crate) use windows::{Completion, DraftSource, completion_info, gone, trees};
+
+/// The setting that names subrosa to the tracer, which starts it in place of a program that loads no tracer:
+/// `supervise` on Linux, `copy` on macOS.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const SUPERVISOR: &str = "SUBROSA_TRACE_SUPERVISOR";
 
 static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 

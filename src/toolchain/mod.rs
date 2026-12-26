@@ -628,8 +628,8 @@ pub(crate) struct Xcode {
 
 /// The tools of Xcode, as `xcrun` finds them: `None` on another host, with no developer directory, or with no tool or no
 /// SDK of macOS there. Each fact comes from the files of the developer directory, which a traced run reads too, so no
-/// program starts: `/usr/bin/xcrun`, `/usr/bin/env`, and `/bin/sh` are SIP programs, which load no tracer. Each tool is
-/// that of the default toolchain of Xcode, else that of the Command Line Tools ([`DEVELOPER_TOOLS`]).
+/// program starts: [`XCRUN`] loads no tracer. Each tool is that of the default toolchain of Xcode, else that of the
+/// Command Line Tools ([`DEVELOPER_TOOLS`]).
 pub(crate) async fn xcode(cx: &mut Cx<'_>) -> Result<Option<Xcode>, Failure> {
     if !cfg!(target_os = "macos") {
         return Ok(None);

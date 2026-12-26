@@ -7403,10 +7403,7 @@ const PURITY: &[(&str, &str)] = &[
     (
         "tool/build.rs",
         "fn main() {\n    let _ = std::path::Path::new(\"../made\").exists();\n    \
-         let status = std::process::Command::new(PROGRAM)\n        \
-         .args([\"-c\", \"touch ../made\"])\n        \
-         .status();\n    \
-         assert!(status.unwrap().success());\n}\n",
+         assert!(std::process::Command::new(PROGRAM).status().unwrap().success());\n}\n",
     ),
     ("tool/src/lib.rs", "pub fn tool() {}\n"),
     (
@@ -7465,31 +7462,29 @@ const PURITY: &[(&str, &str)] = &[
 /// post-run stats inventing observed paths and absent paths keyed by directory times. Catches warnings for
 /// self-written paths, cross-worktree reuse of local results, and stale compiles from trace gaps. Catches `execl`
 /// records without image ends, incorrect stack-argument offsets, and unkeyed `system` shell inputs. Oracle: the
-/// fixture, by hand. `PROGRAM` loads no tracer library. On Linux, a static program creates `made`. On macOS, SIP
-/// `/bin/sh` ignores dyld variables. The Windows fixture below checks native effects.
+/// fixture, by hand. `PROGRAM` creates `made` and loads no tracer: it is a static program on Linux, and a program with a
+/// `__RESTRICT` segment on macOS. The Windows fixture below checks native effects.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
     use events::Why;
     let scratch = Scratch::new();
-    let program = match cfg!(target_os = "macos") {
-        true => PathBuf::from("/bin/sh"),
-        false => {
-            let (source, program) = (scratch.dir.join("static.rs"), scratch.dir.join("static"));
-            fs::write(
-                &source,
-                "fn main() {\n    std::fs::write(\"../made\", \"\").unwrap();\n}\n",
-            )
-            .unwrap();
-            let built = Command::new(scratch.toolchain().rustc)
-                .args(["-C", "target-feature=+crt-static", "-o"])
-                .args([&program, &source])
-                .output()
-                .unwrap();
-            assert!(built.status.success(), "{built:?}");
-            program
-        }
+    let (source, program) = (scratch.dir.join("static.rs"), scratch.dir.join("static"));
+    fs::write(
+        &source,
+        "fn main() {\n    std::fs::write(\"../made\", \"\").unwrap();\n}\n",
+    )
+    .unwrap();
+    let option = match cfg!(target_os = "macos") {
+        true => "link-arg=-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
+        false => "target-feature=+crt-static",
     };
+    let built = Command::new(scratch.toolchain().rustc)
+        .args(["-C", option, "-o"])
+        .args([&program, &source])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
     let files: Vec<(&str, String)> = (PURITY.iter())
         .map(|&(path, text)| (path, text.replace("PROGRAM", &format!("{program:?}"))))
         .collect();
@@ -7505,8 +7500,10 @@ fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
     let (second, _) = scratch.build(&root);
     let store = scratch.store();
     let gap = if cfg!(target_os = "macos") {
-        "package `tool` has missing process records. `build_script_build` started `/bin/sh`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
-            .to_owned()
+        format!(
+            "package `tool` has missing process records. `build_script_build` started `{}`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes",
+            program.display()
+        )
     } else {
         "`static` wrote no record".to_owned()
     };
@@ -8321,7 +8318,7 @@ fn failed_exec_calls_preserve_the_environment_for_other_threads() {
         script.impure
     );
 
-    // The native shell starts after its file appears. A protected shell cannot supply a cache record on macOS.
+    // The native shell starts after its file appears.
     let fallback = root.join("fallback");
     fs::write(&fallback, "printf '%s\\n' \"$EXEC_KEEP:$1\" > \"$EXEC_OUT\"\nexit 17\n").unwrap();
     fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();

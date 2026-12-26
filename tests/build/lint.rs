@@ -1376,8 +1376,8 @@ fn native_lint_comparison_shares_feature_links() {
 /// Catches a second compile for the facts or for rsc, and a finding in inactive code, under an `allow` or after an
 /// error in `clippy.toml`. Also a level, a range or a safe edit that differs from the compiler, a result that an edit
 /// leaves behind in its own file or in another one, an edit that lints each other crate again, a changed `[toolchain]`
-/// that makes `sr lint` start or fetch a compiler, and an error in one crate that takes the comparison from a crate
-/// that does not need it.
+/// that makes `sr lint` start or fetch a compiler, an error in one crate that takes the comparison from a crate that
+/// does not need it, and a library that the code does not find because its name has a hyphen.
 /// Oracle: the pinned Clippy and rustc through the comparison, and each byte range counted by hand in the source.
 #[test]
 fn native_lint_shares_one_result_for_each_checked_crate() {
@@ -1400,7 +1400,7 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     scratch.root(&["util", "app", "free"], lints);
     scratch.write(
         "clippy.toml",
-        "disallowed-methods = [\"util::inner::hidden\", \"std::process::exit\"]\ndisallowed-names = [\"bar\"]\n\
+        "disallowed-methods = [\"my_util::inner::hidden\", \"std::process::exit\"]\ndisallowed-names = [\"bar\"]\n\
          too-many-arguments-threshold = 0\n",
     );
     scratch.write("free/subrosa.toml", "[package]\nname = \"free\"\n");
@@ -1410,7 +1410,11 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     );
     scratch.write(
         "util/subrosa.toml",
-        "[package]\nname = \"util\"\n\n[features]\nextra = []\n",
+        "[package]\nname = \"my-util\"\n\n[features]\nextra = []\n",
+    );
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nmy-util = true\n",
     );
     let library = "mod inner;\n\npub const LIMIT: i32 = 1000000;\n\npub fn f(bar: i32) -> i32 {\n    inner::hidden();\n    \
                    return bar;\n}\n\n#[cfg(feature = \"extra\")]\npub fn g(bar: i32) -> i32 {\n    return bar;\n}\n\n\
@@ -1420,8 +1424,8 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     scratch.write("util/src/inner.rs", &format!("pub {inner}"));
     scratch.write(
         "app/src/main.rs",
-        "#![deny(clippy::needless_return)]\n\nfn main() {\n    let code = code();\n    util::say!(\"{}\", code);\n    \
-         std::process::exit(code);\n}\n\nfn code() -> i32 {\n    return util::f(1);\n}\n",
+        "#![deny(clippy::needless_return)]\n\nfn main() {\n    let code = code();\n    my_util::say!(\"{}\", code);\n    \
+         std::process::exit(code);\n}\n\nfn code() -> i32 {\n    return my_util::f(1);\n}\n",
     );
     scratch.collects();
     let trace = scratch.0.parent().unwrap().join("lint-crate.json");
@@ -1456,7 +1460,7 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     let returned = r#",{"rule":"clippy::needless_return","level":"warn","message":"unneeded `return` statement","start":98,"end":108,"edits":[{"start":98,"end":108,"applicability":"MachineApplicable","replacement":"bar"},{"start":108,"end":109,"applicability":"MachineApplicable","replacement":""}]}"#;
     let [shown, bare] = [returned, ""].map(|last| Json::parse(&format!("[{others}{last}]")));
     let denied = Json::parse(
-        r#"[{"rule":"clippy::uninlined_format_args","level":"warn","message":"variables can be used directly in the `format!` string","start":74,"end":96,"edits":[{"start":87,"end":87,"applicability":"MachineApplicable","replacement":"code"},{"start":89,"end":95,"applicability":"MachineApplicable","replacement":""}]},{"rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `std::process::exit`","start":102,"end":120,"edits":[]},{"rule":"clippy::needless_return","level":"deny","message":"unneeded `return` statement","start":154,"end":171,"edits":[{"start":154,"end":171,"applicability":"MachineApplicable","replacement":"util::f(1)"},{"start":171,"end":172,"applicability":"MachineApplicable","replacement":""}]}]"#,
+        r#"[{"rule":"clippy::uninlined_format_args","level":"warn","message":"variables can be used directly in the `format!` string","start":74,"end":99,"edits":[{"start":90,"end":90,"applicability":"MachineApplicable","replacement":"code"},{"start":92,"end":98,"applicability":"MachineApplicable","replacement":""}]},{"rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `std::process::exit`","start":105,"end":123,"edits":[]},{"rule":"clippy::needless_return","level":"deny","message":"unneeded `return` statement","start":157,"end":177,"edits":[{"start":157,"end":177,"applicability":"MachineApplicable","replacement":"my_util::f(1)"},{"start":177,"end":178,"applicability":"MachineApplicable","replacement":""}]}]"#,
     );
     let none = Json::Array(Vec::new());
     let (inside, outside) = ("util/src/inner.rs", "util/src/lib.rs");
@@ -1464,7 +1468,7 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     let changed = |inner, outer| BTreeMap::from([(inside, inner), (outside, outer), (program, &denied), (free, &none)]);
     let all = |inner| changed(inner, &shown);
     assert_eq!(findings(&checked), all(&hidden));
-    let lacks = r#"{"path":"util/src/lib.rs","rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `util::inner::hidden`","start":77,"end":90,"edits":[]}"#;
+    let lacks = r#"{"path":"util/src/lib.rs","rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `my_util::inner::hidden`","start":77,"end":90,"edits":[]}"#;
     let [util, app, clean] = [(5, lacks), (3, ""), (0, "")].map(|(agreed, compiler)| {
         Json::parse(&format!(r#"{{"agreed":{agreed},"native":[],"compiler":[{compiler}]}}"#))
     });

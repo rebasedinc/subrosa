@@ -97,6 +97,7 @@ impl Code {
         let facts = lowering.target_facts(unit)?;
         let codegen = &units.codegen[unit.codegen.index()];
         let text = |name| names.text(name).to_owned();
+        let krate = |name| lower::crate_name(names.text(name)).into_owned();
         let alone = |name: &str| (name.to_owned(), None);
         // The probe has the defaults of the target. The profile of the unit sets these two.
         let mut cfg: Vec<_> = (facts.cfg.iter())
@@ -116,12 +117,12 @@ impl Code {
             .chain(set.clone().map(|part| &*part.text));
         cfg.extend((written.filter_map(setting)).map(|(name, value)| (name.to_owned(), value.map(str::to_owned))));
         Some(Self {
-            name: text(unit.krate),
+            name: krate(unit.krate),
             dir: text(unit.dir).into(),
             path: text(unit.path).into(),
             edition: unit.edition,
             externs: links(units, index)
-                .map(|(name, library)| (text(name), records.get(&library).copied()))
+                .map(|(name, library)| (krate(name), records.get(&library).copied()))
                 .collect(),
             cfg,
             custom: !matches!(run, Some(None)) && set.clone().all(|part| part.at.is_none()),

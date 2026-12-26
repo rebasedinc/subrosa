@@ -2,16 +2,14 @@
 
 use std::{fs, io, path::Path};
 
-/// The most time that [`Sharing`] waits for another process to let go of a file.
-#[cfg(windows)]
-const HELD: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The bounded wait for a Windows file that another process holds. Each wait doubles from 1 ms.
+/// The bounded wait for a Windows file that another process holds. Each wait doubles from 1 ms, and all waits together
+/// take 2 s.
 #[cfg(windows)]
 #[derive(Debug)]
 pub(crate) struct Sharing {
-    started: std::time::Instant,
     wait: std::time::Duration,
+    /// The time that the next waits can take.
+    left: std::time::Duration,
     /// The errors that a held file gives.
     held: &'static [u32],
 }
@@ -20,8 +18,8 @@ pub(crate) struct Sharing {
 impl Default for Sharing {
     fn default() -> Self {
         Self {
-            started: std::time::Instant::now(),
             wait: std::time::Duration::from_millis(1),
+            left: std::time::Duration::from_secs(2),
             held: &[windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION],
         }
     }
@@ -29,21 +27,22 @@ impl Default for Sharing {
 
 #[cfg(windows)]
 impl Sharing {
-    /// The next wait for an error that a held file gives, or none for another error or a wait past the bound.
+    /// The next wait for an error that a held file gives, or none for another error or when no time is left.
     pub(crate) fn wait(&mut self, error: &io::Error) -> Option<std::time::Duration> {
         let code = error.raw_os_error().and_then(|code| u32::try_from(code).ok());
-        if !code.is_some_and(|code| self.held.contains(&code)) || self.started.elapsed() + self.wait > HELD {
+        if !code.is_some_and(|code| self.held.contains(&code)) || self.left.is_zero() {
             return None;
         }
-        let wait = self.wait;
+        let wait = self.wait.min(self.left);
         self.wait *= 2;
+        self.left -= wait;
         Some(wait)
     }
 }
 
-/// Runs `open` again while another process holds its file, for at most [`HELD`]. Windows refuses an open for write with
-/// `ERROR_SHARING_VIOLATION` while a scanner or an indexer opens a new file for a moment, or while a handle of an ended
-/// process keeps its program in use.
+/// Runs `open` again while another process holds its file, for the time of [`Sharing`]. Windows refuses an open for write
+/// with `ERROR_SHARING_VIOLATION` while a scanner or an indexer opens a new file for a moment, or while a handle of an
+/// ended process keeps its program in use.
 #[cfg(windows)]
 pub(crate) fn unheld<T>(open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     wait_while_held(Sharing::default(), open)

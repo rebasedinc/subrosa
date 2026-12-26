@@ -524,11 +524,11 @@ fn an_extended_source_path_opens_the_manifest_file() {
     assert_eq!(super::verbatim(literal).as_os_str(), literal.as_os_str());
 }
 
-/// Contract (`unheld`): only a sharing violation waits. The first wait is 1 ms, and each wait doubles while the waits
-/// stay within 2 s. Other errors return after one attempt. Catches a policy that waits for another file error, that
-/// does not wait, that does not double, or that never ends. Oracle: the file wait contract retries only error 32.
-/// Errors 2, 5, and 33 keep their code and make one attempt. The waits are 1, 2, 4, and on to 1024 ms, by hand,
-/// because a wait of 2048 ms passes the bound.
+/// Contract (`unheld`): only a sharing violation waits. The first wait is 1 ms, each wait doubles, and all waits together
+/// take 2 s. Other errors return after one attempt. Catches a policy that waits for another file error, that does not
+/// wait, that does not double, that never ends, or that gives up after 1 s. Oracle: the file wait contract retries only
+/// error 32. Errors 2, 5, and 33 keep their code and make one attempt. The waits are 1, 2, 4, and on to 512 ms, by hand.
+/// They take 1023 ms, so the last wait is 977 ms.
 #[cfg(windows)]
 #[test]
 fn only_a_held_file_waits_and_each_wait_doubles() {
@@ -543,10 +543,8 @@ fn only_a_held_file_waits_and_each_wait_doubles() {
     }
     let (held, mut sharing) = (std::io::Error::from_raw_os_error(32), super::Sharing::default());
     let waits: Vec<_> = std::iter::from_fn(|| sharing.wait(&held)).take(16).collect();
-    let doubled: Vec<_> = (0..11)
-        .map(|power| std::time::Duration::from_millis(1 << power))
-        .collect();
-    assert_eq!(waits, doubled);
+    let doubled = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 977];
+    assert_eq!(waits, doubled.map(std::time::Duration::from_millis));
 }
 
 /// A flush batch removes each remaining operation mark and its private files when another mark disappears.

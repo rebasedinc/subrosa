@@ -109,6 +109,8 @@ rust-analyzer starts the command in the directory of the file. `.` therefore sel
   - the types in a method chain, as inlay hints;
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
+  - completion after `.` or `::` in the body of a `macro_rules!`, and in code that a `cfg` turns off, such as
+    `#[cfg(windows)]` on Linux;
   - a way to run a documentation test or a benchmark, or to debug a program;
   - the import of an item that a package exports only through another crate.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a

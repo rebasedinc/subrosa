@@ -249,8 +249,12 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     scratch.write("util/input.txt", "ok three\n");
     assert_eq!(reused(&[], Some("set")), but(&["reads_input"]));
     assert_eq!(reused(&[], Some("set")), but(&[]));
-    // Lowering the timeout invalidates the old pass even when the launch and its inputs match.
-    manifest("two", "timeout = 1\n");
+    // Lowering the timeout invalidates the old pass even when the launch and its inputs match. On a loaded host, the pass
+    // of another case can take longer than 1 s too.
+    manifest(
+        "two",
+        "\n[test.groups.lowered]\ntests = [\"test:sleeps\"]\ntimeout = 1\n",
+    );
     let (repeated, timed) = run(&[], Some("set"));
     assert_eq!(repeated, but(&["sleeps"]), "{timed}");
     assert_eq!(explain(&scratch, "sleeps").get("previous").text(), "timeout");

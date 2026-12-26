@@ -719,7 +719,8 @@ fn record(store: &Store, done: &super::Done) -> store::Recorded {
     let key = store::key(&done.invocation, &done.observed);
     let mut workspaces = fs::read_dir(store.path("state")).into_iter().flatten().flatten();
     let local = |workspace: fs::DirEntry| store.result(&store::local(&key, workspace.file_name().to_str()?));
-    store.result(&key).or_else(|| workspaces.find_map(local)).unwrap()
+    (store.result(&key).or_else(|| workspaces.find_map(local)))
+        .unwrap_or_else(|| panic!("the store has no record of the run: {:?}", done.impure))
 }
 
 /// Contract (and The build memo): each action writes one output directory in place

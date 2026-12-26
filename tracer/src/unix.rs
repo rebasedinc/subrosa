@@ -1,6 +1,8 @@
 //! C library hooks for Linux and macOS.
 
 use super::entropy;
+#[cfg(target_os = "macos")]
+use super::macho;
 use super::record::{self, PATH, Shared, TOKEN, Text, gap, opened, push};
 use super::socket::{self, ADDRESS, AF_INET, AF_INET6};
 
@@ -2132,6 +2134,18 @@ impl Start {
                     scratch,
                 });
             }
+            #[cfg(target_os = "macos")]
+            if foreign(&program) {
+                return Some(Self {
+                    token,
+                    program,
+                    argc,
+                    arguments,
+                    env,
+                    route: None,
+                    scratch,
+                });
+            }
             let list = scratch.pointers(given + 2)?;
             if given != 0 {
                 // SAFETY: the first `given` entries are live until the call returns. Scratch is private.
@@ -2201,14 +2215,16 @@ impl Start {
             count.as_bytes(),
         ];
         let fields: usize = head.iter().map(|field| field.len() + 1).sum();
+        // A script can disappear before the parent exits. Keep its interpreter for the explanation.
+        // The kernel can run a different image after this read. This name never proves what ran.
         #[cfg(target_os = "macos")]
-        let mut line = [0; 512];
+        let mut bytes = [0; macho::BYTES];
         #[cfg(target_os = "macos")]
         let interpreter = {
             let saved = errno();
-            let path = interpreter(&self.program, &mut line);
+            let head = start_of(&self.program, &mut bytes);
             set_errno(saved);
-            path
+            macho::interpreter(head)
         };
         #[cfg(not(target_os = "macos"))]
         let interpreter: Option<&[u8]> = None;
@@ -2236,34 +2252,43 @@ impl Start {
     }
 }
 
-/// A script can disappear before the parent exits. Keep only its interpreter for the explanation.
-/// The kernel can run a different image after this read. This name never proves what ran.
+/// The first bytes of the file `program`. Empty for one that does not read, that is no regular file, or that macOS holds.
 #[cfg(target_os = "macos")]
-fn interpreter<'a>(program: &Text<PATH>, line: &'a mut [u8; 512]) -> Option<&'a [u8]> {
+fn start_of<'a>(program: &Text<PATH>, bytes: &'a mut [u8; macho::BYTES]) -> &'a [u8] {
     let path = program.as_bytes();
     if path.is_empty() || path.starts_with(b"/bin/") || path.starts_with(b"/usr/bin/") {
-        return None;
+        return &[];
     }
     // Darwin has the file type in the mode at byte four. Avoid opening devices and pipes.
     let mut stat = [0u64; 32];
     if lookup(Call::Stat, program.as_ptr(), stat.as_mut_ptr().cast()) != 0 || (stat[0] >> 32) & 0o170000 != 0o100000 {
-        return None;
+        return &[];
     }
     // SAFETY: the path ends in NUL. O_NONBLOCK (4) also covers a replacement pipe.
     let fd = unsafe { real::open(program.as_ptr(), O_CLOEXEC | 4, 0) };
     if fd < 0 {
-        return None;
+        return &[];
     }
     // SAFETY: read fills at most the size of the array. This call owns the descriptor until close.
-    let size = unsafe { read(fd, line.as_mut_ptr().cast(), line.len()) };
+    let size = unsafe { read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
     // SAFETY: the descriptor is still open.
-    if unsafe { real::close(fd) } != 0 || size <= 0 {
-        return None;
+    match unsafe { real::close(fd) } {
+        0 => &bytes[..usize::try_from(size).unwrap_or(0)],
+        _ => &[],
     }
-    let script = line[..size.cast_unsigned()].strip_prefix(b"#!")?;
-    let first = &script[..script.iter().position(|&byte| byte == b'\n')?];
-    let name = first.trim_ascii_start().split(u8::is_ascii_whitespace).next()?;
-    (name.starts_with(b"/") && !name.contains(&0)).then_some(name)
+}
+
+/// Whether the kernel runs a program that loads no tracer for the file `program`: the file, or the interpreter of a script.
+#[cfg(target_os = "macos")]
+fn foreign(program: &Text<PATH>) -> bool {
+    let mut bytes = [[0; macho::BYTES]; 2];
+    let [own, other] = &mut bytes;
+    let head = start_of(program, own);
+    let Some(path) = macho::interpreter(head) else {
+        return macho::foreign(head);
+    };
+    let mut program = Text::new();
+    program.push(path) && macho::foreign(start_of(&program, other))
 }
 
 /// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).

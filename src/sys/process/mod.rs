@@ -1429,8 +1429,16 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
             .rev()
             .find(|(key, _)| key == crate::sys::tracer::PRELOAD)
             .map(|(_, value)| value.clone());
+        #[cfg(target_os = "macos")]
+        let program = launch.program.clone();
         context
-            .blocking(0, move || unix::prepare(&observer, value.as_deref()))
+            .blocking(0, move || {
+                #[cfg(target_os = "macos")]
+                if macos::foreign(&program) {
+                    return Ok(None);
+                }
+                unix::prepare(&observer, value.as_deref())
+            })
             .await?
     } else {
         None

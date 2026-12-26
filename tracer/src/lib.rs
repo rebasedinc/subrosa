@@ -92,6 +92,8 @@ mod entropy;
 mod hash;
 #[cfg(windows)]
 mod inject;
+#[cfg(target_os = "macos")]
+mod macho;
 pub mod metadata;
 mod record;
 mod socket;

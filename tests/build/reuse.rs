@@ -1970,6 +1970,40 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
     }
 }
 
+/// Contract: on Apple silicon, an Intel program runs as it does without subrosa: from a build script, as the interpreter of
+/// a script, and as the first process of a test. It loads no tracer, so its test runs each time. Catches the library of
+/// the tracer in its environment: dyld cannot load that library there, and ends the program with SIGABRT. Oracle: the
+/// program runs its arguments, by hand.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_intel_program_runs_in_a_build_script_and_in_a_test() {
+    let scratch = Scratch::new("intel");
+    scratch.write(
+        "intel.c",
+        "#include <unistd.h>\nint main(int count, char **args) { return execv(args[1], args + 1); }\n",
+    );
+    let [source, program, script] = ["intel.c", "intel", "script"].map(|name| scratch.0.join(name));
+    let mut cc = std::process::Command::new("cc");
+    cc.args(["-arch", "x86_64", "-o"]).args([&program, &source]);
+    assert!(cc.status().unwrap().success());
+    scratch.write("script", &format!("#!{} /usr/bin/true\n", program.display()));
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&script, executable).unwrap();
+    let runner = format!("\n[target.\"cfg(all())\"]\nrunner = [{program:?}]\n");
+    scratch.root(&["util", "app"], &runner);
+    scratch.write(
+        "util/build.rs",
+        &format!(
+            "fn main() {{\n    for program in [{program:?}, {script:?}] {{\n        \
+             let mut intel = std::process::Command::new(program);\n        \
+             assert!(intel.arg(\"/usr/bin/true\").status().unwrap().success());\n    }}\n}}\n"
+        ),
+    );
+    scratch.write("util/src/lib.rs", "#[test]\nfn passes() {}\n");
+    let fresh = vec![("passes".to_owned(), false)];
+    assert_eq!(reuses(&scratch, &[]), [fresh.clone(), fresh]);
+}
+
 /// A failing selection still reports the reused pass. A fresh verification must never count as reuse.
 #[test]
 fn a_mixed_failure_reports_the_reused_pass() {

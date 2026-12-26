@@ -2,9 +2,33 @@
 
 use super::{Memory, Status};
 use std::{
-    io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    fs,
+    io::{self, Read as _},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
+    path::Path,
 };
+
+/// The rule by which a program loads no tracer, which the tracer follows too.
+#[path = "../../../tracer/src/macho.rs"]
+mod macho;
+
+/// Whether the kernel runs a program that loads no tracer for the file `program`: the file, or the interpreter of a script.
+pub(super) fn foreign(program: &Path) -> bool {
+    // A file that does not read has no such program. Its start then gives the error.
+    let head = |path: &Path| -> io::Result<Vec<u8>> {
+        let mut head = Vec::with_capacity(macho::BYTES);
+        fs::File::open(path)?.take(macho::BYTES as u64).read_to_end(&mut head)?;
+        Ok(head)
+    };
+    let own = head(program).unwrap_or_default();
+    match macho::interpreter(&own) {
+        Some(path) => head(Path::new(std::ffi::OsStr::from_bytes(path))).is_ok_and(|head| macho::foreign(&head)),
+        None => macho::foreign(&own),
+    }
+}
 
 /// Initializes libnotify in the parent. A fork during the first name lookup can otherwise copy its held initialization lock.
 pub(in crate::sys) fn prepare_fork() {

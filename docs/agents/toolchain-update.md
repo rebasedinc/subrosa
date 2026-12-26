@@ -1,7 +1,7 @@
 # sr toolchain update
 
 Preview `sr --format json toolchain update --plan` in a native workspace with a current lock.
-This updates stable or beta within the channel. It preserves locked dependency versions.
+This updates stable, beta or nightly within the channel. It preserves locked dependency versions.
 
 Require exit 0 and `rust-change.plan=true`. Compare `previous` with `release` and review `channel` and `path`.
 The plan can fetch metadata. Use `--offline` for local inputs only.

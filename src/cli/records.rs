@@ -2134,13 +2134,13 @@ pub(super) fn rust_change(item: &crate::ops::toolchain::Change, plan: bool) -> S
         w.bool(plan);
         w.key("previous");
         match &item.previous {
-            Some(release) => w.string(release),
+            Some(pin) => w.display(&pin.release),
             None => w.null(),
         }
         w.key("channel");
-        w.string(&item.channel);
+        w.string(&item.pin.channel);
         w.key("release");
-        w.string(&item.release);
+        w.display(&item.pin.release);
         w.key("path");
         w.display(item.path.display());
     })

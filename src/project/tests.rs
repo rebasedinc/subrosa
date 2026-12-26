@@ -644,7 +644,7 @@ fn rule_violations_are_coded() {
         (
             "[toolchain]\nchannel = \"nightly-2026-1-5\"\n",
             "SR1003",
-            "`nightly-2026-1-5` is not a release (\"1.92.0\" or \"1.92\"), `stable`, `beta`, or `nightly-YYYY-MM-DD`",
+            "`nightly-2026-1-5` is not a release (\"1.92.0\" or \"1.92\"), `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`",
         ),
         (
             "[toolchain]\nnightly = \"nightly-2026-1-5\"\n",

@@ -943,8 +943,8 @@ const ENGINES: &[&str] = &["native", "rustfmt"];
 const TOOLCHAIN: &[ManifestKey] = &[
     key(
         "channel",
-        "A release such as `1.92`, `stable`, `beta`, or `nightly-YYYY-MM-DD`. The default is the newest stable release \
-         at or above `rust-version`.",
+        "A release such as `1.92`, `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`. The default is the newest \
+         stable release at or above `rust-version`.",
     ),
     key(
         "nightly",
@@ -3583,14 +3583,15 @@ impl<'d, 'a> Cx<'d, 'a> {
         kept
     }
 
-    /// `[toolchain] channel`: a release, `stable`, `beta`, or `nightly-YYYY-MM-DD`. A release names its patch, or not, as
-    /// rustup reads it: `1.92` is the newest patch release of 1.92.
+    /// `[toolchain] channel`: a release, `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`. A release names its patch,
+    /// or not, as rustup reads it: `1.92` is the newest patch release of 1.92.
     fn channel(&mut self, text: &str, span: Span) -> bool {
         if valid_channel(text) {
             return true;
         }
-        let message =
-            format!("`{text}` is not a release (\"1.92.0\" or \"1.92\"), `stable`, `beta`, or `nightly-YYYY-MM-DD`");
+        let message = format!(
+            "`{text}` is not a release (\"1.92.0\" or \"1.92\"), `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`"
+        );
         self.read
             .push(self.read.error("SR1003", span, message, "invalid toolchain"));
         false
@@ -3660,12 +3661,17 @@ pub(crate) fn between(from: &str, to: &Path) -> String {
 
 /// A release or channel that the project can select for a build.
 pub(crate) fn valid_channel(text: &str) -> bool {
-    if dated(text) || text == "stable" || text == "beta" {
+    if dated(text) || moving(text) {
         return true;
     }
     let mut parts = text.split('.');
     matches!(parts.clone().count(), 2 | 3)
         && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Whether the release of `channel` changes with time. The lock holds one release of it.
+pub(crate) fn moving(channel: &str) -> bool {
+    matches!(channel, "stable" | "beta" | "nightly")
 }
 
 /// Whether `text` is a dated nightly channel, `nightly-YYYY-MM-DD`.

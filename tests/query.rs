@@ -2190,4 +2190,14 @@ fn rust_installations_keep_the_project_lock_on_failure() {
     assert!(views.join("default").is_dir());
     assert!(updated.contains("1.99.1 → 1.99.2"), "{updated}");
     assert_eq!(fs::read(&lock).unwrap(), unchanged);
+    // Two nightlies can have one release number, so the update names the date of each one.
+    let nightly = original.replace("1.99.1", "1.101.0-nightly");
+    write("nightly", &nightly);
+    run(&root, &["toolchain", "pin", "nightly"], 0);
+    write("nightly", &nightly.replacen("2026-10-15", "2026-10-16", 1));
+    let plan = run(&root, &["toolchain", "update", "--plan"], 0);
+    assert!(
+        plan.contains("1.101.0-nightly+2026-10-15 → 1.101.0-nightly+2026-10-16"),
+        "{plan}"
+    );
 }

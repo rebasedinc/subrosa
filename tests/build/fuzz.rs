@@ -312,14 +312,18 @@ fn the_nightly_role_records_once() {
     let stale = sr(&[&["--set", named.as_str()][..], &sanitized].concat());
     let message = format!("error[SR2007]: the toolchain `nightly-2026-10-15` is rustc {release}, not a nightly");
     assert!(stderr(&stale).contains(&message), "{}", stderr(&stale));
-    let channel = format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel());
-    scratch.write(
-        "subrosa.toml",
-        &format!("[package]\nname = \"app\"\nedition = \"2021\"\n\n{channel}"),
-    );
-    let nightly = sr(&sanitized[..3]);
-    assert_eq!(nightly.status.code(), Some(0), "{}", stderr(&nightly));
-    assert!(!lock().contains("[toolchain.nightly]"), "{}", lock());
+    for channel in [pinned::channel(), "nightly"] {
+        let channel = format!("[toolchain]\nchannel = \"{channel}\"\n");
+        scratch.write(
+            "subrosa.toml",
+            &format!("[package]\nname = \"app\"\nedition = \"2021\"\n\n{channel}"),
+        );
+        let nightly = sr(&sanitized[..3]);
+        assert_eq!(nightly.status.code(), Some(0), "{}", stderr(&nightly));
+        assert!(!lock().contains("[toolchain.nightly]"), "{}", lock());
+    }
+    let build = record.replace("toolchain.nightly", "toolchain.build");
+    assert!(lock().contains(&build), "{}", lock());
 }
 
 /// Contract: a target that the toolchain refuses for the sanitizer is SR2008 before any

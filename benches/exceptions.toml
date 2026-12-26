@@ -24,9 +24,3 @@ project = "anza-xyz/agave"
 workspace = "dev-bins"
 cause = "SR1011. The workspace has members outside its directory."
 until = 2027-03-31
-
-[[supply-chain]]
-project = "zed-industries/zed"
-workspace = "."
-cause = "SR1003. The audit of the Cargo files reads the root of the Git source of `[patch]`, and that file has no `[package]`."
-until = 2027-03-31

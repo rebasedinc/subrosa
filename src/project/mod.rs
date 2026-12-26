@@ -40,7 +40,7 @@ use discover::{Discover, Globbed, Members};
 pub(crate) use discover::{FormatSettings, buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
-    TABLES, THIRD_PARTY, TOP, between, fixture, rooted, schema, valid_channel,
+    TABLES, THIRD_PARTY, TOP, between, fixture, moving, rooted, schema, valid_channel,
 };
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
 pub(crate) use read::{is_crate_name, is_name, refused};
@@ -1416,7 +1416,7 @@ pub struct TargetFlags {
 /// lock records the newest stable release at or above `rust-version`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {
-    /// A release, `stable`, `beta`, or `nightly-YYYY-MM-DD`.
+    /// A release, `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`.
     pub channel: Option<String>,
     /// Extra targets. A set closes the target set of resolution.
     pub targets: Vec<String>,
@@ -1434,7 +1434,7 @@ pub struct Toolchain {
 #[must_use]
 pub fn nightly(toolchain: Option<&Toolchain>) -> Option<&str> {
     let channel = toolchain.and_then(|toolchain| toolchain.channel.as_deref());
-    if channel.is_some_and(|channel| channel.starts_with("nightly-")) {
+    if channel.is_some_and(|channel| channel.starts_with("nightly")) {
         return None;
     }
     Some(

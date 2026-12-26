@@ -98,7 +98,7 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
                 && selection.components.iter().all(|name| entry.components.contains(name))
         });
         if let Some(entry) = matches.min_by_key(|entry| entry.targets.len() + entry.components.len()) {
-            entry.selected = Some(format!("subrosa.lock pins {} to {}", pin.channel, pin.release));
+            entry.selected = Some(format!("subrosa.lock pins {} to {}", pin.channel, pin.dated()));
         }
     }
     Ok(installs)
@@ -125,9 +125,8 @@ pub(crate) enum Action<'a> {
 }
 
 pub(crate) struct Change {
-    pub(crate) previous: Option<String>,
-    pub(crate) release: String,
-    pub(crate) channel: String,
+    pub(crate) previous: Option<lock::Toolchain>,
+    pub(crate) pin: lock::Toolchain,
     pub(crate) path: PathBuf,
 }
 
@@ -203,12 +202,12 @@ pub(crate) async fn change(
             (*session.engine.get::<project::Selected>(runtime, &found).await?).clone()
         };
         let old = selection.pin.clone();
-        let previous = old.as_ref().map(|pin| pin.release.to_string());
+        let previous = old.clone();
         if let Action::Pin(channel) = action {
             selection.channel = Some(channel.to_owned());
         }
         let updating = matches!(action, Action::Update | Action::User(None));
-        if updating && !matches!(selection.channel.as_deref(), None | Some("stable" | "beta")) {
+        if updating && !selection.channel.as_deref().is_none_or(project::moving) {
             if matches!(action, Action::User(_)) {
                 return Err(vec![
                     Diagnostic::error("SR2001", "the user default pins a Rust release")
@@ -281,8 +280,7 @@ pub(crate) async fn change(
         };
         Ok(Change {
             previous,
-            channel: pin.channel.clone(),
-            release: pin.release.to_string(),
+            pin: pin.clone(),
             path,
         })
     }

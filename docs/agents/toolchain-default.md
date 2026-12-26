@@ -2,7 +2,7 @@
 
 Preview `sr --format json toolchain default CHANNEL --plan`. No checkout is necessary.
 
-Choose `stable`, `beta`, an exact release or `nightly-YYYY-MM-DD`. A plan can fetch metadata.
+Choose `stable`, `beta`, `nightly`, an exact release or `nightly-YYYY-MM-DD`. A plan can fetch metadata.
 Check `rust-change.plan=true`, `channel`, `release`, nullable `previous` and `path`.
 With approval, omit `--plan`. Require exit 0 and `plan=false`. Check the [inventory](toolchain-list.md) outside a workspace.
 

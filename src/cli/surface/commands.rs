@@ -304,7 +304,7 @@ const TOOL_PLAN: Opt = Opt {
 };
 const CHANNEL: Arg = Arg {
     name: "channel",
-    summary: "A release, stable, beta or nightly-YYYY-MM-DD",
+    summary: "A release, stable, beta, nightly or nightly-YYYY-MM-DD",
     required: true,
     values: &[],
     rest: false,
@@ -2431,7 +2431,7 @@ pub(super) const COMMANDS: &[Command] = &[
             },
             Command {
                 name: "update",
-                summary: "Update the selected compiler within stable or beta",
+                summary: "Update the compiler within stable, beta or nightly",
                 detail: "Keep all locked package versions. Use `pin` to change an exact release or dated nightly.",
                 group: Group::Setup,
                 hidden: false,

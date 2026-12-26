@@ -94,13 +94,15 @@ pub(super) async fn change(
         Format::Json => super::emit(stdout, records::rust_change(&item, plan).as_bytes()),
         Format::Human => {
             let verb = if plan { "Plan" } else { "Ready" };
-            let previous = item.previous.map_or_else(String::new, |value| format!("{value} → "));
+            let previous = item
+                .previous
+                .map_or_else(String::new, |pin| format!("{} → ", pin.dated()));
             super::emit_line(
                 stdout,
                 format_args!(
                     "{verb}  {}  {previous}{}  {}",
-                    item.channel,
-                    item.release,
+                    item.pin.channel,
+                    item.pin.dated(),
                     item.path.display()
                 ),
             );

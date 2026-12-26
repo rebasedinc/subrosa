@@ -29,7 +29,7 @@ Subrosa prefers an explicit compiler, then the project selection, then your fall
 
 Start in a Subrosa project with a current `subrosa.lock`. A preview can fetch release metadata.
 
-1. For stable or beta, preview the update with `sr toolchain update --plan`.
+1. For stable, beta or nightly, preview the update with `sr toolchain update --plan`.
    For an exact version, run `sr toolchain pin 1.100.1 --plan`.
 2. Review the release. Run the same command without `--plan` to apply it.
 3. Review `subrosa.toml` and `subrosa.lock` together. Run your project tests.

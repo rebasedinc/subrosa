@@ -1139,7 +1139,7 @@ impl Query for Release {
         let pin = record.ok_or_else(invalid)?;
         let matches = match channel.as_str() {
             "stable" => pin.release.pre.is_empty(),
-            "beta" => pin.release.pre.as_str().starts_with("beta"),
+            "beta" | "nightly" => pin.release.pre.as_str().starts_with(channel.as_str()),
             _ if channel.starts_with("nightly-") => discover::named(&pin) == *channel,
             _ => {
                 pin.release.pre.is_empty()

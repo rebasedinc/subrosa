@@ -402,6 +402,10 @@ error: 1 target failed:
                      "rows": [edit | {"metric": "cpu", "cargo": [3000000, 1000000, 2500000], "previous": [2000000], "current": [4000000]},
                               edit | {"metric": "work", "previous": [1], "current": [2]}]}
             (root / "results/speed.json").write_text(json.dumps(speed))
+            build = {"project": "ripgrep", "workflow": "cold build", "metric": "disk"}
+            (root / "results/z").mkdir()
+            (root / "results/z/speed.json").write_text(json.dumps(speed | {
+                "slower": ["ripgrep, cold build, disk"], "rows": [build | {"previous": [1], "current": [2]}]}))
             (root / "archives").mkdir()
             program = tarfile.TarInfo("subrosa-linux/sr")
             program.size = 2
@@ -411,7 +415,8 @@ error: 1 target failed:
                 archive.writestr(zipfile.ZipInfo("subrosa-windows/sr.exe"), "sr 2")
             with redirect_stdout(io.StringIO()) as printed:
                 publish(root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://run", "now")
-            self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\n", printed.getvalue())
+            self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\nspeed-linux-x64 is slower: ripgrep, cold build, disk\n",
+                          printed.getvalue())
             found = json.loads((root / "out/report.json").read_text())
             self.assertEqual((root / "out/resolution.csv.gz").read_text(), "table")
             with gzip.open(root / "out/builds.jsonl.gz", "rt") as rows:
@@ -435,7 +440,9 @@ error: 1 target failed:
             "revision": "0b", "date": "2026-12-25", "machine": "speed-linux-x64",
             "rows": [edit | {"machine": "speed-linux-x64", "metric": "cpu", "cargo": {"low": 1, "median": 2.5, "high": 3, "runs": 3},
                              "previous": {"low": 2, "median": 2, "high": 2, "runs": 1},
-                             "current": {"low": 4, "median": 4, "high": 4, "runs": 1}}],
+                             "current": {"low": 4, "median": 4, "high": 4, "runs": 1}},
+                     build | {"machine": "speed-linux-x64", "previous": {"low": 1, "median": 1, "high": 1, "runs": 1},
+                              "current": {"low": 2, "median": 2, "high": 2, "runs": 1}}],
             "sizes": [{"target": "linux", "archive": 10240, "executable": 2}, {"target": "windows", "archive": 146, "executable": 4}]})
         self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {
             "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",

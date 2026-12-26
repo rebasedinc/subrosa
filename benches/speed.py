@@ -46,15 +46,15 @@ class Project(lab.Project):
         review(tree)
 
 
-def prepare(temp, out, programs):
+def prepare(temp, out, programs, names):
     """Give each `sr` its own import, store and machine service, because two versions can differ in each format."""
     hosts = {tool: lab.Host(os.environ["XTASK"], out / tool, MINUTES) for tool in programs}
     projects = defaultdict(dict)
     for tool, host in hosts.items():
         host.sr, host.temp = programs[tool], temp
         host.env["SUBROSA_ADMISSION"] = str(temp / ("a" + tool[0]))
-        for name, steps in STEPS.items():
-            plan, = json.loads(host.run([host.xtask, "lab", "run", name, steps, native.machine(), "--plan"]))["hosts"]
+        for name in names:
+            plan, = json.loads(host.run([host.xtask, "lab", "run", name, STEPS[name], native.machine(), "--plan"]))["hosts"]
             machine = native.preflight(host, plan)
             lab.save(host.out / "host-run.json", machine)
             work = temp / (tool[0] + name[0])
@@ -126,9 +126,11 @@ def repeated(measure):
     return [row for row, runs in slow.items() if runs > 1]
 
 
-def main(previous):
+def main(previous, *names):
     if "SR" not in os.environ:
         sys.exit("Give the candidate with --sr PATH")
+    if not STEPS.keys() >= set(names):
+        sys.exit(f"Select {' or '.join(STEPS)}")
     base = lab.ROOT / "benchmark_results"
     base.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="speed_", dir=base))
@@ -143,7 +145,7 @@ def main(previous):
         try:
             found = run(projects, slow)
         except (TimeoutError, subprocess.TimeoutExpired):
-            if not slow or time.monotonic() < projects["tokio"]["previous"].host.deadline:
+            if not slow or time.monotonic() < next(iter(projects.values()))["previous"].host.deadline:
                 raise
             once.extend(slow)
             return {}
@@ -163,7 +165,7 @@ def main(previous):
     with native.exclusive(), tempfile.TemporaryDirectory(
         prefix="sr-", dir=lab.ROOT.anchor if os.name == "nt" else "/var/tmp", ignore_cleanup_errors=True
     ) as temp:
-        projects, machine = prepare(Path(temp), out, programs)
+        projects, machine = prepare(Path(temp), out, programs, names or STEPS)
         slow = repeated(measure)
     slower = [*map(line, slow), *(f"{line(row)}, in one run before the time ended" for row in once)]
     lab.save(out / "speed.json", {

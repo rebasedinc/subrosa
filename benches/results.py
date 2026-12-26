@@ -120,8 +120,14 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     chosen = [{"name": "The 1,000 crates with the most downloads", "date": summary["published"]}]
     report["builds"] = source | {"list": chosen} | builds(rows, {"sr": version, "cargo": summary["host"]["cargo"]})
 
-    speeds = {f"speed-{run['platform']}": run for run in (
-        json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(results).rglob("speed.json")))}
+    speeds = {}
+    for path in sorted(Path(results).rglob("speed.json")):
+        run = json.loads(path.read_text(encoding="utf-8"))
+        # Two machines of one type can share the projects of a platform.
+        first = speeds.setdefault(f"speed-{run['platform']}", run)
+        if first is not run:
+            first["rows"] += run["rows"]
+            first["slower"] += run["slower"]
     report["machines"] |= {name: machine(run["host"]) for name, run in speeds.items()}
     files = [path for path in sorted(Path(archives).rglob("*")) if path.name.endswith((".tar.gz", ".zip"))]
     report["performance"] = performance(speeds, files)

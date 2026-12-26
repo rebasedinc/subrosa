@@ -127,7 +127,8 @@ const CHECKS: &[Check] = &[
 cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
     },
     // The builds and each test of Cargo and `sr` on the 1,000 crates with the most downloads and on real repositories. The
-    // musl `sr` takes the last of the four parts. Another result than that of Cargo stops no release, but a lost one does.
+    // musl `sr` takes the last quarter of them, and Windows the first one on three machines. Another result than that of Cargo
+    // stops no release, but a lost one does.
     Check {
         name: "builds",
         jobs: &[
@@ -135,13 +136,13 @@ cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
             ("x86_64-unknown-linux-musl", BUILDS, 1),
             (
                 "x86_64-pc-windows-msvc",
-                "family=c8a/cpu=32/ram=64/image=windows25-full-x64/volume=200gb/spot=false/env=rebased-ci",
-                1,
+                "family=c8a/cpu=16/ram=32/image=windows25-full-x64/volume=200gb/spot=false/env=rebased-ci",
+                3,
             ),
         ],
         inputs: Inputs::Product(&["benches", "xtask/src/bench.rs", "xtask/src/compat.rs"]),
-        command: r#"case "$TARGET" in *musl) PART=4 ;; esac
-cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
+        command: r#"case "$TARGET" in *musl) PART=4/4 ;; *windows*) PART=$((PART * 4 - 3))/12 ;; *) PART=$PART/4 ;; esac
+cargo xtask compat build "list:$PART" --sr "archives/subrosa-$TARGET/sr""#,
     },
     // The dependency graphs of `sr`, Cargo and Buck2 for each crate of crates.io, and the tests of 100 crates with two graphs.
     // It reports as `builds` does.
@@ -161,7 +162,7 @@ cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
         command: r#"cargo xtask resolve-compare --sr "archives/subrosa-$TARGET/sr""#,
     },
     // The time, CPU time and disk space of the candidate against those of the last release, beside Cargo. It stops a release only
-    // for a slowdown above 10% that a second run repeats.
+    // for a slowdown above 10% that a second run repeats. Each step takes longer on Windows, so each project has a machine there.
     Check {
         name: "benchmark",
         jobs: &[
@@ -178,7 +179,7 @@ cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
             (
                 "x86_64-pc-windows-msvc",
                 "family=c8a/cpu=8/ram=16/image=windows25-full-x64/volume=80gb/spot=false/env=rebased-ci",
-                1,
+                2,
             ),
         ],
         inputs: Inputs::Product(&[
@@ -192,7 +193,8 @@ cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
 latest=https://github.com/rebasedinc/subrosa/releases/latest/download
 if [ "$RUNNER_OS" = Windows ]; then
   powershell -NoProfile -NonInteractive -Command "irm $latest/install.ps1 | iex"
-  cargo xtask benchmark last/sr --sr "archives/subrosa-$TARGET/sr"
+  case "$PART" in 1) project=ripgrep ;; *) project=tokio ;; esac
+  cargo xtask benchmark last/sr "$project" --sr "archives/subrosa-$TARGET/sr"
 else
   curl -fsSL "$latest/install.sh" | sh
   .github/run-with-memory --benchmark cargo xtask benchmark last/sr --sr "archives/subrosa-$TARGET/sr"

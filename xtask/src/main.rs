@@ -75,7 +75,7 @@ Commands
                             tokio,serde@1.0.228, or the part K of N of the crates of `compat list` and the pinned
                             repositories (list:K/N)
   projects PROJECTS         Run migration, resolution and build checks against one selection
-  benchmark PREVIOUS --sr PATH
+  benchmark PREVIOUS [ripgrep | tokio] --sr PATH
                             Compare the time, CPU time, memory and disk space of two release versions of sr and of Cargo. A step
                             that is more than 10% slower in two of at most three runs fails. On Linux, start it with
                             .github/run-with-memory --benchmark

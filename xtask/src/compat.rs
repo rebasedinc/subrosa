@@ -64,7 +64,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// Compares a selection of public projects on this host, with the `sr` of `--sr` or that of this checkout. A resolution
-/// reads the newest index of crates.io, or that of the commit of `--index`. A benchmark takes the path of an earlier `sr`.
+/// reads the newest index of crates.io, or that of the commit of `--index`. A benchmark takes the path of an earlier `sr`, and
+/// then the projects that it measures.
 pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
     let mut args = args;
     let mut options = Vec::new();
@@ -80,12 +81,7 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
         });
         args = rest;
     }
-    let selector = match args {
-        [] if operation == "resolution" => "all",
-        [selector] => selector,
-        _ if operation == "benchmark" => return Err("give the path of an earlier sr, then --sr PATH".into()),
-        _ => return Err("give one project selection, such as pinned, top:100 or tokio,serde, then --sr PATH".into()),
-    };
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
     let exe = env::current_exe().map_err(|error| error.to_string())?;
     let run = |title: &str, script: &str, args: &[&str]| {
         let mut command = python(script);
@@ -95,13 +91,16 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
             .envs(options.iter().map(|(name, value)| (name, value)));
         run::step(title, run::qualified(&mut command))
     };
-    match (operation, selector) {
-        ("benchmark", previous) => return run(operation, "speed.py", &[previous]),
-        // One part of the pinned repositories also runs the commands of the skill.
-        ("migration", part) if part == "pinned" || part.starts_with("pinned:1/") => {
-            run("migration skill", "skill.py", &[])?;
-        }
-        _ => {}
+    let selector = match *args {
+        [_, ..] if operation == "benchmark" => return run(operation, "speed.py", &args),
+        [] if operation == "benchmark" => return Err("give the path of an earlier sr, then --sr PATH".into()),
+        [] if operation == "resolution" => "all",
+        [selector] => selector,
+        _ => return Err("give one project selection, such as pinned, top:100 or tokio,serde, then --sr PATH".into()),
+    };
+    // One part of the pinned repositories also runs the commands of the skill.
+    if operation == "migration" && (selector == "pinned" || selector.starts_with("pinned:1/")) {
+        run("migration skill", "skill.py", &[])?;
     }
     run(operation, "projects.py", &[operation, selector])
 }

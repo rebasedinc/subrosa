@@ -169,6 +169,7 @@ This check of the [pre-release](../CONTRIBUTING.md#release-subrosa) compares two
 It needs a quiet machine with 8 CPUs and 16 GiB of memory.
 
 1. Give the last release first. On Linux, start the command with the launcher, which delegates the counters.
+   To measure one project, give `ripgrep` or `tokio` after the last release.
 
    ```sh
    cargo xtask benchmark last/sr --sr candidate/sr

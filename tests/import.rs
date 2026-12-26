@@ -6964,6 +6964,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
 
 /// A Cargo workspace check diagnoses every selected package. Missing member manifests stop the check.
 /// A type error identifies the selected member for bracket, recursive, hidden, and literal paths.
+/// The refusal of a member outside the directory of the workspace names the way out, as for the `dev-bins` of agave.
 #[test]
 fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
     let dir = scratch::Scratch::new("workspace-patterns").unwrap();
@@ -6995,6 +6996,7 @@ fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
         ("..tool", "E0308"),
         ("absent", "SR1011"),
         ("empt?", "Cargo.toml"),
+        ("../beside", "build this workspace with Cargo"),
     ] {
         fs::write(
             ws.join("Cargo.toml"),

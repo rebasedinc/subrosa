@@ -28,7 +28,16 @@ async fn listed(cx: &mut Cx<'_>, root: &Path, workspace: &cargo::CargoWorkspace)
     // A partial workspace cannot answer a workspace build.
     for pattern in &workspace.members {
         if outside(pattern) {
-            return Err(member_error(pattern, "the path leaves the workspace"));
+            return Err(vec![
+                Diagnostic::error(
+                    "SR1011",
+                    format!("the Cargo workspace member `{pattern}` is outside the directory of its workspace"),
+                )
+                .help(
+                    "build this workspace with Cargo. It can use the packages of an imported workspace, because the import \
+                     keeps each `Cargo.toml`",
+                ),
+            ]);
         }
         let dirs = expand(cx, root, pattern).await?;
         if dirs.is_empty() {

@@ -19,7 +19,7 @@ use crate::{
     exec::Named,
     format::{
         json::Writer,
-        lock::Lock,
+        lock::{Lock, cargo::without_commit},
         semver::{Bucket, Version, VersionReq},
         toml,
     },
@@ -1507,7 +1507,7 @@ pub(crate) fn published(
     let binary = kept.crates.iter().any(|krate| krate.kind == "bin");
     let lock = binary.then(|| {
         text(
-            shipped((view, &lookup), &kept, registry, checksums),
+            &shipped((view, &lookup), &kept, registry, checksums),
             if old { 3 } else { 4 },
             crate::NAME,
         )
@@ -2222,7 +2222,7 @@ pub(crate) fn held(bytes: &[u8]) -> HeldLock {
 /// lock rule of Cargo needs, as the `Cargo.lock` `held` of the project binds it. A nested Cargo compares its own text
 /// with this one, and writes a text that differs into the checkout.
 pub(crate) fn lock(view: &View, held: &HeldLock) -> String {
-    lock_text(locked(view, &held.packages), held, 4)
+    lock_text(&locked(view, &held.packages), held, 4)
 }
 
 /// The packages of the root `Cargo.lock`: each member, then each record of each `default` solution once, by its
@@ -2381,8 +2381,8 @@ fn keep<'v>(packages: &mut Vec<Locked<'v>>, held: &'v [Held], declared: &FastMap
 /// keeps a file that binds the packages of its resolve, whatever the format, the order, and the line endings of the file.
 /// So when the file `held` binds each package of `packages`, with its version, source, checksum, and dependencies, and
 /// no other package, the export keeps its text.
-fn lock_text(packages: Vec<Locked<'_>>, held: &HeldLock, version: u8) -> String {
-    if binds(held, &packages) {
+fn lock_text(packages: &[Locked<'_>], held: &HeldLock, version: u8) -> String {
+    if binds(held, packages) {
         held.text.clone()
     } else {
         text(packages, version, "Cargo")
@@ -2416,49 +2416,36 @@ fn binds(held: &HeldLock, packages: &[Locked<'_>]) -> bool {
 /// The text of a `Cargo.lock` of format `version`, 3 or 4, that holds `packages`: each package by name, version, and
 /// source, with its dependencies as Cargo writes them. Format 4 encodes Git query values. Its header
 /// names `writer`, the program that writes the lock.
-fn text(mut packages: Vec<Locked<'_>>, version: u8, writer: &str) -> String {
-    if version >= 4 {
-        for package in &mut packages {
-            if let Some(source) = &mut package.source
-                && let Cow::Owned(encoded) = git_query(source, true)
-            {
-                *source = Cow::Owned(encoded);
-            }
-        }
-    }
-    let mut order: Vec<usize> = (0..packages.len()).collect();
-    order.sort_by_cached_key(|&at| {
-        let package = &packages[at];
-        (
-            package.name,
-            Version::parse(package.version).ok(),
-            package.source.as_deref(),
-        )
+fn text<'p>(packages: &'p [Locked<'_>], version: u8, writer: &str) -> String {
+    let spelled = |source: &'p str| match version {
+        4.. => git_query(source, true),
+        _ => Cow::Borrowed(source),
+    };
+    let mut order: Vec<&Locked<'_>> = packages.iter().collect();
+    order.sort_by_cached_key(|package| {
+        let version = Version::parse(package.version).ok();
+        (package.name, version, source_order(package.source.as_deref()))
     });
-    // A dependency is its name, with its version when two packages have the name, and the source of a registry package
-    // when two have both. A path package has no source.
+    // A dependency is its name, with its version when two packages have the name, and its source when two have both. A
+    // path package has no source.
     let mut names: FastMap<&str, usize> = FastMap::default();
     let mut versions: FastMap<(&str, &str), usize> = FastMap::default();
-    for package in &packages {
+    for package in packages {
         *names.entry(package.name).or_default() += 1;
         *versions.entry((package.name, package.version)).or_default() += 1;
     }
-    let named = |at: usize| {
-        let package = &packages[at];
-        match (names[package.name], versions[&(package.name, package.version)]) {
-            (1, _) => Cow::Borrowed(package.name),
-            (_, 1) => Cow::Owned(format!("{} {}", package.name, package.version)),
-            _ => match &package.source {
-                Some(source) => Cow::Owned(format!("{} {} ({source})", package.name, package.version)),
-                None => Cow::Owned(format!("{} {}", package.name, package.version)),
-            },
+    let named = |package: &'p Locked<'_>| {
+        let (name, version) = (package.name, package.version);
+        match (names[name], versions[&(name, version)], &package.source) {
+            (1, ..) => Cow::Borrowed(name),
+            (_, 1, _) | (.., None) => Cow::Owned(format!("{name} {version}")),
+            (.., Some(source)) => Cow::Owned(format!("{name} {version} ({})", spelled(without_commit(source)))),
         }
     };
     let mut text = format!(
         "# This file is automatically @generated by {writer}.\n# It is not intended for manual editing.\nversion = {version}\n"
     );
-    for at in order {
-        let package = &packages[at];
+    for package in order {
         writeln!(
             text,
             "\n[[package]]\nname = {}\nversion = {}",
@@ -2466,13 +2453,15 @@ fn text(mut packages: Vec<Locked<'_>>, version: u8, writer: &str) -> String {
             toml::quote(package.version)
         )
         .unwrap_or_default();
-        for (key, value) in [("source", package.source.as_deref()), ("checksum", package.checksum)] {
+        let source = package.source.as_deref().map(spelled);
+        for (key, value) in [("source", source.as_deref()), ("checksum", package.checksum)] {
             if let Some(value) = value {
                 writeln!(text, "{key} = {}", toml::quote(value)).unwrap_or_default();
             }
         }
-        let mut deps: Vec<Cow<'_, str>> = package.deps.iter().map(|&dep| named(dep)).collect();
-        deps.sort();
+        let mut deps: Vec<&Locked<'_>> = package.deps.iter().map(|&dep| &packages[dep]).collect();
+        deps.sort_unstable_by_key(|dep| (dep.name, dep.version, source_order(dep.source.as_deref())));
+        let mut deps: Vec<Cow<'_, str>> = deps.into_iter().map(named).collect();
         deps.dedup();
         if !deps.is_empty() {
             text.push_str("dependencies = [\n");
@@ -2483,6 +2472,19 @@ fn text(mut packages: Vec<Locked<'_>>, version: u8, writer: &str) -> String {
         }
     }
     text
+}
+
+/// The order of Cargo for the sources of one name and version: none, a registry, then Git by its reference (a tag, a
+/// branch, a revision, the default branch) and its URL.
+fn source_order(source: Option<&str>) -> (usize, &str, &str) {
+    let source = source.map_or("", without_commit);
+    let Some(git) = source.strip_prefix("git+") else {
+        return (0, "", source);
+    };
+    let (url, query) = git.split_once('?').unwrap_or((git, ""));
+    let kinds = ["tag=", "branch=", "rev="];
+    let kind = kinds.iter().position(|kind| query.starts_with(kind));
+    (1 + kind.unwrap_or(kinds.len()), query, url)
 }
 
 #[cfg(test)]

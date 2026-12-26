@@ -155,6 +155,11 @@ pub(crate) fn read_format(bytes: &[u8]) -> Result<(i64, Vec<Locked>), Error> {
     Ok((format, packages))
 }
 
+/// The source of a package as a dependency on it names it: a Git source without its commit.
+pub(crate) fn without_commit(source: &str) -> &str {
+    source.split_once('#').map_or(source, |(named, _)| named)
+}
+
 /// Resolves each dependency spelling in a Cargo lock to its unique package index.
 pub(crate) fn edges(locked: &[Locked]) -> Vec<Vec<usize>> {
     let mut named: FastMap<&str, Vec<usize>> = FastMap::default();
@@ -175,7 +180,9 @@ pub(crate) fn edges(locked: &[Locked]) -> Vec<Vec<usize>> {
                     let source = source.map(|s| s.trim_start_matches('(').trim_end_matches(')'));
                     let candidates = named.get(name)?.iter().copied().filter(|&at| {
                         version.as_ref().is_none_or(|v| &locked[at].version == v)
-                            && source.is_none_or(|s| locked[at].source.as_deref() == Some(s))
+                            && source.is_none_or(|s| {
+                                locked[at].source.as_deref().map(without_commit) == Some(without_commit(s))
+                            })
                     });
                     let mut found = candidates.clone();
                     let first = found.next()?;

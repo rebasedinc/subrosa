@@ -734,7 +734,8 @@ fn a_duplicate_names_each_bucket_once() {
 /// no source gives a member with its edges. Catches a translation that keeps versions alone, so the next resolve
 /// decides each edge again and can move one (clap, 2026-11-21: `bindgen` moved from `itertools 0.12.1` to `0.11.0`).
 /// Also catches an edge to the first package of a name, an edge of a member that is lost, and an edge to a package of
-/// the workspace. An external path can have the same name as a member. Only the member supplies its edges.
+/// the workspace. An external path can have the same name as a member. Only the member supplies its edges. Catches a
+/// lost edge to a Git package beside a registry package of its version: a dependency names no commit.
 /// Oracle: the `Cargo.lock` below and the identity `<name> <bucket>` of a record, by hand.
 #[test]
 fn a_translation_keeps_each_edge_of_cargo() {
@@ -752,17 +753,28 @@ fn a_translation_keeps_each_edge_of_cargo() {
         text
     };
     let both = format!("wide 1.0.0 ({registry})");
+    let fork = "git+https://other.test/wide?branch=next";
+    let forked = format!("wide 1.0.0 ({fork})");
     let lock = [
         "version = 4\n".to_owned(),
-        package("app", "0.1.0", None, &["base 1.0.0", "helper", "narrow", &both]),
+        package(
+            "app",
+            "0.1.0",
+            None,
+            &["base 1.0.0", "helper", "narrow", &both, &forked],
+        ),
         package("base", "1.0.0", Some(registry), &[]),
         package("base", "2.0.0", Some(registry), &[]),
         package("helper", "1.0.0", None, &["base 2.0.0"]),
         package("helper", "0.1.0", None, &[]),
         package("narrow", "0.3.1", Some(registry), &["base 2.0.0"]),
-        // `wide 1.0.0` is in two registries, so only its source names one package. Both identities must survive.
+        // `wide 1.0.0` has three sources, so only its source names one package. Each identity must survive.
         package("wide", "1.0.0", Some(registry), &["narrow"]),
         package("wide", "1.0.0", Some(other), &[]),
+        format!(
+            "[[package]]\nname = \"wide\"\nversion = \"1.0.0\"\nsource = \"{fork}#{}\"\n",
+            "2".repeat(40)
+        ),
     ]
     .join("\n");
     let translated = super::translate(
@@ -794,8 +806,15 @@ fn a_translation_keeps_each_edge_of_cargo() {
                 ("narrow 0.3", "base 2"),
                 ("wide 1", "narrow 0.3"),
                 ("wide 1 (registry corp)", ""),
+                ("wide 1 (git https://other.test/wide branch next)", ""),
             ]),
-            pairs(&[("app", "base 1, narrow 0.3, wide 1"), ("helper", "")]),
+            pairs(&[
+                (
+                    "app",
+                    "base 1, narrow 0.3, wide 1, wide 1 (git https://other.test/wide branch next)",
+                ),
+                ("helper", ""),
+            ]),
         )
     );
 }

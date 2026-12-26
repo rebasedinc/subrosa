@@ -186,6 +186,9 @@ pub(crate) async fn audit(
             if moved {
                 session.engine.next_revision();
             }
+            // The lowering decides the shape of the root: a package with a fuzz crate becomes a workspace.
+            let native = root.native().to_path_buf();
+            root.workspace = (session.engine.get::<project::Shape>(runtime, &native).await?).is_some();
         }
         session.lend_resolves(true);
         assess(

@@ -250,7 +250,7 @@ fn trial_out(root: &Path, target: &Path) -> PathBuf {
 /// `None` if it has no `[workspace]`. It keeps each entry that the lowering
 /// takes (`manifest::entry`), and the lowering names each other one.
 #[derive(Debug)]
-pub(super) struct Shape;
+pub(crate) struct Shape;
 
 impl Query for Shape {
     const NAME: &'static str = "Shape";

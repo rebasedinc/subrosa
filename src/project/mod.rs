@@ -33,10 +33,10 @@ use std::{
 };
 
 pub(crate) use discover::{
-    CLIPPY, CargoForm, CargoRoot, CargoTarget, Inside, Layout, Membership, RUSTFMT, bang_entry, cargo_order,
+    CLIPPY, CargoForm, CargoRoot, CargoTarget, Inside, Layout, Membership, RUSTFMT, Shape, bang_entry, cargo_order,
     cargo_project, display, inside, lexical, names_member, takes,
 };
-use discover::{Discover, Globbed, Members, Shape};
+use discover::{Discover, Globbed, Members};
 pub(crate) use discover::{FormatSettings, buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,

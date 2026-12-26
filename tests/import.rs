@@ -7075,6 +7075,36 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
     assert_eq!(tree(&ws), before);
 }
 
+/// The translation makes a workspace for the fuzz crate of a package. The first audit must read that shape, and not
+/// refuse a table that the user did not write. Offline with an empty store, it then stops at the RustSec snapshot.
+#[test]
+fn a_first_audit_reads_the_workspace_of_a_fuzz_crate() {
+    let dir = scratch::Scratch::new("audit-fuzz").unwrap();
+    write_files(
+        &dir.join("ws"),
+        &[
+            ("Cargo.toml", "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\n"),
+            ("Cargo.lock", "version=4\n[[package]]\nname='app'\nversion='1.0.0'\n"),
+            ("src/lib.rs", ""),
+            (
+                "fuzz/Cargo.toml",
+                "[package]\nname='app-fuzz'\nversion='0.0.0'\nedition='2024'\n[package.metadata]\ncargo-fuzz=true\n\
+                 [[bin]]\nname='one'\npath='fuzz_targets/one.rs'\n",
+            ),
+            ("fuzz/fuzz_targets/one.rs", "fn main() {}\n"),
+        ],
+    );
+    let (code, out, err) = native(&dir, &["audit", "--offline", "--format", "json"]);
+    assert_eq!(code, Some(1), "{out} {err}");
+    let record = json::Json::parse(out.trim_end());
+    assert_eq!(record.get("code").text(), "SR6019", "{out}");
+    let message = record.get("message").text();
+    assert!(
+        message.starts_with("the supply-chain check needs RustSec snapshot "),
+        "{out}"
+    );
+}
+
 /// An ignore that needs review must not drop the other Cargo Audit settings or grant a waiver.
 #[test]
 fn pending_advisory_review_preserves_the_yank_policy() {

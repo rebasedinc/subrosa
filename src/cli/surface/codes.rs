@@ -2122,12 +2122,13 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR9004",
-        summary: "a layout does not hold its program",
+        summary: "a row has no correct layout",
         explanation: "The native formatter reads each new layout again and compares it with the source. The layout of \
                       the row that the message shows would change the program, the input of a macro or a comment, or \
-                      it would change again in each format. This is a bug in subrosa. As a warning, the item of the row \
-                      keeps its text, and the rest of the file gets its layout. Put `#[rustfmt::skip]` on the item to \
-                      stop the warning. As an error, the complete file keeps its text. \
+                      it would change again in each format. This is a bug in subrosa. An item with very deep nesting \
+                      also gets this code, because the formatter limits its work for each item. As a warning, the item \
+                      of the row keeps its text, and the rest of the file gets its layout. Put `#[rustfmt::skip]` on \
+                      the item to stop the warning. As an error, the complete file keeps its text. \
                       Run `sr report SR9004` and open its link to report it.",
     },
 ];

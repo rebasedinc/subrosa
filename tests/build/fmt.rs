@@ -617,8 +617,7 @@ other! {
 /// only its own package, so the broken manifest of a dependency does not stop it. Catches a run that stops at the first
 /// broken file, a changed broken file, a lost module, a changed program, an item that keeps its text without a report, and
 /// an editor that cannot format while another package is broken. Oracle: the rows of the fixture, by hand. Pinned rustfmt
-/// gives each layout below a file that parses. No macro accepts the pattern in `layout.rs`, so no valid program with SR9004
-/// is known.
+/// gives each layout below a file that parses. No macro accepts the pattern in `layout.rs`.
 #[test]
 fn a_broken_file_stops_only_itself() {
     let scratch = Scratch::new("fmt-broken");

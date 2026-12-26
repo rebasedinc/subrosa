@@ -357,7 +357,7 @@ pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
 }
 
 /// Format a tree, which leaves the memory before the layout starts. The warning SR9004 names each item that keeps its
-/// text, because its layout has a defect. The error is SR8201, or SR9004 when such a defect is in no item. Each label
+/// text, because it has no correct layout. The error is SR8201, or SR9004 when such a row is in no item. Each label
 /// names the bytes of the source.
 pub(crate) fn format_tree(
     tree: rsc_syntax::SyntaxTree<'_>,
@@ -372,7 +372,7 @@ pub(crate) fn format_tree(
             ("SR8201", range, reason.to_owned())
         }
         Unqualified(row) => {
-            let reason = "each format would change the layout of this row again";
+            let reason = "the native formatter has no stable layout for the item of this row";
             ("SR9004", row, reason.to_owned())
         }
         Changed(row) => {

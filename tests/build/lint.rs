@@ -1375,8 +1375,9 @@ fn native_lint_comparison_shares_feature_links() {
 /// denied finding does not fail that comparison, and a compile that did not reach its lints does.
 /// Catches a second compile for the facts or for rsc, and a finding in inactive code, under an `allow` or after an
 /// error in `clippy.toml`. Also a level, a range or a safe edit that differs from the compiler, a result that an edit
-/// leaves behind, an edit that lints each other crate again, a changed `[toolchain]` that makes `sr lint` start or
-/// fetch a compiler, and an error in one crate that takes the comparison from a crate that does not need it.
+/// leaves behind in its own file or in another one, an edit that lints each other crate again, a changed `[toolchain]`
+/// that makes `sr lint` start or fetch a compiler, and an error in one crate that takes the comparison from a crate
+/// that does not need it.
 /// Oracle: the pinned Clippy and rustc through the comparison, and each byte range counted by hand in the source.
 #[test]
 fn native_lint_shares_one_result_for_each_checked_crate() {
@@ -1451,16 +1452,17 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     let hidden = Json::parse(
         r#"[{"rule":"unreachable_pub","level":"warn","message":"unreachable `pub` item","start":0,"end":15,"edits":[{"start":0,"end":3,"applicability":"MachineApplicable","replacement":"pub(crate)"}]}]"#,
     );
-    let shown = Json::parse(
-        r#"[{"rule":"clippy::unreadable_literal","level":"warn","message":"long literal lacking separators","start":35,"end":42,"edits":[{"start":35,"end":42,"applicability":"MaybeIncorrect","replacement":"1_000_000"}]},{"rule":"clippy::too_many_arguments","level":"warn","message":"this function has too many arguments (1/0)","start":45,"end":70,"edits":[]},{"rule":"clippy::disallowed_names","level":"warn","message":"use of a disallowed/placeholder name `bar`","start":54,"end":57,"edits":[]},{"rule":"clippy::needless_return","level":"warn","message":"unneeded `return` statement","start":98,"end":108,"edits":[{"start":98,"end":108,"applicability":"MachineApplicable","replacement":"bar"},{"start":108,"end":109,"applicability":"MachineApplicable","replacement":""}]}]"#,
-    );
+    let others = r#"{"rule":"clippy::unreadable_literal","level":"warn","message":"long literal lacking separators","start":35,"end":42,"edits":[{"start":35,"end":42,"applicability":"MaybeIncorrect","replacement":"1_000_000"}]},{"rule":"clippy::too_many_arguments","level":"warn","message":"this function has too many arguments (1/0)","start":45,"end":70,"edits":[]},{"rule":"clippy::disallowed_names","level":"warn","message":"use of a disallowed/placeholder name `bar`","start":54,"end":57,"edits":[]}"#;
+    let returned = r#",{"rule":"clippy::needless_return","level":"warn","message":"unneeded `return` statement","start":98,"end":108,"edits":[{"start":98,"end":108,"applicability":"MachineApplicable","replacement":"bar"},{"start":108,"end":109,"applicability":"MachineApplicable","replacement":""}]}"#;
+    let [shown, bare] = [returned, ""].map(|last| Json::parse(&format!("[{others}{last}]")));
     let denied = Json::parse(
         r#"[{"rule":"clippy::uninlined_format_args","level":"warn","message":"variables can be used directly in the `format!` string","start":74,"end":96,"edits":[{"start":87,"end":87,"applicability":"MachineApplicable","replacement":"code"},{"start":89,"end":95,"applicability":"MachineApplicable","replacement":""}]},{"rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `std::process::exit`","start":102,"end":120,"edits":[]},{"rule":"clippy::needless_return","level":"deny","message":"unneeded `return` statement","start":154,"end":171,"edits":[{"start":154,"end":171,"applicability":"MachineApplicable","replacement":"util::f(1)"},{"start":171,"end":172,"applicability":"MachineApplicable","replacement":""}]}]"#,
     );
     let none = Json::Array(Vec::new());
     let (inside, outside) = ("util/src/inner.rs", "util/src/lib.rs");
     let (program, free) = ("app/src/main.rs", "free/src/lib.rs");
-    let all = |inner| BTreeMap::from([(inside, inner), (outside, &shown), (program, &denied), (free, &none)]);
+    let changed = |inner, outer| BTreeMap::from([(inside, inner), (outside, outer), (program, &denied), (free, &none)]);
+    let all = |inner| changed(inner, &shown);
     assert_eq!(findings(&checked), all(&hidden));
     let lacks = r#"{"path":"util/src/lib.rs","rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `util::inner::hidden`","start":77,"end":90,"edits":[]}"#;
     let [util, app, clean] = [(5, lacks), (3, ""), (0, "")].map(|(agreed, compiler)| {
@@ -1496,6 +1498,20 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
         found.get("result").items()[0].get("uri").text().ends_with(inside),
         "{stdout}"
     );
+
+    // An edit in a function body changes the findings of its own file alone.
+    let text = std::fs::read_to_string(&library).unwrap();
+    scratch.write(outside, &text.replacen("    return bar;", "    bar", 1));
+    let (work, crates, _) = run(&lint);
+    assert_eq!(
+        (work, findings(&crates)),
+        ((Some(0), [1, 0, 0]), changed(&hidden, &bare))
+    );
+    // An export changes the findings of another file, and the types that `app` can name.
+    scratch.write(outside, &format!("{text}\npub use inner::hidden;\n"));
+    let (work, crates, _) = run(&lint);
+    assert_eq!((work, findings(&crates)), ((Some(0), [2, 0, 0]), all(&none)));
+    scratch.write(outside, &text);
 
     // An edit reads its own crate again. Another toolchain waits for the next check.
     scratch.write(inside, &format!("pub(crate) {inner}"));

@@ -606,6 +606,8 @@ macro_rules! persist {
 }
 pub(crate) use persist;
 
+persist!(std::ops::Range<usize> { start, end });
+
 impl Persist for bool {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
         e.bool(*self);

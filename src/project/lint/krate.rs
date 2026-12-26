@@ -3,20 +3,21 @@
 //! no check and fulfills no expectation. Only [`super::edits`] takes the proof of an edit.
 
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use rsc_lint::{
     Level,
-    analysis::Source,
+    analysis::{outline, typed},
     clippy::{
         LevelLimit,
         config::{ClippyConfig, Severity},
         verified::{self, Package},
     },
-    resolve::Crate,
 };
 
 use super::{
@@ -25,7 +26,7 @@ use super::{
     check_error,
     compare::member_config,
     level_name, normal,
-    record::{self, Code, Sources},
+    record::{self, Code, File},
     slashed,
 };
 use crate::{
@@ -59,6 +60,8 @@ pub(crate) struct Inputs {
     /// The Clippy settings in compiler order, then that of `unreachable_pub`.
     levels: Vec<Setting>,
     visibility: Option<Setting>,
+    /// Whether the crate is a library, so the check also gives its record.
+    library: bool,
 }
 
 persist!(Inputs {
@@ -66,7 +69,8 @@ persist!(Inputs {
     minimum,
     config,
     levels,
-    visibility
+    visibility,
+    library
 });
 
 #[derive(Debug)]
@@ -74,14 +78,23 @@ pub(crate) struct Report {
     /// What rsc cannot decide in this crate. A missing finding proves nothing, because rsc does not run each rule of Clippy.
     pub(crate) partial: Option<String>,
     pub(crate) files: Vec<Checked>,
+    /// The record of a library.
+    pub(super) record: Option<B3>,
+    /// The digest of the configuration of Clippy.
+    config: B3,
 }
 
 /// A module file below the root, and the digest of the bytes that hold each range.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Checked {
     pub(crate) path: PathBuf,
     pub(crate) digest: B3,
     pub(crate) findings: Vec<Finding>,
+    /// Why the file has no finding.
+    error: Option<String>,
+    /// The function bodies that no other file sees, and the digest of the file without them.
+    bodies: Vec<Range<usize>>,
+    outline: B3,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,8 +111,20 @@ pub(crate) struct Finding {
     pub(super) proved: Option<String>,
 }
 
-persist!(Report { partial, files });
-persist!(Checked { path, digest, findings });
+persist!(Report {
+    partial,
+    files,
+    record,
+    config
+});
+persist!(Checked {
+    path,
+    digest,
+    findings,
+    error,
+    bodies,
+    outline
+});
 persist!(Finding {
     range,
     rule,
@@ -121,34 +146,23 @@ impl Query for CrateLint {
             Some(path) => cx.read(&root.join(path)).await?,
             None => None,
         };
+        let last = cx.previous::<Self>().await;
         let (inputs, notes) = (inputs.clone(), record::notes(cx, root));
-        let work = move |sources: &Sources| {
+        let work = move |load: &mut dyn FnMut(&Path) -> File| {
             let config: &[u8] = config.as_deref().map_or(&[], |bytes| bytes);
-            check(&inputs, config, &notes, sources)
+            let last = last.as_deref().filter(|last| last.config == B3::of(config));
+            check(&inputs, config, &notes, load, last.map_or(&[], |last| &last.files))
         };
-        record::sources(cx, root, work).await?
+        let (mut report, record) = record::files(cx, root, work).await??;
+        if let Some(record) = record {
+            report.record = Some(record::save(cx, root, record).await?);
+        }
+        Ok(report)
     }
 }
 
-/// The report, or each path that `sources` lacks. `notes` holds the records of the libraries.
-fn check(
-    inputs: &Inputs,
-    config: &[u8],
-    notes: &Path,
-    sources: &Sources,
-) -> Result<Result<Report, Failure>, Vec<PathBuf>> {
-    (inputs.code).read(record::bytes(sources), |facts, code| {
-        report(inputs, config, notes, sources, (facts, code))
-    })
-}
-
-fn report(
-    inputs: &Inputs,
-    config: &[u8],
-    notes: &Path,
-    sources: &Sources,
-    (facts, code): (&Crate<'_>, &Source<'_>),
-) -> Result<Report, Failure> {
+/// The level of each rule that a setting changes, and the highest level.
+fn levels(inputs: &Inputs) -> Result<(BTreeMap<String, Level>, Level), Failure> {
     let packages = vec![(String::new(), inputs.levels.clone())];
     let catalog = Catalog::read(&[], &packages)?;
     let scope = catalog.scopes.first().expect("one package gives one scope");
@@ -160,70 +174,138 @@ fn report(
     let mut levels = BTreeMap::new();
     for row in catalog.rows(scope) {
         if let Some(level) = effective(scope.project(row.entry))? {
-            levels.insert(row.entry.name, level);
+            levels.insert(row.entry.name.to_owned(), level);
         }
     }
     if let Some(level) = effective(scope.compiler_setting(inputs.visibility.as_ref(), "allow"))? {
-        levels.insert(UNREACHABLE_PUB, level);
+        levels.insert(UNREACHABLE_PUB.to_owned(), level);
     }
     // The driver applies the cap after each source attribute.
     let cap = effective(scope.limiter(LevelLimit::Cap))?.unwrap_or(Level::Forbid);
-    let (config, problems) = ClippyConfig::read(config);
-    let (types, macros) = inputs.code.linked(notes);
-    let macros: Vec<&str> = macros.iter().map(String::as_str).collect();
-    let package = Package {
-        minor: inputs.minimum.0,
-        patch: inputs.minimum.1,
-        config: &config,
-        crates: &inputs.code.crates(),
-        macros: &macros,
-    };
-    let mut partial = (facts.partial()).map(|cause| format!("rsc cannot decide each {cause} of the crate"));
-    let paths: Vec<&str> = facts.files().map(|(path, _)| path).collect();
-    let mut files: BTreeMap<&str, Vec<Finding>> = paths.iter().map(|&path| (path, Vec::new())).collect();
-    let error = problems.iter().find(|problem| problem.severity == Severity::Error);
-    let rules = match (&inputs.config, error) {
-        // The driver runs no lint after an error of its configuration.
-        (Some(path), Some(error)) => {
-            partial = Some(format!("{path} at {:?} — {}", error.range, error.message));
-            Vec::new()
+    Ok((levels, cap))
+}
+
+/// The findings of a crate, and the record of a library. `notes` holds the records of the libraries that it links.
+/// `last` holds the files of an earlier check with equal inputs. A file whose bytes stay keeps its findings and needs
+/// only its outline, while the outline of each other file stays too.
+fn check(
+    inputs: &Inputs,
+    config: &[u8],
+    notes: &Path,
+    load: &mut dyn FnMut(&Path) -> File,
+    last: &[Checked],
+) -> Result<(Report, Option<Vec<u8>>), Failure> {
+    let (levels, cap) = levels(inputs)?;
+    let known: BTreeMap<&Path, &Checked> = last.iter().map(|file| (&*file.path, file)).collect();
+    let digests = RefCell::new(BTreeMap::new());
+    let kept = |path: &Path, digest: B3| known.get(path).copied().filter(|file| file.digest == digest);
+    let text = |path: &Path| -> Option<Arc<dyn AsRef<[u8]>>> {
+        let (digest, bytes) = load(path)?;
+        digests.borrow_mut().insert(path.to_owned(), digest);
+        match kept(path, digest) {
+            Some(file) => Some(Arc::new(outline(&bytes, &file.bodies))),
+            None => Some(bytes),
         }
-        _ => verified::check_crate(facts, code, types, &package, |entry| {
-            levels.get(entry.name).copied().unwrap_or(entry.default)
-        }),
     };
-    for (file, found) in rules {
-        let (level, hit) = match found {
-            Ok(found) => found,
-            Err(error) => {
-                let (range, reason) = check_error(error);
-                partial.get_or_insert_with(|| format!("{} at {range:?} — {reason}", paths[file]));
+    let checked = inputs.code.read(text, |facts, code| {
+        let (mut files, mut asked) = (BTreeMap::new(), BTreeSet::new());
+        let (digests, mut bodies) = (digests.borrow(), code.bodies(facts));
+        for (path, tree) in facts.files() {
+            let place = inputs.code.place(path);
+            let Some(&digest) = digests.get(&place).filter(|_| !files.contains_key(path)) else {
                 continue;
+            };
+            let file = kept(&place, digest).cloned().unwrap_or_else(|| {
+                asked.insert(path);
+                let bodies = bodies.remove(path).unwrap_or_default();
+                Checked {
+                    path: place,
+                    digest,
+                    findings: Vec::new(),
+                    error: None,
+                    outline: B3::of(&outline(tree.source(), &bodies)),
+                    bodies,
+                }
+            });
+            files.insert(path, file);
+        }
+        let same = |file: &Checked| known.get(&*file.path).is_some_and(|last| last.outline == file.outline);
+        if !last.is_empty() && (files.len() != last.len() || !files.values().all(same)) {
+            return None;
+        }
+        let (settings, problems) = ClippyConfig::read(config);
+        let (types, macros) = inputs.code.linked(notes);
+        let macros: Vec<&str> = macros.iter().map(String::as_str).collect();
+        let package = Package {
+            minor: inputs.minimum.0,
+            patch: inputs.minimum.1,
+            config: &settings,
+            crates: &inputs.code.crates(),
+            macros: &macros,
+            library: inputs.library.then_some(&inputs.code.name),
+        };
+        let mut partial = (facts.partial()).map(|cause| format!("rsc cannot decide each {cause} of the crate"));
+        let paths: Vec<&str> = facts.files().map(|(path, _)| path).collect();
+        let error = problems.iter().find(|problem| problem.severity == Severity::Error);
+        let (rules, types) = match (&inputs.config, error) {
+            // The driver runs no lint after an error of its configuration.
+            (Some(path), Some(error)) => {
+                partial = Some(format!("{path} at {:?} — {}", error.range, error.message));
+                (Vec::new(), typed::record(&inputs.code.name, code, types).ok())
+            }
+            _ => {
+                let asked = |path: &str| asked.contains(path);
+                verified::check_crate(facts, code, types, &package, asked, |entry| {
+                    levels.get(entry.name).copied().unwrap_or(entry.default)
+                })
             }
         };
-        let mut finding = Finding {
-            range: (hit.range.start, hit.range.end),
-            rule: hit.rule.to_owned(),
-            level: level_name(if level as u8 > cap as u8 { cap } else { level }).to_owned(),
-            message: hit.message.to_string(),
-            edits: (hit.edits.into_iter())
-                .map(|(range, applicability, text)| ((range.start, range.end), applicability.to_owned(), text))
-                .collect(),
-            proved: None,
-        };
-        if let ([(.., text)], true) = (&finding.edits[..], hit.proved) {
-            finding.proved = hit.correction.or_else(|| Some(text.clone()));
+        for (file, found) in rules {
+            let Some(checked) = files.get_mut(paths[file]) else {
+                continue;
+            };
+            match found {
+                Ok((level, hit)) => checked
+                    .findings
+                    .push(finding(if level as u8 > cap as u8 { cap } else { level }, hit)),
+                Err(error) => {
+                    let (range, reason) = check_error(error);
+                    checked.error = Some(format!("{} at {range:?} — {reason}", paths[file]));
+                }
+            }
         }
-        files.entry(paths[file]).or_default().push(finding);
-    }
-    let files = files.into_iter().filter_map(|(path, mut findings)| {
-        findings.sort();
-        let path = inputs.code.place(path);
-        let digest = sources.get(&path)?.as_ref()?.0;
-        Some(Checked { path, digest, findings })
+        let mut files: Vec<Checked> = files.into_values().collect();
+        files.iter_mut().for_each(|file| file.findings.sort());
+        partial = partial.or_else(|| files.iter().find_map(|file| file.error.clone()));
+        let record = inputs.library.then(|| record::recorded(facts, types));
+        let config = B3::of(config);
+        let report = Report {
+            partial,
+            files,
+            record: None,
+            config,
+        };
+        Some((report, record))
     });
-    let files = files.collect();
-    Ok(Report { partial, files })
+    // An edit that another file can see needs each file.
+    checked.map_or_else(|| check(inputs, config, notes, load, &[]), Ok)
+}
+
+fn finding(level: Level, hit: verified::Finding) -> Finding {
+    let mut finding = Finding {
+        range: (hit.range.start, hit.range.end),
+        rule: hit.rule.to_owned(),
+        level: level_name(level).to_owned(),
+        message: hit.message.to_string(),
+        edits: (hit.edits.into_iter())
+            .map(|(range, applicability, text)| ((range.start, range.end), applicability.to_owned(), text))
+            .collect(),
+        proved: None,
+    };
+    if let ([(.., text)], true) = (&finding.edits[..], hit.proved) {
+        finding.proved = hit.correction.or_else(|| Some(text.clone()));
+    }
+    finding
 }
 
 /// One crate of the last check: the index of its unit in the plan, its root below the project, and its result.
@@ -324,6 +406,7 @@ pub(super) async fn inputs(
         config,
         levels: levels.clone(),
         visibility,
+        library: plan.0.units[index].kind == CrateKind::Lib,
         code,
     }))
 }

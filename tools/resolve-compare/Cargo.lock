@@ -3043,7 +3043,7 @@ dependencies = [
 [[package]]
 name = "rsc-fmt"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#6da05d9d1e2f25f126943767b836956c2186a159"
 dependencies = [
  "rsc-syntax",
 ]
@@ -3051,7 +3051,7 @@ dependencies = [
 [[package]]
 name = "rsc-syntax"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#6da05d9d1e2f25f126943767b836956c2186a159"
 
 [[package]]
 name = "rscodec"

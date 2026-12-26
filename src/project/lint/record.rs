@@ -3,7 +3,6 @@
 //! of its library, and no edit of a function body changes one.
 
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -16,11 +15,15 @@ use rsc_lint::{
     clippy::verified::format_macros,
     resolve::{
         Crate, Input,
-        expand::{self, Expanded},
+        expand::{Arena, Expanded},
     },
 };
 
-use super::{Cx, Edition, Failure, Query, Root, normal, slashed, syntax};
+use super::{
+    Cx, Edition, Failure, Query, Root,
+    krate::{self, CrateLint},
+    normal, slashed, syntax,
+};
 use crate::{
     digest::B3,
     engine::{Reads, inputs::FileDigest},
@@ -46,7 +49,7 @@ const THREADS: usize = 6;
 /// What rustc compiles as one crate, but its sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Code {
-    name: String,
+    pub(super) name: String,
     /// The package directory below the root or the store, and the crate root below that directory. A library of
     /// procedural macros has no crate root here, because it gives other crates no type.
     pub(super) dir: PathBuf,
@@ -71,9 +74,6 @@ persist!(Code {
     custom,
     features
 });
-
-/// Each file that a crate asks for, below the base of the crate, with its digest and its bytes. `None` for no file.
-pub(super) type Sources = BTreeMap<PathBuf, Option<(B3, Arc<rt::Bytes>)>>;
 
 /// The libraries that a unit links, by the names that its code uses.
 fn links(units: &Units, index: usize) -> impl Iterator<Item = (Sym, usize)> {
@@ -152,48 +152,41 @@ impl Code {
         normal(&self.dir.join(path))
     }
 
-    /// What `work` makes of the crate as its files write it and of the code that its macros give, or each path that the
-    /// host did not read yet. `source` gives the bytes of a path that it read, and `Some(None)` for no file.
-    pub(super) fn read<'s, T>(
+    /// What `work` makes of the crate as its files write it and of the code that its macros give. `load` gives the bytes
+    /// of a path below the base, and it gets each path one time.
+    pub(super) fn read<B: AsRef<[u8]> + ?Sized, T>(
         &self,
-        source: impl Fn(&Path) -> Option<Option<&'s [u8]>>,
+        mut load: impl FnMut(&Path) -> Option<Arc<B>>,
         work: impl FnOnce(&Crate<'_>, &analysis::Source<'_>) -> T,
-    ) -> Result<T, Vec<PathBuf>> {
+    ) -> T {
         let crates = self.crates();
         let input = Input {
             edition: syntax(self.edition),
             crates: &crates,
             cfg: &|name, value| self.holds(name, value),
         };
-        let (missing, mut loads) = (RefCell::new(Vec::new()), BTreeMap::new());
+        let (files, mut loads) = (Arena::default(), BTreeMap::new());
         let mut load = |path: &str| {
             // A library of procedural macros gives other crates no more than an empty one.
             if self.path.as_os_str().is_empty() {
                 return Some(&[][..]);
             }
-            let path = self.place(path);
-            let Some(source) = source(&path) else {
-                missing.borrow_mut().push(path);
-                return None;
-            };
-            let load = loads.entry(path).or_insert(0);
-            *load += 1;
-            source.filter(|_| *load <= LOADS)
+            let index = loads.len();
+            let (count, bytes) = loads.entry(self.place(path)).or_insert_with_key(|path| {
+                let bytes = files.set(index, load(path)).ok().and_then(Option::as_deref);
+                (0, bytes.map(AsRef::as_ref))
+            });
+            *count += 1;
+            bytes.filter(|_| *count <= LOADS)
         };
         let root = slashed(&self.path);
-        // A pass that lacks a file expands no macro.
-        let expanded = Expanded::read("", &root, input, &mut load, || !missing.borrow().is_empty());
+        let expanded = Expanded::read("", &root, input, &mut load, || false);
         let (facts, code) = match &expanded {
             Ok(expanded) => (expanded.written(), Some(expanded.facts())),
-            Err(expand::Error::Cancelled) => return Err(missing.into_inner()),
             // The source alone gives the facts of a crate that is too large for the expansion or names a file two times.
             Err(_) => (Crate::read(&root, &input, &mut load), None),
         };
-        let missing = missing.into_inner();
-        if !missing.is_empty() {
-            return Err(missing);
-        }
-        Ok(work(&facts, &analysis::Source::new(code.as_ref().unwrap_or(&facts))))
+        work(&facts, &analysis::Source::new(code.as_ref().unwrap_or(&facts)))
     }
 
     /// The types of the other crates from the records in `notes`, and each macro of a direct one that Clippy reads as a
@@ -222,25 +215,25 @@ impl Code {
         (types, macros)
     }
 
-    /// The record of the crate: a line with the names of its macros that Clippy reads as calls of `format_args!`, then
-    /// its types.
-    fn record<'s>(
-        &self,
-        notes: &Path,
-        source: impl Fn(&Path) -> Option<Option<&'s [u8]>>,
-    ) -> Result<Vec<u8>, Vec<PathBuf>> {
-        self.read(source, |facts, code| {
-            let macros: BTreeSet<String> = facts
-                .files()
-                .flat_map(|(_, tree)| format_macros(tree.source()))
-                .collect();
-            let mut record = macros.into_iter().collect::<Vec<_>>().join(" ").into_bytes();
-            record.push(b'\n');
-            // A type with too many levels leaves the crate without its types.
-            record.extend(typed::record(&self.name, code, self.linked(notes).0).unwrap_or_default());
-            record
+    /// The record of the crate, from its sources alone.
+    fn record<B: AsRef<[u8]>>(&self, notes: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> Vec<u8> {
+        self.read(load, |facts, code| {
+            recorded(facts, typed::record(&self.name, code, self.linked(notes).0).ok())
         })
     }
+}
+
+/// The record of a library: a line with the names of its macros that Clippy reads as calls of `format_args!`, then its
+/// types. A type with too many levels leaves the crate without its types.
+pub(super) fn recorded(facts: &Crate<'_>, types: Option<Vec<u8>>) -> Vec<u8> {
+    let macros: BTreeSet<String> = facts
+        .files()
+        .flat_map(|(_, tree)| format_macros(tree.source()))
+        .collect();
+    let mut record = macros.into_iter().collect::<Vec<_>>().join(" ").into_bytes();
+    record.push(b'\n');
+    record.extend(types.unwrap_or_default());
+    record
 }
 
 /// The key of the note of a record, and the name by which another record names it.
@@ -248,42 +241,49 @@ fn key(record: &B3) -> String {
     record.hex().digits(64).to_string()
 }
 
-/// What `work` makes of the sources of a crate below `base`. `work` gives each path that the sources lack.
-pub(super) async fn sources<T: Send + 'static>(
+/// A file with its digest.
+pub(super) type File = Option<(B3, Arc<rt::Bytes>)>;
+
+/// What `work` makes of the files below `base`. It runs on one worker, and the root gives it each file when it asks.
+pub(super) async fn files<T: Send + 'static>(
     cx: &mut Cx<'_>,
     base: &Path,
-    work: impl Fn(&Sources) -> Result<T, Vec<PathBuf>> + Clone + Send + 'static,
+    work: impl FnOnce(&mut dyn FnMut(&Path) -> File) -> T + Send + 'static,
 ) -> Result<T, Failure> {
-    let mut sources = Sources::new();
-    // Each other pass adds a path that `sources` lacks, and only a file that exists names more of them.
-    loop {
-        let size = sources.values().flatten().map(|(_, bytes)| bytes.len()).sum();
-        let work = work.clone();
-        let pass = move || {
-            let answer = work(&sources);
-            (sources, answer)
-        };
-        let (held, answer) = cx.compute(size, pass).await;
-        sources = held;
-        match answer {
-            Ok(answer) => return Ok(answer),
-            Err(missing) => {
-                for path in missing {
-                    let source = cx.take_hashed(&base.join(&path)).await?;
-                    sources.insert(path, source);
+    let mut failed = None;
+    let work = move |asker: &mut rt::Asker<PathBuf, File>| {
+        work(&mut |path| {
+            asker.ask(path.to_owned());
+            asker.answer().flatten()
+        })
+    };
+    let answer = (cx.runtime())
+        .ask(work, async |mut paths, answers| {
+            while let Some(path) = paths.next().await {
+                match cx.take_hashed(&base.join(path)).await {
+                    Ok(file) => _ = answers.send(file),
+                    // The worker finds no other file, and nothing reads its answer.
+                    Err(failure) => return failed = Some(failure),
                 }
             }
-        }
-    }
+        })
+        .await;
+    failed.map_or(Ok(answer), Err)
 }
 
-/// The bytes of a path in `sources`, for [`Code::read`].
-pub(super) fn bytes<'s>(sources: &'s Sources) -> impl Fn(&Path) -> Option<Option<&'s [u8]>> {
-    |path| Some(sources.get(path)?.as_ref().map(|(_, bytes)| &bytes[..]))
+/// Gives the store a record of a library of the project. The result names the record.
+pub(super) async fn save(cx: &mut Cx<'_>, root: &Path, record: Vec<u8>) -> Result<B3, Failure> {
+    let (name, area) = (B3::of(&record), notes(cx, root));
+    // A sweep of the store can remove the note.
+    let note = fetched_at(&area, &key(&name));
+    let write = move || note_fetched(&area, &key(&name), &record);
+    cx.runtime().blocking(usize::MAX, write).await;
+    cx.renew::<FileDigest>(&note).await?;
+    Ok(name)
 }
 
-/// The record of a library below the root of the project, whose sources an edit can change. The digest of the record names
-/// it, so an edit that changes no public type changes no crate that links the library.
+/// The record of a library below the root of the project that has no [`CrateLint`], which gives the record of each other
+/// one. The digest of a record names it, so an edit that changes no public type changes no crate that links the library.
 pub(crate) struct Record;
 
 impl Query for Record {
@@ -293,14 +293,9 @@ impl Query for Record {
 
     async fn compute(cx: &mut Cx<'_>, (root, code): &Self::Key) -> Result<B3, Failure> {
         let (code, area) = (code.clone(), notes(cx, root));
-        let record = sources(cx, root, move |sources| code.record(&area, bytes(sources))).await?;
-        let (name, area) = (B3::of(&record), notes(cx, root));
-        // A sweep of the store can remove the note.
-        let note = fetched_at(&area, &key(&name));
-        let write = move || note_fetched(&area, &key(&name), &record);
-        cx.runtime().blocking(usize::MAX, write).await;
-        cx.renew::<FileDigest>(&note).await?;
-        Ok(name)
+        let work = move |load: &mut dyn FnMut(&Path) -> File| code.record(&area, |path| Some(load(path)?.1));
+        let record = files(cx, root, work).await?;
+        save(cx, root, record).await
     }
 }
 
@@ -356,7 +351,16 @@ pub(super) async fn records(
             if macros(index) {
                 (code.path, code.externs, code.cfg) = Default::default();
             } else if matches!(units.units[index].place, Place::Member | Place::Path) {
-                records.insert(index, *cx.get::<Record>(&(Arc::clone(&root.dir), code)).await?);
+                let linted = match lowering.runs_clippy(index) {
+                    true => krate::inputs(cx, root, (units, lowering), &records, index, script).await?,
+                    false => None,
+                };
+                let dir = Arc::clone(&root.dir);
+                let record = match linted {
+                    Some(inputs) => cx.get::<CrateLint>(&(dir, inputs)).await?.record,
+                    None => Some(*cx.get::<Record>(&(dir, code)).await?),
+                };
+                records.extend(record.map(|record| (index, record)));
                 continue;
             }
             // The directory of a package in the store names its sources.
@@ -365,16 +369,7 @@ pub(super) async fn records(
             if !fetched_at(&notes, &key(&record)).exists() {
                 let (notes, base) = (notes.clone(), store.to_owned());
                 jobs.push(Box::new(move || {
-                    let mut sources: BTreeMap<PathBuf, Option<Vec<u8>>> = BTreeMap::new();
-                    let text = loop {
-                        match code.record(&notes, |path| Some(sources.get(path)?.as_deref())) {
-                            Ok(text) => break text,
-                            Err(missing) => sources.extend(missing.into_iter().map(|path| {
-                                let bytes = fs::read(base.join(&path)).ok();
-                                (path, bytes)
-                            })),
-                        }
-                    };
+                    let text = code.record(&notes, |path| fs::read(base.join(path)).ok().map(Arc::new));
                     note_fetched(&notes, &key(&record), &text);
                 }));
             }

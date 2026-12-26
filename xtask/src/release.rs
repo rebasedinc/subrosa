@@ -316,7 +316,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         let (_, id) = (address.rsplit_once('/')).ok_or_else(|| format!("gh names no run: {address}"))?;
         Some(id.to_owned())
     };
-    let passed = || user_git(&["rev-parse", "--verify", "--quiet", gate::PASSED]).is_ok_and(|id| id == commit);
+    // The gate of a later commit can pass while CI tests this one.
+    let passed = || {
+        user_git(&["reflog", "show", "--format=%H", gate::PASSED]).is_ok_and(|ids| ids.lines().any(|id| id == commit))
+    };
     if !passed() {
         gate::run(&["--check".to_owned()])?;
         if !passed() {

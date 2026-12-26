@@ -24,7 +24,8 @@ const NATIVE_LOCKS: &[&str] = &["subrosa.lock", "subrosa.fuzz.lock"];
 /// Default number of live fuzz executions per target.
 const FUZZ_RUNS: u64 = 0;
 
-/// The last commit that passed the full gate in a checkout of this repository. `cargo xtask release` reads it.
+/// The last commit that passed the full gate in a checkout of this repository. Its log holds each earlier one, and
+/// `cargo xtask release` reads that log.
 pub(crate) const PASSED: &str = "refs/gate";
 
 /// The parts of the gate. `unit` and `integration` are two halves of the tests that take the same time.
@@ -101,7 +102,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if let (None, Some(id)) = (part, checked)
         && commit()?.as_ref() == Some(&id)
     {
-        user_git(&["update-ref", PASSED, &id])?;
+        user_git(&["update-ref", "--create-reflog", PASSED, &id])?;
     }
     eprintln!("gate passed in {:.0}s", started.elapsed().as_secs_f64());
     Ok(())

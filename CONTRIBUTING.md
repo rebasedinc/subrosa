@@ -157,6 +157,7 @@ gh attestation verify "$archive" --repo rebasedinc/subrosa --predicate-type http
 
 `cargo xtask gate` runs four parts. CI gives each part to its own job on each native lane.
 A full gate that passes on a clean checkout records its commit in the Git reference `refs/gate`.
+`git reflog show refs/gate` lists each commit that passed.
 
 Each part first checks the toolchain and components in `rust-toolchain.toml` and the tool versions in `xtask/src/toolchain.rs`.
 It reports each version and each environment override it ignores. It also makes these checks:

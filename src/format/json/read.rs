@@ -1,9 +1,23 @@
-//! The pull reader.
+//! The pull reader, over the tokens of rscodec.
 
-use std::{borrow::Cow, fmt, ops::Range, str};
+use std::{borrow::Cow, fmt, str};
 
-use super::scan::find_special;
-use crate::format::{MAX_BYTES, MAX_DEPTH, char_at};
+use rscodec::json::{self, Limits, Profile, Slot, Token, Tokens};
+pub use rscodec::json::{Error, ErrorKind};
+
+use crate::format::{MAX_BYTES, MAX_DEPTH};
+
+/// The limits of a document. Its size alone bounds a string, an object, and an array. A number has at most 65,535
+/// digits, the highest limit of rscodec.
+#[expect(clippy::cast_possible_truncation, reason = "64 MiB fits u32, and 128 fits u16")]
+const LIMITS: Limits = Limits {
+    input_bytes_max: MAX_BYTES as u32,
+    depth_max: MAX_DEPTH as u16,
+    string_bytes_max: u32::MAX,
+    members_max: u32::MAX,
+    elements_max: u32::MAX,
+    number_digits_max: u16::MAX,
+};
 
 /// One step of a JSON document, in document order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,41 +43,34 @@ pub enum Event<'a> {
 }
 
 /// A string as it appears in the input, between its quotes. The reader validated it, so decoding cannot fail and
-/// allocates only for escapes.
+/// allocates only for escapes. Equality compares the decoded text.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Str<'a> {
-    raw: &'a str,
-    escaped: bool,
-}
+pub struct Str<'a>(json::Str<'a>);
 
 impl<'a> Str<'a> {
     /// The text between the quotes, escapes intact.
     pub fn raw(self) -> &'a str {
-        self.raw
+        self.0.raw()
     }
 
     /// Whether the raw text contains escapes.
     pub fn is_escaped(self) -> bool {
-        self.escaped
+        self.0.borrowed().is_none()
     }
 
     /// The decoded text. Borrowed unless the string has escapes.
     pub fn decode(self) -> Cow<'a, str> {
-        if self.escaped {
-            Cow::Owned(unescape(self.raw))
-        } else {
-            Cow::Borrowed(self.raw)
+        if let Some(text) = self.0.borrowed() {
+            return Cow::Borrowed(text);
         }
+        let mut text = vec![0; self.0.len()];
+        self.0.decode(&mut text).expect("the buffer has the length of the text");
+        Cow::Owned(String::from_utf8(text).expect("a JSON string decodes to UTF-8"))
     }
 
-    /// Whether the decoded text equals `text`, without allocating when the
-    /// string has no escapes.
+    /// Whether the decoded text equals `text`. It does not allocate.
     pub fn is(self, text: &str) -> bool {
-        if self.escaped {
-            unescape(self.raw) == text
-        } else {
-            self.raw == text
-        }
+        self.0 == text
     }
 }
 
@@ -76,178 +83,29 @@ impl fmt::Debug for Str<'_> {
 /// A number as it is in the input. It matches the JSON number grammar.
 /// Conversion happens on request. A conversion to an integer never rounds: it
 /// returns `None` instead.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Number<'a> {
-    lexeme: &'a str,
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Number<'a>(&'a str);
 
 impl<'a> Number<'a> {
     /// The exact text of the number.
     pub fn lexeme(self) -> &'a str {
-        self.lexeme
+        self.0
     }
 
     /// The value as a `u64`, if it is an integer in range. A sign, a fraction, or an exponent is no digit, so the
     /// parse refuses each one.
     pub fn as_u64(self) -> Option<u64> {
-        self.lexeme.parse().ok()
+        self.0.parse().ok()
     }
-}
-
-impl fmt::Debug for Number<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.lexeme)
-    }
-}
-
-/// Why reading failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorKind {
-    /// The input is larger than [`MAX_BYTES`].
-    TooLarge,
-    /// Nesting exceeds [`MAX_DEPTH`].
-    TooDeep,
-    /// The input is not UTF-8.
-    InvalidUtf8,
-    /// The input starts with a byte order mark, which JSON forbids.
-    ByteOrderMark,
-    /// The input ended inside a value.
-    UnexpectedEnd,
-    /// A character appeared where the grammar allows only `expected`.
-    Unexpected {
-        /// What the grammar allows at this position.
-        expected: Expected,
-    },
-    /// A string contains an unescaped control character.
-    ControlCharacter,
-    /// A backslash is followed by something other than a JSON escape.
-    InvalidEscape,
-    /// A `\u` escape is not followed by four hex digits.
-    InvalidUnicodeEscape,
-    /// A `\u` escape names half of a surrogate pair without the other half.
-    LoneSurrogate,
-    /// A number does not match the JSON grammar.
-    InvalidNumber,
-}
-
-/// What the grammar allows at the position of an [`ErrorKind::Unexpected`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Expected {
-    /// Any value.
-    Value,
-    /// A value or `]`.
-    ValueOrArrayEnd,
-    /// A member name or `}`.
-    KeyOrObjectEnd,
-    /// A member name (a string).
-    Key,
-    /// `:` after a member name.
-    Colon,
-    /// `,` or `]`.
-    CommaOrArrayEnd,
-    /// `,` or `}`.
-    CommaOrObjectEnd,
-    /// Nothing: the document is complete.
-    EndOfInput,
-}
-
-/// A reading error at a byte offset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Error {
-    /// What went wrong.
-    pub kind: ErrorKind,
-    /// The byte offset in the input where it went wrong.
-    pub offset: usize,
-    end: usize,
-}
-
-impl Error {
-    fn at(kind: ErrorKind, input: &[u8], offset: usize) -> Self {
-        Self {
-            kind,
-            offset,
-            end: char_at(input, offset).end,
-        }
-    }
-
-    /// The bytes the error points at: the character at the offset, or an
-    /// empty range at the end of the input.
-    pub fn span(&self) -> Range<usize> {
-        self.offset..self.end
-    }
-
-    /// What went wrong, without the position.
-    pub fn message(&self) -> String {
-        let message = match self.kind {
-            ErrorKind::TooLarge => "input is larger than the allowed size",
-            ErrorKind::TooDeep => "arrays and objects are nested too deeply",
-            ErrorKind::InvalidUtf8 => "input is not valid UTF-8",
-            ErrorKind::ByteOrderMark => "input starts with a byte order mark",
-            ErrorKind::UnexpectedEnd => "input ended inside a value",
-            ErrorKind::Unexpected { expected } => match expected {
-                Expected::Value => "expected a value",
-                Expected::ValueOrArrayEnd => "expected a value or `]`",
-                Expected::KeyOrObjectEnd => "expected a member name or `}`",
-                Expected::Key => "expected a member name",
-                Expected::Colon => "expected `:` after the member name",
-                Expected::CommaOrArrayEnd => "expected `,` or `]`",
-                Expected::CommaOrObjectEnd => "expected `,` or `}`",
-                Expected::EndOfInput => "expected the end of the input",
-            },
-            ErrorKind::ControlCharacter => "control characters in strings must be escaped",
-            ErrorKind::InvalidEscape => "invalid escape sequence",
-            ErrorKind::InvalidUnicodeEscape => "`\\u` must be followed by four hex digits",
-            ErrorKind::LoneSurrogate => "unpaired UTF-16 surrogate in a `\\u` escape",
-            ErrorKind::InvalidNumber => "invalid number",
-        };
-        message.to_owned()
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at byte {}", self.message(), self.offset)
-    }
-}
-
-impl std::error::Error for Error {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Container {
-    Array,
-    Object,
-}
-
-/// What the grammar allows next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
-    /// The top-level value.
-    Start,
-    /// Right after `[`.
-    ArrayFirst,
-    /// After an array element.
-    ArrayNext,
-    /// Right after `{`.
-    ObjectFirst,
-    /// After a member name: `:` then a value.
-    ObjectValue,
-    /// After a member value.
-    ObjectNext,
-    /// The top-level value is complete.
-    Done,
-    /// An error was returned. The reader is finished.
-    Failed(Error),
 }
 
 /// A pull parser over one complete JSON document (RFC 8259). After the top-level value, [`Reader::next_event`] checks
 /// that only whitespace remains and returns `None`. Parsing never recurses, so hostile input cannot overflow the stack.
 #[derive(Debug)]
 pub struct Reader<'a> {
-    text: &'a str,
-    pos: usize,
-    container: Option<Container>,
-    parents: Vec<Container>,
-    state: State,
+    input: &'a [u8],
+    tokens: Tokens<'a, Vec<Slot>>,
+    offset: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -255,59 +113,51 @@ impl<'a> Reader<'a> {
     ///
     /// # Errors
     ///
-    /// Fails if `input` is larger than [`MAX_BYTES`], is not UTF-8, or starts
-    /// with a byte order mark.
+    /// Fails if `input` is larger than [`MAX_BYTES`].
     pub fn new(input: &'a [u8]) -> Result<Self, Error> {
-        if input.len() > MAX_BYTES {
-            return Err(Error::at(ErrorKind::TooLarge, input, MAX_BYTES));
-        }
-        if input.starts_with(b"\xEF\xBB\xBF") {
-            return Err(Error::at(ErrorKind::ByteOrderMark, input, 0));
-        }
-        let text =
-            str::from_utf8(input).map_err(|error| Error::at(ErrorKind::InvalidUtf8, input, error.valid_up_to()))?;
+        let tokens = Tokens::new(input, &LIMITS, Profile::RepeatedKeys, vec![Slot::EMPTY; MAX_DEPTH])?;
         Ok(Self {
-            text,
-            pos: 0,
-            container: None,
-            parents: Vec::new(),
-            state: State::Start,
+            input,
+            tokens,
+            offset: 0,
         })
     }
 
-    /// The byte offset of the next unread byte.
+    /// The end of the last event in the input. The end of a member name is its closing quote, before the `:`.
     pub fn offset(&self) -> usize {
-        self.pos
-    }
-
-    /// The input, which the reader checked to be UTF-8.
-    pub fn input(&self) -> &'a str {
-        self.text
+        self.offset
     }
 
     /// The next event, or `None` once the document is complete.
     ///
     /// # Errors
     ///
-    /// Fails at the first grammar or limit violation. After an error, every
-    /// later call returns the same error.
+    /// Fails at the first violation of the grammar, of UTF-8, or of a limit. After an error, every later call returns
+    /// the same error.
     pub fn next_event(&mut self) -> Result<Option<Event<'a>>, Error> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        let result = self.step();
-        if let Err(error) = result {
-            self.state = State::Failed(error);
-        }
-        result
+        let Some((at, token)) = self.tokens.next()? else {
+            return Ok(None);
+        };
+        let (event, length) = match token {
+            Token::ObjectStart => (Event::ObjectStart, 1),
+            Token::ObjectEnd => (Event::ObjectEnd, 1),
+            Token::ArrayStart => (Event::ArrayStart, 1),
+            Token::ArrayEnd => (Event::ArrayEnd, 1),
+            Token::Key(key) => (Event::Key(Str(key)), key.raw().len() + 2),
+            Token::Str(text) => (Event::Str(Str(text)), text.raw().len() + 2),
+            Token::Number(number) => (Event::Number(Number(number.as_str())), number.as_str().len()),
+            Token::Bool(value) => (Event::Bool(value), if value { 4 } else { 5 }),
+            Token::Null => (Event::Null, 4),
+        };
+        self.offset = at + length;
+        Ok(Some(event))
     }
 
     /// Consumes the value that starts with the next event, however deeply nested.
     ///
     /// # Errors
     ///
-    /// Fails like [`Reader::next_event`], or with
-    /// [`ErrorKind::UnexpectedEnd`] if no value remains.
+    /// Fails like [`Reader::next_event`], or with [`ErrorKind::End`] if no value remains.
     pub fn skip_value(&mut self) -> Result<(), Error> {
         let mut depth = 0usize;
         loop {
@@ -316,12 +166,20 @@ impl<'a> Reader<'a> {
                 Some(Event::ObjectEnd | Event::ArrayEnd) => depth = depth.saturating_sub(1),
                 Some(Event::Key(_)) => continue,
                 Some(_) => {}
-                None => return Err(self.error(ErrorKind::UnexpectedEnd)),
+                None => return Err(Error::new(ErrorKind::End, self.offset)),
             }
             if depth == 0 {
                 return Ok(());
             }
         }
+    }
+
+    /// The next value as it stands in the input. `None` after an error.
+    pub(crate) fn next_raw(&mut self) -> Option<&'a str> {
+        let start = self.offset;
+        self.skip_value().ok()?;
+        let text = str::from_utf8(self.input.get(start..self.offset)?).ok()?;
+        Some(text.trim_start_matches([':', ',', ' ', '\t', '\n', '\r']))
     }
 
     /// The next decoded key, or `None` at the object end. The outer `None` reports another event or an error. The key
@@ -402,389 +260,53 @@ impl<'a> Reader<'a> {
             _ => None,
         }
     }
-
-    fn step(&mut self) -> Result<Option<Event<'a>>, Error> {
-        self.skip_whitespace();
-        match self.state {
-            State::Start => self.value(Expected::Value).map(Some),
-            State::ArrayFirst => {
-                if self.peek() == Some(b']') {
-                    self.close(Container::Array)
-                } else {
-                    self.value(Expected::ValueOrArrayEnd).map(Some)
-                }
-            }
-            State::ArrayNext => match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_whitespace();
-                    self.value(Expected::Value).map(Some)
-                }
-                Some(b']') => self.close(Container::Array),
-                _ => Err(self.unexpected(Expected::CommaOrArrayEnd)),
-            },
-            State::ObjectFirst => {
-                if self.peek() == Some(b'}') {
-                    self.close(Container::Object)
-                } else {
-                    self.key(Expected::KeyOrObjectEnd).map(Some)
-                }
-            }
-            State::ObjectValue => {
-                if self.peek() != Some(b':') {
-                    return Err(self.unexpected(Expected::Colon));
-                }
-                self.pos += 1;
-                self.skip_whitespace();
-                self.value(Expected::Value).map(Some)
-            }
-            State::ObjectNext => match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_whitespace();
-                    self.key(Expected::Key).map(Some)
-                }
-                Some(b'}') => self.close(Container::Object),
-                _ => Err(self.unexpected(Expected::CommaOrObjectEnd)),
-            },
-            State::Done => {
-                if self.pos == self.text.len() {
-                    Ok(None)
-                } else {
-                    Err(self.unexpected(Expected::EndOfInput))
-                }
-            }
-            State::Failed(error) => Err(error),
-        }
-    }
-
-    /// Reads a value at the current position. `expected` names what the grammar
-    /// allows here, for the error message.
-    fn value(&mut self, expected: Expected) -> Result<Event<'a>, Error> {
-        let event = match self.peek() {
-            Some(b'{') => return self.open(Container::Object),
-            Some(b'[') => return self.open(Container::Array),
-            Some(b'"') => Event::Str(self.string()?),
-            Some(b'-' | b'0'..=b'9') => Event::Number(self.number()?),
-            Some(b't') => self.literal("true", Event::Bool(true))?,
-            Some(b'f') => self.literal("false", Event::Bool(false))?,
-            Some(b'n') => self.literal("null", Event::Null)?,
-            _ => return Err(self.unexpected(expected)),
-        };
-        self.after_value();
-        Ok(event)
-    }
-
-    fn key(&mut self, expected: Expected) -> Result<Event<'a>, Error> {
-        if self.peek() != Some(b'"') {
-            return Err(self.unexpected(expected));
-        }
-        let key = self.string()?;
-        self.state = State::ObjectValue;
-        Ok(Event::Key(key))
-    }
-
-    fn open(&mut self, container: Container) -> Result<Event<'a>, Error> {
-        if self.parents.len() + usize::from(self.container.is_some()) >= MAX_DEPTH {
-            return Err(self.error(ErrorKind::TooDeep));
-        }
-        self.pos += 1;
-        if let Some(parent) = self.container.replace(container) {
-            self.parents.push(parent);
-        }
-        Ok(match container {
-            Container::Array => {
-                self.state = State::ArrayFirst;
-                Event::ArrayStart
-            }
-            Container::Object => {
-                self.state = State::ObjectFirst;
-                Event::ObjectStart
-            }
-        })
-    }
-
-    fn close(&mut self, container: Container) -> Result<Option<Event<'a>>, Error> {
-        self.pos += 1;
-        assert_eq!(self.container, Some(container));
-        self.container = self.parents.pop();
-        self.after_value();
-        Ok(Some(match container {
-            Container::Array => Event::ArrayEnd,
-            Container::Object => Event::ObjectEnd,
-        }))
-    }
-
-    fn after_value(&mut self) {
-        self.state = match self.container {
-            None => State::Done,
-            Some(Container::Array) => State::ArrayNext,
-            Some(Container::Object) => State::ObjectNext,
-        };
-    }
-
-    /// Reads a string starting at its opening quote and validates every
-    /// escape, so that decoding later cannot fail.
-    fn string(&mut self) -> Result<Str<'a>, Error> {
-        let bytes = self.text.as_bytes();
-        let start = self.pos + 1;
-        let mut pos = start;
-        let mut escaped = false;
-        loop {
-            pos = find_special(bytes, pos);
-            match bytes.get(pos) {
-                Some(b'"') => break,
-                Some(b'\\') => {
-                    escaped = true;
-                    pos = validate_escape(bytes, pos)?;
-                }
-                Some(_) => {
-                    return Err(Error::at(ErrorKind::ControlCharacter, bytes, pos));
-                }
-                None => {
-                    return Err(Error::at(ErrorKind::UnexpectedEnd, bytes, pos));
-                }
-            }
-        }
-        self.pos = pos + 1;
-        // Both ends are ASCII quotes, so the slice is on character boundaries.
-        let raw = self.text.get(start..pos).unwrap_or_default();
-        Ok(Str { raw, escaped })
-    }
-
-    /// Reads `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
-    fn number(&mut self) -> Result<Number<'a>, Error> {
-        let bytes = self.text.as_bytes();
-        let start = self.pos;
-        let mut pos = start;
-        let invalid = |offset| Error::at(ErrorKind::InvalidNumber, bytes, offset);
-        if bytes.get(pos) == Some(&b'-') {
-            pos += 1;
-        }
-        match bytes.get(pos) {
-            Some(b'0') => pos += 1,
-            Some(b'1'..=b'9') => pos = skip_digits(bytes, pos),
-            _ => return Err(invalid(pos)),
-        }
-        if bytes.get(pos) == Some(&b'.') {
-            pos += 1;
-            if !bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-                return Err(invalid(pos));
-            }
-            pos = skip_digits(bytes, pos);
-        }
-        if matches!(bytes.get(pos), Some(b'e' | b'E')) {
-            pos += 1;
-            if matches!(bytes.get(pos), Some(b'+' | b'-')) {
-                pos += 1;
-            }
-            if !bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-                return Err(invalid(pos));
-            }
-            pos = skip_digits(bytes, pos);
-        }
-        // A number directly followed by a letter or digit (`01`, `1x`) is one
-        // malformed token, not a number and then garbage.
-        if bytes.get(pos).is_some_and(|b| b.is_ascii_alphanumeric()) {
-            return Err(invalid(pos));
-        }
-        self.pos = pos;
-        Ok(Number {
-            lexeme: self.text.get(start..pos).unwrap_or_default(),
-        })
-    }
-
-    fn literal(&mut self, word: &str, event: Event<'a>) -> Result<Event<'a>, Error> {
-        let rest = self.text.as_bytes().get(self.pos..).unwrap_or_default();
-        let matched = rest.iter().zip(word.as_bytes()).take_while(|(a, b)| a == b).count();
-        if matched < word.len() {
-            let kind = if matched == rest.len() {
-                ErrorKind::UnexpectedEnd
-            } else {
-                ErrorKind::Unexpected {
-                    expected: Expected::Value,
-                }
-            };
-            return Err(Error::at(kind, self.text.as_bytes(), self.pos + matched));
-        }
-        if rest.get(word.len()).is_some_and(|b| b.is_ascii_alphanumeric()) {
-            return Err(self.error(ErrorKind::Unexpected {
-                expected: Expected::Value,
-            }));
-        }
-        self.pos += word.len();
-        Ok(event)
-    }
-
-    fn skip_whitespace(&mut self) {
-        let bytes = self.text.as_bytes();
-        while matches!(bytes.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.text.as_bytes().get(self.pos).copied()
-    }
-
-    fn error(&self, kind: ErrorKind) -> Error {
-        Error::at(kind, self.text.as_bytes(), self.pos)
-    }
-
-    fn unexpected(&self, expected: Expected) -> Error {
-        let kind = if self.pos == self.text.len() {
-            ErrorKind::UnexpectedEnd
-        } else {
-            ErrorKind::Unexpected { expected }
-        };
-        self.error(kind)
-    }
-}
-
-fn skip_digits(bytes: &[u8], mut pos: usize) -> usize {
-    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-        pos += 1;
-    }
-    pos
-}
-
-/// Validates the escape that starts at the backslash at `pos`. Returns the
-/// position after it.
-fn validate_escape(bytes: &[u8], pos: usize) -> Result<usize, Error> {
-    match bytes.get(pos + 1) {
-        Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => Ok(pos + 2),
-        Some(b'u') => {
-            let unit = hex4(bytes, pos + 2)?;
-            match unit {
-                0xD800..=0xDBFF => {
-                    let low = (bytes.get(pos + 6) == Some(&b'\\') && bytes.get(pos + 7) == Some(&b'u'))
-                        .then(|| hex4(bytes, pos + 8))
-                        .transpose()?;
-                    match low {
-                        Some(0xDC00..=0xDFFF) => Ok(pos + 12),
-                        _ => Err(Error::at(ErrorKind::LoneSurrogate, bytes, pos)),
-                    }
-                }
-                0xDC00..=0xDFFF => Err(Error::at(ErrorKind::LoneSurrogate, bytes, pos)),
-                _ => Ok(pos + 6),
-            }
-        }
-        Some(_) => Err(Error::at(ErrorKind::InvalidEscape, bytes, pos)),
-        None => Err(Error::at(ErrorKind::UnexpectedEnd, bytes, pos + 1)),
-    }
-}
-
-/// The value of the four hex digits at `pos`.
-fn hex4(bytes: &[u8], pos: usize) -> Result<u32, Error> {
-    let invalid = || Error::at(ErrorKind::InvalidUnicodeEscape, bytes, pos);
-    let digits = bytes.get(pos..pos + 4).ok_or_else(invalid)?;
-    digits.iter().try_fold(0u32, |value, &digit| {
-        let nibble = char::from(digit).to_digit(16).ok_or_else(invalid)?;
-        Ok(value << 4 | nibble)
-    })
-}
-
-/// Decodes a string body that [`Reader`] already validated.
-fn unescape(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut pos = 0;
-    while pos < bytes.len() {
-        let next = bytes[pos..]
-            .iter()
-            .position(|&b| b == b'\\')
-            .map_or(bytes.len(), |i| pos + i);
-        out.push_str(raw.get(pos..next).unwrap_or_default());
-        pos = next;
-        let Some(&kind) = bytes.get(pos + 1) else { break };
-        pos += 2;
-        let decoded = match kind {
-            b'b' => '\u{8}',
-            b'f' => '\u{c}',
-            b'n' => '\n',
-            b'r' => '\r',
-            b't' => '\t',
-            b'u' => {
-                let unit = hex4(bytes, pos).unwrap_or(0xFFFD);
-                pos += 4;
-                let code = if (0xD800..=0xDBFF).contains(&unit) {
-                    let low = hex4(bytes, pos + 2).unwrap_or(0xDC00);
-                    pos += 6;
-                    0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
-                } else {
-                    unit
-                };
-                char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
-            }
-            other => char::from(other),
-        };
-        out.push(decoded);
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
+    use rscodec::json::Limit;
+
     use super::*;
 
-    fn events(input: &str) -> Result<Vec<String>, Error> {
-        let mut reader = Reader::new(input.as_bytes())?;
-        let mut out = Vec::new();
-        while let Some(event) = reader.next_event()? {
-            out.push(format!("{event:?}"));
-        }
-        Ok(out)
-    }
-
-    fn error(input: &[u8]) -> Error {
-        let mut reader = match Reader::new(input) {
-            Ok(reader) => reader,
-            Err(error) => return error,
-        };
-        loop {
-            match reader.next_event() {
-                Ok(Some(_)) => {}
-                Ok(None) => panic!("{:?} parsed", String::from_utf8_lossy(input)),
-                Err(error) => return error,
-            }
-        }
-    }
-
-    /// Contract (RFC 8259): the reader emits one event for each token of a
-    /// nested document, in document order, and skips whitespace. The expected
-    /// events are written by hand. Catches a lost container end and an empty
-    /// container with no events.
+    /// Contract (`Reader::next_event`, `Reader::offset`): each token gives its event, in document order, and the reader
+    /// then stands at its end. A key ends at its closing quote. Catches a token that gives another event, and an offset
+    /// that cuts a token or takes a byte after it, which a caller that copies a value would write. Oracle: the events
+    /// and the text from one offset to the next, by hand.
     #[test]
-    fn nested_document_events() {
-        let got = events(r#" {"a": [1, -2.5e3, true, null], "b": {"c": "d"}, "e": []} "#).unwrap();
-        assert_eq!(
-            got,
-            [
-                "ObjectStart",
-                "Key(\"a\")",
-                "ArrayStart",
-                "Number(1)",
-                "Number(-2.5e3)",
-                "Bool(true)",
-                "Null",
-                "ArrayEnd",
-                "Key(\"b\")",
-                "ObjectStart",
-                "Key(\"c\")",
-                "Str(\"d\")",
-                "ObjectEnd",
-                "Key(\"e\")",
-                "ArrayStart",
-                "ArrayEnd",
-                "ObjectEnd",
-            ]
-        );
+    fn each_event_ends_at_its_offset() {
+        let text = r#" {"a\"": [1, -2.5e3, true, null] , "é" : {"c": "d\n"}, "e": [false]} "#;
+        let mut reader = Reader::new(text.as_bytes()).unwrap();
+        let mut got = Vec::new();
+        let mut start = 0;
+        while let Some(event) = reader.next_event().unwrap() {
+            got.push((format!("{event:?}"), text.get(start..reader.offset()).unwrap()));
+            start = reader.offset();
+        }
+        let expected = [
+            ("ObjectStart", " {"),
+            (r#"Key("a\"")"#, r#""a\"""#),
+            ("ArrayStart", ": ["),
+            (r#"Number(Number("1"))"#, "1"),
+            (r#"Number(Number("-2.5e3"))"#, ", -2.5e3"),
+            ("Bool(true)", ", true"),
+            ("Null", ", null"),
+            ("ArrayEnd", "]"),
+            (r#"Key("é")"#, r#" , "é""#),
+            ("ObjectStart", " : {"),
+            (r#"Key("c")"#, r#""c""#),
+            (r#"Str("d\n")"#, r#": "d\n""#),
+            ("ObjectEnd", "}"),
+            (r#"Key("e")"#, r#", "e""#),
+            ("ArrayStart", ": ["),
+            ("Bool(false)", "false"),
+            ("ArrayEnd", "]"),
+            ("ObjectEnd", "}"),
+        ];
+        assert_eq!(got, expected.map(|(event, text)| (event.to_owned(), text)));
     }
 
-    /// Contract (`Str`): a string without escapes borrows from the input. An
-    /// escaped string decodes every RFC 8259 escape, including a surrogate
-    /// pair, and keeps its raw text. Catches a needless allocation and a wrong
-    /// surrogate pair.
+    /// Contract (`Str`): a string without escapes borrows from the input. An escaped string decodes, compares by its
+    /// decoded text, and keeps its raw text. Catches a needless allocation, a cut text, and a comparison of raw text.
     #[test]
     fn strings_borrow_unless_escaped() {
         let mut reader = Reader::new(br#"["plain", "a\"b\\c\/\n\u00e9\ud83e\udd80"]"#).unwrap();
@@ -822,139 +344,36 @@ mod tests {
         );
     }
 
-    /// Contract: each malformed input fails with the error kind for its
-    /// problem, at the byte offset where the problem starts. Expected values
-    /// are derived by hand from RFC 8259. Catches an error at the wrong offset
-    /// and the wrong expected token.
-    #[test]
-    fn errors_name_the_problem_and_position() {
-        let cases: &[(&[u8], ErrorKind, usize)] = &[
-            (b"", ErrorKind::UnexpectedEnd, 0),
-            (
-                b"[1,]",
-                ErrorKind::Unexpected {
-                    expected: Expected::Value,
-                },
-                3,
-            ),
-            (
-                b"{\"a\" 1}",
-                ErrorKind::Unexpected {
-                    expected: Expected::Colon,
-                },
-                5,
-            ),
-            (
-                b"{1:2}",
-                ErrorKind::Unexpected {
-                    expected: Expected::KeyOrObjectEnd,
-                },
-                1,
-            ),
-            (
-                b"[1 2]",
-                ErrorKind::Unexpected {
-                    expected: Expected::CommaOrArrayEnd,
-                },
-                3,
-            ),
-            (
-                b"{} x",
-                ErrorKind::Unexpected {
-                    expected: Expected::EndOfInput,
-                },
-                3,
-            ),
-            (b"01", ErrorKind::InvalidNumber, 1),
-            (b"-", ErrorKind::InvalidNumber, 1),
-            (b"1.e3", ErrorKind::InvalidNumber, 2),
-            (b"\"a\tb\"", ErrorKind::ControlCharacter, 2),
-            (b"\"\\x\"", ErrorKind::InvalidEscape, 1),
-            (b"\"\\u12G4\"", ErrorKind::InvalidUnicodeEscape, 3),
-            (b"\"\\ud800\"", ErrorKind::LoneSurrogate, 1),
-            (b"\"\\udc00\"", ErrorKind::LoneSurrogate, 1),
-            (b"tru", ErrorKind::UnexpectedEnd, 3),
-            (
-                b"trUe",
-                ErrorKind::Unexpected {
-                    expected: Expected::Value,
-                },
-                2,
-            ),
-            (
-                b"nullx",
-                ErrorKind::Unexpected {
-                    expected: Expected::Value,
-                },
-                0,
-            ),
-            (b"\xEF\xBB\xBF{}", ErrorKind::ByteOrderMark, 0),
-            (b"[\"\xff\"]", ErrorKind::InvalidUtf8, 2),
-        ];
-        for &(input, kind, offset) in cases {
-            let error = error(input);
-            assert_eq!(
-                (error.kind, error.offset),
-                (kind, offset),
-                "{:?}",
-                String::from_utf8_lossy(input)
-            );
-        }
-    }
-
-    /// Contract (`Error::span`, `Error::message`): the span is the whole character at the offset, or an empty range at
-    /// the end of the input, and the message has no position. Catches a span cut inside a character, which a diagnostic
-    /// cannot slice, and a span past the end of the input. Oracle: by hand, in `["é" é]` the second `é` is bytes 6..8,
-    /// `[1 2]` fails at byte 3, `[1,` ends at 3, and `["\xC3` stops after the first byte of a character.
-    #[test]
-    fn errors_have_a_span_and_a_message() {
-        let cases: &[(&[u8], Range<usize>, &str)] = &[
-            ("[\"é\" é]".as_bytes(), 6..8, "expected `,` or `]`"),
-            (b"[1 2]", 3..4, "expected `,` or `]`"),
-            (b"[1,", 3..3, "input ended inside a value"),
-            (b"[\"\xC3", 2..3, "input is not valid UTF-8"),
-        ];
-        for &(input, ref span, message) in cases {
-            let error = error(input);
-            assert_eq!((error.span(), error.message().as_str()), (span.clone(), message));
-        }
-        assert_eq!(error(b"[1 2]").to_string(), "expected `,` or `]` at byte 3");
-    }
-
-    /// Contract (`MAX_DEPTH`, `MAX_BYTES`): 128 levels parse. The 129th fails with `TooDeep`, and the error stays for
-    /// each later call. Input larger than 64 MiB fails with `TooLarge`. Catches an off-by-one depth limit and an
-    /// error that clears.
+    /// Contract (`MAX_DEPTH`, `MAX_BYTES`): 128 levels parse. The 129th fails, and the error stays for each later call.
+    /// Input larger than 64 MiB fails. Catches an off-by-one depth limit and an error that clears.
     #[test]
     fn depth_and_size_limits() {
-        events(&format!("{}{}", "[".repeat(128), "]".repeat(128))).unwrap();
-        let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+        let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
+        Reader::new(nested(128).as_bytes()).unwrap().skip_value().unwrap();
+        let deep = nested(129);
         let mut reader = Reader::new(deep.as_bytes()).unwrap();
-        for _ in 0..128 {
-            reader.next_event().unwrap();
+        for _ in 0..2 {
+            let error = reader.skip_value().unwrap_err();
+            assert_eq!((error.kind(), error.offset()), (ErrorKind::Limit(Limit::Depth), 128));
         }
-        assert_eq!(reader.next_event().unwrap_err().kind, ErrorKind::TooDeep);
-        assert_eq!(
-            reader.next_event().unwrap_err().kind,
-            ErrorKind::TooDeep,
-            "errors are sticky"
-        );
-        assert_eq!(
-            Reader::new(&vec![b' '; MAX_BYTES + 1]).unwrap_err().kind,
-            ErrorKind::TooLarge
-        );
+        let large = Reader::new(&vec![b' '; MAX_BYTES + 1]).unwrap_err();
+        assert_eq!(large.kind(), ErrorKind::Limit(Limit::InputBytes));
     }
 
-    /// Contract (`Reader::skip_value`): skipping a value consumes its whole
-    /// subtree, so the next event is the next member. Catches a skip that stops
-    /// inside a nested container.
+    /// Contract (`Reader::skip_value`, `Reader::next_raw`): each consumes the whole subtree of a value, so the next
+    /// event is the next member, and the raw text is the value alone, as written. Catches a skip that stops inside a
+    /// nested container, and a raw text with a separator.
     #[test]
-    fn skip_value_consumes_whole_subtrees() {
-        let mut reader = Reader::new(br#"{"skip": {"x": [1, {"y": []}]}, "keep": 7}"#).unwrap();
+    fn a_skipped_value_is_its_whole_subtree() {
+        let mut reader =
+            Reader::new(br#"{"skip": {"x": [1, {"y": []}]}, "raw" : [ {"a": 1} , 2 ] , "keep": 7}"#).unwrap();
         reader.next_event().unwrap();
-        assert_eq!(format!("{:?}", reader.next_event().unwrap()), "Some(Key(\"skip\"))");
+        assert_eq!(reader.next_key().unwrap().unwrap(), "skip");
         reader.skip_value().unwrap();
-        assert_eq!(format!("{:?}", reader.next_event().unwrap()), "Some(Key(\"keep\"))");
-        reader.skip_value().unwrap();
+        assert_eq!(reader.next_key().unwrap().unwrap(), "raw");
+        assert_eq!(reader.next_raw().unwrap(), r#"[ {"a": 1} , 2 ]"#);
+        assert_eq!(reader.next_key().unwrap().unwrap(), "keep");
+        assert_eq!(reader.next_raw().unwrap(), "7");
         assert_eq!(reader.next_event().unwrap(), Some(Event::ObjectEnd));
         assert_eq!(reader.next_event().unwrap(), None);
     }

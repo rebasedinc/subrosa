@@ -78,11 +78,11 @@ pub fn read(input: &[u8]) -> Result<Vec<Edit>, (usize, String)> {
 
 /// The edit of one line, or the cause of its error.
 fn edit(line: &[u8]) -> Result<Edit, String> {
-    let invalid = |error: super::json::Error| match error.kind {
-        ErrorKind::InvalidUtf8 | ErrorKind::LoneSurrogate => {
+    let invalid = |error: super::json::Error| match error.kind() {
+        ErrorKind::Utf8 | ErrorKind::Surrogate => {
             "it is not UTF-8: an edit set holds text only, so a file of other bytes takes no edit".to_owned()
         }
-        _ => format!("it is no JSON: {}", error.message()),
+        _ => format!("it is no JSON: {error}"),
     };
     let mut reader = super::json::Reader::new(line).map_err(invalid)?;
     if reader.next_event().map_err(invalid)? != Some(Event::ObjectStart) {

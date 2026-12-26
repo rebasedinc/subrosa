@@ -539,7 +539,7 @@ fn cfg_fixtures(scratch: &Path, out: &Path) -> Result<(), String> {
 /// The name of each dependency in the resolve graph of `cargo metadata`.
 fn resolved_deps(json: &[u8]) -> Result<Vec<String>, String> {
     use subrosa::format::json::{Event, Reader};
-    let invalid = |error: subrosa::format::json::Error| format!("cargo metadata output: {}", error.message());
+    let invalid = |error: subrosa::format::json::Error| format!("cargo metadata output: {error}");
     let mut reader = Reader::new(json).map_err(invalid)?;
     // The key of each enclosing value, `[]` for an array element.
     let mut path: Vec<String> = Vec::new();

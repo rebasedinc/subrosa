@@ -21,8 +21,7 @@ fn fixture(name: &str) -> Vec<u8> {
 
 /// One fixture line: an array of strings and nulls.
 fn fields(line: Line<'_>) -> Vec<Option<Cow<'_, str>>> {
-    let invalid =
-        |error: json::Error| -> ! { panic!("fixture byte {}: {}", line.offset + error.offset, error.message()) };
+    let invalid = |error: json::Error| -> ! { panic!("the fixture line at byte {}: {error}", line.offset) };
     let mut reader = line.reader().unwrap_or_else(|error| invalid(error));
     let mut out = Vec::new();
     while let Some(event) = reader.next_event().unwrap_or_else(|error| invalid(error)) {

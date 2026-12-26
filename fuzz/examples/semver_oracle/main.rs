@@ -142,10 +142,8 @@ fn run(index: &Path, out: &Path) -> Result<(), String> {
         files += 1;
         let text = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         for line in json::lines(&text) {
-            collect(line, &mut versions, &mut reqs).map_err(|error| {
-                let at = line.offset + error.offset;
-                format!("{}: {} at byte {at}", path.display(), error.message())
-            })?;
+            collect(line, &mut versions, &mut reqs)
+                .map_err(|error| format!("{}: the line at byte {}: {error}", path.display(), line.offset))?;
         }
     }
     let from_index = (versions.len(), reqs.len());

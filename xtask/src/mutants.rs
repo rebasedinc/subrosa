@@ -201,7 +201,7 @@ fn report(dir: &Path, selected: &str, required: usize) -> Result<(), String> {
 /// Nextest returns 101 for build failure and 100 for test failure. Other failures cannot establish detection.
 fn completed(text: &str, expected: [usize; 2]) -> Result<(), String> {
     let invalid = || "mutation run is incomplete or has an infrastructure failure. Inspect its logs.".to_owned();
-    let json_error = |error: subrosa::format::json::Error| error.message();
+    let json_error = |error: subrosa::format::json::Error| error.to_string();
     let mut reader = Reader::new(text.as_bytes()).map_err(json_error)?;
     let (mut phase, mut ended, mut counts, mut failures) = (None, false, [0; 2], [0; 2]);
     while let Some(event) = reader.next_event().map_err(json_error)? {

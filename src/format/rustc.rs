@@ -180,7 +180,7 @@ fn top(line: &[u8]) -> Option<Top<'_>> {
         return None;
     }
     let mut top = Top {
-        text: reader.input(),
+        text: str::from_utf8(line).ok()?,
         kind: None,
         artifact: None,
         message: None,

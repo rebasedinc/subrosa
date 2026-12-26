@@ -14,18 +14,11 @@ use std::path::{Component, Path, PathBuf};
 pub(super) fn fields<'a, const N: usize>(reader: &mut Reader<'a>, names: [&str; N]) -> Option<[Option<&'a str>; N]> {
     let mut values = [None; N];
     while let Some(key) = reader.next_key()? {
-        let start = reader.offset();
-        reader.skip_value().ok()?;
-        if let Some(i) = names.iter().position(|&name| name == key) {
-            let raw = reader
-                .input()
-                .get(start..reader.offset())?
-                .trim_ascii()
-                .strip_prefix(':')?
-                .trim_ascii();
-            if values[i].replace(raw).is_some() {
-                return None;
-            }
+        let raw = reader.next_raw()?;
+        if let Some(i) = names.iter().position(|&name| name == key)
+            && values[i].replace(raw).is_some()
+        {
+            return None;
         }
     }
     Some(values)
@@ -71,12 +64,12 @@ impl Call {
     pub(super) fn read(bytes: &[u8]) -> Result<Self, Fault> {
         let now = std::time::Instant::now();
         let mut reader = Reader::new(bytes).map_err(|_| Fault::PARSE)?;
-        reader.skip_value().map_err(|_| Fault::PARSE)?;
+        let text = reader.next_raw().ok_or(Fault::PARSE)?;
         if reader.next_event().is_err() {
             return Err(Fault::PARSE);
         }
         let [rpc, method, id, params, result, error] =
-            object(reader.input(), ["jsonrpc", "method", "id", "params", "result", "error"]).ok_or(Fault::REQUEST)?;
+            object(text, ["jsonrpc", "method", "id", "params", "result", "error"]).ok_or(Fault::REQUEST)?;
         if rpc.and_then(string).as_deref() != Some("2.0") {
             return Err(Fault::REQUEST);
         }

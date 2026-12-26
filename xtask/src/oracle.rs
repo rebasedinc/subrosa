@@ -2736,7 +2736,7 @@ pub(crate) enum Json {
 
 impl Json {
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let invalid = |error: subrosa::format::json::Error| format!("JSON: {}", error.message());
+        let invalid = |error: subrosa::format::json::Error| format!("JSON: {error}");
         let mut reader = Reader::new(text.as_bytes()).map_err(invalid)?;
         let event = reader.next_event().map_err(invalid)?;
         Self::value(&mut reader, event).map_err(invalid)

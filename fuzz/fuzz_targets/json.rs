@@ -1,4 +1,4 @@
-//! JSON error spans must lie within the input. Each string must match an independent RFC 8259 decoder.
+//! JSON error offsets must lie within the input. Each string must match an independent RFC 8259 decoder.
 //! A second parse must preserve the document's events. The target also parses credential provider messages.
 
 #![no_main]
@@ -30,7 +30,7 @@ fn read(data: &[u8]) -> Option<Vec<Event<'_>>> {
     let mut reader = match Reader::new(data) {
         Ok(reader) => reader,
         Err(error) => {
-            assert!(data.get(error.span()).is_some(), "{error:?} is outside the input");
+            assert!(error.offset() <= data.len(), "{error:?} is outside the input");
             return None;
         }
     };
@@ -40,7 +40,7 @@ fn read(data: &[u8]) -> Option<Vec<Event<'_>>> {
             Ok(Some(event)) => events.push(event),
             Ok(None) => return Some(events),
             Err(error) => {
-                assert!(data.get(error.span()).is_some(), "{error:?} is outside the input");
+                assert!(error.offset() <= data.len(), "{error:?} is outside the input");
                 return None;
             }
         }

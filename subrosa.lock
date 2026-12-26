@@ -36,7 +36,7 @@ requires.deps = [
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main" },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false },
- { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["base64", "gzip", "hex", "std", "xz", "zlib"], default-features = false },
+ { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["base64", "gzip", "hex", "json", "std", "xz", "zlib"], default-features = false },
  { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std", "xxh32"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
@@ -132,7 +132,7 @@ dir = "crates/rsc-syntax"
 
 [package."rscodec 0.3 (git https://github.com/loadingalias/rscodec branch main)"]
 version = "0.3.0"
-revision = "sha1:521f4476647f64a8be6e0c674a8a9197c3298ad8"
+revision = "sha1:ffbbee083a1dcfdc1302f459eba75bded5d82aa7"
 deps = [
  "rscrypto",
 ]

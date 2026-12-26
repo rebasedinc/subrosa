@@ -907,11 +907,7 @@ fn record(line: &[u8]) -> Option<Record> {
             ("diagnostic", "code") => code = reader.next_string(),
             ("diagnostic", "reason") => compiler_message = reader.next_string::<Cow<'_, str>>()? == "compiler-message",
             ("diagnostic", "message") if compiler_message => {
-                let start = reader.offset();
-                reader.skip_value().ok()?;
-                let bytes = line.get(start..reader.offset())?.trim_ascii_start();
-                let bytes = bytes.strip_prefix(b":")?.trim_ascii_start();
-                if let Some(rustc::Message::Diagnostic(reported)) = rustc::message(bytes) {
+                if let Some(rustc::Message::Diagnostic(reported)) = rustc::message(reader.next_raw()?.as_bytes()) {
                     compiler = Some(reported);
                 }
             }

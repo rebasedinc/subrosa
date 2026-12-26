@@ -336,7 +336,7 @@ fn parse(text: &str, deep: bool) -> Option<View> {
                     "default_members" => view.default_members = Some(reader.next_strings()?),
                     "exclude" => view.exclude = reader.next_strings()?,
                     "unexcluded" => view.unexcluded = reader.next_strings()?,
-                    "metadata" => view.metadata = Some(raw(reader, line)?),
+                    "metadata" => view.metadata = Some(reader.next_raw()?.to_owned()),
                     _ => reader.skip_value().ok()?,
                 }
                 Some(())
@@ -353,7 +353,7 @@ fn parse(text: &str, deep: bool) -> Option<View> {
                 })?;
                 view.registries.push((name, index));
             }
-            "package" => view.packages.push(package(&mut reader, line, deep)?),
+            "package" => view.packages.push(package(&mut reader, deep)?),
             "member" => {
                 let mut member = Member::default();
                 object(&mut reader, |reader, key| {
@@ -375,17 +375,8 @@ fn parse(text: &str, deep: bool) -> Option<View> {
     Some(view)
 }
 
-/// The JSON value that comes next in the record `line`, as its text stands there: a table of `metadata`, which subrosa
-/// reads none of.
-fn raw(reader: &mut Reader<'_>, line: &str) -> Option<String> {
-    let start = reader.offset();
-    reader.skip_value().ok()?;
-    let text = line.get(start..reader.offset())?.trim_start();
-    Some(text.strip_prefix(':').unwrap_or(text).trim().to_owned())
-}
-
 /// The rest of a package record: each field with `deep`, else its name, its directory, and its kind.
-fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
+fn package(reader: &mut Reader<'_>, deep: bool) -> Option<Package> {
     let mut package = Package::default();
     object(reader, |reader, key| {
         match key {
@@ -412,7 +403,7 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
             "links" => package.links = reader.next_nullable()?,
             "default-run" => package.default_run = reader.next_nullable()?,
             "tree" => package.tree = reader.next_event().ok()?? == Event::Bool(true),
-            "metadata" => package.metadata = Some(raw(reader, line)?),
+            "metadata" => package.metadata = Some(reader.next_raw()?.to_owned()),
             "crates" => package.crates = objects(reader, krate)?,
             "deps" => package.deps = objects(reader, dep)?,
             "features" => {

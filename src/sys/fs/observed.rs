@@ -138,11 +138,12 @@ fn directory(call: Call, bytes: &[u8]) -> Option<[u64; 5]> {
             ])
         }
         #[cfg(windows)]
-        Call::File | Call::Reparse | Call::Basic | Call::Network => {
+        Call::File | Call::Reparse | Call::Basic | Call::Network | Call::All => {
             use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
             let (attributes, volume, id) = match call {
                 Call::File | Call::Reparse => (word(0)?, word(28)?, wide(44)?),
                 Call::Basic => (word(32)?, u64::MAX, wide(0)?),
+                Call::All => (word(32)?, u64::MAX, wide(58)?),
                 _ => (word(48)?, u64::MAX, wide(0)?),
             };
             (attributes & u64::from(FILE_ATTRIBUTE_DIRECTORY) != 0).then_some([

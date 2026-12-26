@@ -1693,7 +1693,10 @@ fn a_macro_that_uses_unverified_windows_file_metadata_keeps_its_reason() {
 }
 
 /// A generator can use the file length from a Windows metadata reply with a truncated name.
-/// The same reply reuses the generator. A new length must reach the executable.
+/// The same reply reuses the generator. A new length must reach the executable. The generator also takes the reply for a
+/// directory outside the project. Another program can write there at each moment, as in the temporary directory of the
+/// user. So a new entry, which moves the times of the directory, starts nothing again. Catches a build script with a shell
+/// of MSYS that runs in each build, or that stops the build with SR5032.
 #[cfg(windows)]
 #[test]
 fn a_generator_reuses_the_fixed_windows_file_information_reply() {
@@ -1716,6 +1719,7 @@ fn a_generator_reuses_the_fixed_windows_file_information_reply() {
             String::from_utf8(Command::new(&program).output().unwrap().stdout).unwrap(),
             printed
         );
+        fs::write(scratch.0.with_file_name(bytes), "").unwrap();
         assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 3 reused\n");
     }
 }

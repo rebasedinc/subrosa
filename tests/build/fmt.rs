@@ -502,6 +502,76 @@ fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
     }
 }
 
+/// Contract: the native `sr fmt` formats each file that a condition can select: each path of a `cfg_attr`, the ordinary
+/// file beside it, and the modules in each branch of `cfg_if!` and `cfg_select!`. A conditional path moves no inline
+/// module, and a file that does not exist changes nothing. Catches a file of another platform that `sr fmt --check`
+/// passes without a message. Oracle: `rustfmt --check -l src/lib.rs` lists exactly the files with a new text.
+#[test]
+fn sr_fmt_formats_each_file_that_a_condition_selects() {
+    let scratch = Scratch::new("fmt-conditional");
+    scratch.root(&["util"], NATIVE);
+    scratch.write(
+        "util/src/lib.rs",
+        r##"#[cfg_attr(unix, path = "unix.rs")]
+#[cfg_attr(windows, allow(unused), path = r"windows/mod.rs")]
+mod platform;
+#[cfg_attr(any(), path = "absent.rs")]
+mod only;
+#[cfg_attr(any(), path = "other")]
+mod inline {
+    #[cfg_attr(any(), path = "leaf.rs")]
+    mod inner;
+    cfg_if::cfg_if! {
+        if #[cfg(unix)] {
+            mod deep;
+        } else if #[cfg(windows)] {
+            #[path = "named.rs"]
+            mod deeper;
+        } else {
+            #[rustfmt::skip]
+            mod kept;
+        }
+    }
+}
+std::cfg_select! {
+    any(unix, windows) => {
+        mod select;
+    }
+    _ => {}
+}
+other! {
+    mod opaque;
+}
+"##,
+    );
+    let (module, formatted) = ("fn   f() {}\n", "fn f() {}\n");
+    let files = [
+        ("unix.rs", "mod   below;\n", "mod below;\n"),
+        ("below.rs", module, formatted),
+        ("windows/mod.rs", module, formatted),
+        ("platform.rs", "mod   nested;\n", "mod nested;\n"),
+        ("platform/nested.rs", module, formatted),
+        ("only.rs", module, formatted),
+        ("inline/leaf.rs", module, formatted),
+        ("inline/deep.rs", module, formatted),
+        ("inline/named.rs", module, formatted),
+        ("select.rs", module, formatted),
+        ("other/leaf.rs", module, module),
+        ("inline/kept.rs", module, module),
+        ("opaque.rs", module, module),
+    ];
+    for (file, source, _) in files {
+        scratch.write(&format!("util/src/{file}"), source);
+    }
+    let output = scratch.command(&["fmt"]).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    for (file, _, target) in files {
+        let text = fs::read_to_string(scratch.0.join("util/src").join(file)).unwrap();
+        assert_eq!(text, target, "{file}");
+    }
+}
+
 /// Contract (spec, "Layout"): a file that the native formatter cannot read stops no other file. One run formats each
 /// other file, also a module below a broken file, shows the row of each error and exits with 1. An item whose layout
 /// would change the program keeps its text, and the rest of its file gets its layout. This is a bug, so the warning

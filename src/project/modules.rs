@@ -18,49 +18,58 @@ pub(super) fn failure(path: &Path, message: impl std::fmt::Display) -> Failure {
     )]
 }
 
-/// Only a single literal can select a file without expansion. The parser already checked the delimiters.
-fn location<'a>(item: SyntaxNode<'a>, source: &[u8], file: &Path) -> Result<Option<&'a Path>, Failure> {
+/// The words of an attribute, without its spaces and comments.
+fn words<'a>(attr: SyntaxNode<'a>) -> Vec<&'a [u8]> {
+    let source = attr.source();
+    (attr.tokens())
+        .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+        .map(|(_, range)| &source[range])
+        .collect()
+}
+
+/// The relative path in a string literal without an escape. No other literal selects a file without expansion.
+fn literal(text: &[u8]) -> Option<&Path> {
+    let text = str::from_utf8(text).ok()?;
+    let name = if let Some(raw) = text.strip_prefix('r') {
+        let (hashes, tail) = raw.split_once('"')?;
+        tail.strip_suffix(hashes)?.strip_suffix('"')?
+    } else {
+        (text.strip_prefix('"')?.strip_suffix('"')).filter(|name| !name.contains('\\'))?
+    };
+    Some(Path::new(name)).filter(|path| path.is_relative() && !path.as_os_str().is_empty())
+}
+
+/// Each path that a `cfg_attr` can give its module. A conditional attribute starts after a comma. A qualified rule can
+/// also end in `path`.
+fn conditional<'a>(attr: SyntaxNode<'a>) -> Vec<Option<&'a Path>> {
+    let name = attr.child_nodes().next().map(|name| name.text());
+    if !matches!(name, Some(b"cfg_attr" | b"r#cfg_attr")) {
+        return Vec::new();
+    }
+    (words(attr).windows(4))
+        .filter_map(|four| match four {
+            [b",", b"path" | b"r#path", _, value] => Some(literal(value)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The path that an attribute of `item` selects in each configuration. The parser already checked the delimiters.
+fn location<'a>(item: SyntaxNode<'a>, file: &Path) -> Result<Option<&'a Path>, Failure> {
     let mut path = None;
     for attr in item.child_nodes().filter(|node| node.kind() == NodeKind::Attribute) {
         let mut parts = attr.child_nodes();
         let Some(name) = parts.next() else { continue };
         let invalid = || failure(file, format!("cannot determine the module path at {:?}", attr.range()));
-        match name.text() {
-            b"cfg_attr" | b"r#cfg_attr" => {
-                // A conditional attribute starts after a comma. A qualified rule can also end in `path`.
-                let mut after_comma = false;
-                for (kind, range) in attr.tokens() {
-                    if matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
-                        continue;
-                    }
-                    if after_comma && matches!(&source[range], b"path" | b"r#path") {
-                        return Err(invalid());
-                    }
-                    after_comma = kind == Kind::Punct(b',');
-                }
+        if !conditional(attr).is_empty() {
+            return Err(invalid());
+        }
+        if matches!(name.text(), b"path" | b"r#path") {
+            let value = parts.next().filter(|node| node.kind() == NodeKind::Literal);
+            let name = value.and_then(|node| literal(node.text())).ok_or_else(invalid)?;
+            if path.replace(name).is_some() {
+                return Err(invalid());
             }
-            b"path" | b"r#path" => {
-                let Some(value) = parts.next().filter(|node| node.kind() == NodeKind::Literal) else {
-                    return Err(invalid());
-                };
-                let text = str::from_utf8(value.text()).map_err(|_| invalid())?;
-                let name = if let Some(raw) = text.strip_prefix('r') {
-                    let (hashes, tail) = raw.split_once('"').ok_or_else(invalid)?;
-                    tail.strip_suffix(hashes).and_then(|s| s.strip_suffix('"'))
-                } else {
-                    text.strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .filter(|s| !s.contains('\\'))
-                };
-                let name = name
-                    .map(Path::new)
-                    .filter(|p| p.is_relative() && !p.as_os_str().is_empty())
-                    .ok_or_else(invalid)?;
-                if path.replace(name).is_some() {
-                    return Err(invalid());
-                }
-            }
-            _ => {}
         }
     }
     Ok(path)
@@ -81,7 +90,11 @@ pub(super) fn contains(sources: &[(String, PathBuf)], path: &Path) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Resolution {
+    /// Keep each file that rustfmt formats: each path of a `cfg_attr` beside the ordinary file, and the modules in each
+    /// branch of `cfg_if!` and `cfg_select!`, but no file of a module that rustfmt skips.
+    Format,
     /// Keep each possible child. An unrelated broken tree cannot block a file selection.
+    #[cfg(feature = "editor")]
     Discover,
     /// Require a unique captured source for every declaration in an active scope. Only native rules check.
     #[cfg(feature = "editor")]
@@ -112,6 +125,11 @@ pub(super) fn children(
     contains: &impl Fn(&Path, bool) -> bool,
     resolution: Resolution,
 ) -> Result<Children, Failure> {
+    let discover = match resolution {
+        Resolution::Format => true,
+        #[cfg(feature = "editor")]
+        other => other == Resolution::Discover,
+    };
     let mut children = Vec::new();
     let mut bodies = vec![(tree.root(), base)];
     // Each inline body occurs once in the bounded syntax tree.
@@ -122,11 +140,22 @@ pub(super) fn children(
             &dir
         };
         for item in body.child_nodes().filter(|node| node.kind() == NodeKind::Item) {
+            if resolution == Resolution::Format {
+                for branch in branches(item).filter_map(|group| tree.parse_items(group)) {
+                    // A branch stands in the directory of its call.
+                    let here = relative.join("mod.rs");
+                    children.extend(self::children(&branch, &here, dir.clone(), contains, resolution)?);
+                }
+            }
             let Some(name) = module_name(item) else { continue };
-            let explicit = match location(item, tree.source(), file) {
+            if resolution == Resolution::Format && skipped(item) {
+                continue;
+            }
+            let explicit = match location(item, file) {
                 Ok(path) => path,
+                Err(_) if resolution == Resolution::Format => None,
                 // An unresolved path identifies no child. Report its error only when checking the declaring tree.
-                Err(_) if resolution == Resolution::Discover => continue,
+                Err(_) if discover => continue,
                 Err(error) => return Err(error),
             };
             let child = match explicit {
@@ -137,9 +166,16 @@ pub(super) fn children(
                 bodies.push((item, child));
                 continue;
             }
+            if resolution == Resolution::Format {
+                for path in item.child_nodes().flat_map(conditional).flatten() {
+                    let child = normal(&relative.join(path));
+                    let base = child.parent().unwrap_or_else(|| Path::new("")).to_owned();
+                    children.push((item.range().start, child, base));
+                }
+            }
             let (path, base) = if explicit.is_some() {
                 if !contains(&child, true) {
-                    if resolution == Resolution::Discover {
+                    if discover {
                         continue;
                     }
                     return Err(failure(file, format!("`{}` is not a package source", slashed(&child))));
@@ -152,8 +188,8 @@ pub(super) fn children(
                 match (contains(&flat, false), contains(&nested, false)) {
                     (true, false) => (flat, child),
                     (false, true) => (nested, child),
-                    (false, false) if resolution == Resolution::Discover => continue,
-                    (true, true) if resolution == Resolution::Discover => {
+                    (false, false) if discover => continue,
+                    (true, true) if discover => {
                         children.push((item.range().start, flat, child.clone()));
                         (nested, child)
                     }
@@ -176,37 +212,38 @@ pub(super) fn children(
 }
 
 /// Each child file that a `mod` declaration of `tree` can select among the sources `sources` of its package, with its
-/// declaration offset and the directory of its own children. `cargo fmt` formats each of them, also one behind `cfg`,
-/// but none inside a module that rustfmt skips. A path attribute can name a file in the directory of another package. No
-/// source shows whether that file or one of its children exists, so the caller reads each candidate.
+/// declaration offset and the directory of its own children. `cargo fmt` formats each of them, also one behind `cfg`. A
+/// path attribute can name a file in the directory of another package. No source shows whether that file or one of its
+/// children exists, so the caller reads each candidate.
 pub(super) fn declared(
     tree: &SyntaxTree<'_>,
     file: &Path,
     base: PathBuf,
     sources: &[(String, PathBuf)],
 ) -> Result<Children, Failure> {
-    let skipped: Vec<_> = (tree.root().descendants())
-        .filter(|&item| item.kind() == NodeKind::Item && module_name(item).is_some() && skipped(item))
-        .map(|item| item.range())
-        .collect();
     let outside = !contains(sources, file);
     let candidate = |path: &Path, named| named || outside || contains(sources, path);
-    let mut found = children(tree, file, base, &candidate, Resolution::Discover)?;
-    found.retain(|(at, ..)| !skipped.iter().any(|range| range.contains(at)));
-    Ok(found)
+    children(tree, file, base, &candidate, Resolution::Format)
+}
+
+/// The braces of each branch when `item` calls `cfg_if!` or `cfg_select!`.
+fn branches<'a>(item: SyntaxNode<'a>) -> impl Iterator<Item = SyntaxNode<'a>> {
+    let mut nodes = item.child_nodes().filter(|node| node.kind() != NodeKind::Attribute);
+    let call = nodes.next().is_some_and(|path| {
+        let name = path.text().rsplit(|byte| *byte == b':').next();
+        path.kind() == NodeKind::Path && matches!(name, Some(b"cfg_if" | b"cfg_select"))
+    });
+    let input = nodes.next().filter(|node| call && node.kind() == NodeKind::TokenTree);
+    (input.into_iter().flat_map(SyntaxNode::child_nodes)).filter(|group| group.text().starts_with(b"{"))
 }
 
 /// Whether rustfmt skips the module `item` with its files (`contains_skip`): `#[rustfmt::skip]`, `#[rustfmt_skip]`, or
 /// either as the second and last argument of `cfg_attr`.
 fn skipped(item: SyntaxNode<'_>) -> bool {
-    let source = item.source();
     item.child_nodes()
         .filter(|node| node.kind() == NodeKind::Attribute)
         .any(|attr| {
-            let words: Vec<&[u8]> = (attr.tokens())
-                .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
-                .map(|(_, range)| &source[range])
-                .collect();
+            let words = words(attr);
             let skip = |path: &[&[u8]]| matches!(path, [b"rustfmt", b":", b":", b"skip"] | [b"rustfmt_skip"]);
             match words.as_slice() {
                 [b"#", b"[", path @ .., b"]"] if skip(path) => true,

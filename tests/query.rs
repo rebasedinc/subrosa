@@ -1359,9 +1359,7 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
 fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new("rustup");
-    let verbose = Command::new("rustc").arg("-vV").output().unwrap().stdout;
-    let verbose = String::from_utf8(verbose).unwrap();
-    let host = verbose.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let host = &*crate::support::host();
     let manifest = manifest(false);
     let digest = subrosa::digest::Sha256::of(manifest.as_bytes()).hex();
     let digest = digest.digits(64).to_owned();

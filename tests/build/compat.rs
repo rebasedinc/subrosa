@@ -635,12 +635,7 @@ fn build_time_code_reads_the_facts_of_its_action() {
     let root = fs::canonicalize(&scratch.0).unwrap().display().to_string();
     let root = root.strip_prefix(r"\\?\").unwrap_or(&root);
     let dir = |name: &str| format!("{:?}", format!("{root}{}{name}", std::path::MAIN_SEPARATOR));
-    let rustc = Command::new("rustc")
-        .args([&format!("+{pin}"), "-vV"])
-        .output()
-        .unwrap();
-    let host = String::from_utf8(rustc.stdout).unwrap();
-    let host = host.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let host = super::support::host();
     let head = format!(
         r#"{{"version":1,"root":{root:?},"target_dir":{},"package":"#,
         dir("target")

@@ -66,10 +66,7 @@ fn a_check_keeps_its_own_evidence_after_an_untracked_script() {
 #[test]
 fn a_nested_build_names_its_artifact_need() {
     let scratch = Scratch::new("nested-artifact");
-    let version = Command::new("rustc").arg("-vV").output().unwrap();
-    assert!(version.status.success());
-    let version = String::from_utf8(version.stdout).unwrap();
-    let host = version.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let host = super::support::host();
     let root = fs::read_to_string(scratch.0.join("subrosa.toml"))
         .unwrap()
         .replace("\"util\", \"app\"", "\"util\", \"app\", \"plugin space\"");

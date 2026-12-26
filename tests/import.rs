@@ -4914,9 +4914,7 @@ fn an_export_resolves_the_new_versions_cargo_only_edge() {
 fn an_import_records_the_stable_release_that_rustup_selects() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = scratch::Scratch::new("rustup-release").unwrap();
-    let verbose = Command::new("rustc").arg("-vV").output().unwrap().stdout;
-    let verbose = String::from_utf8(verbose).unwrap();
-    let triple = verbose.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let triple = &*support::host();
     // The fixture dist with two older stable releases.
     let dist = dir.join("dist");
     fs::create_dir_all(&dist).unwrap();
@@ -5067,9 +5065,7 @@ fn an_import_records_the_stable_release_that_rustup_selects() {
 fn an_import_builds_offline_with_the_sysroot_of_rustup() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = scratch::Scratch::new("rustup-build").unwrap();
-    let verbose = Command::new("rustc").arg("-vV").output().unwrap().stdout;
-    let verbose = String::from_utf8(verbose).unwrap();
-    let triple = verbose.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let triple = &*support::host();
     // The stable sysroot of a home of rustup: its `rustc -vV` names the stable release of the fixture dist.
     let rustup = dir.join("rustup");
     let sysroot = rustup.join(format!("toolchains/stable-{triple}"));

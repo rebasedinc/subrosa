@@ -2440,16 +2440,7 @@ fn sr_vendor_writes_the_sources_that_each_build_reads() {
     // The declared targets of the host leave `zzz` out of the lock, so its files go. So does the layout of a registry
     // that no lock names.
     scratch.write("vendor/registries/gone/config.json", config);
-    let host = Command::new("rustc")
-        .args([&format!("+{pin}"), "-vV"])
-        .output()
-        .unwrap();
-    let host = String::from_utf8(host.stdout).unwrap();
-    let host = host
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .unwrap()
-        .to_owned();
+    let host = super::support::host();
     let declared = format!("targets = [\"{host}\"]\n");
     scratch.write(
         "subrosa.toml",

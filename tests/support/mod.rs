@@ -51,6 +51,16 @@ pub(super) fn build_outcome(line: &str) -> Option<String> {
     ))
 }
 
+/// The triple of the host that runs the tests.
+pub(super) fn host() -> String {
+    let output = std::process::Command::new("rustc").arg("-vV").output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap()
+        .to_owned()
+}
+
 /// Makes a toolchain in `dir` that `sr` did not install. Its `rustc` starts the one of `sysroot`. The library of its
 /// host and of each of `guests` is one empty file, because a host of the tests can lack the library of a guest. A
 /// compile for a guest looks for its library in `dir`, or in the view of `sr` that holds a copy of its `rustc`, so its
@@ -58,11 +68,9 @@ pub(super) fn build_outcome(line: &str) -> Option<String> {
 pub(super) fn linked(dir: &std::path::Path, sysroot: &str, guests: &[&str]) -> String {
     let name = format!("bin/rustc{}", std::env::consts::EXE_SUFFIX);
     let compiler = std::path::Path::new(sysroot).join(&name);
-    let verbose = std::process::Command::new(&compiler).arg("-vV").output().unwrap();
-    let verbose = String::from_utf8(verbose.stdout).unwrap();
-    let host = verbose.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let host = host();
     let guests: Vec<&str> = guests.iter().copied().filter(|guest| *guest != host).collect();
-    for target in guests.iter().chain([&host]) {
+    for target in guests.iter().chain([&&*host]) {
         let library = dir.join("lib/rustlib").join(target).join("lib");
         std::fs::create_dir_all(&library).unwrap();
         std::fs::write(library.join("libcore-none.rlib"), "").unwrap();
@@ -82,7 +90,7 @@ pub(super) fn linked(dir: &std::path::Path, sysroot: &str, guests: &[&str]) -> S
     let mut rustc = std::process::Command::new(&compiler);
     rustc.current_dir(dir).args(["rustc.rs", "-o", &name]);
     assert!(rustc.status().unwrap().success());
-    host.to_owned()
+    host
 }
 
 /// `sr` in `dir`, with no variable but the admission root of the test ([`scratch::admission`]).

@@ -673,12 +673,7 @@ fn a_library_of_a_build_script_and_a_binary_compiles_once() {
             format!(r#"{{"type":"build","profile":"dev","compiled":{compiled},"reused":{reused},"failed":[]}}"#);
         assert_eq!(records(&stdout, "build"), [build], "{command}");
     }
-    let rustc = Command::new("rustc")
-        .args([&format!("+{}", pinned::channel()), "-vV"])
-        .output()
-        .unwrap();
-    let version = String::from_utf8(rustc.stdout).unwrap();
-    let host = version.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let host = &*super::support::host();
     assert_eq!(metadata(&["--target", host]), 1);
     assert_eq!(scratch.sr(&["build", "--target", host]).status.code(), Some(0));
     let exe = (scratch.0.join("target").join(host).join("debug")).join(format!("app{}", std::env::consts::EXE_SUFFIX));

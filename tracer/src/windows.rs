@@ -2332,8 +2332,11 @@ unsafe fn entries(
     (false, false)
 }
 
-/// NTFS can keep older fields in a hard link's directory entry. Compare the lookup with the returned fields.
-/// Access time moves on a read. The other fields must agree before the validator can repeat the lookup.
+/// NTFS keeps a copy of the fields of a file in the directory entry of each of its names. Compare the lookup with the
+/// returned fields. A read moves the access time. Two more fields can differ while the file stays the same. A link that
+/// another name gains or loses moves the change time, and the entry of a compressed file holds no allocation.
+/// `FindFirstFileW` gives a program neither field. The reply holds both from the file, so each change of the file counts.
+/// The other fields must agree before the validator can repeat the lookup.
 fn file_entry(base: &[u8], exact: bool, entry: &[u8; 64], name: &[u8], later: bool) -> bool {
     let mut target = Text::<PATH>::new();
     if ENTRIES.load(Relaxed) >= LISTING || !target.push(base) {
@@ -2353,10 +2356,9 @@ fn file_entry(base: &[u8], exact: bool, entry: &[u8; 64], name: &[u8], later: bo
     if object(target.as_bytes(), |object| sample(Call::Network, object, &mut looked)) != Some(52) {
         return false;
     }
-    // FILE_NETWORK_OPEN_INFORMATION places allocation before end of file. A directory entry reverses them.
+    // The creation time, the write time, the size, and the attributes.
     if entry[8..16] != looked[..8]
-        || entry[24..40] != looked[16..32]
-        || entry[48..56] != looked[32..40]
+        || entry[24..32] != looked[16..24]
         || entry[40..48] != looked[40..48]
         || entry[56..60] != looked[48..52]
         || ENTRIES.fetch_add(1, Relaxed) >= LISTING

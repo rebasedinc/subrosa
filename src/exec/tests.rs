@@ -6448,8 +6448,10 @@ fn searches(count: usize) -> usize {
 /// script again. The query is the search of `*.dll` of MSBuild, then `read_dir`, whose query takes each entry. Catches
 /// a query that keys each entry of the directory by its times: the lock file moves them, so the build fails with
 /// SR5032, as a Windows gate did with MSBuild (2026-12-03). Catches a key that misses an entry, which reuses the result
-/// after the new `.dll`. Oracle: Windows, whose `*.dll` selects no `.lock` file, and whose query of each entry ended
-/// before the lock file came.
+/// after the new `.dll`. One `.dll` has a second name, which gains a link, as in a store of pnpm. Windows compresses
+/// another one, as the image of GitHub does with the files of .NET. Catches a refusal of the older change time and of the
+/// missing allocation in these two entries: each build runs the script again, as CI showed for PowerShell (2026-12-26).
+/// Oracle: Windows, whose `*.dll` selects no `.lock` file, and whose query of each entry ended before the lock file came.
 #[cfg(windows)]
 #[test]
 fn a_directory_query_keys_the_entries_that_it_returned() {
@@ -6458,6 +6460,13 @@ fn a_directory_query_keys_the_entries_that_it_returned() {
     for list in [dlls.as_str(), read_dir] {
         let scratch = Scratch::new();
         let (root, sdk, listener) = listing(&scratch, list);
+        let second = scratch.dir.join("second.dll");
+        fs::hard_link(sdk.join("component-000.dll"), &second).unwrap();
+        fs::hard_link(&second, scratch.dir.join("third.dll")).unwrap();
+        let large = sdk.join("component-001.dll");
+        fs::write(&large, vec![0; 1 << 16]).unwrap();
+        let compact = Command::new("compact").args(["/c", "/exe:lzx"]).arg(large).output();
+        assert!(compact.unwrap().status.success());
         let writer = serve(&listener, &sdk, |sdk| {
             for _ in 0..20 {
                 fs::write(sdk.join("ngen.lock"), "").unwrap();

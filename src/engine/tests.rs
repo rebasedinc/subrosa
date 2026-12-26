@@ -663,6 +663,30 @@ fn a_directory_that_the_run_makes_is_its_write_in_each_order() {
     });
 }
 
+/// Contract: another build of a project can make its directory of outputs, with the directories above it, while this run
+/// reads the project. The new listing of the root is then no change of another writer. Catches a first build that fails
+/// with SR5032 for `.` when an editor and a terminal both start one. The directory of a Cargo project lies three levels
+/// below its root. Oracle: no source changes. A new file beside a source is still a change.
+#[test]
+fn a_directory_of_outputs_that_another_build_makes_changes_no_input() {
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let scratch = crate::scratch::Scratch::new("outputs").unwrap();
+        let root = crate::sys::fs::real(&scratch).unwrap();
+        let (sources, outputs) = (root.join("src"), root.join("target/.subrosa/app"));
+        std::fs::create_dir(&sources).unwrap();
+        let mut engine = Engine::new(runtime, Default::default());
+        engine.root(&root);
+        engine.outputs([outputs.clone()]);
+        for dir in [&root, &sources] {
+            engine.get::<inputs::DirEntries>(runtime, dir).await.unwrap();
+        }
+        std::fs::create_dir_all(&outputs).unwrap();
+        assert_eq!(engine.drifted(runtime).await.unwrap(), None);
+        std::fs::write(sources.join("lib.rs"), "").unwrap();
+        assert_eq!(engine.drifted(runtime).await.unwrap(), Some(sources));
+    });
+}
+
 /// Contract: a path above the root counts at its real path, also for a write
 /// of the run. A path with no real path, also through its directory, is no write of the run. The run reads a file and
 /// writes it, and then another writer removes the directory of the file. Catches a check that finds the write by the

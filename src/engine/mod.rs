@@ -530,7 +530,7 @@ pub struct Engine {
     left: FastMap<PathBuf, inputs::Left>,
     /// The computations of the run that the last check of its inputs found holding ([`Engine::drifted`]).
     held: usize,
-    /// Each directory of outputs that a build names ([`Cx::outputs`]).
+    /// Each directory of outputs that a build names ([`Engine::outputs`]).
     outputs: Vec<PathBuf>,
     /// The root of each project that the run found, as the request names it ([`Engine::root`]).
     roots: Vec<PathBuf>,
@@ -1026,14 +1026,9 @@ impl Cx<'_> {
         !self.engine.own(path)
     }
 
-    /// Takes each of `dirs` as a directory of outputs, as the store is: no path below one is a source.
+    /// Takes each of `dirs` as a directory of outputs ([`Engine::outputs`]).
     pub(crate) fn outputs(&mut self, dirs: impl IntoIterator<Item = PathBuf>) {
-        for dir in dirs {
-            if !self.engine.outputs.contains(&dir) {
-                self.engine.outputs.push(dir);
-                self.engine.owned.take();
-            }
-        }
+        self.engine.outputs(dirs);
     }
 
     /// Counts `bytes` of manifest text parsed.
@@ -1325,11 +1320,9 @@ impl Engine {
 
     /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`
     /// for a run that wrote an input itself, such as a lock: the other process would take that write for a change of
-    /// another writer. A directory of outputs is no input, and each build records its own write of it.
+    /// another writer.
     pub(crate) fn started(&self) -> Option<i64> {
-        (self.written.iter())
-            .all(|(path, own)| !own || self.outputs.contains(path))
-            .then_some(self.started)
+        self.written.is_empty().then_some(self.started)
     }
 
     /// Goes on from the loaded state of another process of this command. No file holds that state, so a save is due.
@@ -1396,6 +1389,19 @@ impl Engine {
         }
         self.written.insert(path.to_path_buf(), true);
         Ok(())
+    }
+
+    /// Takes each of `dirs` as a directory of outputs, as the store is: no path below one is a source. Another build of
+    /// the project can make such a directory at any time, with the directories above it. So a change of one above it, in
+    /// the root, is no change of another writer ([`Engine::own`]). It is no write of the run, because each written path
+    /// adds a search to the check of each input ([`Engine::rewrote`]).
+    pub(crate) fn outputs(&mut self, dirs: impl IntoIterator<Item = PathBuf>) {
+        for dir in dirs {
+            if !self.outputs.contains(&dir) {
+                self.outputs.push(dir);
+                self.owned.take();
+            }
+        }
     }
 
     /// Records that a process of this run linked the file `path`, the input of the name that its trace gives.
@@ -1483,7 +1489,7 @@ impl Engine {
 
     /// Each directory that holds no source, and the root of each project of the run with its real path
     /// ([`Engine::root`]). The root of the store, its real path, and each directory of outputs that a build names
-    /// ([`Cx::outputs`]) hold no source. The store seals each output and source, and an output of a run is its own.
+    /// ([`Engine::outputs`]) hold no source. The store seals each output and source, and an output of a run is its own.
     /// Each real path takes a call to the host, so the first use in a revision finds them, and later uses keep them.
     fn ownership(&self) -> &Ownership {
         self.owned.get_or_init(|| {
@@ -1498,7 +1504,8 @@ impl Engine {
     }
 
     /// Whether the run wrote `path` itself, or an entry of the directory `path` ([`Cx::wrote`]), or `path` is below a
-    /// directory that holds no source ([`Engine::ownership`]). A change of such a path is no change of another writer.
+    /// directory that holds no source ([`Engine::ownership`]), or in a root and above a directory of outputs
+    /// ([`Engine::outputs`]). A change of such a path is no change of another writer.
     /// A path below a root counts in lexical normal form, in either spelling of the root. Each other path,
     /// such as `../.git` above the root, counts at its real path, as a traced write does.
     /// On Unix, `..` after a link names the parent of the target of the link, so the lexical form can name
@@ -1508,6 +1515,7 @@ impl Engine {
         let (normal, other) = spellings(path, roots);
         if let Some(other) = other {
             return unsourced.iter().any(|dir| normal.starts_with(dir))
+                || self.outputs.iter().any(|dir| dir.starts_with(&normal))
                 || self.rewritten(&normal)
                 || self.rewritten(&other);
         }

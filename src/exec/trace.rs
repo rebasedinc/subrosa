@@ -669,16 +669,14 @@ fn agreed(one: Option<trace::Held>, other: Option<trace::Held>) -> Option<trace:
 
 /// What the images of a run asked of where they run. A process can take the path of its worktree from its working
 /// directory, from the resolved path of a name or of a descriptor, or from its whole environment, with no read of a
-/// file ([`trace::ENVIRON`], [`trace::PLACE`], [`trace::LOADED`]).
+/// file ([`trace::ENVIRON`], [`trace::LOADED`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Asked {
     /// An image read its whole environment. Always on Linux, whose C library gives it in a variable that no hook sees.
     pub(super) environ: bool,
-    /// An image asked for its working directory, or for the resolved path of a name or of a descriptor.
-    pub(super) place: bool,
-    /// Code that an image loaded after its start, as a proc macro of rustc, did either one or read a variable by name,
-    /// or can read the environment with no call that the tracer sees. A compile keys no variable that names a path of
-    /// the worktree, so such a read binds it too.
+    /// Code that an image loaded after its start, as a proc macro of rustc, asked where it runs or read a variable, or
+    /// can read the environment with no call that the tracer sees. A compile keys no variable that names a path of the
+    /// worktree, so such a read binds it too.
     pub(super) loaded: bool,
 }
 
@@ -686,7 +684,6 @@ impl Asked {
     fn of(record: &trace::Record<'_>) -> Self {
         Self {
             environ: record.environ,
-            place: record.place,
             loaded: record.loaded,
         }
     }
@@ -694,16 +691,13 @@ impl Asked {
     fn and(self, other: Self) -> Self {
         Self {
             environ: self.environ || other.environ,
-            place: self.place || other.place,
             loaded: self.loaded || other.loaded,
         }
     }
 
     /// The flags of a record that asked so.
     fn flags(self) -> u32 {
-        (u32::from(self.environ) * trace::ENVIRON)
-            | (u32::from(self.place) * trace::PLACE)
-            | (u32::from(self.loaded) * trace::LOADED)
+        (u32::from(self.environ) * trace::ENVIRON) | (u32::from(self.loaded) * trace::LOADED)
     }
 }
 
@@ -972,7 +966,6 @@ pub(super) fn read(
             // without a closing time, Sockets::reach cannot prove that two connections overlapped.
             seen.asked = Asked {
                 environ: true,
-                place: true,
                 loaded: true,
             };
         } else if !ended && !killed.contains(&record.process) {

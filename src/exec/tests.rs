@@ -7203,8 +7203,7 @@ fn a_copy_of_a_process_waits_for_no_lock_of_the_loader() {
     let plain = build("plain", library, &["--crate-type", "cdylib"]);
     let reads = build("reads", library, &["--crate-type", "cdylib", "--cfg", "reads"]);
 
-    // What the record of the copy says of it: whether it asked for its place, and whether later code learned it or can
-    // read the environment.
+    // What the record of the copy says of it: whether later code learned where it runs or can read the environment.
     let run = |case: usize, copy: &str, action: &str, library: Option<&String>| {
         let records = scratch.dir.join(format!("records-{case}"));
         fs::create_dir(&records).unwrap();
@@ -7230,19 +7229,19 @@ fn a_copy_of_a_process_waits_for_no_lock_of_the_loader() {
                 let copy = recorded(&records.join(str::from_utf8(token).unwrap()));
                 let copy = trace::parse(&copy).unwrap();
                 assert!(copy.ended(), "{arguments:?}");
-                (copy.place, copy.loaded)
+                copy.loaded
             }
-            None => (image.place, image.loaded),
+            None => image.loaded,
         }
     };
     let cases = [
-        ("fork", "chdir", None, (false, false)),
-        ("clone3", "chdir", None, (false, false)),
-        ("fork", "procfs", None, (true, false)),
-        ("clone3", "procfs", None, (true, false)),
-        ("fork", "procfs", Some(&plain), (true, true)),
-        ("fork", "exec", Some(&plain), (false, false)),
-        ("fork", "exec", Some(&reads), (false, true)),
+        ("fork", "chdir", None, false),
+        ("clone3", "chdir", None, false),
+        ("fork", "procfs", None, false),
+        ("clone3", "procfs", None, false),
+        ("fork", "procfs", Some(&plain), true),
+        ("fork", "exec", Some(&plain), false),
+        ("fork", "exec", Some(&reads), true),
     ];
     for (case, (copy, action, library, expected)) in cases.into_iter().enumerate() {
         assert_eq!(

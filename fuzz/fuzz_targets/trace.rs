@@ -36,7 +36,6 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         clock,
         entropy,
         environ,
-        place,
         loaded,
         unattributed,
     } = record;
@@ -165,7 +164,6 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         (clock, trace::CLOCK),
         (entropy, trace::ENTROPY),
         (environ, trace::ENVIRON),
-        (place, trace::PLACE),
         (loaded, trace::LOADED),
         (unattributed, trace::UNATTRIBUTED),
     ]

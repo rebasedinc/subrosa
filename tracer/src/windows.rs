@@ -3403,18 +3403,14 @@ unsafe extern "system" fn system_time_precise(time: *mut u64) {
 }
 
 // Where the image runs. A process can take the path of its worktree with no read of a file: from its working directory,
-// from the full or final path of a name or of a handle, or from its whole environment. Each hook sets the flag of what
-// the image asked, `PLACE` or `ENVIRON`. The import slots of an image that the process loaded after its start, as rustc
-// loads a proc macro, take the hooks of `LATER`, which set `LOADED` too. A library of the system takes the hooks of the
-// start (`system_image`). rustc asks for its directory and its environment itself. subrosa binds a compile to its
-// workspace only when a proc macro asks.
+// from the full or final path of a name or of a handle, or from its whole environment. The import slots of an image that
+// the process loaded after its start, as rustc loads a proc macro, take the hooks of `LATER`, which set `LOADED`. A
+// library of the system takes the hooks of the start (`system_image`). rustc asks for its directory and its environment
+// itself. subrosa binds a compile to its workspace only when a proc macro asks.
 
-/// The image asked where it runs, `flag`, or for a variable with no flag, from an image that the process loaded after
-/// its start when `LATER` holds.
-fn asked<const LATER: bool>(flag: u32) {
-    if flag != 0 {
-        record::mark(flag);
-    }
+/// Code asked where the image runs, or for a variable. It came with an image that the process loaded after its start
+/// when `LATER` holds.
+fn asked<const LATER: bool>() {
     if LATER {
         record::mark(record::LOADED);
     }
@@ -3423,25 +3419,25 @@ fn asked<const LATER: bool>(flag: u32) {
 /// `GetEnvironmentVariableW` of an image that loaded later. A proc macro that reads a variable by name can take a path
 /// of its worktree. The hook of `RtlQueryEnvironmentVariable` records the name.
 unsafe extern "system" fn later_variable_w(name: *const u16, value: *mut u16, size: u32) -> u32 {
-    asked::<true>(0);
+    asked::<true>();
     // SAFETY: forward the original ABI and arguments.
     as_late(|| unsafe { GetEnvironmentVariableW(name, value, size) })
 }
 
 unsafe extern "system" fn later_variable_a(name: *const u8, value: *mut u8, size: u32) -> u32 {
-    asked::<true>(0);
+    asked::<true>();
     // SAFETY: forward the original ABI and arguments.
     as_late(|| unsafe { GetEnvironmentVariableA(name, value, size) })
 }
 
 unsafe extern "system" fn directory_w<const LATER: bool>(size: u32, path: *mut u16) -> u32 {
-    asked::<LATER>(record::PLACE);
+    asked::<LATER>();
     // SAFETY: forward the original ABI and arguments.
     unsafe { GetCurrentDirectoryW(size, path) }
 }
 
 unsafe extern "system" fn directory_a<const LATER: bool>(size: u32, path: *mut u8) -> u32 {
-    asked::<LATER>(record::PLACE);
+    asked::<LATER>();
     // SAFETY: forward the original ABI and arguments.
     unsafe { GetCurrentDirectoryA(size, path) }
 }
@@ -3452,7 +3448,7 @@ unsafe extern "system" fn full_path_w<const LATER: bool>(
     path: *mut u16,
     part: *mut *mut u16,
 ) -> u32 {
-    asked::<LATER>(record::PLACE);
+    asked::<LATER>();
     // SAFETY: forward the original ABI and arguments.
     unsafe { GetFullPathNameW(name, capacity, path, part) }
 }
@@ -3463,7 +3459,7 @@ unsafe extern "system" fn full_path_a<const LATER: bool>(
     path: *mut u8,
     part: *mut *mut u8,
 ) -> u32 {
-    asked::<LATER>(record::PLACE);
+    asked::<LATER>();
     // SAFETY: forward the original ABI and arguments.
     unsafe { GetFullPathNameA(name, capacity, path, part) }
 }
@@ -3474,7 +3470,7 @@ unsafe extern "system" fn final_path_w<const LATER: bool>(
     capacity: u32,
     flags: u32,
 ) -> u32 {
-    asked::<LATER>(record::PLACE);
+    asked::<LATER>();
     guarded_call(
         // SAFETY: forward the original ABI and arguments.
         || unsafe { GetFinalPathNameByHandleW(file, path, capacity, flags) },
@@ -3488,7 +3484,7 @@ unsafe extern "system" fn final_path_a<const LATER: bool>(
     capacity: u32,
     flags: u32,
 ) -> u32 {
-    asked::<LATER>(record::PLACE);
+    asked::<LATER>();
     guarded_call(
         // SAFETY: forward the original ABI and arguments.
         || unsafe { GetFinalPathNameByHandleA(file, path, capacity, flags) },
@@ -3504,13 +3500,15 @@ fn told_path<const LATER: bool>(file: Handle, len: u32, capacity: u32) {
 }
 
 unsafe extern "system" fn environment_w<const LATER: bool>() -> *mut u16 {
-    asked::<LATER>(record::ENVIRON);
+    record::mark(record::ENVIRON);
+    asked::<LATER>();
     // SAFETY: the function has no precondition.
     unsafe { GetEnvironmentStringsW() }
 }
 
 unsafe extern "system" fn environment_a<const LATER: bool>() -> *mut u8 {
-    asked::<LATER>(record::ENVIRON);
+    record::mark(record::ENVIRON);
+    asked::<LATER>();
     // SAFETY: the function has no precondition.
     unsafe { GetEnvironmentStrings() }
 }

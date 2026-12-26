@@ -1927,12 +1927,12 @@ fn skipped(state: &State, path: &[u8]) -> bool {
     under(state.skip.as_bytes(), path)
 }
 
-/// Marks `PLACE` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
+/// Marks `LOADED` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
 /// environment, or the path of one of its descriptors, by `self`, `thread-self`, or a process ID, and by a thread of
-/// `task`. procfs gives no hook its caller, so `LOADED` holds too once the image called `dlopen` ([`LOADS`]).
+/// `task`. procfs gives no hook its caller, so the mark holds for each caller once the image called `dlopen` ([`LOADS`]).
 #[cfg(target_os = "linux")]
 fn procfs(path: &[u8]) {
-    let Some(rest) = path.strip_prefix(b"/proc/") else {
+    let Some(rest) = path.strip_prefix(b"/proc/").filter(|_| LOADS.load(Relaxed)) else {
         return;
     };
     let mut parts = rest.split(|&byte| byte == b'/').skip(1);
@@ -1941,10 +1941,7 @@ fn procfs(path: &[u8]) {
         entry = parts.nth(1);
     }
     if matches!(entry, Some(b"cwd" | b"environ" | b"fd")) {
-        record::mark(record::PLACE);
-        if LOADS.load(Relaxed) {
-            record::mark(record::LOADED);
-        }
+        record::mark(record::LOADED);
     }
 }
 
@@ -3439,7 +3436,7 @@ asking!(
 );
 
 unsafe extern "C" fn realpath_at(path: *const c_char, resolved: *mut c_char, at: usize) -> *mut c_char {
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the caller keeps the contract of `realpath`.
     let result = unsafe { real::realpath(path, resolved) };
     self::resolved(path, result, at);
@@ -3456,7 +3453,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn realpath_chk_at(path: *const c_char, resolved: *mut c_char, len: usize, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the type is that of `__realpath_chk`, and the caller keeps its contract.
     let result = unsafe {
         call(&NEXT, c"__realpath_chk", ptr::null_mut(), |next: RealpathChecked| {
@@ -3477,7 +3474,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn canonical_at(path: *const c_char, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the type is that of `canonicalize_file_name`, and the caller keeps its contract.
     let result = unsafe {
         call(&NEXT, c"canonicalize_file_name", ptr::null_mut(), |next: Canonical| {
@@ -3709,15 +3706,14 @@ fn read_variable(name: *const c_char, at: usize) {
             if late(at) { b'e' } else { b'E' },
             unsafe { CStr::from_ptr(name) }.to_bytes(),
         );
-        asked(at, 0);
+        asked(at);
     }
 }
 
 // Where the image runs. A process can take the path of its worktree with no read of a file: from its working directory,
-// from the resolved path of a name or of a descriptor, or from its whole environment. Each hook sets the flag of what the
-// image asked, `PLACE` or `ENVIRON`, and `LOADED` too when the code that asked came with an object that the image loaded
-// after its start. rustc asks for its working directory and its environment itself. subrosa binds a compile to its
-// workspace only when a proc macro asks.
+// from the resolved path of a name or of a descriptor, or from its whole environment. Each hook sets `LOADED` when the
+// code that asked came with an object that the image loaded after its start. rustc asks for its working directory and
+// its environment itself. subrosa binds a compile to its workspace only when a proc macro asks.
 
 /// The count of the objects of the image at its start ([`load`]): the program and each library that the loader mapped
 /// for it. The objects of the start stay loaded, and come first in the order of the loader.
@@ -3783,16 +3779,10 @@ impl Code {
 /// later, and a hook needs no look at the code.
 static LOADS: AtomicBool = AtomicBool::new(false);
 
-/// The image asked where it runs, `flag`, or for a variable with no flag, in a call that returns to `at`. A process that
-/// is not the image marks nothing (see [`own`]).
-fn asked(at: usize, flag: u32) {
-    if (flag == 0 && !LOADS.load(Relaxed)) || !tracing().is_some_and(own) {
-        return;
-    }
-    if flag != 0 {
-        record::mark(flag);
-    }
-    if LOADS.load(Relaxed) && later(at) {
+/// The image asked where it runs, or for a variable, in a call that returns to `at`. A process that is not the image
+/// marks nothing (see [`own`]).
+fn asked(at: usize) {
+    if late(at) && tracing().is_some_and(own) {
         record::mark(record::LOADED);
     }
 }
@@ -3937,7 +3927,7 @@ asking!(
 );
 
 unsafe extern "C" fn getcwd_at(buffer: *mut c_char, size: usize, at: usize) -> *mut c_char {
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the type is that of `getcwd`, and the caller keeps its contract.
     unsafe { call(&GETCWD, c"getcwd", ptr::null_mut(), |next: Getcwd| next(buffer, size)) }
 }
@@ -3952,7 +3942,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn getcwd_chk_at(buffer: *mut c_char, size: usize, len: usize, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the type is that of `__getcwd_chk`, and the caller keeps its contract.
     unsafe {
         call(&NEXT, c"__getcwd_chk", ptr::null_mut(), |next: GetcwdChecked| {
@@ -3970,7 +3960,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn getwd_at(buffer: *mut c_char, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the type is that of `getwd`, and the caller keeps its contract.
     unsafe { call(&NEXT, c"getwd", ptr::null_mut(), |next: Getwd| next(buffer)) }
 }
@@ -3984,7 +3974,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn current_dir_name_at(at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at, record::PLACE);
+    asked(at);
     // SAFETY: the type is that of `get_current_dir_name`, and it has no precondition.
     unsafe { call(&NEXT, c"get_current_dir_name", ptr::null_mut(), |next: Named| next()) }
 }
@@ -3997,7 +3987,10 @@ asking!(
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" fn environ_at(at: usize) -> *mut *const *const c_char {
-    asked(at, record::ENVIRON);
+    if tracing().is_some_and(own) {
+        record::mark(record::ENVIRON);
+    }
+    asked(at);
     // SAFETY: `_NSGetEnviron` has no precondition.
     unsafe { _NSGetEnviron() }
 }
@@ -4056,7 +4049,7 @@ unsafe extern "C" fn fcntl_at(command: c_int, at: usize) -> usize {
     const PATHS: [c_int; 2] = [50, 102];
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     if PATHS.contains(&command) {
-        asked(at, record::PLACE);
+        asked(at);
     }
     // SAFETY: the table holds `fcntl`, and a function pointer has the size of `usize`.
     unsafe { next::<usize>(&NEXT, c"fcntl") }.unwrap_or_default()

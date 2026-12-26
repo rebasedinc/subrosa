@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | 0..4 | The magic word `SRT1` |
 //! | 4..8 | The length: the end of the bytes that the events reserved, at most [`BOUND`] |
-//! | 8..12 | [`GAP`] (bit 0), [`CLOCK`] (bit 1), [`ENTROPY`] (bit 2), [`UNVERIFIED`] (bit 3), [`UNSAMPLED`] (bit 4), [`ENVIRON`] (bit 5), [`PLACE`] (bit 6), [`LOADED`] (bit 7), [`UNATTRIBUTED`] (bit 8) |
+//! | 8..12 | [`GAP`] (bit 0), [`CLOCK`] (bit 1), [`ENTROPY`] (bit 2), [`UNVERIFIED`] (bit 3), [`UNSAMPLED`] (bit 4), [`ENVIRON`] (bit 5), [`LOADED`] (bit 6), [`UNATTRIBUTED`] (bit 7) |
 //! | 12..16 | The ID of the process that made the record |
 //! | 16..24 | The start time of that process, in the units of its host |
 //!
@@ -130,20 +130,18 @@ pub const UNVERIFIED: u32 = 1 << 3;
 pub const UNSAMPLED: u32 = 1 << 4;
 /// The image read its whole environment. The reader takes it as set on a host of [`UNSEEN_ENVIRONMENT`].
 pub const ENVIRON: u32 = 1 << 5;
-/// The image asked for its working directory, or for the resolved path of a name or of a descriptor.
-pub const PLACE: u32 = 1 << 6;
 /// Code that the image loaded after its start read its environment or a variable of it, or asked for its place, or can
 /// read its environment with no call that the tracer sees. rustc loads proc macros so.
-pub const LOADED: u32 = 1 << 7;
+pub const LOADED: u32 = 1 << 6;
 /// Code that the image loaded after its start can have received a native metadata reply that no event marks
 /// ([`LATER`]): one that its trace cannot validate, or one through a library of the start, as a proc macro with
 /// `-C prefer-dynamic` calls the standard library of rustc.
-pub const UNATTRIBUTED: u32 = 1 << 8;
+pub const UNATTRIBUTED: u32 = 1 << 7;
 /// Whether the C library of the host gives the environment of an image in a variable that no hook sees, so that each
 /// image can read its whole environment with no call (Linux). A record then holds [`ENVIRON`] as set.
 pub const UNSEEN_ENVIRONMENT: bool = cfg!(target_os = "linux");
 /// Each flag that the tracer sets.
-const FLAGS: u32 = GAP | CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | ENVIRON | PLACE | LOADED | UNATTRIBUTED;
+const FLAGS: u32 = GAP | CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | ENVIRON | LOADED | UNATTRIBUTED;
 /// The bit of the word of a frame whose writer did not end its event.
 const PENDING: u32 = 1 << 31;
 /// The bit of the word of a frame that holds the event of a call before the call.
@@ -174,8 +172,6 @@ pub struct Record<'a> {
     pub entropy: bool,
     /// Whether the image read its whole environment ([`ENVIRON`], [`UNSEEN_ENVIRONMENT`]).
     pub environ: bool,
-    /// Whether the image asked where it runs ([`PLACE`]).
-    pub place: bool,
     /// Whether code that the image loaded after its start learned its environment or its place ([`LOADED`]).
     pub loaded: bool,
     /// Whether code that the image loaded after its start can have received a metadata reply that no event marks
@@ -363,7 +359,6 @@ pub fn parse(bytes: &[u8]) -> Option<Record<'_>> {
         clock: flags & CLOCK != 0,
         entropy: flags & ENTROPY != 0,
         environ: UNSEEN_ENVIRONMENT || flags & ENVIRON != 0,
-        place: flags & PLACE != 0,
         loaded: flags & LOADED != 0,
         unattributed: flags & UNATTRIBUTED != 0,
     };

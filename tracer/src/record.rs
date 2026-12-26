@@ -218,15 +218,13 @@ pub(crate) const UNSAMPLED: u32 = 1 << 4;
 /// variable `environ`, which no hook sees, so subrosa takes it as set there. A subrosa that runs under the trace gives it
 /// for the processes of its runs ([`sr_observe`]).
 pub(crate) const ENVIRON: u32 = 1 << 5;
-/// The image asked for its working directory, or for the resolved path of a name or of a descriptor.
-pub(crate) const PLACE: u32 = 1 << 6;
 /// Code that the image loaded after its start, as a proc macro of rustc, read its environment or a variable of it, or
 /// asked for its place, or can read the environment with no call that the tracer sees.
-pub(crate) const LOADED: u32 = 1 << 7;
+pub(crate) const LOADED: u32 = 1 << 6;
 /// Code that the image loaded after its start can have received a native metadata reply that no event marks
 /// ([`crate::metadata::LATER`]): one that the validator cannot reproduce, or one through a library of the start, as a
 /// proc macro with `-C prefer-dynamic` calls the standard library of rustc.
-pub(crate) const UNATTRIBUTED: u32 = 1 << 8;
+pub(crate) const UNATTRIBUTED: u32 = 1 << 7;
 /// The bit of the word of a frame whose writer has not ended its event.
 const PENDING: u32 = 1 << 31;
 /// The bit of the word of a frame that holds the event of a call before the call ([`intent`]). Its call can have its
@@ -730,7 +728,7 @@ fn observe(
         true
     }
     let whole = !prefix.is_empty() && prefix.len() < PATH && !prefix.contains(&0);
-    let places = ENVIRON | PLACE | LOADED;
+    let places = ENVIRON | LOADED;
     if !whole || flags & !(CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | places) != 0 || !each(events, |_, _| {}) {
         return 2;
     }

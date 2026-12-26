@@ -224,10 +224,13 @@ fn fetched(cache: &Path, origin: &Origin) -> Result<Revision, Diagnostic> {
     Revision::of_hex(first).ok_or_else(|| failed("fetch", origin.url(), "FETCH_HEAD names no revision"))
 }
 
-/// SR8006: `origin` has no `reference`.
+/// SR8006: `origin` does not hold `reference`.
 fn absent(origin: &Origin, reference: &Reference) -> Diagnostic {
-    Diagnostic::error("SR8006", format!("`{}` has no {}", origin.url(), reference.shown()))
-        .help("a force push can remove a revision: name another one, or a branch or a tag")
+    Diagnostic::error(
+        "SR8006",
+        format!("`{}` does not hold {}", origin.url(), reference.shown()),
+    )
+    .help("a force push can remove a revision: name another one, or a branch or a tag")
 }
 
 /// The revision that `reference` names now at `origin`, with a tag peeled to its commit. A revision needs no resolve.

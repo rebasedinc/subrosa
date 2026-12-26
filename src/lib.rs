@@ -39,6 +39,7 @@ mod code;
 mod scratch;
 
 #[cfg(test)]
+#[cfg(unix)]
 #[path = "../tests/support/alone.rs"]
 mod alone;
 

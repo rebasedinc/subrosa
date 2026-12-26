@@ -3033,9 +3033,10 @@ dependencies = [
 
 [[package]]
 name = "rsasync"
-version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#27473462ffbec0556fcc5504f821e20ba9dfe625"
+version = "0.1.0-alpha.3"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#2befc56e7d0b8f769404beaabdf79f66766015dc"
 dependencies = [
+ "rssocket",
  "rstypes",
 ]
 
@@ -3080,9 +3081,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rssocket"
+version = "0.1.0-alpha.3"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#2befc56e7d0b8f769404beaabdf79f66766015dc"
+
+[[package]]
 name = "rstypes"
-version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#27473462ffbec0556fcc5504f821e20ba9dfe625"
+version = "0.1.0-alpha.3"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#2befc56e7d0b8f769404beaabdf79f66766015dc"
 
 [[package]]
 name = "rusqlite"

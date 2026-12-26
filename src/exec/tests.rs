@@ -1319,18 +1319,19 @@ fn a_test_file_that_no_compile_reads_is_named_without_a_test_crate() {
 /// Contract: an action that runs again for a key with a record keeps that record, which
 /// wins. A nondeterminism finding holds both the record's tree and the run's tree. It is no error, and the outcome
 /// takes the winner. A binary names objects by path, so a link in another directory produces another tree. On Linux
-/// and macOS that is by design: the binary names its objects or `.dwo` files there for the debugger, so
-/// it is no finding. The unmanaged MSVC link of this test names its paths in the PDB, so on Windows it is a finding.
-/// Catches lost findings, findings for equal trees, second records that fail the build or replace the first, outcomes
-/// that keep losing directories, and needless compiles after an interruption removes the invocation index.
+/// and macOS that is by design: the binary, and each Linux library, names its objects or `.dwo` files there for the
+/// debugger, so it is no finding. The unmanaged MSVC link of this test names its paths in the PDB, so on Windows it is
+/// a finding. Catches lost findings, findings for equal trees, a finding for a Linux library, second records that fail
+/// the build or replace the first, outcomes that keep losing directories, and needless compiles after an interruption
+/// removes the invocation index.
 /// Each surviving result holds its observed input paths. An index with a different path set forces another run.
-/// The release profile gives each new compile its own directory.
+/// The release profile gives each new compile its own directory. With no optimization, the library holds code.
 #[test]
 fn a_second_tree_for_one_key_is_a_finding() {
     let mut scratch = Scratch::new();
     let one = scratch.dir.join("one");
     let manifest = fs::read_to_string(one.join("subrosa.toml")).unwrap();
-    let profile = "\n[profile.traced]\ninherits = \"release\"\ndebug = \"full\"\n";
+    let profile = "\n[profile.traced]\ninherits = \"release\"\ndebug = \"full\"\nopt-level = 0\n";
     fs::write(one.join("subrosa.toml"), format!("{manifest}{profile}")).unwrap();
     age(&one);
     scratch.request.profile = "traced".to_owned();
@@ -1360,14 +1361,13 @@ fn a_second_tree_for_one_key_is_a_finding() {
     scratch.plan(&one);
     let (again, processes) = scratch.run(&one, Mode::Build);
     assert_eq!(processes.len(), 3);
-    let findings = &again.report.findings;
-    assert!(findings.iter().all(|(_, record, run)| record != run), "{findings:?}");
     let app = record(&scratch.store(), first.actions[2].as_ref().unwrap());
-    let found = findings.iter().find(|(action, ..)| *action == 2);
-    assert_eq!(found.is_some(), cfg!(windows), "{findings:?}");
-    if let Some((_, recorded, built)) = found {
-        assert_eq!((*recorded == app.tree, *built == app.tree), (true, false));
-    }
+    let findings = &again.report.findings;
+    let found: Vec<_> = (findings.iter())
+        .map(|(action, recorded, built)| (*action, *recorded == app.tree, *built == app.tree))
+        .collect();
+    let link = cfg!(windows).then_some((2, true, false));
+    assert_eq!(found, Vec::from_iter(link), "{findings:?}");
     assert_eq!(*again.outcome.unwrap(), *first);
 }
 

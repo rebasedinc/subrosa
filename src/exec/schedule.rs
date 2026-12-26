@@ -2360,7 +2360,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         let dir = self.unpublished.dirs[index].take();
         self.exec.written.extend(written);
         // Incremental compiles depend on slot state, and rustc renames objects on every run, so different trees for
-        // equal keys are no findings. A link that names its directory gives another tree in another directory, so a run
+        // equal keys are no findings. An output that names its directory is another tree in another directory, so a run
         // again after its invocation record went is no finding.
         let moved = dir.is_some_and(|dir| dir != winner.dir)
             && (self.exec.own.contains(&index)

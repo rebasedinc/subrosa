@@ -1903,18 +1903,18 @@ impl Lowering {
             && !crate::project::custom_link(codegen.flags(names))
     }
 
-    /// Whether action `index` links with debug information outside a slot, which names the output directory of its run.
-    /// An Apple link names its objects in its debug map, and ld64 derives `LC_UUID` from that map also when rustc strips
-    /// it. A Linux link names its `.dwo` files, unless it holds its debug data ([`Lowering::holds_debug`]).
+    /// Whether action `index` writes code with debug information outside a slot, which names the output directory of its
+    /// run. An Apple link names its objects in its debug map, and ld64 derives `LC_UUID` from that map also when rustc
+    /// strips it. Each Linux object names its `.dwo` file, unless it holds its debug data ([`Lowering::holds_debug`]).
     pub(crate) fn names_its_directory(&self, units: &Units, names: &Interner, index: usize) -> bool {
         let (unit, run) = self.unit(index);
         let u = &units.units[unit];
         let facts = self.facts(u);
-        !run && linked(u)
+        !run && !self.checks(unit)
             && !self.incremental(units, names, unit)
             && units.codegen[u.codegen.index()].debug != "none"
-            && (facts.has("target_vendor", Some("apple"))
-                || (facts.has("target_os", Some("linux")) && !self.holds_debug(units, names, unit)))
+            && (linked(u) && facts.has("target_vendor", Some("apple"))
+                || facts.has("target_os", Some("linux")) && !self.holds_debug(units, names, unit))
     }
 
     /// Whether the compile of `unit` holds its debug data itself, so it names no file of the store: a compile with

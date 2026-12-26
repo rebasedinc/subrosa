@@ -155,10 +155,14 @@ async fn buffer(
     if rt::coordinator::is_worker() || crate::sys::process::program().is_none() {
         return reply(stdout, &path, version, digest, checked);
     }
+    let mut text = Vec::<u8>::new();
+    let verdict = reply(&mut text, &path, version, digest, checked);
     // Only the one-shot command owns the editor's streams. An interrupt can discard
     // the result while a write waits for the editor to read it.
     rt::request_io("sr-draft-reply", move || {
-        Ok(reply(&mut std::io::stdout().lock(), &path, version, digest, checked))
+        // The editor can close its pipe at any record. Keep the verdict of the check.
+        drop(std::io::stdout().lock().write_all(&text));
+        Ok(())
     })
     .await
     .map_err(|error| {
@@ -166,7 +170,8 @@ async fn buffer(
             Diagnostic::error("SR5004", format!("cannot start the editor reply: {error}")),
             EXIT_FAILED,
         )
-    })?
+    })?;
+    verdict
 }
 
 /// Identifies each record by the document, its version and the digest of the input.

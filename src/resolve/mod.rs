@@ -26,8 +26,8 @@ use std::{
 pub use encode::Index;
 pub use explain::{Explanation, explain};
 pub use lock::{
-    Added, Addition, Bound, Drafted, Locked, Minimum, Move, Nightly, Owner, Precise, Replayed, Report, Resolved,
-    Solved, Update, Updated, file, holds, instant, lowest, unsolved,
+    Added, Addition, Audited, Bound, Drafted, Locked, Minimum, Move, Nightly, Owner, Precise, Replayed, Report,
+    Resolved, Solved, Update, Updated, file, holds, instant, lowest, unsolved,
 };
 pub(crate) use lock::{
     CargoLock, Stable, ToolBindings, ToolDeclaration, ToolSolution, allowance, cargo_source, dist, duplicates,

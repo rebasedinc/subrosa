@@ -50,21 +50,9 @@ cause = "SR6019. The audit of the Cargo files also reads `fuzz/Cargo.lock`, whic
 until = 2027-03-31
 
 [[supply-chain]]
-project = "dtolnay/semver"
-workspace = "."
-cause = "SR1002. The audit of the Cargo files of one package with a `fuzz` directory asks for a `[workspace]`."
-until = 2027-03-31
-
-[[supply-chain]]
 project = "oxc-project/oxc"
 workspace = "."
 cause = "SR6019. The import takes the RustSec URL in `db-urls` as a foreign source that needs a signature."
-until = 2027-03-31
-
-[[supply-chain]]
-project = "serde-rs/json"
-workspace = "."
-cause = "SR1002. The audit of the Cargo files of one package with a `fuzz` directory asks for a `[workspace]`."
 until = 2027-03-31
 
 [[supply-chain]]

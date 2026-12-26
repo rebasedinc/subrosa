@@ -151,6 +151,11 @@ impl Scratch {
         output
     }
 
+    /// Writes the lock that the manifests need.
+    fn lock(&self) {
+        assert_eq!(self.sr(&["lock", "--offline"]).status.code(), Some(0));
+    }
+
     /// The exit code and the stdout of `sr <args>` in the store `store` beside the workspace, as [`Scratch::command`]
     /// runs it.
     fn sr_in(&self, store: &str, args: &[&str]) -> (Option<i32>, String) {

@@ -728,20 +728,8 @@ impl Query for Coverage {
             graph.items[id].entry.member = true;
             members.insert(name, id);
         }
-        let mut locked = false;
         for (index, domain) in outline.domains.iter().enumerate() {
-            let file = resolve::file(index, &domain.name);
-            let Some(bytes) = cx.read(&root.native().join(&file)).await? else {
-                continue;
-            };
-            let lock::Read::One(lock) =
-                lock::read(&bytes).map_err(|e| invalid(format!("cannot check {file}: {}", e.message)))?
-            else {
-                return Err(invalid(format!(
-                    "resolve the merge conflict in {file} before the full-lock check"
-                )));
-            };
-            locked = true;
+            let lock = cx.get::<resolve::Audited>(&(root.clone(), index)).await?;
             let paths = &mut locals[outline.workspace(index)];
             graph.native(&lock.packages, &lock.members, paths, &members)?;
             // Cargo has no separate solutions for older Rust versions.
@@ -756,14 +744,8 @@ impl Query for Coverage {
         }
         for (workspace, file) in outline.cargo_locks() {
             let Some(bytes) = cx.read(&root.dir.join(&file)).await? else {
-                if !locked {
-                    return Err(invalid(
-                        "the full-lock check needs a Cargo.lock or subrosa.lock file".into(),
-                    ));
-                }
                 continue;
             };
-            locked = true;
             let cargo =
                 lock::cargo::read(&bytes).map_err(|e| invalid(format!("cannot check {file}: {}", e.message)))?;
             let paths = &mut locals[workspace];

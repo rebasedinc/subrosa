@@ -2644,11 +2644,16 @@ fn full_lock_keeps_native_solutions_out_of_the_cargo_comparison() {
     let scratch = locked_archive("supply-msrv", &index);
     scratch.write("Cargo.lock", "version=4\n[[package]]\nname='util'\nversion='1.0.0'\n");
     scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\nrust-version='1.80'\n",
+    );
+    scratch.write(
         "subrosa.lock",
         "version = \"1.0\"\n\n[options]\nduplicates = \"deny-public\"\nmin-publish-age = \"1 week\"\n\n\
          [member.util]\ndir = \"util\"\nrust-version = \"1.80.0\"\n\n[solution.\"msrv 1.80.0\"]\n\n\
          [solution.\"msrv 1.80.0\".\"cfg-if 1\"]\nversion = \"1.0.4\"\n\
-         sha256 = \"9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801\"\n",
+         sha256 = \"9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801\"\n\n\
+         [bindings.\"msrv 1.80.0\"]\nutil = []\n",
     );
     let audit = |policy: &str, code, evidence: &str| {
         scratch.root(
@@ -2708,6 +2713,27 @@ fn full_lock_reuses_facts_but_checks_current_yanks() {
     assert_eq!(refused.status.code(), Some(1), "{text}");
     assert!(text.contains("package `cfg-if 1.0.4` violates `yanked`"), "{text}");
     assert!(records(&text, "build").is_empty(), "{text}");
+}
+
+/// An edit can name a dependency that the lock does not hold yet. The audit must not pass over it.
+#[test]
+fn an_audit_refuses_a_lock_without_a_new_dependency() {
+    let scratch = locked_archive("supply-old-lock", super::sources::CFG_IF);
+    scratch.root(&["util"], concat!(
+        "[policy.supply-chain]\nscope='full-lock'\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+    ));
+    let index = format!("index={}", scratch.0.join("registry").display());
+    assert_eq!(scratch.sr(&["lock", "--set", &index]).status.code(), Some(0));
+    let manifest = fs::read_to_string(scratch.0.join("util/subrosa.toml")).unwrap();
+    scratch.write("util/subrosa.toml", &format!("{manifest}[deps]\ncfg-if='1'\n"));
+    let out = scratch.sr(&["audit", "--set", &index]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error[SR6008]: `subrosa.lock` needs a change, and `--locked` forbids it"),
+        "{stderr}"
+    );
 }
 
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
@@ -2817,6 +2843,7 @@ fn full_lock_checks_an_unlinked_registry_version() {
         "[policy.supply-chain]\nscope='full-lock'\n",
         "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
     ));
+    other.lock();
     let store = scratch.0.join("store");
     let offline = || {
         let args = ["audit", "--offline", "--set", &setting, "--format", "json"];
@@ -2877,6 +2904,7 @@ fn a_build_scan_follows_dependencies_and_rechecks_changed_files() {
             "bypass=[{crate='helper',allow-globs=['sample.*']}]\\n\" }\n",
         ),
     );
+    scratch.lock();
     let audit = || scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
     let (code, out) = audit();
     assert_eq!(code, Some(0), "{out}");
@@ -2922,7 +2950,6 @@ fn a_changed_script_cancels_the_bypass_and_checks_the_file() {
     scratch.write("tool/src/lib.rs", "");
     scratch.write("tool/build.rs", "fn main() {}\n");
     scratch.write("tool/generator", "changed");
-    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='tool'\nversion='1.0.0'\n");
     fs::write(
         scratch.0.join("fixed.gz"),
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
@@ -2939,6 +2966,7 @@ cargo-policy={{ 'deny.toml'="[bans.build]\ninclude-workspace=true\nbypass=[{{cra
 "#
         ),
     );
+    scratch.lock();
     let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
     assert_eq!(code, Some(2), "{out}");
     let findings: Vec<_> = records(&out, "diagnostic")
@@ -2979,7 +3007,7 @@ fn audit_preserves_cargo_deny_exit_bits_on_request() {
             "snapshot={source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
         ),
     );
-    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='app'\nversion='1.0.0'\n");
+    scratch.lock();
     for (args, expected) in [(&["audit"][..], 1), (&["audit", "--deny-exit-code"][..], 14)] {
         let output = scratch.sr(args);
         assert_eq!(output.status.code(), Some(expected));
@@ -3074,7 +3102,9 @@ fn a_locked_git_member_keeps_its_license_check_offline() {
     let url = git::file_url(&up);
     scratch.write(
         "util/subrosa.toml",
-        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n",
+        &format!(
+            "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nnested={{git='{url}',branch='HEAD'}}\n"
+        ),
     );
     scratch.write(
         "Cargo.lock",
@@ -3096,6 +3126,7 @@ fn a_locked_git_member_keeps_its_license_check_offline() {
         );
         scratch.sr_in("audit", args)
     };
+    assert_eq!(audit("['MIT','ISC']", &["lock"]).0, Some(0));
     let (code, out) = audit("['MIT','ISC']", &["audit", "--format", "json"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(records(&out, "diagnostic").is_empty(), "{out}");
@@ -3739,11 +3770,12 @@ fn a_build_for_ci_takes_no_incremental_slot() {
 #[test]
 fn full_lock_follows_external_cargo_paths() {
     let scratch = Scratch::new("audit-path");
-    scratch.root(&["util"], concat!(
+    let policy = concat!(
         "[policy.supply-chain]\nscope='full-lock'\n",
         "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
-        "unknown-registries='allow'\ndeny=[{package='external',reason='replace this crate'}]\n",
-    ));
+        "unknown-registries='allow'\n",
+    );
+    scratch.root(&["util"], policy);
     scratch.write(
         "util/subrosa.toml",
         "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nother={package='external',path='../../external'}\n",
@@ -3765,6 +3797,10 @@ fn full_lock_follows_external_cargo_paths() {
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
     )
     .unwrap();
+    scratch.lock();
+    // The resolver takes no denied crate, so the team denies this one after the lock.
+    let denied = format!("{policy}deny=[{{package='external',reason='replace this crate'}}]\n");
+    scratch.root(&["util"], &denied);
     let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
     assert_eq!(code, Some(1), "{stdout}");
     let messages: Vec<_> = records(&stdout, "diagnostic")
@@ -3787,6 +3823,8 @@ fn full_lock_follows_external_cargo_paths() {
         "[package]\nname='external'\nversion='1.2.3'\nlicense='ISC'\n",
     );
     let check = |path: &str, version: &str, patch: &str, expected: &[&str]| {
+        scratch.write("subrosa.toml", &format!("{policy}{patch}"));
+        scratch.lock();
         scratch.write(
             "subrosa.toml",
             &format!(
@@ -3824,6 +3862,7 @@ fn full_lock_follows_external_cargo_paths() {
     ] {
         scratch.write("util/subrosa.toml", &member.replace("[deps]", table));
         scratch.write("subrosa.toml", &format!("{policy}license-exclude-{filter}=true\n"));
+        scratch.lock();
         let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
         assert_eq!(code, Some(if denied { 12 } else { 8 }), "{table} {filter}: {out}");
         assert!(out.contains("package `external 1.2.3` violates `source`"), "{out}");
@@ -3842,6 +3881,7 @@ fn full_lock_follows_external_cargo_paths() {
     for (flag, exit) in [("windows_raw_dylib", 0), ("not(windows_raw_dylib)", 12)] {
         let condition = format!(",when='cfg(all(windows,{flag}))'}}\n[cfg]\nwindows_raw_dylib=[]");
         scratch.write("util/subrosa.toml", &member.replace('}', &condition));
+        scratch.lock();
         let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
         assert_eq!(code, Some(exit), "{flag}: {out}");
     }
@@ -4047,6 +4087,7 @@ fn signed_reviews_recheck_warm_archive_identity_and_trust() {
         "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\nrequire-reviews=['deploy']\n",
         "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n"
     ));
+    scratch.lock();
     let dir = scratch.0.parent().unwrap().join("reviews");
     fs::create_dir(&dir).unwrap();
     let path = dir.join(format!("{HASH}.note"));
@@ -4112,6 +4153,7 @@ fn cargo_vet_requires_an_unbroken_chain_for_each_criterion() {
         "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\ncargo-vet=true\n",
         "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n"
     ));
+    scratch.lock();
     let config = "[imports.team]\nurl='https://team.example/audits.toml'\n";
     let base = "[[audits.team.audits.cfg-if]]\nversion='1.0.3'\ncriteria='safe-to-deploy'\n";
     let delta = "[[audits.cfg-if]]\ndelta='1.0.3 -> 1.0.4'\ncriteria='safe-to-deploy'\n";
@@ -4284,11 +4326,6 @@ fn an_ignored_advisory_needs_an_installable_patch() {
         include_bytes!("../fixtures/advisory/patched.tar.gz"),
     )
     .unwrap();
-    let lock = fs::read_to_string(scratch.0.join("Cargo.lock")).unwrap();
-    scratch.write(
-        "Cargo.lock",
-        &format!("{lock}[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['cfg-if']\n"),
-    );
     scratch.root(&["util"],concat!(
         "[policy.supply-chain]\nscope='full-lock'\npatched='deny'\n",
         "snapshot={source='snapshot.gz',sha256='6cd6a746a296d59077a7220753a8b20383b87bc26c95bc500890f4e62ec68722'}\n",
@@ -4299,14 +4336,9 @@ fn an_ignored_advisory_needs_an_installable_patch() {
             "util/subrosa.toml",
             &format!("[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\ncfg-if='{req}'\n"),
         );
-        let result = scratch.sr(&[
-            "audit",
-            "--deny-exit-code",
-            "--format",
-            "json",
-            "--set",
-            &format!("index={}", scratch.0.join("registry").display()),
-        ]);
+        let index = format!("index={}", scratch.0.join("registry").display());
+        assert_eq!(scratch.sr(&["lock", "--set", &index]).status.code(), Some(0));
+        let result = scratch.sr(&["audit", "--deny-exit-code", "--format", "json", "--set", &index]);
         let text = String::from_utf8(result.stdout).unwrap();
         assert_eq!(result.status.code(), Some(code), "{text}");
         text
@@ -4346,6 +4378,7 @@ cargo-policy = {{".cargo/audit.toml"="{settings}"}}
 "#
             ),
         );
+        scratch.lock();
         let out = scratch.sr(&[
             "audit",
             "--format",

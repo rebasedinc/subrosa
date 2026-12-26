@@ -30,6 +30,7 @@ Keep `signed_advisories` and `signed_reviews` when present.
 
 A summary can precede a refusal. Check warnings and report the actual scope.
 
+- `SR6008` means a lock misses a dependency of a manifest. Run `sr lock`, or update `Cargo.lock` with Cargo. Then audit again.
 - `SR6019` means required evidence is unavailable or invalid. Restore trusted inputs before retrying.
 - On `SR7007`, restore the missing offline input. Even [vendored sources](vendor.md) can require registry metadata for an audit.
 - `SR6020` identifies a violation. Keep the package, version, rule, notes and help. Stop execution and reuse.

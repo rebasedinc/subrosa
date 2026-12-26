@@ -164,6 +164,22 @@ impl Query for Replayed {
     }
 }
 
+/// The lock of one domain as the audit reads it, keyed by the root and the index of the domain. The audit judges each
+/// record itself, so a lock with matching inputs replays, also with a record that a policy forbids. Else it settles as
+/// [`Replayed`] does.
+#[derive(Debug)]
+pub struct Audited;
+
+impl Query for Audited {
+    const NAME: &'static str = "Audited";
+    type Key = (Root, usize);
+    type Value = Lock;
+
+    async fn compute(cx: &mut Cx<'_>, (root, domain): &(Root, usize)) -> Result<Lock, Failure> {
+        settle(cx, root, *domain, Settle::Audit).await
+    }
+}
+
 /// The lock that a resolve of one domain would write, keyed by the root and the index of the domain.
 /// It writes nothing, and reads `Drift`, so each run drafts again and no run keeps a lock that is not
 /// written. Its [`Resolved`] names each changed input and each move, or that the lock replays.
@@ -426,6 +442,8 @@ enum Settle<'u> {
     Lock,
     /// The lock that a plan reads ([`Replayed`]).
     Plan,
+    /// The lock that the audit reads ([`Audited`]).
+    Audit,
     /// `sr why lock`, which writes nothing.
     Draft,
     /// `sr update`, which relaxes the preferences.
@@ -449,7 +467,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         _ => None,
     };
     let (update, draft) = match how {
-        Settle::Lock | Settle::Plan | Settle::Minimum(_) | Settle::Nightly => (None, false),
+        Settle::Lock | Settle::Plan | Settle::Audit | Settle::Minimum(_) | Settle::Nightly => (None, false),
         Settle::Draft => (None, true),
         Settle::Update(update) => (Some(update), false),
         Settle::Add(_) => (relaxed.as_ref(), true),
@@ -565,10 +583,8 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     let planned = matches!(how, Settle::Plan | Settle::Minimum(_) | Settle::Nightly);
     let mut forbidden = Vec::new();
     if current && let Some(Read::One(lock)) = &mut read {
-        let checked = store
-            .as_ref()
-            .zip(seen)
-            .is_some_and(|(store, seen)| store.checked(&proof_key(seen, proof)));
+        let checked = matches!(how, Settle::Audit)
+            || (store.as_ref().zip(seen)).is_some_and(|(store, seen)| store.checked(&proof_key(seen, proof)));
         if planned && !checked {
             let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
             forbidden = self::forbidden(&file, lock, &request, cx.names(), now).map_err(resource)?;
@@ -597,7 +613,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
-    let completion = if matches!(how, Settle::Lock | Settle::Plan)
+    let completion = if matches!(how, Settle::Lock | Settle::Plan | Settle::Audit)
         && tools.is_empty()
         && outline.domains.len() == 1
         && request.patches.is_empty()
@@ -615,7 +631,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     let mut solving = None;
     if let Some(completion) = &completion {
         metadata.indexes_read = Some(Default::default());
-        if matches!(how, Settle::Plan)
+        if matches!(how, Settle::Plan | Settle::Audit)
             && locked
             && root.trial.is_some()
             && cx.lent::<Origins>().is_some_and(|origins| origins.net.offline())
@@ -4116,7 +4132,9 @@ fn differ(changed: &mut Vec<String>, what: &str, new: &[String], old: &[String])
 /// SR6008: `--locked` and a lock that needs a change. Names each input that changed.
 fn stale(file: &str, read: Option<&Read>, inputs: &Lock) -> Diagnostic {
     let error = Diagnostic::error("SR6008", format!("`{file}` needs a change, and `--locked` forbids it"));
-    (changed(file, read, inputs).into_iter()).fold(error, Diagnostic::note)
+    (changed(file, read, inputs).into_iter())
+        .fold(error, Diagnostic::note)
+        .help("run `sr lock`, then commit the lock")
 }
 
 /// Notes differences between lock `file`'s `read` inputs and `inputs`. Names a missing or conflicted lock, changed

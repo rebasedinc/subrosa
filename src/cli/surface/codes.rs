@@ -1745,7 +1745,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR6008",
         summary: "a lock needs a change",
         explanation: "`--locked` forbids each change of a lock, and the inputs of the lock differ from the \
-                      manifests. `sr ci --plan` and `sr ci --partition` imply `--locked`, so that \
+                      manifests. `sr audit` implies `--locked`, so that no dependency escapes its checks. \
+                      `sr ci --plan` and `sr ci --partition` imply it too, so that \
                       each shard runs the lock of its plan. The message names each input that changed. Run the \
                       command without `--locked`, or run `sr lock`, and commit the lock. In a trial, `--locked` \
                       forbids each change of `Cargo.lock`, as Cargo does. The trial completes its own lock, also with \

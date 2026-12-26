@@ -25,6 +25,7 @@ Some rules also affect version selection. A ban can prevent resolution even when
    An empty list denies all build scripts. By default, that includes workspace scripts. If you omit the list, Subrosa permits them.
 2. Run `sr build --locked`. Expect `SR6020` to name the package and `build-script`, even after a successful build.
 
+On `SR6008`, run `sr lock` first. The lock misses a dependency that a manifest names.
 On `SR6019`, restore the required advisory snapshot. A refresh keeps an explicit snapshot pin.
 
 Before you change a rule, [trace the dependency](trace-a-dependency.md).

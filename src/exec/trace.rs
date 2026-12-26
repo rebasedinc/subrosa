@@ -519,10 +519,10 @@ async fn write(
 }
 
 /// The prefixes that each trace leaves out: the store, the private directory, the temporary directory of each run, the
-/// keyed sysroots, the kernel filesystems of Unix, and the private directory of the machine admission, each also by its
-/// real path. Gives the lines, and the names that a path can embed and stay out ([`Tracer::skips`]): those of the
-/// store, and the `lib/rustlib/` of the sysroot. A sysroot such as `/usr` is too short a name to embed, so only its
-/// `lib/rustlib/` is one.
+/// keyed sysroots, the kernel filesystems of Unix, the private directory of the machine admission, and the images of the
+/// .NET Framework, each also by its real path. Gives the lines, and the names that a path can embed and stay out
+/// ([`Tracer::skips`]): those of the store, and the `lib/rustlib/` of the sysroot. A sysroot such as `/usr` is too
+/// short a name to embed, so only its `lib/rustlib/` is one.
 fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, Vec<String>) {
     let mut lines = Vec::new();
     spelled(store, &mut lines);
@@ -549,6 +549,13 @@ fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, Vec<String>) {
     #[cfg(windows)]
     for path in (std::iter::once(store).chain(sysroots.iter().map(PathBuf::as_path))).chain(admission.as_deref()) {
         native(path, &mut lines);
+    }
+    // The .NET Framework keeps a precompiled image of each assembly there, and NGen replaces an image at any time. An
+    // image holds nothing that its assembly does not give, and .NET looks up that assembly, so the trace holds it.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let images = sources(&Path::new(&root).join("assembly"));
+        lines.extend(images.into_iter().map(|dir| format!("{dir}NativeImages_")));
     }
     (lines.join("\n"), embedded)
 }

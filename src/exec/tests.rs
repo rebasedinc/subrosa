@@ -5316,6 +5316,45 @@ fn an_image_that_changes_before_its_run_loads_it_is_a_correct_input() {
     );
 }
 
+/// Contract: on Windows, a build script that starts PowerShell gets the precompiled images of .NET, as under Cargo.
+/// NGen replaces an image at any time, so no image is an input, and the assembly of each image is one. Catches a switch
+/// that turns the images off, so that each start of PowerShell or MSBuild takes ten times as long. Also catches an
+/// image in the observed set, which stops a build while NGen runs, and a missing assembly, whose update then keeps an
+/// old result. Oracle: the modules that Windows lists for the process, and the assembly cache of the .NET Framework.
+#[cfg(windows)]
+#[test]
+fn a_script_loads_the_images_of_dotnet_and_observes_their_assemblies() {
+    let scratch = Scratch::new();
+    let script = r#"fn main() {
+    let modules = "[Diagnostics.Process]::GetCurrentProcess().Modules.ModuleName -like 'mscorlib*'";
+    let output = std::process::Command::new("powershell").args(["-NoProfile", "-Command", modules]).output().unwrap();
+    println!("cargo::rustc-env=MODULES={}", String::from_utf8(output.stdout).unwrap().trim());
+}
+"#;
+    let root = scratch.write(
+        "images",
+        &[
+            ("subrosa.toml", "[package]\nname = \"images\"\n"),
+            ("build.rs", script),
+            ("src/lib.rs", ""),
+        ],
+    );
+    scratch.plan(&root);
+    let (built, _) = scratch.build(&root);
+    assert_eq!(script_value(&built), "mscorlib.ni.dll");
+    let run = built.done().find(|done| done.run).unwrap();
+    let observed = record(&scratch.store(), run).observed;
+    let paths: Vec<_> = (observed.paths.iter())
+        .map(|(path, ..)| path.to_string_lossy().to_lowercase())
+        .collect();
+    let images = paths
+        .iter()
+        .filter(|path| path.contains(r"\assembly\nativeimages_"))
+        .count();
+    let assembly = |path: &String| path.contains(r"\assembly\gac_64\mscorlib\") && path.ends_with(r"\mscorlib.dll");
+    assert_eq!((images, paths.iter().any(assembly)), (0, true), "{paths:#?}");
+}
+
 /// Contract: metadata consumers need only `.rmeta`. When a producer emits equal
 /// metadata, its consumer reuses its earlier result. That result still waits
 /// for the producer to publish, because the binary that links it reads the library of the producer. Catches consumers

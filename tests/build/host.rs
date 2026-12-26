@@ -357,9 +357,8 @@ fn a_windows_action_gets_the_msbuild_settings_of_its_root() {
         r#"fn main() {
     let get = |key| std::env::var(key).unwrap_or_default();
     let workers = get("MSBUILDDISABLENODEREUSE");
-    let images = get("COMPlus_ZapDisable");
     let telemetry = get("MSBUILD_TELEMETRY_OPTOUT");
-    println!("cargo::rustc-env=SETTINGS={workers}|{images}|{telemetry}");
+    println!("cargo::rustc-env=SETTINGS={workers}|{telemetry}");
 }"#,
     );
     scratch.write(
@@ -373,9 +372,9 @@ fn a_windows_action_gets_the_msbuild_settings_of_its_root() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     };
-    assert_eq!(run(""), "1|1|1\n");
-    let settings = "\n[env]\nmsbuilddisablenodereuse = '0'\ncomplus_zapdisable = '0'\nmsbuild_telemetry_optout = '0'\n";
-    assert_eq!(run(settings), "0|0|0\n");
+    assert_eq!(run(""), "1|1\n");
+    let settings = "\n[env]\nmsbuilddisablenodereuse = '0'\nmsbuild_telemetry_optout = '0'\n";
+    assert_eq!(run(settings), "0|0\n");
 }
 
 /// Contract: on an MSVC host, a doctest links with the lld of the toolchain, as each compile of its crate does. Catches

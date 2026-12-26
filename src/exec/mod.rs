@@ -1105,16 +1105,10 @@ fn exhausted(memory: crate::sys::process::Memory) -> Option<String> {
     })
 }
 
-/// MSBuild workers must exit with their action. The .NET Framework compiles each assembly from its managed bytes.
-/// NGen can replace the native images of MSBuild and its dependencies between two launches in the same action.
-/// MSBuild telemetry reads a shared queue that other processes can change during the build.
-/// The project can override each default in its root `[env]`.
+/// MSBuild workers must exit with their action. MSBuild telemetry reads a shared queue that other processes can change
+/// during the build. The project can override each default in its root `[env]`.
 #[cfg(windows)]
-const MSBUILD_ENV: [(&str, &str); 3] = [
-    ("MSBUILDDISABLENODEREUSE", "1"),
-    ("COMPlus_ZapDisable", "1"),
-    ("MSBUILD_TELEMETRY_OPTOUT", "1"),
-];
+const MSBUILD_ENV: [(&str, &str); 2] = [("MSBUILDDISABLENODEREUSE", "1"), ("MSBUILD_TELEMETRY_OPTOUT", "1")];
 
 /// Gives `report` each diagnostic in `outcome`, in plan order. A warm no-op at `root` replays
 /// these from `store`. A reader of JSON records also gets the header of the run, and the Cargo identity of each

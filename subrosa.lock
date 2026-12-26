@@ -1,8 +1,16 @@
-version = "1.0"
+version = "1.3"
 
 [options]
 duplicates = "deny-public"
 min-publish-age = "1 week"
+
+[patch]
+rscodec = { from = "crates-io", git = "https://github.com/loadingalias/rscodec", branch = "main" }
+rscrypto = { from = "crates-io", git = "https://github.com/loadingalias/rscrypto", branch = "main" }
+
+[patch-use]
+rscodec = "`rsnetwork` requires `rscodec =0.3.0` from `crates-io` and selects `rscodec 0.3.0 (git https://github.com/loadingalias/rscodec branch main)`"
+rscrypto = "`rsnetwork` requires `rscrypto ^0.15.0` from `crates-io` and selects `rscrypto 0.15.0 (git https://github.com/loadingalias/rscrypto branch main)`"
 
 [toolchain.build]
 channel = "nightly-2026-12-05"
@@ -29,6 +37,7 @@ requires.deps = [
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main" },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false },
  { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["base64", "hex", "std"], default-features = false },
+ { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["adler32", "blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std", "xxh32"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
@@ -75,7 +84,7 @@ sha256 = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.3"
-revision = "sha1:2befc56e7d0b8f769404beaabdf79f66766015dc"
+revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
 deps = [
  "rssocket",
  "rstypes",
@@ -141,14 +150,23 @@ deps = [
  "zeroize",
 ]
 
+[package."rsnetwork 0.1 (git https://github.com/loadingalias/rsnetwork branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:ff0cffc84098a9b77ef27b06c4d1905c9e39f02f"
+deps = [
+ "rscodec",
+ "rscrypto",
+ "rstypes",
+]
+
 [package."rssocket 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.3"
-revision = "sha1:2befc56e7d0b8f769404beaabdf79f66766015dc"
+revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
 dir = "rssocket"
 
 [package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.3"
-revision = "sha1:2befc56e7d0b8f769404beaabdf79f66766015dc"
+revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
 dir = "rstypes"
 
 [package."rustls 0.24"]

@@ -6,7 +6,6 @@ mod connect;
 pub mod driver;
 pub mod h1;
 pub mod h2;
-pub mod hpack;
 pub mod socks;
 pub mod tls;
 mod upload;

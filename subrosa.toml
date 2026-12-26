@@ -32,7 +32,7 @@ licenses = [
   "LicenseRef-Microsoft-Visual-Studio",
 ]
 registry-advisories-only = true
-git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rscodec", "https://github.com/rebasedinc/rsc"]
+git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rscodec", "https://github.com/loadingalias/rsnetwork", "https://github.com/rebasedinc/rsc"]
 exceptions = [
   { package = "libfuzzer-sys", version = "=0.4.13", rule = "license:NCSA", reason = "Only the fuzz workspace builds LLVM libFuzzer.", expires = 2027-07-01 },
   { package = "rscrypto", version = "=0.15.0", rule = "license:ISC", reason = "The release LICENSE includes the ISC notice for the ChaCha20-Poly1305 assembly in rscrypto.", expires = 2027-07-01 },
@@ -216,6 +216,7 @@ rsc-lint = { git = "https://github.com/rebasedinc/rsc", branch = "main", optiona
 rsc-syntax = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false }
 rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["std", "base64", "hex"], default-features = false }
+rsnetwork = { git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false }
 # rscrypto and rscrypto-rustls come from one revision of the rscrypto repository, so one rscrypto links (owner,
 # 2026-10-22). rustls is the revision that rscrypto-rustls pins. Each returns to crates.io at 11.12.
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false }
@@ -225,6 +226,11 @@ tokio = { version = "=1.54.1", features = ["process", "rt", "signal", "sync", "t
 libc = { version = "=0.2.191", when = "cfg(unix)" }
 signal-hook-registry = { version = "=1.4.8", when = "cfg(unix)" }
 windows-sys = { version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" }
+
+# rsnetwork takes rscodec and rscrypto from crates.io. One copy of each links into `sr`.
+[patch]
+rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main", from = "crates-io" }
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", from = "crates-io" }
 
 [crates.sr]
 kind = "bin"

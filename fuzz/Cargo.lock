@@ -143,7 +143,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "rsasync"
 version = "0.1.0-alpha.3"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#2befc56e7d0b8f769404beaabdf79f66766015dc"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#290be6225308d6c5b04162dfb550e7eea324e8ae"
 dependencies = [
  "rssocket",
  "rstypes",
@@ -194,14 +194,8 @@ name = "rscodec"
 version = "0.3.0"
 source = "git+https://github.com/loadingalias/rscodec?branch=main#16dea169cf454ca16c7cd75197cd27e1140fc196"
 dependencies = [
- "rscrypto 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "rscrypto",
 ]
-
-[[package]]
-name = "rscrypto"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f761a7e78f29ea5e01ec4e910ae3c665f32f62869ff4327fdff5398f1682cb60"
 
 [[package]]
 name = "rscrypto"
@@ -213,7 +207,7 @@ name = "rscrypto-rustls"
 version = "0.3.0"
 source = "git+https://github.com/loadingalias/rscrypto?branch=main#82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
 dependencies = [
- "rscrypto 0.15.0 (git+https://github.com/loadingalias/rscrypto?branch=main)",
+ "rscrypto",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
@@ -221,14 +215,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsnetwork"
+version = "0.1.0-alpha.2"
+source = "git+https://github.com/loadingalias/rsnetwork?branch=main#ff0cffc84098a9b77ef27b06c4d1905c9e39f02f"
+dependencies = [
+ "rscodec",
+ "rscrypto",
+ "rstypes",
+]
+
+[[package]]
 name = "rssocket"
 version = "0.1.0-alpha.3"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#2befc56e7d0b8f769404beaabdf79f66766015dc"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#290be6225308d6c5b04162dfb550e7eea324e8ae"
 
 [[package]]
 name = "rstypes"
 version = "0.1.0-alpha.3"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#2befc56e7d0b8f769404beaabdf79f66766015dc"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#290be6225308d6c5b04162dfb550e7eea324e8ae"
 
 [[package]]
 name = "rustls"
@@ -324,8 +328,9 @@ dependencies = [
  "rsc-lint",
  "rsc-syntax",
  "rscodec",
- "rscrypto 0.15.0 (git+https://github.com/loadingalias/rscrypto?branch=main)",
+ "rscrypto",
  "rscrypto-rustls",
+ "rsnetwork",
  "rustls",
  "signal-hook-registry",
  "tokio",

@@ -29,9 +29,7 @@ use super::{
     Body, Fields,
     connect::{Race, Step},
     driver::{Completion, Driver, Token, Waker},
-    h1, h2,
-    hpack::Indexing,
-    tls,
+    h1, h2, tls,
     upload::{Payload, Staged},
 };
 use crate::sys::rt::{self, Mutex};
@@ -45,7 +43,8 @@ const CONNECTION_WINDOW: u32 = 64 << 20;
 /// The largest header list of a response, also the largest response head of HTTP/1.1.
 pub(super) const HEADER_LIST: u32 = 64 << 10;
 
-/// The body bytes of an HTTP/1.1 response that its consumer holds before the connection stops its receives.
+/// The body bytes that the consumer of an HTTP/1.1 response holds, or the bytes that an HTTP/2 connection has to send,
+/// before the connection stops its receives.
 const HELD: usize = 4 << 20;
 
 /// The most HTTP/1.1 connections of one origin.
@@ -789,22 +788,34 @@ enum Engine {
         connection: h1::Connection,
         request: Option<u64>,
     },
-    /// HTTP/2, with the request of each open stream.
-    H2 {
-        connection: Box<h2::Connection>,
-        streams: Vec<(u32, u64)>,
-    },
+    H2(Box<h2::Connection>),
 }
 
 impl Engine {
+    fn h1() -> Self {
+        Self::H1 {
+            connection: h1::Connection::new(HEADER_LIST as usize),
+            request: None,
+        }
+    }
+
+    fn h2() -> Result<Self, Error> {
+        let connection = h2::Connection::new(h2::Config {
+            stream_window: STREAM_WINDOW,
+            connection_window: CONNECTION_WINDOW,
+            header_list: HEADER_LIST,
+        });
+        Ok(Self::H2(Box::new(connection.map_err(Error::Http2)?)))
+    }
+
     /// The requests that the connection carries.
     fn requests(&self) -> impl Iterator<Item = u64> {
-        let (one, streams) = match self {
-            Self::Handshake => (None, &[][..]),
-            Self::H1 { request, .. } => (*request, &[][..]),
-            Self::H2 { streams, .. } => (None, &streams[..]),
+        let (one, more) = match self {
+            Self::Handshake => (None, None),
+            Self::H1 { request, .. } => (*request, None),
+            Self::H2(connection) => (None, Some(connection.requests())),
         };
-        one.into_iter().chain(streams.iter().map(|&(_, id)| id))
+        one.into_iter().chain(more.into_iter().flatten())
     }
 
     /// The number of active requests when the connection takes another request now.
@@ -813,8 +824,8 @@ impl Engine {
             Self::H1 {
                 connection, request, ..
             } if request.is_none() && connection.idle() => Some(0),
-            Self::H2 { connection, streams } if connection.capacity() > 0 => Some(streams.len()),
-            Self::Handshake | Self::H1 { .. } | Self::H2 { .. } => None,
+            Self::H2(connection) if connection.capacity() > 0 => Some(connection.requests().len()),
+            Self::Handshake | Self::H1 { .. } | Self::H2(_) => None,
         }
     }
 
@@ -1049,10 +1060,9 @@ impl Service {
             return;
         };
         if let Some(Some(Socket::Connection(connection))) = self.sockets.get_mut(token)
-            && let Engine::H2 { connection, streams } = &mut connection.engine
-            && let Some(&(stream, _)) = streams.iter().find(|&&(_, known)| known == id)
+            && let Engine::H2(connection) = &mut connection.engine
         {
-            connection.consumed(stream, count as u64);
+            connection.consumed(id, count);
         }
     }
 
@@ -1072,11 +1082,7 @@ impl Service {
         };
         if let Some(Some(Socket::Connection(connection))) = self.sockets.get_mut(token) {
             match &mut connection.engine {
-                Engine::H2 { connection, streams } => {
-                    if let Some(at) = streams.iter().position(|&(_, known)| known == id) {
-                        connection.cancel(streams.remove(at).0);
-                    }
-                }
+                Engine::H2(connection) => connection.cancel(id),
                 Engine::H1 { request, .. } => {
                     *request = None;
                     self.close(token, &Error::Stopped);
@@ -1140,7 +1146,7 @@ impl Service {
         // A connection after a GOAWAY of its server, or one that its server closes after the response, carries no more
         // requests.
         let spent = match &connection.engine {
-            Engine::H2 { connection, streams } => connection.capacity() == 0 && streams.is_empty(),
+            Engine::H2(connection) => connection.capacity() == 0 && connection.requests().len() == 0,
             Engine::H1 {
                 connection, request, ..
             } => request.is_none() && !connection.idle(),
@@ -1149,7 +1155,7 @@ impl Service {
         // Stall timing starts when a connection owes bytes to consumers. Full consumer windows stop servers without
         // stalling. Streams awaiting turns on busy connections also do not stall.
         let (stream, all) = match connection.engine {
-            Engine::H2 { .. } => (STREAM_WINDOW as usize / 2, CONNECTION_WINDOW as usize / 2),
+            Engine::H2(_) => (STREAM_WINDOW as usize / 2, CONNECTION_WINDOW as usize / 2),
             _ => (HELD, HELD),
         };
         let (mut sum, mut short) = (0, false);
@@ -1206,7 +1212,7 @@ impl Service {
             let queue = &mut self.origins[origin].queue;
             let requests = &self.requests;
             match &mut connection.engine {
-                Engine::H2 { connection, streams } => {
+                Engine::H2(connection) => {
                     while connection.capacity() > 0
                         && let Some(id) = queue.pop_front()
                     {
@@ -1215,31 +1221,24 @@ impl Service {
                         };
                         let url = &pending.url;
                         let scheme: &[u8] = if url.https { b"https" } else { b"http" };
-                        let mut fields: Vec<(&[u8], &[u8], Indexing)> = vec![
-                            (b":method", pending.request.method.token(), Indexing::Incremental),
-                            (b":scheme", scheme, Indexing::Incremental),
-                            (b":authority", url.authority.as_bytes(), Indexing::Incremental),
-                            (b":path", url.path.as_bytes(), Indexing::Without),
-                            (b"user-agent", AGENT.as_bytes(), Indexing::Incremental),
-                            (
-                                b"priority",
-                                pending.request.class.priority().as_bytes(),
-                                Indexing::Incremental,
-                            ),
+                        let mut fields: Vec<(&[u8], &[u8])> = vec![
+                            (b":method", pending.request.method.token()),
+                            (b":scheme", scheme),
+                            (b":authority", url.authority.as_bytes()),
+                            (b":path", url.path.as_bytes()),
+                            (b"user-agent", AGENT.as_bytes()),
+                            (b"priority", pending.request.class.priority().as_bytes()),
                         ];
                         for (name, value) in &pending.request.fields {
-                            fields.push((name.as_bytes(), value.as_bytes(), Indexing::Without));
+                            fields.push((name.as_bytes(), value.as_bytes()));
                         }
                         let resume = resume(pending);
                         if let Some((range, validator)) = &resume {
-                            fields.push((b"range", range.as_bytes(), Indexing::Without));
-                            fields.push((b"if-range", validator, Indexing::Without));
+                            fields.push((b"range", range.as_bytes()));
+                            fields.push((b"if-range", validator));
                         }
-                        match connection.start(&fields, pending.payload()) {
-                            Some(stream) => {
-                                streams.push((stream, id));
-                            }
-                            None => queue.push_front(id),
+                        if let Err(error) = connection.request(id, &fields, pending.payload()) {
+                            failed.push((id, Error::Http2(error)));
                         }
                     }
                 }
@@ -1274,14 +1273,14 @@ impl Service {
                         Ok(()) => {
                             *request = Some(id);
                         }
-                        Err(error) => failed.push((id, error)),
+                        Err(error) => failed.push((id, Error::Http1(error))),
                     }
                 }
                 Engine::Handshake => {}
             }
         }
         for (id, error) in failed {
-            self.finish(id, Err(Error::Http1(error)));
+            self.finish(id, Err(error));
         }
     }
 
@@ -1467,7 +1466,7 @@ impl Service {
                 Ok(session) => (None, Some(session), Engine::Handshake, Some(deadline)),
                 Err(error) => return failed(self, &Error::Tls(Arc::new(error))),
             },
-            (None, false) => (None, None, start(false), None),
+            (None, false) => (None, None, Engine::h1(), None),
         };
         self.sockets[token] = Some(Socket::Connection(Box::new(Connection {
             origin: index,
@@ -1521,7 +1520,7 @@ impl Service {
         let idle = connection.spare.is_some();
         let body = match &mut connection.engine {
             Engine::H1 { connection, .. } if idle => connection.transmit(&mut plain),
-            Engine::H2 { connection, .. } if idle => connection.transmit(&mut plain),
+            Engine::H2(connection) if idle => connection.transmit(&mut plain),
             _ => 0,
         };
         if let Some(tunnel) = &mut connection.tunnel {
@@ -1551,8 +1550,10 @@ impl Service {
             connection.flight = body;
             self.driver.send(token, buffer);
         }
-        let room = match connection.engine {
-            Engine::H1 { request: Some(id), .. } => self.requests.get(&id).is_none_or(|pending| pending.held < HELD),
+        let room = match &connection.engine {
+            Engine::H1 { request: Some(id), .. } => self.requests.get(id).is_none_or(|pending| pending.held < HELD),
+            // A server that asks for answers and reads none of them gets no more reads.
+            Engine::H2(connection) => connection.pending() < HELD,
             _ => true,
         };
         if connection.receiving.is_none() && room {
@@ -1606,9 +1607,16 @@ impl Service {
                     broken = Some(Error::Tls(Arc::new(error)));
                 }
                 if matches!(engine, Engine::Handshake) && !session.handshaking() && broken.is_none() {
-                    *engine = start(session.h2());
                     *deadline = None;
-                    broken = feed(engine, &early, &mut deliveries).err();
+                    broken = match session.h2() {
+                        true => Engine::h2(),
+                        false => Ok(Engine::h1()),
+                    }
+                    .and_then(|started| {
+                        *engine = started;
+                        feed(engine, &early, &mut deliveries)
+                    })
+                    .err();
                 }
             }
             None => {
@@ -1640,7 +1648,7 @@ impl Service {
             }
         }
         for delivery in deliveries {
-            self.deliver(token, delivery);
+            self.deliver(delivery);
         }
         if let Some(error) = broken {
             self.close(token, &error);
@@ -1679,7 +1687,7 @@ impl Service {
         };
         connection.tunnel = None;
         if session.is_none() {
-            (connection.engine, connection.deadline) = (start(false), None);
+            (connection.engine, connection.deadline) = (Engine::h1(), None);
         }
         connection.tls = session;
         if !early.is_empty() {
@@ -1692,14 +1700,8 @@ impl Service {
         }
     }
 
-    /// Gives one delivery of `token` to the consumer of its request.
-    fn deliver(&mut self, token: Token, delivery: Delivery) {
-        if let Some(Some(Socket::Connection(connection))) = self.sockets.get_mut(token)
-            && let Engine::H2 { streams, .. } = &mut connection.engine
-            && let Delivery::End(id) | Delivery::Failed(id, ..) = &delivery
-        {
-            streams.retain(|&(_, known)| known != *id);
-        }
+    /// Gives one delivery to the consumer of its request.
+    fn deliver(&mut self, delivery: Delivery) {
         let (Delivery::Part(id, _) | Delivery::End(id) | Delivery::Failed(id, ..)) = &delivery;
         // The response of a request whose retry or redirect waits ends without its consumer.
         if self.pending(*id).is_none_or(|pending| pending.wait.is_some()) {
@@ -1898,24 +1900,6 @@ fn jittered(id: u64, wait: Duration) -> Instant {
     Instant::now() + wait + wait * spread / 2048
 }
 
-/// The engine of a connection whose protocol is known.
-fn start(h2: bool) -> Engine {
-    match h2 {
-        true => Engine::H2 {
-            connection: Box::new(h2::Connection::new(h2::Config {
-                stream_window: STREAM_WINDOW,
-                connection_window: CONNECTION_WINDOW,
-                header_list: HEADER_LIST,
-            })),
-            streams: Vec::new(),
-        },
-        false => Engine::H1 {
-            connection: h1::Connection::new(HEADER_LIST as usize),
-            request: None,
-        },
-    }
-}
-
 /// Gives the plaintext of the server to `engine`, and each event as a delivery for its request.
 fn feed(engine: &mut Engine, plaintext: &[u8], deliveries: &mut Vec<Delivery>) -> Result<(), Error> {
     match engine {
@@ -1946,35 +1930,18 @@ fn feed(engine: &mut Engine, plaintext: &[u8], deliveries: &mut Vec<Delivery>) -
             }
             result.map_err(Error::Http1)
         }
-        Engine::H2 { connection, streams } => {
-            let id = |stream: u32| (streams.iter()).find(|&&(known, _)| known == stream).map(|&(_, id)| id);
-            connection
-                .receive(plaintext, &mut |event| match event {
-                    h2::Event::Head { stream, status, fields } => {
-                        if let Some(id) = id(stream) {
-                            deliveries.push(Delivery::Part(
-                                id,
-                                Part::Head {
-                                    status,
-                                    fields: fields.clone(),
-                                },
-                            ));
-                        }
+        Engine::H2(connection) => connection
+            .receive(plaintext, &mut |event| {
+                deliveries.push(match event {
+                    h2::Event::Head { id, status, fields } => Delivery::Part(id, Part::Head { status, fields }),
+                    h2::Event::Data { id, bytes } => Delivery::Part(id, Part::Body(bytes)),
+                    h2::Event::End { id } => Delivery::End(id),
+                    h2::Event::Reset { id, code } => {
+                        Delivery::Failed(id, Error::Reset(code), code == h2::REFUSED_STREAM)
                     }
-                    h2::Event::Data { stream, bytes } => {
-                        if let Some(id) = id(stream) {
-                            deliveries.push(Delivery::Part(id, Part::Body(bytes.to_vec())));
-                        }
-                    }
-                    h2::Event::End { stream } => deliveries.extend(id(stream).map(Delivery::End)),
-                    h2::Event::Reset { stream, code } => {
-                        let refused = code == h2::code::REFUSED_STREAM;
-                        deliveries.extend(id(stream).map(|id| Delivery::Failed(id, Error::Reset(code), refused)));
-                    }
-                    h2::Event::GoAway { .. } => {}
-                })
-                .map_err(Error::Http2)
-        }
+                });
+            })
+            .map_err(Error::Http2),
     }
 }
 

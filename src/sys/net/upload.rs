@@ -12,8 +12,9 @@ use crate::sys::rt::{self, Mutex};
 /// One file read supplies up to eight 16 KiB socket sends.
 const WINDOW: usize = 128 << 10;
 
+/// The body of one request: bytes in memory, and then a staged file.
 #[derive(Clone, Debug)]
-pub(super) struct Payload {
+pub struct Payload {
     pub(super) head: Body,
     pub(super) file: Option<Arc<Staged>>,
 }

@@ -1,20 +1,14 @@
 //! HTTP/2 client fuzz target. The input is what a server sends: its first byte gives the size of each read, and the
-//! rest is the bytes. A connection with three open streams reads them, and its consumer takes each body byte after
-//! each read. The first stream sends a body of 100,000 bytes within the windows that the server gives. Reading never
-//! panics, and an error ends the connection for good. For each stream, the head precedes the body. The body never
-//! exceeds its `content-length`. One end or reset closes the stream. No event follows it.
+//! rest is the bytes. A connection with three open requests reads them, and its consumer takes each body byte after
+//! each read. The first request sends a body of 100,000 bytes within the windows that the server gives. Reading never
+//! panics, and an error ends the connection for good. For each request, the head precedes the body. The body never
+//! exceeds its `content-length`. One end or reset closes the request. No event follows it.
 
 #![no_main]
 
 use std::sync::Arc;
 
-use subrosa::{
-    model::hash::FastMap,
-    sys::net::{
-        h2::{Config, Connection, Event},
-        hpack::Indexing,
-    },
-};
+use subrosa::sys::net::h2::{Config, Connection, Event};
 
 #[derive(Default)]
 struct Seen {
@@ -33,49 +27,43 @@ fn run(data: &[u8]) {
         connection_window: 65_535,
         header_list: 1 << 16,
     };
-    let mut connection = Connection::new(config);
-    let get: [(&[u8], &[u8], Indexing); 4] = [
-        (b":method", b"GET", Indexing::Incremental),
-        (b":scheme", b"https", Indexing::Incremental),
-        (b":authority", b"example.com", Indexing::Incremental),
-        (b":path", b"/", Indexing::Without),
+    let mut connection = Connection::new(config).unwrap();
+    let get: [(&[u8], &[u8]); 4] = [
+        (b":method", b"GET"),
+        (b":scheme", b"https"),
+        (b":authority", b"example.com"),
+        (b":path", b"/"),
     ];
-    connection.request(&get, Some(Arc::from(vec![0; 100_000])));
-    for _ in 0..2 {
-        connection.request(&get, None);
+    let upload: Arc<[u8]> = Arc::from(vec![0; 100_000]);
+    for (id, body) in [(0, Some(upload.into())), (1, None), (2, None)] {
+        connection.request(id, &get, body).unwrap();
     }
-    let mut seen: FastMap<u32, Seen> = FastMap::default();
+    let mut seen: [Seen; 3] = Default::default();
     let mut failed = None;
     for read in server.chunks(usize::from(size).max(1)) {
         let mut taken = Vec::new();
         let result = connection.receive(read, &mut |event| {
-            let stream = match event {
-                Event::Head { stream, .. }
-                | Event::Data { stream, .. }
-                | Event::End { stream }
-                | Event::Reset { stream, .. } => stream,
-                Event::GoAway { .. } => return,
-            };
-            let state = seen.entry(stream).or_default();
-            assert!(!state.closed, "an event after stream {stream} closed");
+            let (Event::Head { id, .. } | Event::Data { id, .. } | Event::End { id } | Event::Reset { id, .. }) = event;
+            let state = &mut seen[id as usize];
+            assert!(!state.closed, "an event after request {id} closed");
             match event {
                 Event::Head { fields, .. } => {
-                    assert!(!state.head, "a second head on stream {stream}");
+                    assert!(!state.head, "a second head of request {id}");
                     state.head = true;
                     state.length = fields
                         .get(b"content-length")
                         .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok());
                 }
                 Event::Data { bytes, .. } => {
-                    assert!(state.head, "a body byte before the head on stream {stream}");
+                    assert!(state.head, "a body byte before the head of request {id}");
                     state.body += bytes.len() as u64;
                     assert!(
                         state.length.is_none_or(|length| state.body <= length),
                         "the body passes its length"
                     );
-                    taken.push((stream, bytes.len() as u64));
+                    taken.push((id, bytes.len()));
                 }
-                _ => state.closed = true,
+                Event::End { .. } | Event::Reset { .. } => state.closed = true,
             }
         });
         match (result, failed) {
@@ -83,8 +71,8 @@ fn run(data: &[u8]) {
             (result, Some(error)) => assert_eq!(result, Err(error), "an error does not end the connection"),
             (Ok(()), None) => {}
         }
-        for (stream, count) in taken {
-            connection.consumed(stream, count);
+        for (id, count) in taken {
+            connection.consumed(id, count);
         }
         let mut out = Vec::new();
         connection.transmit(&mut out);

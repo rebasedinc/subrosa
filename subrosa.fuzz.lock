@@ -1,8 +1,16 @@
-version = "1.0"
+version = "1.3"
 
 [options]
 duplicates = "deny-public"
 min-publish-age = "1 week"
+
+[patch]
+rscodec = { from = "crates-io", git = "https://github.com/loadingalias/rscodec", branch = "main" }
+rscrypto = { from = "crates-io", git = "https://github.com/loadingalias/rscrypto", branch = "main" }
+
+[patch-use]
+rscodec = "`rsnetwork` requires `rscodec =0.3.0` from `crates-io` and selects `rscodec 0.3.0 (git https://github.com/loadingalias/rscodec branch main)`"
+rscrypto = "`rsnetwork` requires `rscrypto ^0.15.0` from `crates-io` and selects `rscrypto 0.15.0 (git https://github.com/loadingalias/rscrypto branch main)`"
 
 [member.subrosa-fuzz]
 dir = "fuzz"
@@ -120,7 +128,7 @@ sha256 = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.3"
-revision = "sha1:2befc56e7d0b8f769404beaabdf79f66766015dc"
+revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
 deps = [
  "rssocket",
  "rstypes",
@@ -186,14 +194,23 @@ deps = [
  "zeroize",
 ]
 
+[package."rsnetwork 0.1 (git https://github.com/loadingalias/rsnetwork branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:ff0cffc84098a9b77ef27b06c4d1905c9e39f02f"
+deps = [
+ "rscodec",
+ "rscrypto",
+ "rstypes",
+]
+
 [package."rssocket 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.3"
-revision = "sha1:2befc56e7d0b8f769404beaabdf79f66766015dc"
+revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
 dir = "rssocket"
 
 [package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.3"
-revision = "sha1:2befc56e7d0b8f769404beaabdf79f66766015dc"
+revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
 dir = "rstypes"
 
 [package."rustls 0.24"]
@@ -273,6 +290,7 @@ requires = [
  { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["std", "base64", "hex"], default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
+ { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
  { key = "deps.signal-hook-registry", version = "=1.4.8", when = "cfg(unix)" },
  { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
@@ -289,6 +307,7 @@ deps = [
  "rscodec",
  "rscrypto",
  "rscrypto-rustls",
+ "rsnetwork",
  "rustls",
  "signal-hook-registry",
  "tokio",

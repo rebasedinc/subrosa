@@ -46,9 +46,12 @@ pub(super) fn registry_line(name: &str, deps: &str, digit: char) -> String {
     )
 }
 
-/// The lock of a project with the one member `util` and the toolchain pin of this repository, then `rest`.
+/// The lock of a project with the one member `util` and the toolchain pin of this repository, then `rest`. It leaves out
+/// the patches of this repository, which no fixture declares.
 pub(super) fn util_lock(rest: &str) -> String {
     let (pin, _) = include_str!("../../subrosa.lock").split_once("[member.").unwrap();
+    let tables = pin.split_inclusive("\n\n").filter(|table| !table.starts_with("[patch"));
+    let pin: String = tables.collect();
     format!("{pin}[member.util]\ndir = \"util\"\n{rest}")
 }
 

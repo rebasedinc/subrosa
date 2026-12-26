@@ -2,6 +2,7 @@ use std::{
     fmt::Write as _,
     io::{BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
+    num::NonZeroU64,
     pin::pin,
     sync::{
         Arc, Mutex,
@@ -12,6 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rsnetwork::{
+    capacity::Budget,
+    hpack::{Decoder, Flow, Limits, Sink, Text},
+};
 use rustls::{
     Connection, ServerConfig, VecInput,
     crypto::{CryptoProvider, GetRandomFailed, Identity, SecureRandom},
@@ -21,10 +26,7 @@ use rustls::{
 
 use super::{AGENT, CUT, Class, Config, Error, Method, Net, Part, Proxies, Request, Response, Url, proxy::Kind};
 use crate::sys::{
-    net::{
-        hpack::{self, Indexing},
-        tls::tests::{certificates, fixture},
-    },
+    net::tls::tests::{certificates, fixture},
     rt::{self, Runtime},
 };
 
@@ -860,6 +862,45 @@ fn origin2() -> (u16, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<u32>>>) {
     (port, connections, resets)
 }
 
+/// The fields of a request head, as an origin decodes them: each name, then its value.
+#[derive(Default)]
+struct Fields2 {
+    texts: Vec<Vec<u8>>,
+    room: Vec<u8>,
+}
+
+impl Fields2 {
+    fn take(&mut self, text: Text<'_>) -> Flow {
+        self.texts.push(match text {
+            Text::Bytes(first, second) => [first, second].concat(),
+            Text::Room(length) => self.room[..length].to_vec(),
+        });
+        Flow::Next
+    }
+
+    fn get(&self, name: &[u8]) -> Vec<u8> {
+        let mut fields = self.texts.chunks(2);
+        fields
+            .find(|field| field[0] == name)
+            .map_or(Vec::new(), |field| field[1].clone())
+    }
+}
+
+impl Sink for Fields2 {
+    fn room(&mut self, length: usize) -> Option<&mut [u8]> {
+        self.room = vec![0; length];
+        Some(&mut self.room)
+    }
+
+    fn name(&mut self, name: Text<'_>) -> Flow {
+        self.take(name)
+    }
+
+    fn value(&mut self, value: Text<'_>, _: bool) -> Flow {
+        self.take(value)
+    }
+}
+
 fn serve2(
     mut stream: TcpStream,
     config: &Arc<ServerConfig>,
@@ -868,8 +909,12 @@ fn serve2(
 ) -> std::io::Result<()> {
     let mut tls = Connection::new(Arc::clone(config)).map_err(std::io::Error::other)?;
     let (mut input, mut plain, mut out) = (VecInput::default(), Vec::new(), Vec::new());
-    let mut decoder = hpack::Decoder::new(hpack::INITIAL, 64 << 10);
-    let mut encoder = hpack::Encoder::default();
+    let limits = Limits {
+        table_bytes: 4 << 10,
+        list_bytes: 64 << 10,
+        work: 64 << 10,
+    };
+    let mut decoder = Decoder::new(limits, &Budget::new(NonZeroU64::MAX)).map_err(std::io::Error::other)?;
     let (mut said, mut pool) = (false, false);
     // The stream and the rest of the body of each `/w/` request.
     let mut waiting: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -919,14 +964,11 @@ fn serve2(
             at += 9 + length;
             match kind {
                 HEADERS => {
-                    let (mut path, mut priority) = (String::new(), Vec::new());
+                    let mut fields = Fields2::default();
                     decoder
-                        .decode(&payload, &mut |name: &[u8], value: &[u8]| match name {
-                            b":path" => path = String::from_utf8_lossy(value).into_owned(),
-                            b"priority" => priority = value.to_vec(),
-                            _ => {}
-                        })
+                        .decode(&payload, &mut fields)
                         .map_err(|_| std::io::Error::other("hpack"))?;
+                    let path = String::from_utf8_lossy(&fields.get(b":path")).into_owned();
                     if path == "/upload" {
                         upload = Some((stream_id, Vec::new()));
                         continue;
@@ -942,15 +984,9 @@ fn serve2(
                     }
                     // `/down` redirects to `http`.
                     if path == "/down" {
-                        let mut block = Vec::new();
-                        encoder.encode(
-                            &[
-                                (b":status", b"302", Indexing::Incremental),
-                                (b"location", b"http://127.0.0.1:9/plain", Indexing::Without),
-                            ],
-                            &mut block,
-                        );
-                        let head = frame(HEADERS, 0x5, stream_id, &block);
+                        // `:status` 302 and `location`, whose names have the indexes 8 and 46 of the static table.
+                        let block = b"\x08\x03302\x0f\x1f\x18http://127.0.0.1:9/plain";
+                        let head = frame(HEADERS, 0x5, stream_id, block);
                         tls.write(head.as_slice().into(), &mut out)
                             .map_err(std::io::Error::other)?;
                         continue;
@@ -962,11 +998,10 @@ fn serve2(
                         (_, Some((_, length))) => body(&format!("/{length}")),
                         ("/pool/which", _) if first => b"first".to_vec(),
                         ("/pool/which", _) => b"second".to_vec(),
-                        ("/priority", _) => priority,
+                        ("/priority", _) => fields.get(b"priority"),
                         _ if hold => vec![7; 16_384],
                         _ => body(&path),
                     };
-                    let mut block = Vec::new();
                     let length = match split {
                         Some(_) => bytes.len().to_string(),
                         None if hold => "1000000".to_owned(),
@@ -976,13 +1011,9 @@ fn serve2(
                         let rest = bytes.split_off(sent.parse().unwrap());
                         waiting.push((stream_id, rest));
                     }
-                    encoder.encode(
-                        &[
-                            (b":status", b"200", Indexing::Incremental),
-                            (b"content-length", length.as_bytes(), Indexing::Without),
-                        ],
-                        &mut block,
-                    );
+                    // `:status` 200, and `content-length`, whose name has the index 28 of the static table.
+                    let mut block = vec![0x88, 0x0f, 0x0d, u8::try_from(length.len()).unwrap()];
+                    block.extend_from_slice(length.as_bytes());
                     let mut response = frame(HEADERS, 0x4, stream_id, &block);
                     response.extend(data(stream_id, &bytes, !hold));
                     tls.write(response.as_slice().into(), &mut out)

@@ -20,6 +20,10 @@ libfuzzer-sys = "=0.4.13"
 semver = "=1.0.28"
 subrosa = { path = ".." }
 
+[patch.crates-io]
+rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main" }
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main" }
+
 [features]
 # The generator of `tests/fixtures/semver`. No test run builds it.
 semver-oracle = []
@@ -121,12 +125,6 @@ doc = false
 [[bin]]
 name = "h2"
 path = "fuzz_targets/h2.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "hpack"
-path = "fuzz_targets/hpack.rs"
 test = false
 doc = false
 

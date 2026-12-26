@@ -85,10 +85,6 @@ path = "fuzz_targets/h1.rs"
 kind = "fuzz"
 path = "fuzz_targets/h2.rs"
 
-[crates.hpack]
-kind = "fuzz"
-path = "fuzz_targets/hpack.rs"
-
 [crates.history]
 kind = "fuzz"
 path = "fuzz_targets/history.rs"

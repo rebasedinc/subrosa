@@ -320,7 +320,6 @@ debug-assertions = true
 
 [profile.replay.package."*"]
 opt-level = 1
-debug = true
 
 [profile.replay.package.rscodec]
 opt-level = 3

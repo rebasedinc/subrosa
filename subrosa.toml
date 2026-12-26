@@ -167,8 +167,13 @@ opt-level = 3
 [profile.test.packages.rscrypto]
 opt-level = 3
 
+# Each test program waits for the library, so four threads read and check it, as in `run::cargo_in`.
 [profile.replay]
 inherits = "test"
+debug = "line-tables"
+rustflags = ["-Zthreads=4"]
+
+[profile.replay.deps]
 debug = "line-tables"
 
 # The fuzz crates link these two members by their path. With the settings of a member, the two workspaces share them.

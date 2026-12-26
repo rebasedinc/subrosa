@@ -1,6 +1,6 @@
 //! One crate as rsc reads it for the rules of the pinned Clippy, with the inputs of its last check. Each client reads
 //! this one record, so its rules, ranges, levels and proposals agree. Clippy decides the project: a finding here fails
-//! no check, fulfills no expectation and authorizes no write.
+//! no check and fulfills no expectation. Only [`super::edits`] takes the proof of an edit.
 
 use std::{
     collections::BTreeMap,
@@ -10,57 +10,48 @@ use std::{
 
 use rsc_lint::{
     Level,
+    analysis::Source,
     clippy::{
         LevelLimit,
         config::{ClippyConfig, Severity},
         verified::{self, Package},
     },
-    resolve::{Crate, Input},
+    resolve::Crate,
 };
 
 use super::{
-    Cx, Edition, Failure, Load, Query, Root, RustSources,
+    Cx, Failure, Load, Query, Root,
     catalog::{Catalog, Setting, Settings},
     check_error,
     compare::member_config,
-    level_name, normal, slashed, syntax,
+    level_name, normal,
+    record::{self, Code, Sources},
+    slashed,
 };
 use crate::{
     digest::B3,
     engine::{At, Engine, Reads, Value},
-    exec::{self, Given},
+    exec::{self, Built, Given},
     format::{
-        cfg::setting,
         events::{End, Kind},
         rustc::Span,
         state::persist,
     },
-    plan::{self, Lowered, Place, Plan},
-    project::{CLIPPY, CrateKind, rust_source},
+    plan::{Lowered, Plan, Units},
+    project::{CLIPPY, CrateKind},
     sys::rt,
-    toolchain::{Mode, lower::ordered_lints},
+    toolchain::{Lowering, Mode, lower, lower::ordered_lints},
 };
 
 /// The lint of rustc that rsc also decides from source alone.
 const UNREACHABLE_PUB: &str = "unreachable_pub";
 /// The applicability of an edit that rustc calls safe.
 const SAFE: &str = "MachineApplicable";
-/// One crate loads a file at most this number of times. rustc refuses a cycle of modules, which would load it forever.
-const LOADS: u32 = 64;
 
 /// Each input but the sources. Equal crates of two requests share one record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Inputs {
-    /// The directory of the member below the root, and the crate root below that directory.
-    dir: PathBuf,
-    path: PathBuf,
-    edition: Edition,
-    /// The libraries, by the names that the code uses, and their macros that take the arguments of `format_args!`.
-    externs: Vec<String>,
-    macros: Vec<String>,
-    cfg: Vec<(String, Option<String>)>,
-    /// Whether `cfg` holds each option. A build script or a flag can set more, so a custom name then stays undecided.
-    complete: bool,
+    code: Code,
     /// The minor and the patch number of the minimum Rust 1.x version.
     minimum: (u32, u32),
     /// The configuration of Clippy, below the root.
@@ -71,13 +62,7 @@ pub(crate) struct Inputs {
 }
 
 persist!(Inputs {
-    dir,
-    path,
-    edition,
-    externs,
-    macros,
-    cfg,
-    complete,
+    code,
     minimum,
     config,
     levels,
@@ -106,8 +91,11 @@ pub(crate) struct Finding {
     /// The level after each source attribute: `warn`, `deny` or `forbid`.
     pub(crate) level: String,
     pub(crate) message: String,
-    /// Each proposed edit: its range, its applicability and its text. Only [`super::edits`] authorizes a write.
+    /// Each proposed edit: its range, its applicability and its text.
     pub(crate) edits: Vec<((usize, usize), String, String)>,
+    /// The text of the one edit that keeps the behavior. It is another text than that of Clippy where Clippy loses a
+    /// mutable borrow.
+    pub(super) proved: Option<String>,
 }
 
 persist!(Report { partial, files });
@@ -117,28 +105,9 @@ persist!(Finding {
     rule,
     level,
     message,
-    edits
+    edits,
+    proved
 });
-
-/// Each path below the root that the crate asks for, in normal form, with its bytes. `None` for no file.
-type Sources = BTreeMap<PathBuf, Option<(B3, Arc<rt::Bytes>)>>;
-
-/// The macros of the package at the key directory that Clippy reads as calls of `format_args!`, such as `info` of `log`.
-pub(crate) struct FormatMacros;
-
-impl Query for FormatMacros {
-    const NAME: &'static str = "FormatMacros";
-    type Key = PathBuf;
-    type Value = Vec<String>;
-
-    async fn compute(cx: &mut Cx<'_>, dir: &PathBuf) -> Result<Vec<String>, Failure> {
-        let mut macros = Vec::new();
-        for (_, path) in cx.get::<RustSources>(dir).await?.iter() {
-            macros.extend(rust_source(cx, path, |source| verified::format_macros(source.as_bytes())).await?);
-        }
-        Ok(macros)
-    }
-}
 
 pub(crate) struct CrateLint;
 
@@ -152,55 +121,34 @@ impl Query for CrateLint {
             Some(path) => cx.read(&root.join(path)).await?,
             None => None,
         };
-        let mut sources = Sources::new();
-        // Each other pass adds a path that `sources` lacks, and only a file that exists names more of them.
-        loop {
-            let size = sources.values().flatten().map(|(_, bytes)| bytes.len()).sum();
-            let (inputs, config) = (inputs.clone(), config.clone());
-            let work = move || {
-                let config: &[u8] = config.as_deref().map_or(&[], |bytes| bytes);
-                let answer = check(&inputs, config, &sources);
-                (sources, answer)
-            };
-            let (held, answer) = cx.compute(size, work).await;
-            sources = held;
-            match answer? {
-                Ok(report) => return Ok(report),
-                Err(missing) => {
-                    for path in missing {
-                        let source = cx.take_hashed(&root.join(&path)).await?;
-                        sources.insert(path, source);
-                    }
-                }
-            }
-        }
+        let (inputs, notes) = (inputs.clone(), record::notes(cx, root));
+        let work = move |sources: &Sources| {
+            let config: &[u8] = config.as_deref().map_or(&[], |bytes| bytes);
+            check(&inputs, config, &notes, sources)
+        };
+        record::sources(cx, root, work).await?
     }
 }
 
-/// The report, or each path that `sources` lacks.
-fn check(inputs: &Inputs, config: &[u8], sources: &Sources) -> Result<Result<Report, Vec<PathBuf>>, Failure> {
-    let [externs, macros] =
-        [&inputs.externs, &inputs.macros].map(|names| names.iter().map(String::as_str).collect::<Vec<_>>());
-    let input = Input {
-        edition: syntax(inputs.edition),
-        crates: &externs,
-        cfg: &|name, value| inputs.holds(name, value),
-    };
-    let place = |path: &str| normal(&inputs.dir.join(path));
-    let (mut missing, mut loads) = (Vec::new(), BTreeMap::new());
-    let facts = Crate::read(&slashed(&inputs.path), &input, &mut |path| {
-        let path = place(path);
-        let Some(source) = sources.get(&path) else {
-            missing.push(path);
-            return None;
-        };
-        let load = loads.entry(path).or_insert(0);
-        *load += 1;
-        source.as_ref().filter(|_| *load <= LOADS).map(|(_, bytes)| &bytes[..])
-    });
-    if !missing.is_empty() {
-        return Ok(Err(missing));
-    }
+/// The report, or each path that `sources` lacks. `notes` holds the records of the libraries.
+fn check(
+    inputs: &Inputs,
+    config: &[u8],
+    notes: &Path,
+    sources: &Sources,
+) -> Result<Result<Report, Failure>, Vec<PathBuf>> {
+    (inputs.code).read(record::bytes(sources), |facts, code| {
+        report(inputs, config, notes, sources, (facts, code))
+    })
+}
+
+fn report(
+    inputs: &Inputs,
+    config: &[u8],
+    notes: &Path,
+    sources: &Sources,
+    (facts, code): (&Crate<'_>, &Source<'_>),
+) -> Result<Report, Failure> {
     let packages = vec![(String::new(), inputs.levels.clone())];
     let catalog = Catalog::read(&[], &packages)?;
     let scope = catalog.scopes.first().expect("one package gives one scope");
@@ -221,11 +169,13 @@ fn check(inputs: &Inputs, config: &[u8], sources: &Sources) -> Result<Result<Rep
     // The driver applies the cap after each source attribute.
     let cap = effective(scope.limiter(LevelLimit::Cap))?.unwrap_or(Level::Forbid);
     let (config, problems) = ClippyConfig::read(config);
+    let (types, macros) = inputs.code.linked(notes);
+    let macros: Vec<&str> = macros.iter().map(String::as_str).collect();
     let package = Package {
         minor: inputs.minimum.0,
         patch: inputs.minimum.1,
         config: &config,
-        crates: &externs,
+        crates: &inputs.code.crates(),
         macros: &macros,
     };
     let mut partial = (facts.partial()).map(|cause| format!("rsc cannot decide each {cause} of the crate"));
@@ -238,7 +188,7 @@ fn check(inputs: &Inputs, config: &[u8], sources: &Sources) -> Result<Result<Rep
             partial = Some(format!("{path} at {:?} — {}", error.range, error.message));
             Vec::new()
         }
-        _ => verified::check_crate(&facts, &package, |entry| {
+        _ => verified::check_crate(facts, code, types, &package, |entry| {
             levels.get(entry.name).copied().unwrap_or(entry.default)
         }),
     };
@@ -251,7 +201,8 @@ fn check(inputs: &Inputs, config: &[u8], sources: &Sources) -> Result<Result<Rep
                 continue;
             }
         };
-        files.entry(paths[file]).or_default().push(Finding {
+        let (proved, correction) = (hit.proved, hit.correction.clone());
+        let mut finding = Finding {
             range: (hit.range.start, hit.range.end),
             rule: hit.rule.to_owned(),
             level: level_name(if level as u8 > cap as u8 { cap } else { level }).to_owned(),
@@ -259,29 +210,21 @@ fn check(inputs: &Inputs, config: &[u8], sources: &Sources) -> Result<Result<Rep
             edits: (hit.edits().into_iter())
                 .map(|(range, applicability, text)| ((range.start, range.end), applicability.to_owned(), text))
                 .collect(),
-        });
+            proved: None,
+        };
+        if let ([(.., text)], true) = (&finding.edits[..], proved) {
+            finding.proved = correction.or_else(|| Some(text.clone()));
+        }
+        files.entry(paths[file]).or_default().push(finding);
     }
     let files = files.into_iter().filter_map(|(path, mut findings)| {
         findings.sort();
-        let path = place(path);
+        let path = inputs.code.place(path);
         let digest = sources.get(&path)?.as_ref()?.0;
         Some(Checked { path, digest, findings })
     });
     let files = files.collect();
-    Ok(Ok(Report { partial, files }))
-}
-
-impl Inputs {
-    /// Whether rustc sets this option for the crate. `None` for a custom name that a script or a flag can also set.
-    fn holds(&self, name: &str, value: Option<&str>) -> Option<bool> {
-        let set = (self.cfg.iter()).any(|(key, given)| key == name && given.as_deref() == value);
-        let owned = name.starts_with("target_")
-            || matches!(
-                name,
-                "feature" | "test" | "debug_assertions" | "panic" | "proc_macro" | "unix" | "windows"
-            );
-        (set || owned || self.complete).then_some(set)
-    }
+    Ok(Report { partial, files })
 }
 
 /// One crate of the last check: the index of its unit in the plan, its root below the project, and its result.
@@ -299,109 +242,91 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
     let checked = engine.keys::<Lowered>();
     let last = (checked.into_iter()).find(|(at, request, mode)| at == root && *mode == Mode::Check && !request.once);
     let Some(key) = last else { return Ok(Vec::new()) };
+    let store = engine.shared_store().unwrap_or(&root.dir).to_path_buf();
     // These take no verification: an edit can select another toolchain, and its plan starts its compiler.
     let units = engine.saved::<Plan>(runtime, &Plan::key(root, &key.1, key.2)).await;
     let lowering = engine.saved::<Lowered>(runtime, &key).await;
     let (Some(units), Some(lowering)) = (units, lowering) else {
         return Ok(Vec::new());
     };
-    let store = engine.shared_store().unwrap_or(&root.dir).to_path_buf();
-    let cx = &mut At { runtime, engine };
-    let (outline, settings) = (cx.get::<Load>(root).await?, cx.get::<Settings>(root).await?);
-    let mut keys: Vec<(usize, <CrateLint as Query>::Key)> = Vec::new();
-    for (index, unit) in units.units.iter().enumerate() {
+    let built = (root.clone(), key.1.clone(), (key.2, store.clone()));
+    let built = engine.saved::<Built>(runtime, &built).await;
+    let script = |run| built.as_deref()?.found(run);
+    let linted = |index: usize| {
+        let unit = &units.units[index];
         // A build after the check can replace the plan alone. The package at the index then has no such crate.
         let abi = (lowering.package.get(index)).and_then(|&package| lowering.abi.get(package as usize));
-        let linted =
-            abi.is_some_and(|abi| lowering.runs_clippy(index) && abi.crates.contains(&(unit.kind, unit.krate)));
         let program = !matches!(
             unit.kind,
             CrateKind::Test | CrateKind::Bench | CrateKind::Ui | CrateKind::Fuzz
         );
-        let Some(facts) = (lowering.target_facts(unit)).filter(|_| linted && program && !unit.harness) else {
-            continue;
-        };
-        let codegen = &units.codegen[unit.codegen.index()];
-        // The probe has the defaults of the target. The profile of the unit sets these two.
-        let mut cfg: Vec<_> = (facts.cfg.iter())
-            .filter(|(name, _)| !matches!(&**name, "debug_assertions" | "panic"))
-            .cloned()
-            .collect();
-        let alone = |name: &str| (name.to_owned(), None);
-        cfg.extend(codegen.debug_assertions.then(|| alone("debug_assertions")));
-        cfg.extend(codegen.panic.map(|panic| ("panic".to_owned(), Some(panic.to_owned()))));
-        cfg.extend((unit.kind == CrateKind::ProcMacro).then(|| alone("proc_macro")));
-        let (dir, path, links) = {
-            let names = cx.names().read();
-            let text = |name| names.text(name).to_owned();
-            cfg.extend((unit.features.iter()).map(|&(name, _)| ("feature".to_owned(), Some(text(name)))));
-            cfg.extend(
-                (unit.cfg.iter().filter_map(|&cfg| setting(names.text(cfg))))
-                    .map(|(name, value)| (name.to_owned(), value.map(str::to_owned))),
-            );
-            let link = |input: &plan::Input| {
-                let plan::Input::Link { name, unit } = *input else {
-                    return None;
-                };
-                let library = &units.units[unit.index()];
-                let base = match library.place {
-                    Place::Member | Place::Path => &*root.dir,
-                    Place::Store { .. } | Place::Git { .. } => &store,
-                };
-                Some((text(name), base.join(names.text(library.dir))))
-            };
-            let links: Vec<(String, PathBuf)> = unit.inputs.iter().filter_map(link).collect();
-            (PathBuf::from(text(unit.dir)), PathBuf::from(text(unit.path)), links)
-        };
-        let (mut externs, mut macros) = (Vec::with_capacity(links.len()), Vec::new());
-        for (name, package) in links {
-            let marked = cx.get::<FormatMacros>(&package).await?;
-            macros.extend(marked.iter().map(|marked| format!("{name}::{marked}")));
-            externs.push(name);
-        }
-        // An edit can remove the member before the next check.
-        let levels = (settings.iter()).find(|(name, _)| dir == Path::new(if name == "." { "" } else { name }));
-        let Some((_, levels)) = levels else { continue };
-        let package = super::package(cx, root, &dir).await?;
-        let mut version = package.rust_version.as_deref().unwrap_or_default().split('.');
-        let stated = version.next() == Some("1");
-        let mut number = || version.next()?.parse().ok();
-        let minimum = (number().filter(|_| stated).unwrap_or(u32::MAX), number().unwrap_or(0));
-        let config = match member_config(cx, root, &dir).await? {
-            None => (CLIPPY.at_root(cx, &root.dir).await?)
-                .and_then(|path| Some(slashed(path.strip_prefix(&root.dir).ok()?))),
-            nearest => nearest,
-        };
-        let visibility = ordered_lints(&outline.settings.lints, &package.lints, package.apart, true)
-            .into_iter()
-            .rfind(|lint| lint.tool.is_none() && lint.name.replace('-', "_") == UNREACHABLE_PUB)
-            .map(|lint| (UNREACHABLE_PUB.to_owned(), lint.level.to_owned(), String::new()));
-        let inputs = Inputs {
-            dir,
-            path,
-            edition: unit.edition,
-            externs,
-            macros,
-            cfg,
-            complete: codegen.rustflags.is_empty()
-                && !(unit.inputs.iter()).any(|input| matches!(input, plan::Input::Run(_))),
-            minimum,
-            config,
-            levels: levels.clone(),
-            visibility,
-        };
+        program
+            && !unit.harness
+            && abi.is_some_and(|abi| lowering.runs_clippy(index) && abi.crates.contains(&(unit.kind, unit.krate)))
+    };
+    let linted: Vec<usize> = (0..units.units.len()).filter(|&index| linted(index)).collect();
+    let cx = &mut At { runtime, engine };
+    let plan = (&*units, &*lowering);
+    let records = record::records(cx, root, plan, &store, linted.clone(), &script).await?;
+    let mut keys: Vec<(usize, Inputs)> = Vec::new();
+    for index in linted {
+        let inputs = inputs(cx, root, plan, &records, index, &script).await?;
         // Two units of one crate can differ only in the libraries that they link.
-        if keys.iter().all(|(_, (_, other))| *other != inputs) {
-            keys.push((index, (Arc::clone(&root.dir), inputs)));
+        if let Some(inputs) = inputs.filter(|inputs| keys.iter().all(|(_, other)| other != inputs)) {
+            keys.push((index, inputs));
         }
     }
     let mut found = Vec::with_capacity(keys.len());
-    for (unit, key) in keys {
-        let report = cx.get::<CrateLint>(&key).await?;
-        let source = key.1.dir.join(&key.1.path);
+    for (unit, inputs) in keys {
+        let source = inputs.code.dir.join(&inputs.code.path);
+        let report = cx.get::<CrateLint>(&(Arc::clone(&root.dir), inputs)).await?;
         found.push(Found { unit, source, report });
     }
     Ok(found)
+}
+
+/// What Clippy reads for the crate of unit `index`, but its sources. `records` and `script` are those of [`Code::of`].
+/// `None` for a crate of no member of now.
+pub(super) async fn inputs(
+    cx: &mut impl Reads,
+    root: &Root,
+    plan: (&Units, &Lowering),
+    records: &BTreeMap<usize, B3>,
+    index: usize,
+    script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
+) -> Result<Option<Inputs>, Failure> {
+    let code = Code::of(&cx.names().read(), plan, records, index, script);
+    let Some(code) = code else { return Ok(None) };
+    let dir = &*code.dir;
+    // An edit can remove the member before the next check.
+    let settings = cx.get::<Settings>(root).await?;
+    let levels = (settings.iter()).find(|(name, _)| dir == Path::new(if name == "." { "" } else { name }));
+    let Some((_, levels)) = levels else {
+        return Ok(None);
+    };
+    let package = super::package(cx, root, dir).await?;
+    let mut version = package.rust_version.as_deref().unwrap_or_default().split('.');
+    let stated = version.next() == Some("1");
+    let mut number = || version.next()?.parse().ok();
+    let minimum = (number().filter(|_| stated).unwrap_or(u32::MAX), number().unwrap_or(0));
+    let config = match member_config(cx, root, dir).await? {
+        None => {
+            (CLIPPY.at_root(cx, &root.dir).await?).and_then(|path| Some(slashed(path.strip_prefix(&root.dir).ok()?)))
+        }
+        nearest => nearest,
+    };
+    let outline = cx.get::<Load>(root).await?;
+    let visibility = ordered_lints(&outline.settings.lints, &package.lints, package.apart, true)
+        .into_iter()
+        .rfind(|lint| lint.tool.is_none() && lint.name.replace('-', "_") == UNREACHABLE_PUB)
+        .map(|lint| (UNREACHABLE_PUB.to_owned(), lint.level.to_owned(), String::new()));
+    Ok(Some(Inputs {
+        minimum,
+        config,
+        levels: levels.clone(),
+        visibility,
+        code,
+    }))
 }
 
 /// How many findings rsc and the compiler share, and each one, with its file, that only one of them gives.
@@ -493,5 +418,6 @@ fn stated(given: &Given, at: &Span) -> Option<Finding> {
         edits: (reported.proposals().into_iter().flatten())
             .map(|edit| (range(&edit.span), SAFE.to_owned(), edit.replacement))
             .collect(),
+        proved: None,
     })
 }

@@ -51,9 +51,11 @@ pub use metadata::{EntryKind, Metadata, Stat, Tuple};
 pub(crate) use metadata::{
     Partial, RACY_NS, Started, change_now, changes_from, digest, kind, metadata, nanos, read, start_read,
 };
+#[cfg(feature = "toolchain")]
+pub(crate) use notes::fetched_at;
 pub(crate) use notes::{
-    DIGEST_NOTES, MATERIALIZED_NOTES, PROBE_NOTES, checked, fetched, keep_fetched, note_fetched, note_of, note_probe,
-    noted, noted_this_boot, noting, probed, read_fetched,
+    DIGEST_NOTES, MATERIALIZED_NOTES, PROBE_NOTES, TYPE_NOTES, checked, fetched, keep_fetched, note_fetched, note_of,
+    note_probe, noted, noted_this_boot, noting, probed, read_fetched,
 };
 use notes::{digest_note, note, write_note};
 pub(crate) use sharing::rename_unheld;

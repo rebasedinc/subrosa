@@ -3027,13 +3027,26 @@ pub mod rival {
     );
 }
 
+/// The text of each edit that the diagnostics `calls` of `sr check --format json` offer.
+#[cfg(feature = "toolchain")]
+fn edits_of(calls: &[Json]) -> Vec<&str> {
+    (calls.iter())
+        .flat_map(|call| call.get("suggestions").items())
+        .flat_map(|group| group.get("edits").items())
+        .map(|edit| edit.get("replacement").text())
+        .collect()
+}
+
 /// Resolve the selected target and profile on fresh checks and replay. A profile can override debug
-/// assertions. A Wasm harness can change target features, so the probe cannot rule out a local alias.
+/// assertions. Its flags can change target features, so the probe cannot rule out the local `Vec` then.
 #[cfg(feature = "toolchain")]
 #[test]
 fn sr_fix_uses_the_target_and_profile_of_the_method_call() {
     let scratch = Scratch::new("fix-target");
-    scratch.root(&["sample"], "\n[lints.clippy]\nget_first = 'warn'\n");
+    scratch.root(
+        &["sample"],
+        "\n[lints.clippy]\nget_first = 'warn'\n\n[profile.flags]\ninherits = 'dev'\nrustflags = ['-Cforce-unwind-tables=yes']\n",
+    );
     scratch.write("sample/subrosa.toml", "[package]\nname = 'sample'\n");
     let path = "sample/src/lib.rs";
     let source = r#"#[cfg(all(not(target_family = "wasm"), debug_assertions))]
@@ -3045,7 +3058,11 @@ use std::collections::VecDeque as Vec;
 pub fn read(s: &Items<u8>) -> Option<&u8> { s.get(0) }
 pub fn keep(t: &Vec<u8>) -> Option<&u8> { t.get(0) }
 "#;
-    for (profile, expected) in [("dev", "s.front()"), ("release", "s.first()")] {
+    for (profile, expected) in [
+        ("dev", &["s.front()", "t.first()"][..]),
+        ("release", &["s.first()", "t.first()"]),
+        ("flags", &["s.front()"]),
+    ] {
         scratch.write(path, source);
         for reused in [false, true] {
             let output = scratch.sr(&["check", "--profile", profile, "--format", "json"]);
@@ -3060,18 +3077,70 @@ pub fn keep(t: &Vec<u8>) -> Option<&u8> { t.get(0) }
             for call in &calls {
                 assert_eq!(call.get("reused"), &Json::Bool(reused), "{stdout}");
             }
-            let edits = calls[0].get("suggestions").items();
-            assert_eq!(edits.len(), 1, "{stdout}");
-            assert_eq!(edits[0].get("edits").items()[0].get("replacement").text(), expected);
-            assert_eq!(calls[1].get("suggestions"), &Json::Null, "{stdout}");
+            assert_eq!(edits_of(&calls), expected, "{stdout}");
         }
         let output = scratch.sr(&["fix", "--profile", profile, "--format", "json"]);
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(0), "{stdout}");
         assert_eq!(
             fs::read_to_string(scratch.0.join(path)).unwrap(),
-            source.replace("s.get(0)", expected),
+            (["s", "t"].iter().zip(expected)).fold(source.to_owned(), |text, (name, edit)| {
+                text.replace(&format!("{name}.get(0)"), edit)
+            }),
             "{stdout}"
         );
+    }
+}
+
+/// Contract: a check offers an edit only when no trait of a library can answer the new call. rsc reads each library from
+/// its source, so an edit of a member counts at once.
+/// Catches a library without its types, which hides the edit of `a`. Also catches an old record of a member, which keeps
+/// the edit of `c` after the member adds a `first()` for `Vec`.
+/// Oracle: the method lookup of Rust by hand. A method of `Vec` comes before the method of its slice.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_check_reads_the_traits_of_each_library() {
+    let scratch = Scratch::new("fix-libraries");
+    scratch.root(&["tools", "util"], "\n[lints.clippy]\nget_first = 'warn'\n");
+    scratch.write("tools/subrosa.toml", "[package]\nname = 'tools'\n");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = 'util'\n\n[deps]\nleaf = '1'\ntools = true\n",
+    );
+    let lock = super::sources::util_lock(&format!(
+        "requires.deps = [{{ key = \"deps.leaf\", version = \"^1\" }}]\n\n\
+         [package.\"leaf 1\"]\nversion = \"1.0.0\"\nsha256 = \"{}\"\n",
+        "1".repeat(64)
+    ));
+    let members = "[member.tools]\ndir = \"tools\"\n\n[member.util]";
+    scratch.write("subrosa.lock", &lock.replace("[member.util]", members));
+    let leaf = super::sources::registry_tree("leaf", '1');
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write(
+        &format!("{leaf}/src/lib.rs"),
+        "pub trait Grow { fn grow(&self) {} }\nimpl Grow for Vec<u8> {}\n\
+         pub trait Rival { fn first(&self) -> Option<&u8>; }\n\
+         impl Rival for Vec<u8> { fn first(&self) -> Option<&u8> { self.last() } }\n",
+    );
+    scratch.write(
+        "util/src/lib.rs",
+        "pub fn with_leaf(a: &Vec<u8>) -> Option<&u8> { use leaf::Grow; a.grow(); a.get(0) }\n\
+         pub fn with_rival(b: &Vec<u8>) -> Option<&u8> { use leaf::Rival; b.first().and(b.get(0)) }\n\
+         pub fn with_tools(c: &Vec<u8>) -> Option<&u8> { use tools::Pick; c.pick(); c.get(0) }\n",
+    );
+    let pick = "pub trait Pick { fn pick(&self) {} }\nimpl Pick for Vec<u8> {}\n";
+    let rival = "pub trait Pick { fn pick(&self) {} fn first(&self) -> Option<&u8>; }\n\
+                 impl Pick for Vec<u8> { fn first(&self) -> Option<&u8> { self.last() } }\n";
+    for (tools, expected) in [(pick, &["a.first()", "c.first()"][..]), (rival, &["a.first()"])] {
+        scratch.write("tools/src/lib.rs", tools);
+        let output = scratch.sr(&["check", "--offline", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        let calls: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+        assert_eq!(calls.len(), 3, "{stdout}");
+        assert_eq!(edits_of(&calls), expected, "{stdout}");
     }
 }

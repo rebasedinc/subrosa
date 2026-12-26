@@ -74,6 +74,7 @@ impl Store {
             crate::sys::fs::DIGEST_NOTES,
             crate::sys::fs::MATERIALIZED_NOTES,
             crate::sys::fs::PROBE_NOTES,
+            crate::sys::fs::TYPE_NOTES,
             super::FETCH_NOTES,
             super::LOG_NOTES,
         ];

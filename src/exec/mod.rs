@@ -186,6 +186,12 @@ impl Outcome {
         durations
     }
 
+    /// What the run `run` of a build script discovered.
+    #[cfg(feature = "toolchain")]
+    pub(crate) fn found(&self, run: u32) -> Option<Arc<Found>> {
+        self.actions.get(run as usize)?.as_ref()?.found.clone()
+    }
+
     /// The result of each action that has one, in plan order.
     pub(crate) fn done(&self) -> impl Iterator<Item = &Done> {
         self.actions.iter().flatten()
@@ -1162,7 +1168,7 @@ pub(crate) async fn replay(
     if json
         || replayed
             .iter()
-            .any(|(_, record)| record.diagnostics.iter().any(needs_unit))
+            .any(|(_, record)| record.diagnostics.iter().any(private_config))
     {
         named = feed::read_section(&outcome.named).unwrap_or_default();
     }
@@ -1170,14 +1176,21 @@ pub(crate) async fn replay(
         let at = named.binary_search_by_key(&index, |&(action, _)| action as usize);
         let unit = at.ok().map(|at| Arc::clone(&named[at].1));
         #[cfg(feature = "toolchain")]
-        if let Some(named) = unit.as_deref()
-            && let Some(Some(done)) = outcome.actions.get(index)
+        if let Some(Some(done)) = outcome.actions.get(index)
             && recorded.diagnostics.iter().any(project::lint::edits::required)
         {
-            let mut reader = crate::engine::At { runtime, engine };
-            let context = project::lint::edits::Context::Replay(root, _request, *_mode, index);
-            let checked =
-                project::lint::edits::check(&mut reader, &root.dir, named, done.unit, done.invocation, context).await;
+            let units = engine.get::<Plan>(runtime, &Plan::key(root, _request, *_mode)).await?;
+            let key = (root.clone(), _request.clone(), *_mode);
+            let lowering = engine.get::<Lowered>(runtime, &key).await?;
+            let checked = project::lint::edits::check(
+                &mut crate::engine::At { runtime, engine },
+                root,
+                (&units, &lowering),
+                store,
+                (index, done.unit, done.invocation),
+                |run| outcome.found(run),
+            )
+            .await;
             report.checked_edits.insert(index, checked);
         }
         let sources = report.needs_sources().then(|| sources(&recorded.observed)).flatten();
@@ -1314,11 +1327,11 @@ impl Exec<'_> {
         }
         let checked = project::lint::edits::check(
             cx,
-            &self.root,
-            &self.named(index),
-            self.identity(index).0,
-            self.invocation(index),
-            project::lint::edits::Context::Live(self.units, self.lowering, index),
+            &self.project,
+            (self.units, self.lowering),
+            self.store.root(),
+            (index, self.identity(index).0, self.invocation(index)),
+            |run| self.found(run),
         )
         .await;
         report(cx, |r| {
@@ -1419,15 +1432,6 @@ impl Named {
             edition: u.edition,
         }
     }
-}
-
-/// Replay needs the edition and crate root to check a replacement proposal.
-fn needs_unit(reported: &Reported) -> bool {
-    #[cfg(feature = "toolchain")]
-    if project::lint::edits::required(reported) {
-        return true;
-    }
-    private_config(reported)
 }
 
 /// Only these diagnostics can need a crate identity for human output.

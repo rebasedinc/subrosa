@@ -1,47 +1,30 @@
-//! Match one Clippy proposal to a checked replacement on the same physical source. Never persist permission to write.
+//! Match one Clippy proposal to the edit that rsc proves on the same physical source. Never persist permission to write.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Component, Path},
-    sync::Arc,
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+use super::{
+    krate::{self, CrateLint, Report},
+    record,
 };
-
-use super::{RustSources, modules};
 use crate::{
     digest::B3,
-    engine::Reads,
-    exec::Named,
-    format::{cfg::Condition, rustc::Reported},
-    plan::{self, Codegen, Lowered, Plan, Request, Units},
+    engine::{Reads, Value},
+    format::rustc::{Edit, Reported, Span},
+    plan::Units,
     project::Root,
     sys::fs::{normal, slashed},
-    toolchain::{Facts, Lowering, Mode},
+    toolchain::{Found, Lowering},
 };
-use rsc_lint::{
-    Limits,
-    analysis::{Analysis, Input, Module},
-    clippy::{
-        GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, SINGLE_COMPONENT_PATH_IMPORTS, import_deletions,
-        method_edit,
-    },
-};
-use rsc_syntax::{NodeKind, SyntaxNode};
 
 /// One entry per affected compilation. An absent proof cannot authorize an edit.
 pub(crate) type Checked = BTreeMap<usize, Option<Edits>>;
 
+/// The findings of rsc for the crate of one compilation.
 #[derive(Debug)]
 pub(crate) struct Edits {
     unit: B3,
     invocation: B3,
-    files: BTreeMap<String, Source>,
-}
-
-#[derive(Debug)]
-struct Source {
-    base: B3,
-    imports: BTreeSet<(usize, usize, usize)>,
-    replacements: BTreeMap<(usize, usize), MethodEdit>,
+    report: Value<Report>,
 }
 
 /// One exact proposal or the verified correction of a lost mutable borrow.
@@ -54,23 +37,22 @@ pub(crate) enum Verified {
 #[derive(Debug)]
 pub(crate) struct Correction {
     pub(crate) original: String,
-    pub(crate) edit: crate::format::rustc::Edit,
+    pub(crate) edit: Edit,
 }
 
-/// Use the same selection for analysis, replay and review. A driver proposal alone cannot establish safety.
+/// Use the same selection for the check, replay and review. A driver proposal alone cannot establish safety.
 pub(crate) fn required(report: &Reported) -> bool {
-    match report.code() {
-        Some(SINGLE_COMPONENT_PATH_IMPORTS) => !report.proposals().is_empty(),
-        code => code.and_then(risk).is_some(),
-    }
+    report.code().and_then(risk).is_some() && !report.proposals().is_empty()
 }
 
 pub(crate) fn risk(code: &str) -> Option<&'static str> {
     Some(match code {
-        SINGLE_COMPONENT_PATH_IMPORTS => "deleting the import can break a qualified path or remove a comment",
-        GET_FIRST => "the replacement can select another method or remove a comment",
-        GET_LAST_WITH_LEN => "the replacement can remove a length check, a panic or a receiver evaluation",
-        ITER_NEXT_SLICE => "the replacement can skip a bounds check, change mutability or select another method",
+        "clippy::single_component_path_imports" => "deleting the import can break a qualified path or remove a comment",
+        "clippy::get_first" => "the replacement can select another method or remove a comment",
+        "clippy::get_last_with_len" => "the replacement can remove a length check, a panic or a receiver evaluation",
+        "clippy::iter_next_slice" => {
+            "the replacement can skip a bounds check, change mutability or select another method"
+        }
         "clippy::iter_nth_zero" => "next can bypass a custom nth implementation or remove a comment",
         "clippy::iter_skip_next" | "clippy::filter_next" => {
             "borrowing the iterator can delay its destructor or change which methods run"
@@ -88,275 +70,62 @@ pub(crate) fn risk(code: &str) -> Option<&'static str> {
     })
 }
 
-/// Read the plan and its lowering on replay only when an import can depend on them.
-pub(crate) enum Context<'a> {
-    Live(&'a Units, &'a Lowering, usize),
-    Replay(&'a Root, &'a Request, Mode, usize),
-}
-
-struct Settings<'a> {
-    features: BTreeSet<String>,
-    harness: bool,
-    codegen: &'a Codegen,
-    target: Option<&'a Facts>,
-}
-
-impl<'a> Settings<'a> {
-    fn new(
-        reader: &impl Reads,
-        id: B3,
-        units: &'a Units,
-        lowering: Option<&'a Lowering>,
-        index: usize,
-    ) -> Option<Self> {
-        // Lowering emits the features and --test of this unit. A script or extra flag can add more cfg values.
-        let unit = units.units.get(index)?;
-        let codegen = units.codegen.get(unit.codegen.index())?;
-        if unit.id != id
-            || !unit.cfg.is_empty()
-            || !codegen.rustflags.is_empty()
-            || unit.inputs.iter().any(|input| matches!(input, plan::Input::Run(_)))
-        {
-            return None;
-        }
-        let names = reader.names().read();
-        Some(Self {
-            features: unit
-                .features
-                .iter()
-                .map(|&(name, _)| names.text(name).to_owned())
-                .collect(),
-            harness: unit.harness,
-            codegen,
-            target: lowering
-                .and_then(|actions| actions.target_facts(unit))
-                .filter(|facts| facts.target == names.text(unit.triple)),
-        })
-    }
-
-    fn active(&self, attr: SyntaxNode<'_>) -> Option<bool> {
-        // The Cargo grammar reads a quoted value literally. Rust can decode escapes and raw identifiers.
-        let text = str::from_utf8(attr.text())
-            .ok()?
-            .strip_prefix("#[")?
-            .strip_suffix(']')?
-            .trim();
-        if text.contains(['\\', '\r']) || text.contains("r#") {
-            return None;
-        }
-        let condition @ Condition::Cfg(_) = Condition::parse(text).ok()? else {
-            return None;
-        };
-        // The probe describes the platform. The unit's codegen flags override the probe's build defaults.
-        condition.holds("", &|name, value| match (name, value) {
-            ("feature", Some(name)) => Some(self.features.contains(name)),
-            ("test", None) => Some(self.harness),
-            ("debug_assertions", None) => Some(self.codegen.debug_assertions),
-            ("panic", Some(strategy)) => self.codegen.panic.map(|panic| panic == strategy),
-            // A Wasm harness can add the exception-handling target feature when it enables unwinding.
-            ("unix" | "windows", None)
-            | (
-                "target_arch"
-                | "target_os"
-                | "target_vendor"
-                | "target_env"
-                | "target_abi"
-                | "target_family"
-                | "target_endian"
-                | "target_pointer_width"
-                | "target_has_atomic",
-                Some(_),
-            ) => Some(self.target?.has(name, value)),
-            _ => None,
-        })
-    }
-}
-
-/// Check authored calls and imports in one complete crate. A missing or ambiguous module leaves the proposals for review.
+/// The findings for the crate of unit `index` in its compilation `(unit, invocation)`. `None` leaves each proposal for
+/// review.
 pub(crate) async fn check(
     reader: &mut impl Reads,
-    root: &Path,
-    named: &Named,
-    unit: B3,
-    invocation: B3,
-    context: Context<'_>,
+    root: &Root,
+    plan: (&Units, &Lowering),
+    store: &Path,
+    (index, unit, invocation): (usize, B3, B3),
+    script: impl Fn(u32) -> Option<Arc<Found>>,
 ) -> Option<Edits> {
-    if named.source.is_some() {
-        return None;
-    }
-    let dir = normal(Path::new(&named.dir));
-    let file = normal(&dir.join(&named.path));
-    if !matches!(file.components().next(), Some(Component::Normal(_))) || !file.starts_with(&dir) {
-        return None;
-    }
-    let bytes = reader.read(&root.join(&file)).await.ok()??;
-    let tree = rsc_syntax::parse(&bytes, super::syntax(named.edition));
-    let input = Input {
-        unit: unit.as_bytes(),
-        context: invocation.as_bytes(),
-        tree: &tree,
-    };
-    let mut paths = vec![file];
-    let mut storage = Vec::new();
-    let mut children = Vec::new();
-    // A single-file crate needs no package listing. Each retained tree borrows one stable slot.
-    let mut calls = false;
-    let mut declarations = false;
-    if tree.root().descendants().any(|node| {
-        calls |= node.method_receiver().is_some();
-        let declaration = node.kind() == NodeKind::Item && node.text().ends_with(b";");
-        declarations |= declaration;
-        declaration && modules::module_name(node).is_some()
-    }) {
-        let sources = reader.get::<RustSources>(&root.join(&dir)).await.ok()?;
-        let mut links = modules::Links::new(&dir, &sources);
-        links.add(&paths[0], &tree, modules::module_dir(&paths[0], true)).ok()?;
-        let limits = Limits::default();
-        storage.resize(sources.len().min(limits.findings), None);
-        let mut slots = storage.iter_mut();
-        // Charge one work unit per byte before retaining additional syntax trees for this action.
-        let mut remaining = limits.work;
-        while let Some((parent, declarations)) = links.next() {
-            for (start, path, base) in declarations {
-                let bytes = slots.next()?.insert(reader.read(&root.join(&path)).await.ok()??);
-                remaining = remaining.checked_sub(bytes.len())?;
-                let child = rsc_syntax::parse(bytes, tree.edition());
-                links.add(&path, &child, base).ok()?;
-                children.push((parent, start, child));
-                paths.push(path);
-            }
-        }
-    }
-    // The compiler can stream a method proposal after an import. Share the file and check each family at most once.
-    let mut imports = if children.is_empty() && declarations {
-        import_deletions(&tree)
-    } else {
-        BTreeSet::new()
-    };
-    if children.is_empty() && !calls {
-        let source = Source {
-            base: B3::of(&bytes),
-            imports,
-            replacements: BTreeMap::new(),
-        };
-        return Some(Edits {
-            unit,
-            invocation,
-            files: BTreeMap::from([(slashed(&paths[0]), source)]),
-        });
-    }
-    let modules = children
-        .iter()
-        .map(|(parent, start, tree)| Module {
-            parent: *parent,
-            declaration: *start,
-            tree,
-        })
-        .collect::<Vec<_>>();
-    let conditional = std::iter::once(&tree)
-        .chain(modules.iter().map(|m| m.tree))
-        .any(|file| {
-            file.root().descendants().any(|node| {
-                node.kind() == NodeKind::Attribute
-                    && node
-                        .child_nodes()
-                        .any(|n| n.kind() == NodeKind::Path && n.text() == b"cfg")
-            })
-        });
-    let (saved, lowered);
-    let settings = match (conditional, context) {
-        (false, _) => None,
-        (true, Context::Live(units, lowering, index)) => Settings::new(reader, unit, units, Some(lowering), index),
-        (true, Context::Replay(root, request, mode, index)) => {
-            saved = reader.get::<Plan>(&Plan::key(root, request, mode)).await.ok();
-            lowered = reader.get::<Lowered>(&(root.clone(), request.clone(), mode)).await.ok();
-            saved
-                .as_deref()
-                .and_then(|units| Settings::new(reader, unit, units, lowered.as_deref(), index))
-        }
-    };
-    let active = |attr| settings.as_ref().and_then(|s| s.active(attr));
-    let mut files = BTreeMap::new();
-    Analysis::linked(input, &modules, active, |id, node, methods| {
-        let mut replacements = BTreeMap::new();
-        for call in node.descendants() {
-            if let Ok(Some(edit)) = method_edit(call, methods) {
-                replacements.insert((edit.range.start, edit.range.end), edit);
-            }
-        }
-        files.insert(
-            slashed(&paths[id]),
-            Source {
-                base: B3::of(node.source()),
-                imports: std::mem::take(&mut imports),
-                replacements,
-            },
-        );
-    })
-    .ok()?;
+    // A build after the replayed one can replace the plan.
+    plan.0.units.get(index).filter(|planned| planned.id == unit)?;
+    let records = record::records(reader, root, plan, store, vec![index], &script)
+        .await
+        .ok()?;
+    let inputs = krate::inputs(reader, root, plan, &records, index, &script)
+        .await
+        .ok()??;
+    let report = reader.get::<CrateLint>(&(Arc::clone(&root.dir), inputs)).await.ok()?;
     Some(Edits {
         unit,
         invocation,
-        files,
+        report,
     })
 }
 
 impl Edits {
-    /// A reexport in a file with no proposal can still change the edit in another file.
+    /// Whether the compilation read each file of the crate as rsc did. A reexport in a file with no proposal can still
+    /// change the edit in another file.
     pub(crate) fn matches(&self, unit: B3, invocation: B3, files: &[(String, B3)]) -> bool {
-        if self.unit != unit || self.invocation != invocation {
-            return false;
-        }
-        let mut seen = BTreeSet::new();
-        for (path, digest) in files {
-            if let Some(source) = self.files.get(path) {
-                if source.base != *digest {
-                    return false;
-                }
-                seen.insert(path);
-            }
-        }
-        seen.len() == self.files.len()
+        let read: BTreeMap<&str, B3> = files.iter().map(|(path, digest)| (path.as_str(), *digest)).collect();
+        let same = |file: &krate::Checked| read.get(slashed(&file.path).as_str()) == Some(&file.digest);
+        self.unit == unit && self.invocation == invocation && self.report.files.iter().all(same)
     }
 
     pub(crate) fn verify(&self, report: &Reported) -> Option<Verified> {
-        if !required(report) {
-            return None;
-        }
         let groups = report.proposals();
         let [group] = groups.as_slice() else { return None };
         let [edit] = group.as_slice() else { return None };
-        let span = &edit.span;
-        let source = self.files.get(&slashed(Path::new(&span.file)))?;
-        let range = (usize::try_from(span.start).ok()?, usize::try_from(span.end).ok()?);
-        let primary = report.primary()?;
-        if report.code()? == SINGLE_COMPONENT_PATH_IMPORTS {
-            let end = usize::try_from(primary.end).ok()?;
-            return (primary.file == span.file
-                && primary.start == span.start
-                && (primary.end != span.end || primary == *span)
-                && edit.replacement.is_empty()
-                && source.imports.contains(&(range.0, end, range.1)))
-            .then_some(Verified::Exact);
-        }
-        let candidate = source.replacements.get(&range)?;
-        if candidate.rule != report.code()?
-            || primary.file != span.file
-            || usize::try_from(primary.start).ok()? != candidate.primary.start
-            || usize::try_from(primary.end).ok()? != candidate.primary.end
-            || (candidate.primary == candidate.range && primary != *span)
-        {
+        let (code, primary) = (report.code()?, report.primary()?);
+        let range = |span: &Span| Some((usize::try_from(span.start).ok()?, usize::try_from(span.end).ok()?));
+        let (at, place) = (range(&primary)?, range(&edit.span)?);
+        let path = normal(Path::new(&edit.span.file));
+        let file = (self.report.files.iter()).find(|file| primary.file == edit.span.file && file.path == path)?;
+        let hit = file.findings.iter().find(|hit| hit.rule == code && hit.range == at)?;
+        let [(range, _, text)] = &hit.edits[..] else {
             return None;
-        }
-        if candidate.replacement == edit.replacement {
+        };
+        let proved = hit.proved.as_ref().filter(|_| *range == place)?;
+        if *proved == edit.replacement {
             return Some(Verified::Exact);
         }
-        // Retire the exception automatically when the driver proposes the correct mutable borrow.
-        if candidate.rule == ITER_NEXT_SLICE && candidate.rejected_shared_borrow.as_ref() == Some(&edit.replacement) {
+        (*text == edit.replacement).then(|| {
             let mut edit = edit.clone();
-            let original = std::mem::replace(&mut edit.replacement, candidate.replacement.clone());
-            return Some(Verified::Mutable(Arc::new(Correction { original, edit })));
-        }
-        None
+            let original = std::mem::replace(&mut edit.replacement, proved.clone());
+            Verified::Mutable(Arc::new(Correction { original, edit }))
+        })
     }
 }

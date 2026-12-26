@@ -102,8 +102,8 @@ pub(crate) async fn request_io<T: Send + 'static>(
 const WORKERS: usize = 4;
 /// Heavy computations cannot occupy the file workers.
 const COMPUTE_WORKERS: usize = 1;
-/// The stack of the root thread, the same on each host. The main thread of Windows has 1 MiB, which a debug subrosa
-/// passes (the nix oracle). The stack of the root does not grow with the depth of a graph.
+/// The stack of the root thread and of each worker, the same on each host. The main thread of Windows has 1 MiB, which a
+/// debug subrosa passes (the nix oracle). The stack of the root does not grow with the depth of a graph.
 const ROOT_STACK: usize = 8 * 1024 * 1024;
 /// Maximum inputs in one worker job.
 pub(crate) const BATCH: usize = 64;
@@ -188,6 +188,7 @@ impl Runtime {
             // Tokio stops a worker after 10 s with no job, and a build waits longer than that for rustc.
             .thread_keep_alive(Duration::MAX)
             .thread_name("sr-worker")
+            .thread_stack_size(ROOT_STACK)
             .on_thread_park(move || turn.store(0, Ordering::Relaxed));
         // Unix signals and child processes need the I/O driver. Deadlines need the timer.
         #[cfg(unix)]

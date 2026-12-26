@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// The area of the store that holds the digest notes, and the one that holds the probe notes. Each name carries the
@@ -15,6 +15,8 @@ pub(crate) const DIGEST_NOTES: &str = "digests-v1";
 pub(crate) const PROBE_NOTES: &str = "probes-v1";
 /// Notes of final copies. A lost or stale note costs another copy.
 pub(crate) const MATERIALIZED_NOTES: &str = "materialized-v1";
+/// Notes of the public types of libraries. A lost note costs another read of its library.
+pub(crate) const TYPE_NOTES: &str = "types-v1";
 
 /// The payload of the note in `notes` of the fetched file that `key` names, or `None` past `bound` bytes.
 pub(crate) fn fetched(notes: &Path, key: &str, bound: usize) -> Option<Vec<u8>> {
@@ -22,11 +24,12 @@ pub(crate) fn fetched(notes: &Path, key: &str, bound: usize) -> Option<Vec<u8>> 
 }
 
 pub(crate) fn read_fetched(notes: &Path, key: &str, bound: usize) -> io::Result<Vec<u8>> {
-    read_note(
-        &notes.join(B3::of(key.as_bytes()).hex().digits(32)),
-        key.as_bytes(),
-        bound,
-    )
+    read_note(&fetched_at(notes, key), key.as_bytes(), bound)
+}
+
+/// The path of that note.
+pub(crate) fn fetched_at(notes: &Path, key: &str) -> PathBuf {
+    notes.join(B3::of(key.as_bytes()).hex().digits(32))
 }
 
 pub(crate) fn note_fetched(notes: &Path, key: &str, payload: &[u8]) {

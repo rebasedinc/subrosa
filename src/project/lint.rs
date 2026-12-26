@@ -11,6 +11,8 @@ pub(crate) mod edits;
 #[cfg(feature = "toolchain")]
 pub(crate) mod krate;
 mod modules;
+#[cfg(feature = "toolchain")]
+pub(crate) mod record;
 
 pub(super) use modules::ModuleScopes;
 

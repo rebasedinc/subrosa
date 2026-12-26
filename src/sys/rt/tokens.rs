@@ -92,7 +92,8 @@ impl Helpers {
         }
         let (helper, mut jobs) = mpsc::channel::<(Job, Running)>();
         let helpers = Arc::clone(self);
-        let started = std::thread::Builder::new().name("sr-spread".to_owned()).spawn(move || {
+        let thread = std::thread::Builder::new().stack_size(super::ROOT_STACK);
+        let started = thread.name("sr-spread".to_owned()).spawn(move || {
             while let Ok((job, running)) = jobs.recv() {
                 job();
                 drop(running);

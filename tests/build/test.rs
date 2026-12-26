@@ -2782,9 +2782,10 @@ fn the_longest_case_starts_first_and_its_run_first() {
 /// case shown as a plain pass, a filtered case counted as run, and a name that breaks the XML. Oracle: the XML below,
 /// written by hand from the fixture, at the path that `--junit` names: `fails` writes its two lines and exits with 3 on each run, after the line of
 /// libtest that starts a run of one test. `custom` writes one line and exits with 1. `flaky` fails on its first run
-/// alone, `ignored` is ignored, `--skip other` keeps `other` out, and the doctest of `a&b.rs` passes. Only each `time`
-/// varies, so the oracle compares it as `T`. In GitHub Actions, the step summary gives the row of SR5077 for each failed
-/// case, and no row for the flaky case.
+/// alone, `ignored` is ignored, `--skip other` keeps `other` out, and the two doctests of `a&b.rs` pass. Only each `time`
+/// varies, so the oracle compares it as `T`. A CI service splits tests by it. A case has the time of its own process, or
+/// of its run when the run has one case. The two doctests share a process, so they have no time. In GitHub Actions, the
+/// step summary gives the row of SR5077 for each failed case, and no row for the flaky case.
 /// The expected text of `fails` is that of a harness with two threads, which needs two CPU slots. Its own machine
 /// keeps both slots available.
 #[test]
@@ -2818,7 +2819,7 @@ fn own_machine_a_junit_report_names_each_case_of_each_run() {
     scratch.write("app/src/lib.rs", library);
     scratch.write(
         "app/src/a&b.rs",
-        "/// ```\n/// assert_eq!(1 + 1, 2);\n/// ```\npub fn f() {}\n",
+        "/// ```\n/// assert_eq!(1 + 1, 2);\n/// ```\npub fn f() {}\n\n/// ```\n/// assert_eq!(2 + 2, 4);\n/// ```\npub fn g() {}\n",
     );
     // `flaky` marks its first run in `target/`, which no build reads.
     let target = scratch.0.join("target");
@@ -2848,20 +2849,21 @@ fn own_machine_a_junit_report_names_each_case_of_each_run() {
     let separator = std::path::MAIN_SEPARATOR;
     let expected = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-                    <testsuites name=\"sr test\" tests=\"6\" failures=\"2\" errors=\"0\" skipped=\"1\" time=\"T\">\n  \
+                    <testsuites name=\"sr test\" tests=\"7\" failures=\"2\" errors=\"0\" skipped=\"1\" time=\"T\">\n  \
                     <testsuite name=\"app::lib/app\" tests=\"4\" failures=\"1\" errors=\"0\" skipped=\"1\" time=\"T\">\n    \
-                    <testcase name=\"tests::fails\" classname=\"app::lib/app\">\n      \
+                    <testcase name=\"tests::fails\" classname=\"app::lib/app\" time=\"T\">\n      \
                     <failure message=\"exit 3\"/>\n      \
                     <system-out>\nrunning 1 test\nout red\n</system-out>\n      \
                     <system-err>err \u{FFFD} nul\n</system-err>\n    </testcase>\n    \
-                    <testcase name=\"tests::flaky\" classname=\"app::lib/app\">\n      \
+                    <testcase name=\"tests::flaky\" classname=\"app::lib/app\" time=\"T\">\n      \
                     <flakyFailure message=\"failed, then passed on attempt 2 of 2\"/>\n    </testcase>\n    \
-                    <testcase name=\"tests::ignored\" classname=\"app::lib/app\">\n      <skipped/>\n    </testcase>\n    \
-                    <testcase name=\"tests::passes\" classname=\"app::lib/app\"/>\n  </testsuite>\n  \
-                    <testsuite name=\"app::doctest\" tests=\"1\" failures=\"0\" errors=\"0\" skipped=\"0\" time=\"T\">\n    \
-                    <testcase name=\"app{separator}src{separator}a&amp;b.rs - ab::f (line 1)\" classname=\"app::doctest\"/>\n  </testsuite>\n  \
+                    <testcase name=\"tests::ignored\" classname=\"app::lib/app\" time=\"T\">\n      <skipped/>\n    </testcase>\n    \
+                    <testcase name=\"tests::passes\" classname=\"app::lib/app\" time=\"T\"/>\n  </testsuite>\n  \
+                    <testsuite name=\"app::doctest\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\" time=\"T\">\n    \
+                    <testcase name=\"app{separator}src{separator}a&amp;b.rs - ab::f (line 1)\" classname=\"app::doctest\"/>\n    \
+                    <testcase name=\"app{separator}src{separator}a&amp;b.rs - ab::g (line 6)\" classname=\"app::doctest\"/>\n  </testsuite>\n  \
                     <testsuite name=\"app::test/custom\" tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"T\">\n    \
-                    <testcase name=\"custom\" classname=\"app::test/custom\">\n      \
+                    <testcase name=\"custom\" classname=\"app::test/custom\" time=\"T\">\n      \
                     <failure message=\"exit 1\"/>\n      \
                     <system-out>a &lt;b&gt; &amp; c\n</system-out>\n    </testcase>\n  </testsuite>\n\
                     </testsuites>\n"

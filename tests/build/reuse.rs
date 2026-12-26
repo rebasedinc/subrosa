@@ -482,6 +482,30 @@ fn a_case_that_runs_a_nested_build_stands_for_its_run() {
     }
 }
 
+/// Contract: in the JUnit report, a reused pass has the time of the run that passed. CI services split tests by that
+/// time, and the next change can run the test again. Catches a reused pass with no time or with the time of its check,
+/// which a service takes for a test that costs nothing. Oracle: the report of the first run, where `sleeps` takes at
+/// least 0.1 s.
+#[test]
+fn a_reused_pass_has_the_time_of_its_run_in_the_junit_report() {
+    let sleeps = "#[test]\nfn passes() {}\n\n#[test]\nfn sleeps() {\n    \
+                  std::thread::sleep(std::time::Duration::from_millis(100));\n}\n";
+    let scratch = reuse_cases("test-junit-reuse", sleeps);
+    age(&scratch.0);
+    let run = || {
+        let ran = scratch.sr(&["test", "-p", "util", "--junit", "report.xml"]);
+        assert_eq!(ran.status.code(), Some(0));
+        let report = fs::read_to_string(scratch.0.join("report.xml")).unwrap();
+        let times: Vec<f64> = (report.split("<testcase ").skip(1))
+            .map(|case| case.split('"').nth(5).unwrap().parse().unwrap())
+            .collect();
+        (times, report.matches("sr.reused").count())
+    };
+    let (times, reused) = run();
+    assert_eq!((times.len(), times[1] >= 0.1, reused), (2, true, 0), "{times:?}");
+    assert_eq!(run(), (times, 2));
+}
+
 /// A test can read each argument of its process. A pass for other arguments must not hide its failure.
 /// The fixture cases fail only when `--show-output` reaches them. The cached pass cannot satisfy that
 /// invocation.

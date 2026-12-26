@@ -39,9 +39,11 @@ pub(super) fn report(ran: &[&Tested]) -> String {
 /// The `testcase` of each case of `tested` that is not filtered, in the suite `suite`. A failed case holds the status
 /// of its process, then its output: that of its own process when it ran alone, else that of its run when the run has
 /// one case. Its properties name the origin of a reused pass (`sr.reused`) and the seed of its entropy (`sr.seed`).
-/// Then the counts of cases, failures, errors, and skipped cases.
+/// Its `time` comes from the same process. CI services split tests by it, so a reused pass has the time of the run that
+/// passed. A case that shares its process has no time. Then the counts of cases, failures, errors, and skipped cases.
 fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
     let (mut cases, mut counts) = (String::new(), [0; 4]);
+    let one = tested.cases.len() == 1;
     for case in tested.reports() {
         if case.outcome == Case::Filtered {
             continue;
@@ -50,6 +52,15 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
         cases.push_str("    <testcase name=\"");
         escape(&mut cases, case.name, true);
         write!(cases, "\" classname=\"{suite}\"").unwrap_or_default();
+        let micros = match (case.alone, case.origin) {
+            (Some(alone), _) => alone.duration,
+            (None, Some(origin)) if one || tested.each_alone() => origin.micros,
+            (None, None) if one && matches!(case.outcome, Case::Passed | Case::Failed) => tested.granted,
+            _ => 0,
+        };
+        if micros > 0 {
+            write!(cases, " time=\"{}\"", seconds(micros)).unwrap_or_default();
+        }
         let flaky = (case.outcome == Case::Passed && case.origin.is_none())
             .then(|| tested.flaky.iter().find(|(name, ..)| name == case.name))
             .flatten();
@@ -84,7 +95,7 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
                 cases.push_str("\"/>");
                 if let Some(alone) = case.alone {
                     outputs(&mut cases, [&alone.stdout, &alone.stderr]);
-                } else if tested.cases.len() == 1 {
+                } else if one {
                     outputs(&mut cases, [&tested.stdout, &tested.stderr]);
                 }
             }
@@ -110,8 +121,12 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
 
 /// The counts of cases, failures, errors, and skipped cases, then the seconds of `micros`.
 fn attributes([tests, failures, errors, skipped]: [usize; 4], micros: u64) -> String {
-    let time = format!("{}.{:03}", micros / 1_000_000, micros / 1_000 % 1_000);
+    let time = seconds(micros);
     format!("tests=\"{tests}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"{skipped}\" time=\"{time}\"")
+}
+
+fn seconds(micros: u64) -> String {
+    format!("{}.{:03}", micros / 1_000_000, micros / 1_000 % 1_000)
 }
 
 /// The `system-out` and `system-err` elements of the output `[stdout, stderr]` of a process, each on a line of its own

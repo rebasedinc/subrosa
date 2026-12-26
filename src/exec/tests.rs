@@ -9504,6 +9504,45 @@ fn a_write_in_the_repository_while_a_script_runs_does_not_stop_the_build() {
     }
 }
 
+/// Contract: a program that leaves the job of its build script writes with no record. The script can examine the file
+/// before and after that write, as when it asks a server that it started. The build passes, and the next build runs the
+/// script again. Catches the two states taken for the write of another program (SR5012). Oracle: the two lengths of the
+/// file, which the script compares.
+#[cfg(windows)]
+#[test]
+fn a_write_outside_the_job_of_a_script_does_not_stop_the_build() {
+    let scratch = Scratch::new();
+    let script = r#"use std::{fs, os::windows::process::CommandExt, process::Command};
+
+fn main() {
+    let state = || fs::metadata("state.txt").unwrap().len();
+    let before = state();
+    // CREATE_BREAKAWAY_FROM_JOB
+    let wrote = Command::new("cmd").args(["/c", "echo two>> state.txt"]).creation_flags(0x0100_0000).status();
+    assert!(wrote.unwrap().success());
+    assert_ne!(state(), before);
+}
+"#;
+    let files = [
+        ("subrosa.toml", "[package]\nname = \"outside\"\n"),
+        ("state.txt", "one"),
+        ("build.rs", script),
+        ("src/lib.rs", ""),
+    ];
+    let root = scratch.write("outside", &files);
+    scratch.plan(&root);
+    for _ in 0..2 {
+        let (build, processes) = scratch.run(&root, Mode::Build);
+        let errors = build.outcome.err().into_iter().flatten();
+        let codes: Vec<&str> = errors.chain(build.warnings).map(|error| error.code).collect();
+        assert_eq!(codes, Vec::<&str>::new());
+        assert!(
+            processes.contains(&"build_script_build.exe".to_owned()),
+            "{processes:?}"
+        );
+    }
+}
+
 /// A build script that names two files, one that names a variable, and one that names neither. The first writes the
 /// bytes of `data.txt` into a source file of its output directory, and names `extra.txt`, which it never reads. The second passes the declared variable `SUBROSA_TEST_DECLARED`
 /// to its library, and on Unix also `tmp`, which is not the temporary directory there. The third copies `marker.txt` into a library directory of its output, which `linked` searches.

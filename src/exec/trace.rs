@@ -966,7 +966,7 @@ pub(super) fn read(
         if record.missed {
             seen.missed(format!("the record of `{program}` misses an event"));
         }
-        seen.unsampled |= record.unsampled;
+        seen.unsampled |= record.unsampled || record.missed;
         let parent = start.as_ref().map(|start: &Started| start.parent.as_str());
         let linker = linker(&record, parent, tracer.entered.as_deref());
         let named = start.as_ref().is_some_and(|start| names_its_draft(&record, start));
@@ -2092,8 +2092,9 @@ impl Seen {
                     }
                     self.searched.extend(tracer.searched(&path));
                 }
-                // A writer with no sample can have made each state: a program with no record, a supervised program,
-                // or a removal that Windows makes at the close of a handle. Its run agrees with clean Cargo there.
+                // A writer with no sample can have made each state: a program with no record, a supervised program, an
+                // event that a record misses, or a removal that Windows makes at the close of a handle. Its run agrees
+                // with clean Cargo there.
                 let made = |state| self.unsampled || self.made.contains(&(call, state));
                 let beside = std::cell::LazyCell::new(|| match &scope {
                     Scope::Action((scripts, _)) => wrote(scripts, changed, &tracer.budget),

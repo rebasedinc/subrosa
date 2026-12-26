@@ -3510,7 +3510,8 @@ impl Exec<'_> {
                 }
             }
         }
-        paths.extend(self.answers(cx, index, miss).await?);
+        let (answers, placed) = self.answers(cx, index, miss).await?;
+        paths.extend(answers);
         if let Some(team) = &miss.team {
             paths.extend(team.observed.paths.iter().cloned());
         }
@@ -3565,10 +3566,10 @@ impl Exec<'_> {
             (purity, ..) => purity,
         };
         // No key holds the path of a worktree or of the private copy of a draft, so a compile that can hold that path
-        // serves this workspace alone: one whose proc macro learned where it runs or read a file ([`Exec::binds`]), and
-        // one that read a file of the worktree by an absolute path. No record shows whether the compile of another
-        // worktree reads the same file or its own.
-        let purity = match !fixed.is_empty() || self.binds(index, trace.as_ref(), undeclared) {
+        // serves this workspace alone: one whose proc macro learned where it runs or read a file ([`Exec::binds`]), one
+        // that got the path from `$CARGO`, and one that read a file of the worktree by an absolute path. No record shows
+        // whether the compile of another worktree reads the same file or its own.
+        let purity = match placed || !fixed.is_empty() || self.binds(index, trace.as_ref(), undeclared) {
             true => purity.in_workspace(),
             false => purity,
         };
@@ -3577,24 +3578,28 @@ impl Exec<'_> {
     }
 
     /// Queries that subrosa answers as `$CARGO` during action `index` in `miss`. Each answer has its current
-    /// digest. A read of `RUST_BUILD_FACTS` needs no key: the key holds each fact of the file.
+    /// digest. A read of `RUST_BUILD_FACTS` needs no key: the key holds each fact of the file. The digest holds no path of
+    /// this checkout, so the result says also whether an answer gave one to the process.
     pub(super) async fn answers(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
         miss: &Miss,
-    ) -> Result<Vec<(OsString, Look, Option<B3>)>, Failure> {
+    ) -> Result<(Vec<(OsString, Look, Option<B3>)>, bool), Failure> {
         if !self.asks(index) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let queries = run::reported(miss, index, '+');
+        let placed = queries
+            .iter()
+            .any(|query| crate::view::cargo::Ask::names_checkout(query));
         let mut answers = Vec::with_capacity(queries.len());
         for query in queries {
             let query = OsString::from(query);
             let digest = self.digest(cx, &query, Look::Answer).await?;
             answers.push((query, Look::Answer, digest));
         }
-        Ok(answers)
+        Ok((answers, placed))
     }
 
     /// The trace of the run of action `index` in `miss`, when it ran under the tracer. Each path of

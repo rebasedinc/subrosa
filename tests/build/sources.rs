@@ -1635,6 +1635,70 @@ fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
     );
 }
 
+/// Contract: `$CARGO locate-project --workspace` finds the project from the directory of the program of a build script,
+/// because Cargo keeps that directory below the root. A run that got this path serves its checkout alone. Catches SR5011
+/// for the build script of `system-deps` 10.0.0, and a second project on the store that takes the path of the first
+/// one. Oracle: Cargo 1.101, whose script runs from `target/debug/build/<name>`, and the directory of each project.
+#[test]
+fn a_registry_build_script_finds_the_project_from_the_directory_of_its_program() {
+    let scratch = Scratch::new("own-program");
+    // Each project is a root of its own beside the store.
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));
+    let leaf = registry_tree("leaf", '1');
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+    );
+    scratch.write(
+        &format!("{leaf}/build.rs"),
+        r#"fn main() {
+    let program = std::env::args_os().next().unwrap();
+    let asked = std::process::Command::new(std::env::var_os("CARGO").unwrap())
+        .args(["locate-project", "--workspace", "--message-format=plain"])
+        .current_dir(std::path::Path::new(&program).parent().unwrap())
+        .output()
+        .unwrap();
+    println!("cargo::rustc-env=MANIFEST={}", String::from_utf8(asked.stdout).unwrap().trim_end());
+}
+"#,
+    );
+    scratch.write(
+        &format!("{leaf}/src/lib.rs"),
+        "pub const MANIFEST: &str = env!(\"MANIFEST\");\n",
+    );
+    let index = format!("index={}", scratch.0.join("registry").display());
+    for project in ["one", "two"] {
+        scratch.write(
+            &format!("{project}/subrosa.toml"),
+            &format!(
+                "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
+                pinned::channel()
+            ),
+        );
+        scratch.write(
+            &format!("{project}/src/main.rs"),
+            "fn main() {\n    print!(\"{}\", leaf::MANIFEST);\n}\n",
+        );
+        let root = scratch.0.join(project);
+        let mut build = scratch.command(&["build", "--set", &index]);
+        let built = build.current_dir(&root).output().unwrap();
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = Command::new(root.join("target/debug/app")).output().unwrap();
+        let manifest = PathBuf::from(String::from_utf8(ran.stdout).unwrap());
+        assert_eq!(manifest.file_name(), Some("Cargo.toml".as_ref()));
+        // macOS and Windows give one directory more than one spelling.
+        let named = fs::canonicalize(manifest.parent().unwrap()).unwrap();
+        assert_eq!(named, fs::canonicalize(&root).unwrap());
+    }
+}
+
 /// The line of `cfg-if 1.0.4` in the index of crates.io, recorded 2026-10-22, and the SHA-256 of its archive in
 /// `tests/fixtures/gzip/cfg-if-1.0.4.crate`.
 pub(super) const CFG_IF: &str = concat!(

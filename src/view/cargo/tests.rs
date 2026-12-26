@@ -140,7 +140,8 @@ fn the_workspace_metadata_goes_to_the_served_root_and_to_cargo_metadata() {
 /// The run of a build script goes on the private copy of its package below an output directory, and that copy answers
 /// as its tree. With dependencies, each reachable registry record needs its tree, which a member of the same name and
 /// version is not. Catches a path in the store that is no tree taken as a tree, a tree answered with dependencies, and
-/// a member taken as the tree of a record. Also catches a private copy taken as no package of the project (SR5011).
+/// a member taken as the tree of a record. Also catches a private copy, or the directory of the program of a build
+/// script, taken as no place of the project (SR5011), and the question of a tree that reads back as one of the root.
 /// Oracle: the rules of `cargo::Ask::parse` and
 /// `cargo::answer`, by hand, and the path of that run: `out/<directory>/source/<tree>/Cargo.toml` below the store.
 #[test]
@@ -184,6 +185,18 @@ fn a_question_names_a_tree_or_a_member_of_its_view() {
     assert_eq!(own(&format!("/s/{tree}/Cargo.toml")), Ok(alone()));
     let copy = "/s/out/0e744fb2d9d978c94d559c7121c1a5be/source/alpha-1.0.0-cccccccccccccccccccccccccccccccc";
     assert_eq!(own(&format!("{copy}/Cargo.toml")), Ok(alone()));
+    let here = |dir: &str| Ask::parse(&["metadata", "--no-deps"], Path::new(dir), &places);
+    assert_eq!(here(copy), Ok(alone()));
+    assert_eq!(Ask::of(&alone().text(), &places), Some(alone()));
+    // Cargo runs a build script from `target/debug/build/<name>`, which is below the root.
+    let root = Ask::Metadata {
+        selection: Default::default(),
+        deps: false,
+        at: String::new(),
+    };
+    assert_eq!(here("/s/out/0e744fb2d9d978c94d559c7121c1a5be"), Ok(root));
+    let outside = "the current directory `/s/src-v1` is outside the project at `/r`";
+    assert_eq!(here("/s/src-v1"), Err(outside.to_owned()));
     let ask = Ask::Metadata {
         selection: Default::default(),
         deps: true,

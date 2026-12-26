@@ -131,39 +131,41 @@ impl Ask {
         let dir = match manifest {
             Some(manifest) => {
                 let path = cwd.join(manifest);
-                let dir = (path.file_name() == Some("Cargo.toml".as_ref()))
-                    .then(|| path.parent())
+                (path.file_name() == Some("Cargo.toml".as_ref()))
+                    .then(|| path.parent().map(Path::to_path_buf))
                     .flatten()
-                    .ok_or_else(|| format!("`--manifest-path` names no `Cargo.toml`: `{manifest}`"))?;
-                let tree = relative(&view.store, dir).filter(|_| !view.store.as_os_str().is_empty());
-                // The run of a build script goes on the private copy of its package, which answers as its tree.
-                let tree = tree.map(|place| crate::toolchain::lower::copied(&place).unwrap_or(place));
-                match tree {
-                    // A tree answers as a package of its own.
-                    Some(tree) if view.packages.iter().any(|package| package.tree && package.dir == tree) => {
-                        format!("{STORE}{tree}")
-                    }
-                    _ => relative(&view.root, dir)
-                        .filter(|at| at.is_empty() || view.packages.iter().any(|p| p.member && p.dir == *at))
-                        .ok_or_else(|| {
-                            format!(
-                                "`{}` is no package of the project at `{}`",
-                                dir.display(),
-                                view.root.display()
-                            )
-                        })?,
-                }
+                    .ok_or_else(|| format!("`--manifest-path` names no `Cargo.toml`: `{manifest}`"))?
             }
-            None => {
-                let outside = || {
+            None => cwd.to_path_buf(),
+        };
+        let place = relative(&view.store, &dir).filter(|_| !view.store.as_os_str().is_empty());
+        // The run of a build script goes on the private copy of its package, which answers as its tree.
+        let tree = place
+            .as_deref()
+            .map(|place| crate::toolchain::lower::copied(place).unwrap_or_else(|| place.to_owned()));
+        let dir = match (tree, manifest) {
+            // A tree answers as a package of its own.
+            (Some(tree), _) if view.packages.iter().any(|package| package.tree && package.dir == tree) => {
+                format!("{STORE}{tree}")
+            }
+            // Cargo keeps the program and the output of a build script below the root.
+            (Some(made), None) if made.starts_with("out/") => String::new(),
+            (_, None) => relative(&view.root, &dir).map(|at| current(view, &at)).ok_or_else(|| {
+                format!(
+                    "the current directory `{}` is outside the project at `{}`",
+                    dir.display(),
+                    view.root.display()
+                )
+            })?,
+            (_, Some(_)) => relative(&view.root, &dir)
+                .filter(|at| at.is_empty() || view.packages.iter().any(|p| p.member && p.dir == *at))
+                .ok_or_else(|| {
                     format!(
-                        "the current directory `{}` is outside the project at `{}`",
-                        cwd.display(),
+                        "`{}` is no package of the project at `{}`",
+                        dir.display(),
                         view.root.display()
                     )
-                };
-                current(view, &relative(&view.root, cwd).ok_or_else(outside)?)
-            }
+                })?,
         };
         match &mut self {
             Self::Metadata { at, .. } | Self::Locate { at: Some(at), .. } => *at = dir,
@@ -182,7 +184,15 @@ impl Ask {
     pub(crate) fn of(query: &str, view: &View) -> Option<Self> {
         let (args, at) = query.split_once(" in ").unwrap_or((query, ""));
         let args: Vec<&str> = args.strip_prefix("cargo ")?.split(' ').collect();
-        Self::parse(&args, &view.root.join(at), view).ok()
+        let dir = at
+            .strip_prefix(STORE)
+            .map_or_else(|| view.root.join(at), |tree| view.store.join(tree));
+        Self::parse(&args, &dir, view).ok()
+    }
+
+    /// Whether the answer to the canonical text `query` holds the path of the checkout.
+    pub(crate) fn names_checkout(query: &str) -> bool {
+        query != VERSION && !query.split_once(" in ").is_some_and(|(_, at)| at.starts_with(STORE))
     }
 
     /// The canonical text of the question: a command of Cargo, with ` in <dir>` when the answer depends on the

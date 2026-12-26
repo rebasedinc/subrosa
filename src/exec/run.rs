@@ -352,7 +352,8 @@ impl Exec<'_> {
                 env.push((name.clone(), self.given(name).unwrap_or_else(|| declared.or_else(tool))));
             }
         }
-        paths.extend(self.answers(cx, index, miss).await?);
+        let (answers, placed) = self.answers(cx, index, miss).await?;
+        paths.extend(answers);
         if said.facts {
             let query = OsString::from(
                 view::cargo::Ask::Metadata {
@@ -370,7 +371,7 @@ impl Exec<'_> {
                 paths.push((query, Look::Answer, digest));
             }
         }
-        let bound = |purity: Purity| match self.bound(index) {
+        let bound = |purity: Purity| match placed || self.bound(index) {
             true => purity.in_workspace(),
             false => purity,
         };

@@ -229,6 +229,7 @@ windows-sys = { version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_
 [crates.sr]
 kind = "bin"
 path = "src/main.rs"
+test = false
 
 [crates.build]
 kind = "test"

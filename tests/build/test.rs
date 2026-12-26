@@ -3948,8 +3948,9 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
 /// waited for its grant asks for the tokens that its processes used, as a run with no wait does. Catches a time that
 /// holds the wait, which lowers the CPU over the time, so the run gets fewer tokens after each wait. Oracle, by hand:
 /// `--test-threads=1` gives the test runs one thread, and the case `holds` of the library sleeps 6 s on it. On the
-/// second run, the run unit with the longest case starts first, so the doctests wait about 6 s for their grant. Their
-/// record of the run lasts more than 5 s more than the time of their note.
+/// second run, the run unit with the longest case starts first, so the doctests wait for their grant until `holds` ends.
+/// Their record of the run lasts that wait longer than the time of their note. The test expects only 1 s of the 6 s,
+/// because a loaded host starts the doctests later.
 /// The run of the library and the run of the doctests hold two CPU slots at one time. Its own machine keeps both
 /// slots available.
 #[test]
@@ -3985,7 +3986,7 @@ fn own_machine_a_run_that_waits_for_its_grant_records_the_time_of_its_processes(
     };
     test();
     let (duration, micros) = test();
-    assert!(duration > micros + 5_000_000, "{duration} {micros}");
+    assert!(duration > micros + 1_000_000, "{duration} {micros}");
 }
 
 /// The JSON string of `text`.

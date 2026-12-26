@@ -2745,14 +2745,25 @@ fn reads_the_clock() {
     assert!(std::time::SystemTime::now() > std::time::UNIX_EPOCH);
     assert!(!std::fs::read_to_string("/proc/self/maps").unwrap().contains("libc.so"));
 }
+
+#[test]
+fn reads_the_boot_id() {
+    std::fs::read("/proc/sys/kernel/random/boot_id").unwrap();
+}
+
+#[test]
+fn draws_a_uuid() {
+    std::fs::read("/proc/sys/kernel/random/uuid").unwrap();
+}
 "#;
 
 /// Contract (`src/sys/process/supervise.rs`): reuse holds for a static test binary. subrosa supervises the
 /// first process of each case, and the exec of each image drops its vDSO, so each clock read is a call that the filter
-/// sees. A case that read no realtime clock is reused on a run with no change, and a case that read it runs again. A
-/// new binary records clean passes on its first run. Catches a static first process that
-/// writes no record, a record that marks the clock or entropy of each static program, and a realtime read through the
-/// vDSO that no record marks. Oracle: the fixture by hand: one case reads the realtime clock.
+/// sees. A case that read no realtime clock is reused on a run with no change, and a case that read it runs again. So
+/// does a case that read a UUID that the kernel draws, but not one that read the ID of the boot. A new binary records
+/// clean passes on its first run. Catches a static first process that writes no record, a record that marks the clock
+/// or entropy of each static program, a boot ID taken for entropy, and a realtime read through the vDSO that no record
+/// marks. Oracle: the fixture by hand: one case reads the realtime clock, and one draws a UUID.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_static_test_binary_reuses_each_clean_pass_that_reads_no_realtime_clock() {
@@ -2774,7 +2785,13 @@ fn a_static_test_binary_reuses_each_clean_pass_that_reads_no_realtime_clock() {
         reused.sort();
         reused
     };
-    assert_eq!([reused(), reused()], [Vec::new(), vec!["reads_no_clock".to_owned()]]);
+    assert_eq!(
+        [reused(), reused()],
+        [
+            Vec::new(),
+            vec!["reads_no_clock".to_owned(), "reads_the_boot_id".to_owned()]
+        ]
+    );
 }
 
 /// A new cgroup `name` of the memory controller of Linux for a test of memory, with a limit of `bytes`

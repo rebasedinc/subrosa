@@ -4542,10 +4542,11 @@ unsafe extern "C" fn CCRandomCopyBytes(generator: *const c_void, buffer: *mut c_
     status
 }
 
-/// Marks a request for system entropy when the path `full` names a random device of the kernel, or a value that it
-/// draws (`/proc/sys/kernel/random/uuid`). The trace leaves out `/dev` and `/proc`, so the test comes first.
+/// Marks a request for system entropy when the path `full` names a random device of the kernel, or the UUID that it
+/// draws for each read. The boot ID beside that UUID is one value for each boot, so it is no entropy. The trace leaves
+/// out `/dev` and `/proc`, so the test comes first.
 fn random_device(full: &[u8]) {
-    if matches!(full, b"/dev/random" | b"/dev/urandom") || full.starts_with(b"/proc/sys/kernel/random/") {
+    if matches!(full, b"/dev/random" | b"/dev/urandom" | b"/proc/sys/kernel/random/uuid") {
         record::mark(record::ENTROPY);
     }
 }

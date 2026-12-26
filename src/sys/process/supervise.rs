@@ -903,9 +903,13 @@ impl Record {
     /// Writes the event `tag` of `path` once, unless the path starts with a prefix of `SUBROSA_TRACE_SKIP`. A write
     /// below the package of the run is in the record all the same: it starts with a prefix of `SUBROSA_TRACE_SOURCE`.
     fn event(&mut self, tag: u8, path: Vec<u8>) {
-        // An open of a random device of the kernel, or of a value that it draws, requests entropy, as the tracer takes it.
+        // An open of a random device of the kernel, or of the UUID that it draws for each read, requests entropy, as
+        // the tracer takes it.
         if matches!(tag, b'R' | b'W')
-            && (matches!(&path[..], b"/dev/random" | b"/dev/urandom") || path.starts_with(b"/proc/sys/kernel/random/"))
+            && matches!(
+                &path[..],
+                b"/dev/random" | b"/dev/urandom" | b"/proc/sys/kernel/random/uuid"
+            )
         {
             self.entropy = true;
         }

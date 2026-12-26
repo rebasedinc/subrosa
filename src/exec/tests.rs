@@ -6895,12 +6895,13 @@ fn each_form_of_a_windows_name_gives_one_name() {
 /// nothing. Each case of a libtest binary runs alone with `--exact`, as `sr test` runs it, under the tracer of
 /// the store, through the start of each action. `clock` reads `SystemTime`, `instant` reads only `Instant`, `map` makes
 /// a `HashMap`, whose seeds std requests, `device` reads `/dev/urandom` (Unix), `other` reads the clock as a subrosa of
-/// another version (Unix), `socket` binds a UDP socket and
-/// connects nothing, so its record has the event `I` and no other socket event, and `empty`
-/// does nothing, so libtest, std, and the C library request nothing of their own. Catches
-/// a hook that misses the call of std on a host, a monotonic clock taken for the time of day, a socket seen only at a
-/// connect, a tracer that trusts another version, and a flag of the start of each process, which would keep each test
-/// from reuse. Oracle: the fixture, by hand.
+/// another version (Unix), `boot` reads the ID of this boot and `uuid` a UUID that the kernel draws for each read
+/// (Linux), `socket` binds a UDP socket and connects nothing, so its record has the event `I` and no other socket
+/// event, and `empty` does nothing, so libtest, std, and the C library request nothing of their own. Catches a hook
+/// that misses the call of std on a host, a monotonic clock taken for the time of day, a boot ID taken for entropy, a
+/// socket seen only at a connect, a tracer that trusts another version, and a flag of the start of each process, which
+/// would keep each test from reuse. Oracle: the fixture, by hand, and `random` in `admin-guide/sysctl/kernel.rst` of
+/// Linux.
 #[test]
 fn a_test_record_marks_the_realtime_clock_entropy_and_each_socket() {
     use crate::{
@@ -6946,6 +6947,10 @@ fn a_test_record_marks_the_realtime_clock_entropy_and_each_socket() {
     if cfg!(unix) {
         expected.push(("device", false, true, BTreeSet::new()));
         expected.push(("other", true, false, BTreeSet::new()));
+    }
+    if cfg!(target_os = "linux") {
+        expected.push(("boot", false, false, BTreeSet::new()));
+        expected.push(("uuid", false, true, BTreeSet::new()));
     }
     let found: Vec<_> = expected.iter().map(|(case, ..)| run(case)).collect();
     let expected: Vec<_> = (expected.into_iter())

@@ -39,6 +39,18 @@ fn device() {
     std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut bytes).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn boot() {
+    std::fs::read("/proc/sys/kernel/random/boot_id").unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn uuid() {
+    std::fs::read("/proc/sys/kernel/random/uuid").unwrap();
+}
+
 #[test]
 fn socket() {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

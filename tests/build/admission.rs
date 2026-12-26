@@ -5,6 +5,7 @@ use super::Scratch;
 use super::bounded;
 #[cfg(unix)]
 use super::flushed;
+use super::json::Json;
 use super::reaped;
 use super::scratch;
 use super::settled;
@@ -13,6 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use subrosa::format::admission::{Unit, Work};
 
 /// Contract: a command that waits for the machine names each process that holds it (SR5029), and takes over admission
 /// when the service ends. The holder keeps its CPU slots across that end. Catches a wait that names no holder, a wait
@@ -98,11 +100,8 @@ fn own_machine_a_wait_for_the_machine_names_its_holder_and_outlives_the_service(
     assert_eq!(Command::new(app).output().unwrap().stdout, b"hi\n");
 }
 
-/// Seeds a native case estimate from the planned test harness and its case name.
-fn seed_case_peaks(fixture: &Scratch, names: &[&str]) -> PathBuf {
-    use subrosa::format::admission::{self, Measure, Message, Sample, Unit, Work};
-
-    use super::json::Json;
+/// Each unit that the test harness of `package` needs, and the harness itself, as the plan names them.
+fn planned(fixture: &Scratch, package: &str) -> Vec<Json> {
     let plan = bounded(&mut fixture.command(&[
         "build",
         "--plan",
@@ -111,36 +110,25 @@ fn seed_case_peaks(fixture: &Scratch, names: &[&str]) -> PathBuf {
         "--kind",
         "test",
         "-p",
-        "util",
+        package,
         "--format",
         "json",
     ]));
     assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
     let stdout = String::from_utf8(plan.stdout).unwrap();
-    let units: Vec<_> = super::records(&stdout, "unit")
+    super::records(&stdout, "unit").into_iter().map(Json::parse).collect()
+}
+
+/// Gives each unit a peak above the capacity, so its process runs alone. The service ends, and the next one reads it.
+fn seed_peaks(fixture: &Scratch, units: impl IntoIterator<Item = Unit>) -> PathBuf {
+    use subrosa::format::admission::{self, Measure, Message, Sample};
+
+    let samples = units
         .into_iter()
-        .map(Json::parse)
-        .filter(|unit| unit.get("test") == &Json::Bool(true))
-        .collect();
-    let [unit] = units.as_slice() else {
-        panic!("expected one test harness in {stdout}");
-    };
-    let unit = unit.get("id").text().parse().unwrap();
-    let samples = names
-        .iter()
-        .map(|name| {
-            let mut key = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
-            key.str("test process memory");
-            key.digest(&unit);
-            key.str(name);
-            Sample {
-                unit: Unit {
-                    key: key.finish(),
-                    work: Work::Test,
-                },
-                peak: u64::MAX,
-                measure: Measure::ResidentSample,
-            }
+        .map(|unit| Sample {
+            unit,
+            peak: u64::MAX,
+            measure: Measure::ResidentSample,
         })
         .collect();
     settled(&fixture.0.join("store"));
@@ -153,6 +141,27 @@ fn seed_case_peaks(fixture: &Scratch, names: &[&str]) -> PathBuf {
     )
     .unwrap();
     namespace
+}
+
+/// Seeds a native case estimate from the planned test harness and its case name.
+fn seed_case_peaks(fixture: &Scratch, names: &[&str]) -> PathBuf {
+    let mut units = planned(fixture, "util");
+    units.retain(|unit| unit.get("test") == &Json::Bool(true));
+    let [unit] = units.as_slice() else {
+        panic!("expected one test harness in {units:?}");
+    };
+    let unit = unit.get("id").text().parse().unwrap();
+    let cases = names.iter().map(|name| {
+        let mut key = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
+        key.str("test process memory");
+        key.digest(&unit);
+        key.str(name);
+        Unit {
+            key: key.finish(),
+            work: Work::Test,
+        }
+    });
+    seed_peaks(fixture, cases)
 }
 
 /// A test with a saved pass checks its inputs while another build holds memory. Fresh verification needs admission.

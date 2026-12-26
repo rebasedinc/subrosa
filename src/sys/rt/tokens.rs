@@ -3,6 +3,7 @@
 //! action tokens in the same way.
 
 use std::{
+    cell::Cell,
     future::poll_fn,
     io,
     mem::DropGuard,
@@ -136,7 +137,7 @@ pub struct Token {
 
 /// The local quota, native lease, invocation lock, and child account return together.
 #[derive(Debug)]
-struct Owner {
+pub(crate) struct Owner {
     paying: Mutex<Paying>,
     admission: Option<Backing>,
     reservation: Option<machine::Exclusive>,
@@ -792,14 +793,26 @@ impl Tokens {
 
     /// Waits for local job quota, then machine capacity. A wait owns no native machine slot.
     pub(crate) async fn request(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Token> {
-        let mut token = self.local_slot().await?;
-        if let Some(client) = self.machine.get() {
-            token.admission = Some(match self.inherited.get() {
-                Some(parent) => Backing::Inherited(Arc::clone(parent), Arc::clone(client)),
-                None => Backing::Machine(Arc::new(client.acquire(demand, wait).await?)),
-            });
-        }
-        Ok(Token { owner: Arc::new(token) })
+        let place = Cell::new(Some(self.local_slot().await?));
+        self.admit(&place, demand, wait).await
+    }
+
+    /// Waits for machine capacity. Several requests can share the local job quota in `place`: the first one that the
+    /// machine admits takes it, and the caller then drops each other one.
+    pub(crate) async fn admit(
+        &self,
+        place: &Cell<Option<Owner>>,
+        demand: Demand,
+        wait: impl FnMut(Wait),
+    ) -> io::Result<Token> {
+        let admission = match (self.machine.get(), self.inherited.get()) {
+            (None, _) => None,
+            (Some(client), Some(parent)) => Some(Backing::Inherited(Arc::clone(parent), Arc::clone(client))),
+            (Some(client), None) => Some(Backing::Machine(Arc::new(client.acquire(demand, wait).await?))),
+        };
+        let mut owner = place.take().expect("one admitted request takes the quota");
+        owner.admission = admission;
+        Ok(Token { owner: Arc::new(owner) })
     }
 
     /// A preview runs a complete `sr` command. It takes its own machine leases for its actions.
@@ -813,7 +826,8 @@ impl Tokens {
         })
     }
 
-    async fn local_slot(&self) -> io::Result<Owner> {
+    /// Waits for the local job quota of one token.
+    pub(crate) async fn local_slot(&self) -> io::Result<Owner> {
         if self.machine_enabled() && self.machine.get().is_none() {
             return Err(io::Error::other("machine admission is not initialized"));
         }

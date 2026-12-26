@@ -12,7 +12,7 @@ fn run(data: &[u8]) {
         return;
     };
     let get: [(&[u8], &[u8]); 3] = [(b":method", b"GET"), (b":authority", b"example.com"), (b":path", b"/")];
-    let mut connection = Connection::new(4096);
+    let mut connection = Connection::new(4096).expect("the host has memory for the queues");
     assert_eq!(connection.request(&get, None), Ok(()));
     let (mut head, mut length, mut body) = (false, None::<u64>, 0u64);
     let mut failed = None;

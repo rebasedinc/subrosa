@@ -155,7 +155,7 @@ deps = [
 
 [package."rsnetwork 0.1 (git https://github.com/loadingalias/rsnetwork branch main)"]
 version = "0.1.0-alpha.2"
-revision = "sha1:ff0cffc84098a9b77ef27b06c4d1905c9e39f02f"
+revision = "sha1:9b2ba200b3fc0e582391234a21a75883defb9958"
 deps = [
  "rscodec",
  "rscrypto",

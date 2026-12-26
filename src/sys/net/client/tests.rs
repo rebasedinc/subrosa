@@ -1793,7 +1793,7 @@ fn a_request_tries_again_after_a_close_or_a_stall() {
         let eof = within(bound, read(net.fetch(get(url("/eof"), Class::Wait)))).await;
         assert!(matches!(&eof, Some(Ok((200, bytes))) if bytes == b"whole"), "{eof:?}");
         let closed = within(bound, read(net.fetch(get(url("/closed"), Class::Wait)))).await;
-        let rule = "the connection closed inside a response";
+        let rule = "the connection closed in the response head";
         assert!(
             matches!(&closed, Some(Err(Error::Http1(error))) if error.rule == rule),
             "{closed:?}"

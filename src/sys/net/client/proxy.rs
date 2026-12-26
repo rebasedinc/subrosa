@@ -70,7 +70,7 @@ impl std::fmt::Display for Proxy {
 #[derive(Debug)]
 pub(super) enum Tunnel {
     /// A CONNECT through an HTTP proxy, which a 2xx response opens.
-    Connect(h1::Connection),
+    Connect(Box<h1::Connection>),
     /// A SOCKS5 handshake.
     Socks5(socks::Socks5),
 }
@@ -104,9 +104,9 @@ impl Tunnel {
         if let Some(authorization) = &authorization {
             fields.push((b"proxy-authorization", authorization.as_bytes()));
         }
-        let mut connect = h1::Connection::new(HEADER_LIST as usize);
+        let mut connect = h1::Connection::new(HEADER_LIST as usize).map_err(|error| error.rule)?;
         connect.request(&fields, None).map_err(|error| error.rule)?;
-        Ok(Self::Connect(connect))
+        Ok(Self::Connect(Box::new(connect)))
     }
 
     /// Moves the bytes to send to the end of `buffer`.

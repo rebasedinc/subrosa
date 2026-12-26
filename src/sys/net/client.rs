@@ -785,18 +785,19 @@ enum Engine {
     Handshake,
     /// HTTP/1.1, with the request in flight.
     H1 {
-        connection: h1::Connection,
+        connection: Box<h1::Connection>,
         request: Option<u64>,
     },
     H2(Box<h2::Connection>),
 }
 
 impl Engine {
-    fn h1() -> Self {
-        Self::H1 {
-            connection: h1::Connection::new(HEADER_LIST as usize),
+    fn h1() -> Result<Self, Error> {
+        let connection = h1::Connection::new(HEADER_LIST as usize).map_err(Error::Http1)?;
+        Ok(Self::H1 {
+            connection: Box::new(connection),
             request: None,
-        }
+        })
     }
 
     fn h2() -> Result<Self, Error> {
@@ -1269,7 +1270,7 @@ impl Service {
                         fields.push((b"range", range.as_bytes()));
                         fields.push((b"if-range", validator));
                     }
-                    match connection.start(&fields, pending.payload()) {
+                    match connection.request(&fields, pending.payload()) {
                         Ok(()) => {
                             *request = Some(id);
                         }
@@ -1466,7 +1467,10 @@ impl Service {
                 Ok(session) => (None, Some(session), Engine::Handshake, Some(deadline)),
                 Err(error) => return failed(self, &Error::Tls(Arc::new(error))),
             },
-            (None, false) => (None, None, Engine::h1(), None),
+            (None, false) => match Engine::h1() {
+                Ok(engine) => (None, None, engine, None),
+                Err(error) => return failed(self, &error),
+            },
         };
         self.sockets[token] = Some(Socket::Connection(Box::new(Connection {
             origin: index,
@@ -1610,7 +1614,7 @@ impl Service {
                     *deadline = None;
                     broken = match session.h2() {
                         true => Engine::h2(),
-                        false => Ok(Engine::h1()),
+                        false => Engine::h1(),
                     }
                     .and_then(|started| {
                         *engine = started;
@@ -1687,7 +1691,10 @@ impl Service {
         };
         connection.tunnel = None;
         if session.is_none() {
-            (connection.engine, connection.deadline) = (Engine::h1(), None);
+            (connection.engine, connection.deadline) = match Engine::h1() {
+                Ok(engine) => (engine, None),
+                Err(error) => return self.close(token, &error),
+            };
         }
         connection.tls = session;
         if !early.is_empty() {
@@ -1912,13 +1919,9 @@ fn feed(engine: &mut Engine, plaintext: &[u8], deliveries: &mut Vec<Delivery>) -
             };
             let mut ended = false;
             let result = connection.receive(plaintext, &mut |event| match event {
-                h1::Event::Head { status, fields } => deliveries.push(Delivery::Part(
-                    id,
-                    Part::Head {
-                        status,
-                        fields: fields.clone(),
-                    },
-                )),
+                h1::Event::Head { status, fields } => {
+                    deliveries.push(Delivery::Part(id, Part::Head { status, fields }));
+                }
                 h1::Event::Data(bytes) => deliveries.push(Delivery::Part(id, Part::Body(bytes.to_vec()))),
                 h1::Event::End => {
                     ended = true;

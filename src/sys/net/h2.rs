@@ -6,21 +6,17 @@
 //! a stream opens again as its consumer takes the bytes ([`Connection::consumed`]), so a slow consumer holds back only
 //! its own response.
 
-use std::{
-    mem,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    num::{NonZeroU64, NonZeroUsize},
-};
+use std::mem;
 
 use rsnetwork::{
     buffer::{Backing, Buffer as _, Lease},
-    capacity::Budget,
-    drive::{self, Ecn, Endpoint, Inbound, Outbound, Progress, Received, TurnLimits},
+    drive::{Progress, TurnLimits},
     h2::{self, Limits, Message, Role, Settings, frame::ErrorCode},
     hpack::FieldLine,
 };
 
-use super::{Fields, SEND, upload::Payload};
+pub use super::Error;
+use super::{Fields, Queues, SEND, upload::Payload};
 
 /// The largest frame payload that subrosa takes.
 const FRAME: u32 = 65_536;
@@ -32,23 +28,9 @@ const STREAMS: u32 = 1_024;
 /// recommends to a server.
 const FIRST_STREAMS: u32 = 100;
 
-/// The memory of a connection: its tables, and the one header block that it reads at a time.
-const MEMORY: NonZeroU64 = NonZeroU64::new(1 << 20).expect("the budget of a connection is positive");
-
-/// The regions that each queue of the engine holds. Each call of this module empties both queues.
-const QUEUE: NonZeroUsize = NonZeroUsize::new(16).expect("a queue has room");
-
 /// The fields that most requests of a connection repeat. Only they go into the compression table. Each other field can
 /// hold a secret, so no table keeps it (RFC 7541, Section 7.1.3).
 const INDEXED: [&[u8]; 5] = [b":method", b":scheme", b":authority", b"user-agent", b"priority"];
-
-/// The addresses of a received region, which the engine of HTTP/2 does not read.
-const ENDPOINT: Endpoint = Endpoint {
-    peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-    local: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-    ecn: Ecn::NotEct,
-    segment: None,
-};
 
 /// The error code of a request that the server did not process, so a retry is safe (RFC 9113, Section 7).
 pub const REFUSED_STREAM: u32 = ErrorCode::REFUSED_STREAM.0;
@@ -62,19 +44,6 @@ pub struct Config {
     pub connection_window: u32,
     /// The largest header list of a response: `SETTINGS_MAX_HEADER_LIST_SIZE`.
     pub header_list: u32,
-}
-
-/// Why a connection ended, or why it does not take a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Error {
-    /// The rule that the server or the request broke.
-    pub rule: &'static str,
-}
-
-impl From<drive::Error> for Error {
-    fn from(error: drive::Error) -> Self {
-        Self { rule: error.reason() }
-    }
 }
 
 /// What the server sent for a request.
@@ -138,11 +107,8 @@ struct Upload {
 #[derive(Debug)]
 pub struct Connection {
     engine: h2::Connection,
-    inbound: Inbound,
-    outbound: Outbound,
-    /// The bytes to send.
-    out: Vec<u8>,
-    /// The body bytes that went into `out`, up to the last transmit.
+    queues: Queues,
+    /// The body bytes that went out, up to the last transmit.
     sent: u64,
     requests: Vec<Request>,
     /// The streams that the server allows, or none after a GOAWAY.
@@ -156,8 +122,7 @@ impl Connection {
     ///
     /// `config` is out of range, or the host has no memory for the tables.
     pub fn new(config: Config) -> Result<Self, Error> {
-        let budget = Budget::new(MEMORY);
-        let mut outbound = Outbound::new(QUEUE, &budget)?;
+        let (mut queues, budget) = Queues::new()?;
         let limits = Limits {
             settings: Settings {
                 max_concurrent_streams: STREAMS,
@@ -170,19 +135,17 @@ impl Connection {
             encoder_table_bytes: Settings::INITIAL.header_table_size as usize,
             connection_window: config.connection_window,
         };
-        let engine = h2::Connection::new(Role::Client, limits, TurnLimits::DEFAULT, &mut outbound, &budget)?;
-        let mut connection = Self {
+        let (turn, out) = (TurnLimits::DEFAULT, &mut queues.outbound);
+        let engine = h2::Connection::new(Role::Client, limits, turn, out, &budget)?;
+        queues.drain();
+        Ok(Self {
             // The stall check of the client bounds each wait, so the engine needs no clock.
             engine: engine.settings_timeout(None),
-            inbound: Inbound::new(QUEUE, &budget)?,
-            outbound,
-            out: Vec::new(),
+            queues,
             sent: 0,
             requests: Vec::new(),
             allowed: Some(FIRST_STREAMS),
-        };
-        connection.drain();
-        Ok(connection)
+        })
     }
 
     /// Sends request `id` with the head `fields`: `:method`, `:scheme`, `:authority`, and `:path`, then the others, such
@@ -201,8 +164,9 @@ impl Connection {
         // A line grows by less than 32 bytes, and each frame of 16 KiB has a header of 9.
         let text: usize = fields.iter().map(|(name, value)| name.len() + value.len() + 32).sum();
         let region = Backing::from(Vec::with_capacity(text + text / 1_024 + 64));
-        let stream = self.engine.open(&mut self.outbound, lines, body.is_none(), region)?;
-        self.drain();
+        let out = &mut self.queues.outbound;
+        let stream = self.engine.open(out, lines, body.is_none(), region)?;
+        self.queues.drain();
         self.requests.push(Request {
             id,
             stream,
@@ -250,7 +214,7 @@ impl Connection {
     /// The bytes that wait for the next [`transmit`](Self::transmit).
     #[must_use]
     pub fn pending(&self) -> usize {
-        self.out.len()
+        self.queues.out.len()
     }
 
     /// Moves the bytes to send to the end of `buffer`, with at most 16 KiB more of the bodies of requests. Returns the
@@ -271,13 +235,13 @@ impl Connection {
             let last = upload.at == upload.payload.len();
             // The engine refuses a part only after the end of the connection, which the next receive tells.
             (self.engine)
-                .data(&mut self.outbound, request.stream, Lease::from(part), last)
+                .data(&mut self.queues.outbound, request.stream, Lease::from(part), last)
                 .unwrap_or_default();
         }
         // The engine read each byte of the server before, so it only sends the parts. The next receive tells an error.
         self.drive(&mut |_| {}).unwrap_or_default();
-        buffer.append(&mut self.out);
-        let sent = self.outbound.accepted().payload;
+        buffer.append(&mut self.queues.out);
+        let sent = self.queues.outbound.accepted().payload;
         usize::try_from(sent - mem::replace(&mut self.sent, sent)).unwrap_or(usize::MAX)
     }
 
@@ -287,21 +251,16 @@ impl Connection {
     ///
     /// The [`Error`] of a broken rule of the connection. The connection then takes no more bytes.
     pub fn receive(&mut self, bytes: &[u8], sink: &mut impl FnMut(Event)) -> Result<(), Error> {
-        let received = Received {
-            region: Lease::from(bytes.to_vec()),
-            endpoint: ENDPOINT,
-            capacity: u64::MAX,
-        };
-        // The queue is full only after the end of the connection, which the engine then tells again.
-        self.inbound.push(received).unwrap_or_default();
+        self.queues.push(bytes);
         self.drive(sink)
     }
 
     /// Runs the engine until it needs more bytes of the server, or until the connection ends.
     fn drive(&mut self, sink: &mut impl FnMut(Event)) -> Result<(), Error> {
         loop {
-            let (event, turn) = self.engine.drive(&mut self.inbound, &mut self.outbound, None);
-            let drained = self.drain();
+            let Queues { inbound, outbound, .. } = &mut self.queues;
+            let (event, turn) = self.engine.drive(inbound, outbound, None);
+            let drained = self.queues.drain();
             match (event, turn.progress) {
                 (Some(event), _) => self.event(event, sink),
                 (None, Progress::Blocked(_)) if !drained => return Ok(()),
@@ -426,8 +385,8 @@ impl Connection {
 
     fn reset(&mut self, stream: u32, code: ErrorCode) {
         // The engine refuses to reset a stream whose two sides ended, which needs no reset.
-        (self.engine.reset(&mut self.outbound, stream, code)).unwrap_or_default();
-        self.drain();
+        (self.engine.reset(&mut self.queues.outbound, stream, code)).unwrap_or_default();
+        self.queues.drain();
     }
 
     /// Takes the request of `stream` off the list and gives its ID. The bytes that its consumer holds go back to the
@@ -444,20 +403,8 @@ impl Connection {
     /// Gives `count` bytes of `stream` back to the windows of the server.
     fn release(&mut self, stream: u32, count: u32) {
         // The engine refuses only after the end of the connection, and a window then has no use.
-        (self.engine.release(&mut self.outbound, stream, count)).unwrap_or_default();
-        self.drain();
-    }
-
-    /// Moves the output of the engine to `out`, so that each call finds an empty queue. Tells whether there was any.
-    fn drain(&mut self) -> bool {
-        let before = self.out.len();
-        while let Some(output) = self.outbound.submit() {
-            let bytes = output.region.bytes();
-            self.out.extend_from_slice(bytes);
-            let taken = self.outbound.ack(output.id, bytes.len());
-            assert_eq!(taken, Ok(()), "the queue takes the count of the bytes that it offered");
-        }
-        self.out.len() > before
+        (self.engine.release(&mut self.queues.outbound, stream, count)).unwrap_or_default();
+        self.queues.drain();
     }
 
     fn find(&mut self, stream: u32) -> Option<&mut Request> {

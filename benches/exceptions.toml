@@ -8,12 +8,6 @@ cause = "SR1011. The workspace has members outside its directory."
 until = 2027-03-31
 
 [[migration]]
-project = "astral-sh/uv"
-workspace = "crates/uv-trampoline"
-cause = "SR1003. A profile sets the unstable `panic = \"immediate-abort\"`."
-until = 2027-03-31
-
-[[migration]]
 project = "rust-lang/rust-analyzer"
 workspace = "."
 cause = "SR5011. The build script of `proc-macro-test` starts a nested build of Cargo."
@@ -29,12 +23,6 @@ until = 2027-03-31
 project = "anza-xyz/agave"
 workspace = "dev-bins"
 cause = "SR1011. The workspace has members outside its directory."
-until = 2027-03-31
-
-[[supply-chain]]
-project = "astral-sh/uv"
-workspace = "crates/uv-trampoline"
-cause = "SR1003. A profile sets the unstable `panic = \"immediate-abort\"`."
 until = 2027-03-31
 
 [[supply-chain]]

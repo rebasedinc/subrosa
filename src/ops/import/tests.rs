@@ -2109,7 +2109,7 @@ fn the_root_configuration_writes_its_profiles_and_patches() {
         (
             "project/Cargo.toml",
             package("a")
-                + "publish = false\n\n[profile.release]\nlto = \"thin\"\nopt-level = 2\n\n[patch.crates-io]\n\
+                + "publish = false\n\n[profile.release]\nlto = \"thin\"\nopt-level = 2\npanic = \"immediate-abort\"\n\n[patch.crates-io]\n\
                    b = { path = \"old\" }\n",
         ),
         ("project/src/main.rs", String::new()),
@@ -2196,6 +2196,12 @@ fn the_root_configuration_writes_its_profiles_and_patches() {
                 &above,
                 "profile.dev.opt-level",
                 "subrosa takes a profile only from the root `subrosa.toml`"
+            ),
+            line(
+                "SR3002",
+                "Cargo.toml",
+                "profile.release.panic",
+                "native profiles have no such value"
             ),
             line("SR3004", config, "paths", paths),
         ]

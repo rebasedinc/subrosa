@@ -683,7 +683,7 @@ fn native(setting: &str, value: &Setting) -> Option<String> {
         ("lto", Setting::Flag(false)) => Some("false".to_owned()),
         ("lto", Setting::Text(lto)) if matches!(lto.as_str(), "off" | "thin" | "fat") => Some(quote(lto)),
         ("codegen-units", Setting::Number(units)) => Some(units.to_string()),
-        ("panic", Setting::Text(panic)) => Some(quote(panic)),
+        ("panic", Setting::Text(panic)) if crate::project::PANIC.contains(&panic.as_str()) => Some(quote(panic)),
         ("strip", Setting::Flag(strip)) => Some(strip.to_string()),
         ("strip", Setting::Text(strip)) if strip == "none" => Some("false".to_owned()),
         ("strip", Setting::Text(strip)) if strip == "symbols" => Some("true".to_owned()),

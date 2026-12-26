@@ -16,7 +16,10 @@ pub struct Waker(Infallible);
 #[expect(missing_docs, reason = "`native.rs` documents each function")]
 impl Driver {
     pub fn new() -> io::Result<Self> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "a run-only build has no network"))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a run-only build has no network",
+        ))
     }
 
     pub fn readiness() -> io::Result<Self> {

@@ -6,7 +6,10 @@
 use std::io;
 
 // rsasync drives the sockets of these processors only. A run-only build has another one, and it opens no connection.
-#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), path = "driver/none.rs")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod native;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "driver/none.rs"]
 mod native;
 
 pub use native::{Driver, Waker};

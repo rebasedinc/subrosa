@@ -609,7 +609,7 @@ pub(crate) trait Reads {
     fn read(&mut self, path: &Path) -> impl Future<Output = Result<Option<Arc<rt::Bytes>>, Failure>>;
     /// The interner of the names of the engine.
     fn names(&self) -> &Arc<Names>;
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     fn runtime(&self) -> &rt::Context;
 }
 
@@ -626,7 +626,7 @@ impl Reads for Cx<'_> {
         Cx::names(self)
     }
 
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     fn runtime(&self) -> &rt::Context {
         self.runtime
     }
@@ -651,7 +651,7 @@ impl Reads for At<'_> {
         &self.engine.names
     }
 
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     fn runtime(&self) -> &rt::Context {
         self.runtime
     }

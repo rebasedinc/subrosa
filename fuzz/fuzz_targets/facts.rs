@@ -3,15 +3,14 @@
 
 #![no_main]
 
-use subrosa::evidence::collected::{Collected, Target, Type};
+use subrosa::evidence::collected::{Collected, Target};
 
 fn run(data: &[u8]) {
     let Ok(facts) = Collected::decode(data.to_vec()) else {
         return;
     };
-    let (files, definitions, bindings, types) = (facts.files(), facts.definitions(), facts.bindings(), facts.types());
+    let (files, definitions, bindings) = (facts.files(), facts.definitions(), facts.bindings());
     let def = |index| assert!(definitions.get(index).is_some());
-    let ty = |index| assert!(types.get(index).is_some());
     for place in (definitions.clone())
         .flat_map(|held| [held.name_place, held.head])
         .flatten()
@@ -30,47 +29,9 @@ fn run(data: &[u8]) {
         assert!(last <= place);
         last = place;
     }
-    bindings.clone().for_each(|held| ty(held.typed));
     for held in facts.exports() {
         def(held.parent);
         def(held.target);
-    }
-    // A type names only types before it, so a reader that follows its parts ends.
-    for (index, held) in (0..).zip(types.clone()) {
-        match held {
-            Type::Adt(of, args) => {
-                def(of);
-                assert!(args.into_iter().all(|part| part < index));
-            }
-            Type::Tuple(parts) => assert!(parts.into_iter().all(|part| part < index)),
-            Type::Projection(part, of, _) => {
-                def(of);
-                assert!(part < index);
-            }
-            Type::Bounds(traits, parts) => {
-                traits.for_each(def);
-                assert!(parts.into_iter().all(|held| held.ty < index));
-            }
-            Type::Ref(_, part) | Type::Ptr(_, part) | Type::Slice(part) | Type::Array(part) => assert!(part < index),
-            Type::Unknown | Type::Param(_) | Type::Str | Type::Primitive(_) => {}
-        }
-    }
-    for held in facts.functions() {
-        def(held.def);
-        ty(held.output);
-    }
-    for held in facts.fields() {
-        def(held.holder);
-        def(held.def);
-        ty(held.ty);
-    }
-    for held in facts.impls() {
-        (held.of.into_iter().chain(held.bounds).chain(held.items)).for_each(def);
-        ty(held.this);
-        held.types.for_each(|held| {
-            def(held.of);
-            ty(held.ty);
-        });
     }
 }
 

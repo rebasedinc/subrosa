@@ -2,6 +2,7 @@
 //! loads the collector that the store holds ([`Toolchain::collector`]), and builds none.
 
 use std::{
+    borrow::Cow,
     ffi::OsString,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -128,10 +129,11 @@ async fn build(
     args.extend(search.into_iter().flat_map(|dir| ["-L".into(), dir.into()]));
     let at = library.to_path_buf();
     let publish = move |private: &Path| std::fs::rename(private.join("sr_facts.tmp"), at);
+    let sources = collected::sources().map(|(path, text)| (path, text.into()));
     compiled(
         runtime,
         (&toolchain.rustc, host.to_vec()),
-        (library.with_file_name("build"), collected::SOURCE.to_owned(), args),
+        (library.with_file_name("build"), sources.collect(), args),
         (library.with_file_name(FAILED), publish),
     )
     .await;
@@ -164,23 +166,30 @@ async fn named(runtime: &rt::Context, toolchain: &Toolchain) -> Result<Component
     })
 }
 
-/// Compiles the crate `source` with `rustc`, the variables `vars` and the arguments `args`, in a new directory beside
-/// `dir`: rustc names its intermediate objects by the crate alone. `publish` takes that directory after a compile that
-/// passed. One that failed leaves `record`: how it stopped, and the start of the errors of rustc. One that did not start
-/// or end leaves neither, so a later request tries again.
+/// The files of a crate: the path of each one from the directory of the crate, and its text.
+type Sources = Vec<(&'static str, Cow<'static, str>)>;
+
+/// Compiles the crate of the files `sources`, whose root is `source.rs`, with `rustc`, the variables `vars` and the
+/// arguments `args`, in a new directory beside `dir`: rustc names its intermediate objects by the crate alone. `publish`
+/// takes that directory after a compile that passed. One that failed leaves `record`: how it stopped, and the start of the
+/// errors of rustc. One that did not start or end leaves neither, so a later request tries again.
 pub(crate) async fn compiled(
     runtime: &rt::Context,
     (rustc, mut vars): (&Path, Vec<(OsString, OsString)>),
-    (dir, source, mut args): (PathBuf, String, Vec<OsString>),
+    (dir, sources, mut args): (PathBuf, Sources, Vec<OsString>),
     (record, publish): (PathBuf, impl FnOnce(&Path) -> io::Result<()> + Send + 'static),
 ) {
     let private = crate::sys::fs::unique(&dir);
     let at = private.clone();
+    let bytes = sources.iter().map(|(_, text)| text.len()).sum();
     let begin = move || {
-        std::fs::create_dir(&at)?;
-        std::fs::write(at.join("source.rs"), source)
+        (sources.iter()).try_for_each(|(path, text)| {
+            let path = at.join(path);
+            std::fs::create_dir_all(path.parent().unwrap_or(&at))?;
+            std::fs::write(path, &**text)
+        })
     };
-    let begun = runtime.blocking(collected::SOURCE.len(), begin).await;
+    let begun = runtime.blocking(bytes, begin).await;
     args.push("source.rs".into());
     // A stable compiler takes the crates of the compiler, and the option of the collector, only with this variable.
     vars.push(("RUSTC_BOOTSTRAP".into(), "1".into()));

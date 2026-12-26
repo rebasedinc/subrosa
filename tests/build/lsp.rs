@@ -1406,8 +1406,8 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 /// gets a declined answer with its reason (task 14a, V4). A place has the line and the column of the negotiated
 /// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1). An unsaved edit inside one
 /// function body keeps each answer outside that body, at its place in the edited bytes (D1). In the edited function,
-/// rsc answers each local name, a path name after the changed bytes keeps its saved answer, and a field after them or
-/// a name in them declines (D1 step 2). Edits in several bodies and outside the bodies keep each answer that they
+/// rsc answers each local name with its type, a path name after the changed bytes keeps its saved answer, and a field
+/// after them or a name in them declines (D1 step 2). Edits in several bodies and outside the bodies keep each answer that they
 /// cannot change, at its edited place. A name that an edit can change declines with its reason: a name in a changed
 /// item, a field after `.` and the type of a local after an edit outside the bodies, and each name after an edit of a
 /// glob import or of an attribute that adds impls (14a step 2). Each other open document declines the same names, and
@@ -1619,12 +1619,9 @@ fn a_saved_check_answers_navigation_and_hover() {
         parameter.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 5, (19, 23))))
     );
-    refused(
-        &mut server,
-        "textDocument/hover",
-        at(&lib, 7, 8),
-        "the type of a local of an edited function needs a save",
-    );
+    let typed = server.call("textDocument/hover", &at(&lib, 7, 8));
+    let shown = typed.get("result").get("contents").get("value").text();
+    assert_eq!(shown, "```rust\nlet y: u8\n```");
     // `self.x` moved into the new `let`, and the type of its receiver can change after the first changed byte.
     refused(
         &mut server,
@@ -2530,8 +2527,8 @@ fn the_implementations_of_a_name_are_its_impls() {
 /// Contract: after a check, the type definition of a name is the declaration of each type and trait that its type names,
 /// the outer one first: of a local, of a field, of a constant, of an alias, of a variant, and of the value that a function
 /// returns. A name whose type names none, such as `u32`, has none. A type parameter in the type of a field or of a call
-/// is the argument of its receiver, and a value of type `S: Shape` gives the trait. In an edited function, a local has the
-/// type that the text gives it, else the request declines with its reason. `sr query code` gives the same places.
+/// is the argument of its receiver, and a value of type `S: Shape` gives the trait. An edit gives each name the type of the
+/// open text. `sr query code` gives the same places.
 /// Catches an argument of `Option` that the answer loses, the allocator of a `Vec` and the marker `Sized` that no source
 /// states, a `T` with no type, a local with no type after an edit, and a place that an edit does not move.
 /// Oracle: the declaration of each name in the fixture, and the file of the standard library that declares the type.
@@ -2616,6 +2613,7 @@ fn the_type_definition_of_a_name_is_what_its_type_names() {
     server.notify("textDocument/didChange", &changed(&lib, 2, &edited));
     for (typed, expected) in [
         ("let ma", &[square][..]),
+        ("let si", &[]),
         ("let fir", &[option, square]),
         ("(sha", &[shape]),
     ] {
@@ -2624,13 +2622,6 @@ fn the_type_definition_of_a_name_is_what_its_type_names() {
         let found = server.call("textDocument/typeDefinition", &place);
         assert_eq!(declared(&edited, found.get("result")), expected, "{typed}");
     }
-    let (line, column) = after(&edited, "let si");
-    refused(
-        &mut server,
-        "textDocument/typeDefinition",
-        format!("{{{}}}", at(&lib, line, column)),
-        "the type of a local of an edited function needs a save",
-    );
     server.close();
 }
 
@@ -2814,8 +2805,8 @@ fn a_code_lens_runs_a_test_a_module_or_a_program() {
 /// Contract: while the arguments of a call are typed, signature help gives the signature of the function, the method, the
 /// tuple struct or the tuple variant that it calls, with the place of each parameter, the number of the present argument
 /// and the documentation. The text is that of the current file, also for an item that no save knows. A method call has no
-/// parameter for its receiver. A closure, a group and an argument of several lines have no signature. A name with no
-/// evidence, and a method of a receiver whose type an edit can change, decline with their reason.
+/// parameter for its receiver. A closure, a group, an argument of several lines and a name that names nothing have no
+/// signature.
 /// Catches the signature of an outer call, the comma of a nested group as an argument, a comment or a visibility in the
 /// text, an offset in bytes, an old signature after an edit, the method of the old type of a local, and an item or an
 /// import with no save that gives nothing.
@@ -2910,6 +2901,18 @@ fn signature_help_shows_the_parameters_of_a_call() {
             "area(",
             Some(("fn area(side: u64, höhe: u32) -> u32", &[(8, 17), (19, 28)], 0, "")),
         ),
+        (
+            ("round: bool", "round: u8"),
+            "square.scale(",
+            Some((
+                "fn scale(&self, by: u32, round: u8) -> Square",
+                &[(16, 23), (25, 34)],
+                0,
+                "Scales it.",
+            )),
+        ),
+        (("", ""), "missing(", None),
+        (("square.scale(2, true)", "Shape::Empty"), "scaled.scale(", None),
     ];
     let method = "textDocument/signatureHelp";
     let mut version = 1;
@@ -2936,22 +2939,6 @@ fn signature_help_shows_the_parameters_of_a_call() {
         let place = ask(&mut server, edit, call);
         let shown = server.call(method, &place);
         assert_eq!(shown.get("result"), &Json::parse(&expected), "{call}");
-    }
-    for (edit, call, reason) in [
-        (("", ""), "missing(", "no saved check tells what this call names"),
-        (
-            ("square.scale(2, true)", "Shape::Empty"),
-            "scaled.scale(",
-            "no saved check tells what this call names",
-        ),
-        (
-            ("round: bool", "round: u8"),
-            "square.scale(",
-            "the type of this receiver can change after the edit",
-        ),
-    ] {
-        let place = ask(&mut server, edit, call);
-        refused(&mut server, method, place, reason);
     }
     server.close();
     // A client that takes no offsets gets the text of each parameter.
@@ -3002,16 +2989,15 @@ fn hints(server: &mut Server, uri: &str, (start, end): (usize, usize)) -> Json {
 /// Contract: the inlay hints of a range show the type of each local that states none, also inside a pattern with a
 /// stated type, the name of the parameter before each argument that does not tell it, and what a closing brace ends
 /// when its block has 25 lines or more. A long type shows a part, with one `…` for each cut list, and its tooltip shows
-/// the whole type. After an edit without a save, new statements keep the hints
-/// around them, except the type of a number that a new statement can change. In a function with a changed statement, a
-/// type shows only when the value still gives it. After an edit of a signature in another document, no type shows and
-/// no call of that function has names. A document that no save knows shows the ends of its blocks. After each check of
+/// the whole type. After an edit without a save, each local has the type of the open text, and a new or changed statement
+/// keeps the names of the other calls, except those of a method. After an edit of a signature in a document of another
+/// crate, no type shows and no call of that function has names. A document that no save knows shows the ends of its blocks. After each check of
 /// a save, a client that supports it gets the request to read the hints again.
 /// Catches a hint of a stated type, a hint in the bytes of a UTF-8 text, an old type or an old name after an edit, all
 /// hints lost after a new line of code, a name that repeats its argument, the arm of a `match` with the hint of that
 /// `match`, and old hints that stay after a save.
-/// Oracle: the fixture, which shows each hint in `«»` where rust-analyzer has it. The type of a closure and the hints of a
-/// new call come with the save.
+/// Oracle: the fixture, which shows each hint in `«»` where rust-analyzer has it. The type of a closure has none, and the
+/// names of a new call come with the save.
 #[test]
 fn inlay_hints_show_what_the_code_does_not_state() {
     let root = Scratch::new("lsp-hints");
@@ -3095,17 +3081,20 @@ fn main() {
     let used = "    let _: u8 = count;\n";
     let plain = "square.scale(«by:»2, «round:»true)";
     let texts = [
-        edited(&[(stated, &format!("    let extra = area(1, 2);\n{stated}"))]),
+        edited(&[(stated, &format!("    let extra«: u32» = area(1, 2);\n{stated}"))]),
         edited(&[(stated, &format!("    area(1, 2)\n{stated}"))]),
         edited(&[
             (
                 "    let map«: BTreeMap<u32, (u8, Vec<(i32, …)>)>»",
-                &format!("{used}    let map"),
+                &format!("{used}    let map«: BTreeMap<u32, (u8, Vec<(u8, …)>)>»"),
             ),
-            ("count«: i32»", "count"),
-            ("found«: &(u8, Vec<(i32, &str, u8)>)»", "found"),
+            ("count«: i32»", "count«: u8»"),
+            (
+                "found«: &(u8, Vec<(i32, &str, u8)>)»",
+                "found«: &(u8, Vec<(u8, &str, u8)>)»",
+            ),
         ]),
-        nameless(&untyped(&edited(&[(plain, "square.0")]))).replacen("twice", "twice«: Square»", 1),
+        nameless(&edited(&[(plain, "square.0"), ("plain«: Square»", "plain«: u32»")])),
         app.to_owned(),
     ];
     for (version, text) in (2..).zip(&texts) {
@@ -3301,14 +3290,15 @@ fn typed(server: &mut Server, uri: &str, version: u8, (app, anchor, typed): (&st
     format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}}}"#)
 }
 
-/// The names and the kinds of the completion list after `place` ([`typed`]), and whether the list misses names.
+/// The texts and the kinds of the completion list after `place` ([`typed`]), and whether the list misses names.
 fn completed(server: &mut Server, uri: &str, version: u8, place: (&str, &str, &str)) -> (Vec<(String, u64)>, bool) {
     let place = typed(server, uri, version, place);
     let listed = server.call("textDocument/completion", &place);
     let result = listed.get("result");
-    let names = (result.get("items").items().iter()).map(|item| match item.get("kind") {
-        Json::Number(kind) => (item.get("label").text().to_owned(), *kind),
-        kind => panic!("{kind:?}"),
+    let names = (result.get("items").items().iter()).map(|item| match (item.get("insertText"), item.get("kind")) {
+        (Json::Text(text), Json::Number(kind)) => (text.clone(), *kind),
+        (_, Json::Number(kind)) => (item.get("label").text().to_owned(), *kind),
+        (_, kind) => panic!("{kind:?}"),
     });
     (names.collect(), *result.get("isIncomplete") == Json::Bool(true))
 }
@@ -3317,8 +3307,8 @@ fn completed(server: &mut Server, uri: &str, version: u8, place: (&str, &str, &s
 /// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
 /// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
 /// and V5 step 1). The names come from the metadata of each library, with no second check of its source. After a type,
-/// the list has its variants and `new`, its other constructors, its other functions with the functions of the traits in
-/// scope that it implements, then its methods. After a module in a function body, its functions come first. Catches a
+/// the list has its variants and functions and those of the traits in scope that it implements, then its methods, with
+/// the names that the crate uses most first. After a module in a function body, its functions come first. Catches a
 /// missing crate, also one with a dash in its name, a private or `#[doc(hidden)]` name of another crate, a name of
 /// another holder, a wrong kind or order, and a path whose first name the saved file resolves to nothing.
 /// Oracle: the items that the sources of the fixture declare, `HashMap::with_capacity` of the standard library, and
@@ -4005,18 +3995,17 @@ fn a_name_has_the_scope_of_the_open_text() {
     server.close();
 }
 
-/// Contract: after a saved check, completion after one `.` lists the members of the receiver (task 14a, V5 step 2): the
-/// fields that the module of the cursor can see, then the methods of inherent impls, then the methods of each trait in
-/// scope that the type implements, through each `Deref` step. The type of the receiver comes from the saved facts of a
-/// local, a parameter or `self`, and from the signatures, fields and impls of the facts for a call, a field, a method of
-/// the standard library or of a dependency, and the value of a new local. A receiver with no type lists nothing and
-/// asks again, and a `.` in a comment lists nothing. A receiver in parentheses has the type of the receiver in them,
-/// or `bool` for a comparison. A path after `Self::`, `self::` and `super::` lists the names of the self type of the
-/// `impl`, of the module of the cursor and of its parent, and a path after a primitive type lists its constants and
-/// functions. A member that fits the place comes first: its name equals the struct field or the `let` that it fills,
-/// or its type is the `bool` that `if` or `||` after an operand expects. The `||` of a closure expects no `bool`.
-/// After an edit that gives a local another value, that local and each local that takes its value have the new type. Each
-/// other local keeps its type, also after a second edit, and each place keeps its module.
+/// Contract: after a saved check, completion after one `.` lists the members of the receiver: the fields that the module
+/// of the cursor can see, then the methods of the type and of each trait in scope that it implements, through each
+/// `Deref` step. In each group, the names that the crate uses most come first. The type of the receiver is that of the
+/// open text. A receiver with no type lists nothing and asks again, and a `.` in a comment lists nothing. A receiver in
+/// parentheses has the type of the receiver in them, or `bool` for a comparison. A path after `Self::`, `self::` and
+/// `super::` lists the names of the self type of the `impl`, of the module of the cursor and of its parent, and a path
+/// after a primitive type lists its constants and functions. A member that fits the place comes first: its name equals
+/// the struct field or the `let` that it fills, or its type is the `bool` that `if` or `||` after an operand expects. The
+/// `||` of a closure expects no `bool`. After an edit that gives a local another value, that local and each local that
+/// takes its value have the new type. Each other local keeps its type, also after a second edit, and each place keeps its
+/// module. The text of a field with the name of a keyword has `r#`.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, no type after a call that returns an `impl Trait` or a future with the lifetime of an
 /// argument, a missing method of a primitive type or of a literal, a wrong group order, a new local with no type, the
@@ -4036,16 +4025,16 @@ fn completion_lists_the_members_of_a_receiver() {
                fn secret(&self) -> u32 {\n            self.hidden\n        }\n    }\n}\n\ntrait Describe {\n    \
                fn describe(&self) -> String;\n}\n\nimpl Describe for shapes::Square {\n    fn describe(&self) -> String \
                {\n        format!(\"{}\", self.area())\n    }\n}\n\nstruct Pair {\n    left: shapes::Square,\n    \
-               names: Vec<String>,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
+               names: Vec<String>,\n    r#type: u8,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
                self.names.len() as u32\n    }\n\n    fn ready(&self) -> bool {\n        self.names.is_empty()\n    \
                }\n\n    fn views(&self) -> impl Iterator<Item = &String> {\n        self.names.iter()\n    }\n\n    \
                async fn titled(&self, other: &str) -> String {\n        other.to_owned()\n    \
                }\n}\n\nfn main() {\n    let pair = Pair {\n        left: \
-               shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n    };\n    let text = \
+               shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n        r#type: 1,\n    };\n    let text = \
                String::from(\"x\");\n    let view = &text;\n    let wrap = Some;\n    let make = shapes::Square::new;\n    \
                drop(pair.titled(\"b\"));\n    \
-               println!(\"{} {} {} {:?} {} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
-               make(3).area(), pair.ready(), pair.views().count());\n}\n";
+               println!(\"{} {} {} {:?} {} {} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
+               make(3).area(), pair.ready(), pair.views().count(), pair.r#type);\n}\n";
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
     let body = "println!";
@@ -4056,7 +4045,12 @@ fn completion_lists_the_members_of_a_receiver() {
     type Case<'a> = (&'a str, &'a str, &'a [(&'a str, u64)], bool);
     let cases: &[Case<'_>] = &[
         (body, "pair.left.", &[("side", 5), ("area", 2), ("describe", 2)], false),
-        (total, "self.", &[("left", 5), ("names", 5), ("ready", 2)], false),
+        (
+            total,
+            "self.",
+            &[("names", 5), ("left", 5), ("r#type", 5), ("ready", 2)],
+            false,
+        ),
         (body, "pair.names.it", &[("iter", 2), ("iter_mut", 2)], false),
         (
             body,
@@ -4109,7 +4103,7 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "if pair.", &[("ready", 2)], false),
         (body, "let copy = Pair { names: pair.", &[("names", 5)], false),
         (body, "let flag = (pair.total() > 1) || pair.", &[("ready", 2)], false),
-        (body, "let total = || pair.", &[("left", 5)], false),
+        (body, "let total = || pair.", &[("names", 5)], false),
         (body, "let area = shapes::Square::", &[("area", 2)], false),
         (
             body,
@@ -4175,6 +4169,35 @@ fn completion_lists_the_members_of_a_receiver() {
         let (names, _) = completed(&mut server, &main, version, (&app, anchor, typed));
         let expected = (expected.0.to_owned(), expected.1);
         assert_eq!(names.first(), Some(&expected), "{typed}");
+    }
+    server.close();
+}
+
+/// Contract: an editor with two checkouts of one project lists the members of a type from the checkout of the document.
+/// Catches an answer for the second checkout from the files of the first one, because the crates of both have the same
+/// name, place and libraries.
+/// Oracle: the field that each checkout declares.
+#[test]
+fn completion_reads_the_checkout_of_the_document() {
+    let root = Scratch::new("lsp-checkouts");
+    fs::remove_file(root.0.join("subrosa.toml")).unwrap();
+    let manifest = format!(
+        "[package]\nname = \"app\"\n\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    for (checkout, field) in [("one", "left"), ("two", "right")] {
+        let app = format!(
+            "struct Pair {{\n    {field}: String,\n}}\n\nfn main() {{\n    let pair = Pair {{ {field}: String::new() \
+             }};\n    drop(pair.{field});\n}}\n"
+        );
+        root.write(&format!("{checkout}/subrosa.toml"), &manifest);
+        root.write(&format!("{checkout}/src/main.rs"), &app);
+        let main = uri(&root, &format!("{checkout}/src/main.rs"));
+        server.saves(&main, &app);
+        let (names, _) = completed(&mut server, &main, 2, (&app, "drop(", "pair."));
+        assert_eq!(names.first(), Some(&(field.to_owned(), 5)), "{checkout}");
     }
     server.close();
 }

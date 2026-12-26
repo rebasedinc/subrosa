@@ -268,7 +268,7 @@ impl Facts {
             self.widen(runtime, definition).await?;
         }
         // The proof of a member reads the public names of each linked crate.
-        self.publish(runtime, &request.env.vars).await;
+        self.publish(runtime, &request.env.vars, file).await;
         Ok(self)
     }
 

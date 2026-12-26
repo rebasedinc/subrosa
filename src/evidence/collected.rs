@@ -15,11 +15,23 @@ use crate::{
     sys::map::Image,
 };
 
-/// The source of the collector. One build serves each toolchain (`toolchain::collector`).
-pub(crate) const SOURCE: &str = include_str!("collector.rs");
+/// The files of the crate of the collector: each path, the root first, and its text. One build serves each toolchain
+/// (`toolchain::collector`).
+pub(crate) fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
+    #[cfg(feature = "editor")]
+    let modules = rsc_analysis::WRITER;
+    // Only an editor builds the collector.
+    #[cfg(not(feature = "editor"))]
+    let modules = [];
+    std::iter::once(("source.rs", include_str!("collector.rs"))).chain(modules)
+}
 
 /// The extension of the file that the collector writes in the output directory of a compile.
 pub(crate) const EXTENSION: &str = "facts";
+
+/// The record of the standard library beside the public names of the sysroot, for the types of rsc.
+#[cfg(feature = "editor")]
+pub(crate) const STANDARD: &str = "std.types";
 
 /// The most bytes of one facts file that a reader takes.
 const LIMIT: u64 = 256 << 20;
@@ -44,12 +56,6 @@ const KINDS: [&str; 18] = [
     "crate",
     "field",
     "other",
-];
-
-/// The primitive types other than `str`, by their number.
-const PRIMITIVES: [&str; 19] = [
-    "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f16",
-    "f32", "f64", "f128", "!",
 ];
 
 /// A number of the file, little-endian.
@@ -79,29 +85,11 @@ const LINES: Table = table(1, "line", 1);
 const CHARACTERS: Table = table(2, "character", 2);
 const DEFINITIONS: Table = table(3, "definition", 16);
 const REFERENCES: Table = table(4, "reference", 6);
-const BINDINGS: Table = table(5, "binding", 6);
+const BINDINGS: Table = table(5, "binding", 5);
 const EXPORTS: Table = table(6, "export", 4);
-const TYPES: Table = table(7, "type", 5);
-const FUNCTIONS: Table = table(8, "function", 4);
-const FIELDS: Table = table(9, "field", 4);
-const IMPLS: Table = table(10, "impl", 8);
-const LISTS: Table = table(11, "list", 1);
 
 /// The tables in the order of the file. The text comes after them.
-const TABLES: [Table; 12] = [
-    FILES,
-    LINES,
-    CHARACTERS,
-    DEFINITIONS,
-    REFERENCES,
-    BINDINGS,
-    EXPORTS,
-    TYPES,
-    FUNCTIONS,
-    FIELDS,
-    IMPLS,
-    LISTS,
-];
+const TABLES: [Table; 7] = [FILES, LINES, CHARACTERS, DEFINITIONS, REFERENCES, BINDINGS, EXPORTS];
 
 /// The bytes before the tables: the magic, the version, the count of rows of each table and the bytes of the text.
 const HEAD: usize = 8 + 4 + (TABLES.len() + 1) * 4;
@@ -114,7 +102,7 @@ pub(crate) fn key(identity: &B3) -> B3 {
     let mut e = Encoder::new(Domain::Toolchain);
     e.str("fact collector");
     e.digest(identity);
-    e.str(SOURCE);
+    sources().for_each(|(_, text)| e.str(text));
     e.finish()
 }
 
@@ -123,6 +111,16 @@ pub(crate) fn key(identity: &B3) -> B3 {
 pub(crate) fn file(key: &B3) -> String {
     let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
     format!("drivers/{}/{prefix}sr_facts{suffix}", key.hex().digits(32))
+}
+
+/// The directory below the toolchain area of the store of the public names of the `.rmeta` with the digest `rmeta`, or of
+/// the sysroot for `None`, beside the collector of `key`. The store keeps or removes them with the collector.
+#[cfg(feature = "editor")]
+pub(crate) fn names(key: &B3, rmeta: Option<&B3>) -> String {
+    let library = file(key);
+    let dir = library.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let name = rmeta.map_or_else(|| "sysroot".to_owned(), |rmeta| rmeta.hex().digits(64).to_string());
+    format!("{dir}/api/{name}")
 }
 
 /// Why a facts file gives no facts.
@@ -155,7 +153,7 @@ impl fmt::Display for Damage {
     }
 }
 
-/// A row of a table or of a list, which a reader decodes from its words.
+/// A row of a table, which a reader decodes from its words.
 pub trait Row<'a> {
     /// The words of one row.
     const WORDS: usize;
@@ -163,7 +161,7 @@ pub trait Row<'a> {
     fn read(facts: &'a Collected, row: &'a [[u8; 4]]) -> Self;
 }
 
-/// The rows of a table or of a list, in the order of the file. Each step decodes one row.
+/// The rows of a table, in the order of the file. Each step decodes one row.
 #[derive(Clone, Debug)]
 pub struct Rows<'a, T> {
     facts: &'a Collected,
@@ -225,13 +223,6 @@ impl<'a, T: Row<'a>> Iterator for Rows<'a, T> {
 }
 
 impl<'a, T: Row<'a>> ExactSizeIterator for Rows<'a, T> {}
-
-impl<'a> Row<'a> for u32 {
-    const WORDS: usize = 1;
-    fn read(_: &'a Collected, row: &'a [Word]) -> Self {
-        number(row[0])
-    }
-}
 
 /// A source file of the facts and its lines.
 #[derive(Clone, Debug)]
@@ -427,8 +418,6 @@ pub struct Binding<'a> {
     pub place: Place,
     /// Its type, as rustc prints it.
     pub ty: &'a str,
-    /// Its type, by its index.
-    pub typed: u32,
 }
 
 impl<'a> Row<'a> for Binding<'a> {
@@ -437,162 +426,6 @@ impl<'a> Row<'a> for Binding<'a> {
         Self {
             place: Place::of(row),
             ty: facts.held(&row[3..]),
-            typed: number(row[5]),
-        }
-    }
-}
-
-/// An associated type of a trait, with the type that a bound or an impl gives it.
-#[derive(Clone, Copy, Debug)]
-pub struct Associated<'a> {
-    /// The trait, by its index.
-    pub of: u32,
-    /// The name.
-    pub name: &'a str,
-    /// The type, by its index.
-    pub ty: u32,
-}
-
-impl<'a> Row<'a> for Associated<'a> {
-    const WORDS: usize = 4;
-    fn read(facts: &'a Collected, row: &'a [Word]) -> Self {
-        Self {
-            of: number(row[0]),
-            name: facts.held(&row[1..]),
-            ty: number(row[3]),
-        }
-    }
-}
-
-/// A type. A part that is a type names it by its index, and a definition by its index.
-#[derive(Clone, Debug)]
-pub enum Type<'a> {
-    /// A closure, an error, or another type that the facts do not describe.
-    Unknown,
-    /// A generic parameter of the item of a signature, by its index in the generics of that item.
-    Param(u32),
-    /// A struct, an enum or a union, and each generic argument. A lifetime or a constant is unknown.
-    Adt(u32, Rows<'a, u32>),
-    /// A reference, mutable when `true`.
-    Ref(bool, u32),
-    /// A raw pointer, mutable when `true`.
-    Ptr(bool, u32),
-    /// A slice of the element type.
-    Slice(u32),
-    /// An array of the element type.
-    Array(u32),
-    /// `str`.
-    Str,
-    /// Another primitive type, by its name. `!` is the never type.
-    Primitive(&'static str),
-    /// A tuple of the types.
-    Tuple(Rows<'a, u32>),
-    /// An associated type of a trait: the type, the trait and the name.
-    Projection(u32, u32, &'a str),
-    /// A type known by its bounds: each trait with its supertraits, and each associated type of a bound.
-    Bounds(Rows<'a, u32>, Rows<'a, Associated<'a>>),
-}
-
-impl<'a> Row<'a> for Type<'a> {
-    const WORDS: usize = TYPES.words;
-    fn read(facts: &'a Collected, row: &'a [Word]) -> Self {
-        let [a, b] = [row[1], row[2]].map(number);
-        let list = facts.part(LISTS, &row[3..]).unwrap_or_default();
-        match number(row[0]) {
-            1 => Self::Param(a),
-            2 => Self::Adt(a, facts.rows(list)),
-            3 => Self::Ref(b != 0, a),
-            4 => Self::Ptr(b != 0, a),
-            5 => Self::Slice(a),
-            6 => Self::Array(a),
-            7 => Self::Str,
-            8 => Self::Primitive(PRIMITIVES[a as usize]),
-            9 => Self::Tuple(facts.rows(list)),
-            10 => Self::Projection(a, b, facts.held(list)),
-            11 => {
-                let (traits, types) = list.split_at(a as usize);
-                Self::Bounds(facts.rows(traits), facts.rows(types))
-            }
-            _ => Self::Unknown,
-        }
-    }
-}
-
-/// The signature of a function.
-#[derive(Clone, Copy, Debug)]
-pub struct Function {
-    /// The definition of the function.
-    pub def: u32,
-    /// Whether it takes `self`, so that a method call names it.
-    pub method: bool,
-    /// The type that it returns.
-    pub output: u32,
-    /// `0` when public, else the definition of the module that can see it, plus one.
-    pub visibility: u32,
-}
-
-impl<'a> Row<'a> for Function {
-    const WORDS: usize = FUNCTIONS.words;
-    fn read(_: &'a Collected, row: &'a [Word]) -> Self {
-        Self {
-            def: number(row[0]),
-            method: number(row[1]) != 0,
-            output: number(row[2]),
-            visibility: number(row[3]),
-        }
-    }
-}
-
-/// A field of a struct or a union.
-#[derive(Clone, Copy, Debug)]
-pub struct Field {
-    /// The struct or union.
-    pub holder: u32,
-    /// The field.
-    pub def: u32,
-    /// Its type, with the generic parameters of its holder.
-    pub ty: u32,
-    /// `0` when public, else the definition of the module that can see it, plus one.
-    pub visibility: u32,
-}
-
-impl<'a> Row<'a> for Field {
-    const WORDS: usize = FIELDS.words;
-    fn read(_: &'a Collected, row: &'a [Word]) -> Self {
-        Self {
-            holder: number(row[0]),
-            def: number(row[1]),
-            ty: number(row[2]),
-            visibility: number(row[3]),
-        }
-    }
-}
-
-/// An impl. Its types name its generic parameters by index.
-#[derive(Clone, Debug)]
-pub struct Impl<'a> {
-    /// The trait of a trait impl.
-    pub of: Option<u32>,
-    /// The self type.
-    pub this: u32,
-    /// Each associated type.
-    pub types: Rows<'a, Associated<'a>>,
-    /// The traits that bound the self type, when it is a generic parameter.
-    pub bounds: Rows<'a, u32>,
-    /// The functions and constants of an inherent impl.
-    pub items: Rows<'a, u32>,
-}
-
-impl<'a> Row<'a> for Impl<'a> {
-    const WORDS: usize = IMPLS.words;
-    fn read(facts: &'a Collected, row: &'a [Word]) -> Self {
-        let list = |at: usize| facts.part(LISTS, &row[at..]).unwrap_or_default();
-        Self {
-            of: number(row[0]).checked_sub(1),
-            this: number(row[1]),
-            types: facts.rows(list(2)),
-            bounds: facts.rows(list(4)),
-            items: facts.rows(list(6)),
         }
     }
 }
@@ -641,7 +474,7 @@ impl Collected {
             .first_chunk::<HEAD>()
             .and_then(|head| head.strip_prefix(b"sr-facts"));
         let (words, _) = head.ok_or(Damage::Format)?.as_chunks::<4>();
-        if number(words[0]) != 5 {
+        if number(words[0]) != 6 {
             return Err(Damage::Format);
         }
         let mut starts = [HEAD; TABLES.len() + 1];
@@ -667,18 +500,12 @@ impl Collected {
         let count = |table: Table| self.words(table).len() / table.words;
         let below = |word: Word, table: Table| (number(word) as usize) < count(table);
         let def = |word: Word| below(word, DEFINITIONS);
-        let optional = |word: Word| number(word) <= self.defined;
         let flag = |word: Word| number(word) <= 1;
         let text = |range: &[Word]| self.text(range).is_some();
         let place = |row: &[Word]| below(row[0], FILES) && number(row[1]) <= number(row[2]);
         let placed = |row: &[Word]| row[0] == NOWHERE || place(row);
         let ordered = |last: Option<&[Word]>, row: &[Word]| {
             last.is_none_or(|last| [last[0], last[1]].map(number) <= [row[0], row[1]].map(number))
-        };
-        let associated = |rows: &[Word], types: usize| {
-            let (rows, rest) = rows.as_chunks::<4>();
-            let valid = |row: &[Word; 4]| def(row[0]) && text(&row[1..]) && (number(row[3]) as usize) < types;
-            rest.is_empty() && rows.iter().all(valid)
         };
         self.every(FILES, |_, _, row| {
             let lines = |lines: &[Word]| lines.is_sorted_by(|&a, &b| number(a) < number(b));
@@ -706,41 +533,9 @@ impl Collected {
             place(row) && target && def(row[4]) && flag(row[5]) && ordered(last, row)
         })?;
         self.every(BINDINGS, |_, last, row| {
-            place(row) && text(&row[3..]) && below(row[5], TYPES) && ordered(last, row)
+            place(row) && text(&row[3..]) && ordered(last, row)
         })?;
-        self.every(EXPORTS, |_, _, row| def(row[0]) && text(&row[1..]) && def(row[3]))?;
-        // A type names only types before it, so no type holds itself.
-        self.every(TYPES, |at, _, row| {
-            let Some(list) = self.part(LISTS, &row[3..]) else {
-                return false;
-            };
-            let earlier = |ty: &Word| (number(*ty) as usize) < at;
-            match number(row[0]) {
-                0 | 1 | 7 => true,
-                2 => def(row[1]) && list.iter().all(earlier),
-                3 | 4 => earlier(&row[1]) && flag(row[2]),
-                5 | 6 => earlier(&row[1]),
-                8 => (number(row[1]) as usize) < PRIMITIVES.len(),
-                9 => list.iter().all(earlier),
-                10 => earlier(&row[1]) && def(row[2]) && list.len() == 2 && text(list),
-                11 => (list.split_at_checked(number(row[1]) as usize))
-                    .is_some_and(|(traits, types)| traits.iter().all(|&of| def(of)) && associated(types, at)),
-                _ => false,
-            }
-        })?;
-        self.every(FUNCTIONS, |_, last, row| {
-            let after = last.is_none_or(|last| number(last[0]) < number(row[0]));
-            after && def(row[0]) && flag(row[1]) && below(row[2], TYPES) && optional(row[3])
-        })?;
-        self.every(FIELDS, |_, _, row| {
-            def(row[0]) && def(row[1]) && below(row[2], TYPES) && optional(row[3])
-        })?;
-        self.every(IMPLS, |_, _, row| {
-            let list = |at: usize| self.part(LISTS, &row[at..]);
-            let defs = |at: usize| list(at).is_some_and(|list| list.iter().all(|&item| def(item)));
-            let types = list(2).is_some_and(|types| associated(types, count(TYPES)));
-            optional(row[0]) && below(row[1], TYPES) && types && defs(4) && defs(6)
-        })
+        self.every(EXPORTS, |_, _, row| def(row[0]) && text(&row[1..]) && def(row[3]))
     }
 
     /// Finds the first row of `table` that is not `valid`: a function of its index, the row before it and its words.
@@ -815,30 +610,6 @@ impl Collected {
     #[must_use]
     pub fn exports(&self) -> Rows<'_, Export<'_>> {
         self.rows(self.words(EXPORTS))
-    }
-
-    /// The types.
-    #[must_use]
-    pub fn types(&self) -> Rows<'_, Type<'_>> {
-        self.rows(self.words(TYPES))
-    }
-
-    /// The signatures, in the order of their definitions.
-    #[must_use]
-    pub fn functions(&self) -> Rows<'_, Function> {
-        self.rows(self.words(FUNCTIONS))
-    }
-
-    /// The fields of structs and unions.
-    #[must_use]
-    pub fn fields(&self) -> Rows<'_, Field> {
-        self.rows(self.words(FIELDS))
-    }
-
-    /// The impls.
-    #[must_use]
-    pub fn impls(&self) -> Rows<'_, Impl<'_>> {
-        self.rows(self.words(IMPLS))
     }
 
     /// The bytes that this process alone holds, which their reader charges to its budget. A map has none.

@@ -10,8 +10,10 @@ use std::{
 use rsc_syntax::{Kind, NodeKind, SyntaxTree};
 
 use super::{
-    Changes, Completion, Definition, Facts, Import, Library, Open, Sources, bodies, edit::head, members::significant,
-    own, placed, uses::Uses,
+    Changes, Completion, Definition, Facts, Import, Library, Open, Sources, bodies,
+    edit::{head, significant},
+    own, placed,
+    uses::Uses,
 };
 use crate::{
     evidence::collected::{Collected, Export, File},
@@ -98,8 +100,7 @@ impl Facts {
         let mut changes = Changes::new();
         self.drafts(runtime, open, &mut changes).await;
         let Some((range, path, place)) = missing(&tree, text, at) else {
-            let document = (file, text, &changes);
-            return self.method_offers(runtime, document, &tree, edition, at).await;
+            return self.method_offers(runtime, open, (file, text), &tree, at).await;
         };
         let (Range { start, end }, Some((name, rest))) = (range, path.split_first()) else {
             return Vec::new();
@@ -408,7 +409,7 @@ enum Role {
 /// The first name of the path that holds byte `at` of `text`: its range, the names of the path, and its role. `None` for
 /// another name, such as that of a field, a method or a new item.
 fn missing<'t>(tree: &SyntaxTree<'_>, text: &'t str, at: usize) -> Option<(Range<usize>, Vec<&'t str>, Role)> {
-    let tokens = significant(tree, text.len());
+    let tokens = significant(tree.root());
     let word = |index: usize| tokens.get(index).and_then(|(_, range)| text.get(range.clone()));
     let name = |index: usize| matches!(tokens.get(index), Some((Kind::Ident | Kind::RawIdent, _)));
     let colons = |index: usize| word(index) == Some(":") && word(index + 1) == Some(":");

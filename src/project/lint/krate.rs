@@ -26,7 +26,7 @@ use super::{
     check_error,
     compare::member_config,
     level_name, normal,
-    record::{self, Code, File},
+    record::{self, Code, File, Records},
     slashed,
 };
 use crate::{
@@ -147,11 +147,11 @@ impl Query for CrateLint {
             None => None,
         };
         let last = cx.previous::<Self>().await;
-        let (inputs, notes) = (inputs.clone(), record::notes(cx, root));
+        let (inputs, store) = (inputs.clone(), record::shared(cx, root).to_owned());
         let work = move |load: &mut dyn FnMut(&Path) -> File| {
             let config: &[u8] = config.as_deref().map_or(&[], |bytes| bytes);
             let last = last.as_deref().filter(|last| last.config == B3::of(config));
-            check(&inputs, config, &notes, load, last.map_or(&[], |last| &last.files))
+            check(&inputs, config, &store, load, last.map_or(&[], |last| &last.files))
         };
         let (mut report, record) = record::files(cx, root, work).await??;
         if let Some(record) = record {
@@ -185,13 +185,13 @@ fn levels(inputs: &Inputs) -> Result<(BTreeMap<String, Level>, Level), Failure> 
     Ok((levels, cap))
 }
 
-/// The findings of a crate, and the record of a library. `notes` holds the records of the libraries that it links.
+/// The findings of a crate, and the record of a library. `store` holds the records of the libraries that it links.
 /// `last` holds the files of an earlier check with equal inputs. A file whose bytes stay keeps its findings and needs
 /// only its outline, while the outline of each other file stays too.
 fn check(
     inputs: &Inputs,
     config: &[u8],
-    notes: &Path,
+    store: &Path,
     load: &mut dyn FnMut(&Path) -> File,
     last: &[Checked],
 ) -> Result<(Report, Option<Vec<u8>>), Failure> {
@@ -234,7 +234,7 @@ fn check(
             return None;
         }
         let (settings, problems) = ClippyConfig::read(config);
-        let (types, macros) = inputs.code.linked(notes);
+        let (types, macros) = inputs.code.linked(store);
         let macros: Vec<&str> = macros.iter().map(String::as_str).collect();
         let package = Package {
             minor: inputs.minimum.0,
@@ -288,7 +288,7 @@ fn check(
         Some((report, record))
     });
     // An edit that another file can see needs each file.
-    checked.map_or_else(|| check(inputs, config, notes, load, &[]), Ok)
+    checked.map_or_else(|| check(inputs, config, store, load, &[]), Ok)
 }
 
 fn finding(level: Level, hit: verified::Finding) -> Finding {
@@ -372,7 +372,7 @@ pub(super) async fn inputs(
     cx: &mut impl Reads,
     root: &Root,
     plan: (&Units, &Lowering),
-    records: &BTreeMap<usize, B3>,
+    records: &Records,
     index: usize,
     script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
 ) -> Result<Option<Inputs>, Failure> {

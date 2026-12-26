@@ -203,7 +203,7 @@ impl Coded {
             }
             Self::Signature(position) => {
                 let at = offset(position)?;
-                facts.signature(runtime, open, (file, text), at, document).await
+                facts.signature(runtime, open, (file, text), at).await
             }
             Self::Hints(points) => {
                 let range = Lines::new(text, encoding).bytes(points).ok_or_else(outside)?;
@@ -482,14 +482,14 @@ impl<'s> Client<'s> {
             .filter(move |file| file.parent() == Some(start))
     }
 
-    /// Publish the public names of this check once for completion.
+    /// Give completion the public names of this check and the types of the saved crate.
     async fn publish(&mut self, start: &Path) {
         let held = self.facts.take();
         let Some(file) = self.saving(start).next() else { return };
         let others = dirs(&self.open);
         let read = Facts::read(held, self.runtime, &self.request, (file, &others)).await;
         if let Ok(mut facts) = read {
-            facts.publish(self.runtime, &self.request.env.vars).await;
+            facts.publish(self.runtime, &self.request.env.vars, file).await;
             self.facts = Some(facts);
         }
     }

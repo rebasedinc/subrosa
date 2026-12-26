@@ -19,14 +19,13 @@ use rsc_lint::{
     },
 };
 
-use super::{
-    Cx, Edition, Failure, Query, Root,
-    krate::{self, CrateLint},
-    normal, slashed, syntax,
-};
+#[cfg(feature = "toolchain")]
+use super::krate::{self, CrateLint};
+use super::{Cx, Edition, Failure, Query, Root, normal, slashed, syntax};
 use crate::{
     digest::B3,
     engine::{Reads, inputs::FileDigest},
+    evidence::collected,
     format::{
         cfg::{Class, class, setting},
         state::persist,
@@ -34,6 +33,7 @@ use crate::{
     model::{Interner, Sym},
     plan::{Input as Linked, Place, Units},
     project::{CrateKind, cfgs},
+    store::Store,
     sys::{
         fs::{TYPE_NOTES, fetched, fetched_at, note_fetched},
         rt,
@@ -49,7 +49,7 @@ const THREADS: usize = 6;
 /// What rustc compiles as one crate, but its sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Code {
-    pub(super) name: String,
+    pub(crate) name: String,
     /// The package directory below the root or the store, and the crate root below that directory. A library of
     /// procedural macros has no crate root here, because it gives other crates no type.
     pub(super) dir: PathBuf,
@@ -62,6 +62,8 @@ pub(crate) struct Code {
     custom: bool,
     /// Whether `cfg` holds each target feature. A flag can select another processor.
     features: bool,
+    /// The fact collector that wrote the record of its standard library. `None` for the record of the rsc of this program.
+    standard: Option<B3>,
 }
 
 persist!(Code {
@@ -72,7 +74,8 @@ persist!(Code {
     externs,
     cfg,
     custom,
-    features
+    features,
+    standard
 });
 
 /// The libraries that a unit links, by the names that its code uses.
@@ -83,13 +86,22 @@ fn links(units: &Units, index: usize) -> impl Iterator<Item = (Sym, usize)> {
     })
 }
 
+/// The records that the crates of a plan link. A record of a library names the definitions of the standard library by
+/// their number in its record, so each one needs the same record of it.
+pub(crate) struct Records {
+    /// That of each library, by its unit.
+    libraries: BTreeMap<usize, B3>,
+    /// [`Code::standard`].
+    standard: Option<B3>,
+}
+
 impl Code {
-    /// What rustc compiles for the unit `index`. `records` holds the record of each library, by its unit, and `script`
-    /// gives the result of a run of a build script. `None` for a unit whose target has no facts.
-    pub(super) fn of(
+    /// What rustc compiles for the unit `index`, which links `records`. `script` gives the result of a run of a build
+    /// script. `None` for a unit whose target has no facts.
+    pub(crate) fn of(
         names: &Interner,
         (units, lowering): (&Units, &Lowering),
-        records: &BTreeMap<usize, B3>,
+        records: &Records,
         index: usize,
         script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
     ) -> Option<Self> {
@@ -122,17 +134,18 @@ impl Code {
             path: text(unit.path).into(),
             edition: unit.edition,
             externs: links(units, index)
-                .map(|(name, library)| (krate(name), records.get(&library).copied()))
+                .map(|(name, library)| (krate(name), records.libraries.get(&library).copied()))
                 .collect(),
             cfg,
             custom: !matches!(run, Some(None)) && set.clone().all(|part| part.at.is_none()),
             // rustc adds a feature to a Wasm crate that unwinds.
             features: codegen.rustflags.is_empty() && !facts.has("target_family", Some("wasm")),
+            standard: records.standard,
         })
     }
 
     /// Whether rustc sets this option for the crate. `None` for an option that something else can also set.
-    fn holds(&self, name: &str, value: Option<&str>) -> Option<bool> {
+    pub(crate) fn holds(&self, name: &str, value: Option<&str>) -> Option<bool> {
         let set = (self.cfg.iter()).any(|(key, given)| key == name && given.as_deref() == value);
         let known = match name {
             "target_feature" => self.features,
@@ -153,16 +166,37 @@ impl Code {
         normal(&self.dir.join(path))
     }
 
+    /// The path of a file of the crate, whose base is `root`.
+    pub(crate) fn file(&self, root: &Path, path: &str) -> PathBuf {
+        normal(&root.join(self.place(path)))
+    }
+
+    /// The edition for the parser.
+    pub(crate) fn syntax(&self) -> rsc_syntax::Edition {
+        syntax(self.edition)
+    }
+
+    /// The same crate with the code of its tests, which an editor also shows.
+    pub(crate) fn tested(mut self) -> Self {
+        self.cfg.push(("test".to_owned(), None));
+        self
+    }
+
+    /// Whether the types of its standard library are those of its own toolchain.
+    pub(crate) fn typed(&self) -> bool {
+        self.standard.is_some()
+    }
+
     /// What `work` makes of the crate as its files write it and of the code that its macros give. `load` gives the bytes
     /// of a path below the base, and it gets each path one time.
-    pub(super) fn read<B: AsRef<[u8]> + ?Sized, T>(
+    pub(crate) fn read<B: AsRef<[u8]> + ?Sized, T>(
         &self,
         mut load: impl FnMut(&Path) -> Option<Arc<B>>,
         work: impl FnOnce(&Crate<'_>, &analysis::Source<'_>) -> T,
     ) -> T {
         let crates = self.crates();
         let input = Input {
-            edition: syntax(self.edition),
+            edition: self.syntax(),
             crates: &crates,
             cfg: &|name, value| self.holds(name, value),
         };
@@ -190,17 +224,17 @@ impl Code {
         work(&facts, &analysis::Source::new(code.as_ref().unwrap_or(&facts)))
     }
 
-    /// The types of the other crates from the records in `notes`, and each macro of a direct one that Clippy reads as a
+    /// The types of the other crates from the records in `store`, and each macro of a direct one that Clippy reads as a
     /// call of `format_args!`, such as `log::info`.
-    pub(super) fn linked(&self, notes: &Path) -> (store::Store, Vec<String>) {
-        let mut marked = BTreeMap::new();
+    pub(crate) fn linked(&self, store: &Path) -> (store::Store, Vec<String>) {
+        let (mut marked, notes) = (BTreeMap::new(), store.join(TYPE_NOTES));
         let mut read = |name: &str| {
-            let mut note = fetched(notes, name, usize::MAX)?;
+            let mut note = fetched(&notes, name, usize::MAX)?;
             let types = note.split_off(note.iter().position(|byte| *byte == b'\n')? + 1);
             marked.insert(name.to_owned(), String::from_utf8(note).ok()?);
             Some(types)
         };
-        let mut types = store::Store::standard();
+        let mut types = standard(self.standard, store);
         let known = || (self.externs.iter()).filter_map(|(name, record)| Some((name, key(&(*record)?))));
         for (name, record) in known() {
             // A crate without its types is one that rsc does not know.
@@ -217,11 +251,42 @@ impl Code {
     }
 
     /// The record of the crate, from its sources alone.
-    fn record<B: AsRef<[u8]>>(&self, notes: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> Vec<u8> {
+    fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> Vec<u8> {
         self.read(load, |facts, code| {
-            recorded(facts, typed::record(&self.name, code, self.linked(notes).0).ok())
+            recorded(facts, typed::record(&self.name, code, self.linked(store).0).ok())
         })
     }
+}
+
+/// The file in `store` with the record of the standard library that the fact collector `key` wrote.
+fn written(store: &Path, key: &B3) -> PathBuf {
+    Store::new(store.to_owned()).toolchains(&format!("{}/{}", collected::names(key, None), collected::STANDARD))
+}
+
+/// The types of the standard library that the collector `key` wrote, else those of rsc. A file that rsc cannot read
+/// gives none. The last ones stay in memory, because each crate of a plan needs them.
+fn standard(key: Option<B3>, store: &Path) -> store::Store {
+    static LAST: rt::Mutex<Option<(B3, store::Store)>> = rt::Mutex::new(None);
+    let Some(key) = key else { return bundled() };
+    let mut last = LAST.lock();
+    if let Some((_, types)) = last.as_ref().filter(|(held, _)| *held == key) {
+        return types.clone();
+    }
+    let read = fs::read(written(store, &key)).ok();
+    let types = read
+        .and_then(|bytes| store::Store::read(&bytes).ok())
+        .unwrap_or_default();
+    *last = Some((key, types.clone()));
+    types
+}
+
+/// The types of the standard library of the pin of rsc. An editor has those of the toolchain of its project, so no
+/// archive holds these.
+fn bundled() -> store::Store {
+    #[cfg(feature = "toolchain")]
+    return store::Store::standard();
+    #[cfg(not(feature = "toolchain"))]
+    store::Store::default()
 }
 
 /// The record of a library: a line with the names of its macros that Clippy reads as calls of `format_args!`, then its
@@ -274,7 +339,7 @@ pub(super) async fn files<T: Send + 'static>(
 
 /// Gives the store a record of a library of the project. The result names the record.
 pub(super) async fn save(cx: &mut Cx<'_>, root: &Path, record: Vec<u8>) -> Result<B3, Failure> {
-    let (name, area) = (B3::of(&record), notes(cx, root));
+    let (name, area) = (B3::of(&record), shared(cx, root).join(TYPE_NOTES));
     // A sweep of the store can remove the note.
     let note = fetched_at(&area, &key(&name));
     let write = move || note_fetched(&area, &key(&name), &record);
@@ -293,30 +358,30 @@ impl Query for Record {
     type Value = B3;
 
     async fn compute(cx: &mut Cx<'_>, (root, code): &Self::Key) -> Result<B3, Failure> {
-        let (code, area) = (code.clone(), notes(cx, root));
-        let work = move |load: &mut dyn FnMut(&Path) -> File| code.record(&area, |path| Some(load(path)?.1));
+        let (code, store) = (code.clone(), shared(cx, root).to_owned());
+        let work = move |load: &mut dyn FnMut(&Path) -> File| code.record(&store, |path| Some(load(path)?.1));
         let record = files(cx, root, work).await?;
         save(cx, root, record).await
     }
 }
 
-/// The notes that hold the records, for a computation of the project at `root`.
-pub(super) fn notes(cx: &Cx<'_>, root: &Path) -> PathBuf {
-    cx.store().unwrap_or(root).join(TYPE_NOTES)
+/// The store that holds the records, for a computation of the project at `root`.
+pub(super) fn shared<'s>(cx: &'s Cx<'_>, root: &'s Path) -> &'s Path {
+    cx.store().unwrap_or(root)
 }
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// The record of each library that the units `of` link, by its unit. The store gets each one that it lacks. A library has
-/// none when the run of its build script changed its sources.
-pub(super) async fn records(
+/// The records that the units `of` link. The store gets each one that it lacks. A library has none when the run of its
+/// build script changed its sources.
+pub(crate) async fn records(
     cx: &mut impl Reads,
     root: &Root,
     (units, lowering): (&Units, &Lowering),
     store: &Path,
     of: Vec<usize>,
     script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
-) -> Result<BTreeMap<usize, B3>, Failure> {
+) -> Result<Records, Failure> {
     let macros = |index: usize| units.units[index].kind == CrateKind::ProcMacro;
     let (mut next, mut needed) = (of, BTreeSet::new());
     while let Some(index) = next.pop() {
@@ -337,7 +402,11 @@ pub(super) async fn records(
         levels[depth].push(index);
     }
     let (notes, build) = (store.join(TYPE_NOTES), crate::store::build());
-    let mut records = BTreeMap::new();
+    let collector = lowering.compilers.first().and_then(|compiler| compiler.collector);
+    let mut records = Records {
+        libraries: BTreeMap::new(),
+        standard: collector.filter(|key| written(store, key).exists()),
+    };
     for level in levels {
         let mut jobs: Vec<Job> = Vec::new();
         for index in level {
@@ -352,25 +421,26 @@ pub(super) async fn records(
             if macros(index) {
                 (code.path, code.externs, code.cfg) = Default::default();
             } else if matches!(units.units[index].place, Place::Member | Place::Path) {
-                let linted = match lowering.runs_clippy(index) {
-                    true => krate::inputs(cx, root, (units, lowering), &records, index, script).await?,
-                    false => None,
-                };
                 let dir = Arc::clone(&root.dir);
-                let record = match linted {
-                    Some(inputs) => cx.get::<CrateLint>(&(dir, inputs)).await?.record,
-                    None => Some(*cx.get::<Record>(&(dir, code)).await?),
-                };
-                records.extend(record.map(|record| (index, record)));
+                #[cfg(feature = "toolchain")]
+                if lowering.runs_clippy(index)
+                    && let Some(inputs) = krate::inputs(cx, root, (units, lowering), &records, index, script).await?
+                {
+                    let record = cx.get::<CrateLint>(&(dir, inputs)).await?.record;
+                    (records.libraries).extend(record.map(|record| (index, record)));
+                    continue;
+                }
+                let record = *cx.get::<Record>(&(dir, code)).await?;
+                records.libraries.insert(index, record);
                 continue;
             }
             // The directory of a package in the store names its sources.
             let record = B3::of(format!("{build} {code:?}").as_bytes());
-            records.insert(index, record);
+            records.libraries.insert(index, record);
             if !fetched_at(&notes, &key(&record)).exists() {
                 let (notes, base) = (notes.clone(), store.to_owned());
                 jobs.push(Box::new(move || {
-                    let text = code.record(&notes, |path| fs::read(base.join(path)).ok().map(Arc::new));
+                    let text = code.record(&base, |path| fs::read(base.join(path)).ok().map(Arc::new));
                     note_fetched(&notes, &key(&record), &text);
                 }));
             }

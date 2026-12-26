@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 use rsc_analysis::{Locals, Written, written};
 use rsc_syntax::{Alignment, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Located, bodies, declined, members::implemented, segments};
+use super::{Located, bodies, declined, segments};
 use crate::{diagnostic::Diagnostic, evidence::collected::File};
 
 /// The most changed significant tokens of a document that an answer maps to its saved file. A larger edit declines
@@ -273,6 +273,15 @@ pub(super) fn type_name(ty: SyntaxNode<'_>) -> Option<Range<usize>> {
     }
 }
 
+/// The last name of the self type of the innermost `impl` of `tree` that holds byte `at` of `text`.
+fn implemented(tree: &SyntaxTree<'_>, text: &str, at: usize) -> Option<String> {
+    let (_, this) = (items(tree).into_iter())
+        .filter(|item| item.range().start < at && at < item.range().end)
+        .filter_map(header)
+        .next_back()?;
+    text.get(type_name(this)?).map(str::to_owned)
+}
+
 /// The names that `item` declares: its own name, each variant of an enum, and each name of a `use`. Each item inside
 /// it adds its own.
 fn declared(item: SyntaxNode<'_>, names: &mut BTreeSet<Vec<u8>>) {
@@ -378,16 +387,10 @@ impl Function {
         self.start = taken.map_or(self.start, |taken| self.start.min(taken));
         self.changed |= taken.is_some();
     }
-
-    /// Whether a new statement names local number `index`.
-    pub(super) fn adds(&self, index: usize) -> bool {
-        let new = |name: Range<usize>| self.added.iter().any(|(added, _)| holds(added, &name));
-        self.locals.names(index).any(new)
-    }
 }
 
 /// The tokens of `node` other than whitespace and comments.
-fn significant(node: SyntaxNode<'_>) -> Vec<(Kind, Range<usize>)> {
+pub(super) fn significant(node: SyntaxNode<'_>) -> Vec<(Kind, Range<usize>)> {
     (node.tokens())
         .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
         .collect()
@@ -846,29 +849,6 @@ impl Edit {
         Some(to.start + (range.start - from.start)..to.start + (range.end - from.start))
     }
 
-    /// Whether a new item or import binds `name`, and no saved code can mean it.
-    pub(super) fn binds(&self, name: &str) -> bool {
-        self.added.contains(name.as_bytes())
-    }
-
-    /// Declines a new path of the names `names` when the edit can change what one of them means, except a name that a new
-    /// item or import binds. With `typed`, declines when the edit can change the type of a receiver.
-    pub(super) fn declines(&self, typed: bool, names: &[&str]) -> Result<(), Diagnostic> {
-        let changed = |name: &&str| self.names.contains(name.as_bytes()) && !self.binds(name);
-        let reason = match self.outside {
-            true if typed => "the type of this receiver can change after the edit",
-            true if names.iter().any(changed) => "the edit can change what this name means",
-            _ => return Ok(()),
-        };
-        Err(declined(reason).help("save the file, then ask again"))
-    }
-
-    /// Whether no edit can change the type that a receiver has at byte `at` of the edited text.
-    pub(super) fn settled(&self, at: usize) -> bool {
-        let mut functions = (self.functions.iter()).filter(|function| holds(&function.item, &(at..at)));
-        !self.outside && functions.all(|function| at <= function.start)
-    }
-
     /// How the name at byte `at` of the edited `text` answers.
     pub(super) fn request(&self, text: &str, at: usize) -> Result<Position, Diagnostic> {
         let again = |reason: &str| declined(reason).help("save the file, then ask again");
@@ -977,12 +957,7 @@ impl Edit {
 
     /// `range` of the edited text, with its lines and columns there.
     pub(super) fn located(&self, range: Range<usize>, file: PathBuf) -> Option<Located> {
-        let point = |at: usize| Some(self.lines.point(u32::try_from(at).ok()?));
-        Some(Located {
-            points: [point(range.start)?, point(range.end)?],
-            range,
-            file,
-        })
+        Located::of(file, range, &self.lines)
     }
 
     /// `place` of the saved file in the edited text, with its lines and columns there. `None` for a place that the edit

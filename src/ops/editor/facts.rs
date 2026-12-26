@@ -37,11 +37,11 @@ use crate::{
 };
 
 mod calls;
+mod drafts;
 mod edit;
 mod hints;
 mod impls;
 mod imports;
-mod members;
 mod proof;
 mod rename;
 mod runs;
@@ -132,6 +132,18 @@ pub(crate) struct Located {
     pub(crate) points: [(usize, usize, usize); 2],
 }
 
+impl Located {
+    /// The place at `range` of `file`, whose text has the lines `lines`.
+    fn of(file: PathBuf, range: Range<usize>, lines: &collected::File<'_>) -> Option<Self> {
+        let point = |at: usize| Some(lines.point(u32::try_from(at).ok()?));
+        Some(Self {
+            points: [point(range.start)?, point(range.end)?],
+            range,
+            file,
+        })
+    }
+}
+
 /// A local definition that a symbol search finds.
 #[derive(Debug)]
 pub(crate) struct Symbol {
@@ -203,6 +215,8 @@ impl Answer {
 #[derive(Debug)]
 pub(crate) struct Completion {
     pub(crate) name: String,
+    /// The name is a keyword, so the text needs `r#` before it.
+    pub(crate) raw: bool,
     /// One of the kind names of the collector, or `local`, `builtin` or `keyword`.
     pub(crate) kind: &'static str,
     /// The path of the definition that the name names, the type that a local states, or empty.
@@ -271,6 +285,7 @@ impl Completion {
         };
         Self {
             name,
+            raw: false,
             kind,
             detail: detail.to_owned(),
             import: None,
@@ -324,6 +339,8 @@ pub(crate) struct Facts {
     /// The engine verifies the saved file of each one, so they hold until the next read of the results. They hold at
     /// most the names of the open documents of one connection.
     reach: BTreeMap<PathBuf, (u64, Reach)>,
+    /// The type engine for the open text.
+    thread: Option<drafts::Thread>,
 }
 
 /// The answer when no name holds the position.
@@ -427,10 +444,10 @@ impl Facts {
                         Self { key: None, ..facts }
                     }
                     Some(path) if Some(&path) != facts.config.as_ref() => Self { key: None, ..facts },
-                    Some(_) => Self::open(runtime, request, facts.known).await?,
+                    Some(_) => Self::open(runtime, request, Some(facts)).await?,
                 }
             }
-            held => Self::open(runtime, request, held.map(|facts| facts.known).unwrap_or_default()).await?,
+            held => Self::open(runtime, request, held).await?,
         };
         if facts.key.is_none() || facts.plan.1 != others {
             facts.wide.clear();
@@ -538,6 +555,9 @@ impl Facts {
         self.root = root.dir.to_path_buf();
         self.files.clear();
         self.reach.clear();
+        if let Some(thread) = &mut self.thread {
+            thread.unit = None;
+        }
         for (unit, known) in self.known.iter().enumerate() {
             let Some(collected) = known.collected() else { continue };
             for (index, file) in (0..).zip(collected.files()) {
@@ -569,8 +589,9 @@ impl Facts {
         Ok(())
     }
 
-    /// A new engine with the settings of `request`, and the decoded results `known` of an earlier engine.
-    async fn open(runtime: &rt::Context, request: &Request<'_>, known: Vec<Known>) -> Result<Self, Failure> {
+    /// A new engine with the settings of `request`, and the decoded results and the type engine of `held`.
+    async fn open(runtime: &rt::Context, request: &Request<'_>, held: Option<Self>) -> Result<Self, Failure> {
+        let (known, thread) = held.map(|facts| (facts.known, facts.thread)).unwrap_or_default();
         let mut engine = Engine::new(runtime, request.env.without_tokens());
         let config = config::file(&request.env.vars);
         if let Some(settings) = &config {
@@ -609,13 +630,14 @@ impl Facts {
             key: None,
             charge,
             reach: BTreeMap::new(),
+            thread,
         })
     }
 
     /// Writes the public names whose files the store lacks, with the variables `env`, and opens each file that a
     /// compile wrote (task 14a, D2 step 2). The editor calls it after a saved check, so no read for an answer starts a
-    /// compile. A file that exceeds the buffers of the runtime stays out.
-    pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>) {
+    /// compile. A file that exceeds the buffers of the runtime stays out. Then the type engine reads the crate of `file`.
+    pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>, file: &Path) {
         let jobs = std::mem::take(&mut self.jobs);
         if let Some((toolchain, Some(collector))) = &self.compiler
             && !jobs.is_empty()
@@ -635,6 +657,7 @@ impl Facts {
                 }
             }
         }
+        self.thread(runtime, file).await;
     }
 
     /// The toolchain of the checks, when they load no fact collector and [`super::collect`] can give it.
@@ -707,27 +730,21 @@ impl Facts {
         if !self.files.contains_key(file) && open.iter().all(|&(path, ..)| path != file) {
             self.reaching(runtime, file).await?;
         }
+        let text = opened(open, file);
+        if matches!(asked, Asked::Type) {
+            return Ok(Answer::Places(
+                self.type_definitions(runtime, open, (file, text), at).await?,
+            ));
+        }
         let mut changes = Changes::new();
         let position = self.position(runtime, open, (file, at), &mut changes).await?;
         let edit = edit_of(&changes, file);
-        let text = opened(open, file);
         let (at, inside) = match (position, edit) {
             (Position::Saved { at, inside }, _) => (at, inside),
             (Position::Local { function, local }, Some(edit)) => {
-                let answer = self.local(
-                    runtime,
-                    (file, text, edit),
-                    (function, local),
-                    at,
-                    asked,
-                    (open, &changes),
-                );
-                let answer = answer.await?;
-                // The place of a type is in the saved bytes. Each other place is in the edited function.
-                return Ok(match asked {
-                    Asked::Type => self.edited(runtime, open, changes, answer).await,
-                    _ => answer,
-                });
+                let edited = (file, text, edit);
+                let answer = self.local(runtime, edited, (function, local), at, asked, (open, &changes));
+                return answer.await;
             }
             (Position::Local { .. } | Position::Nothing, _) => return Ok(empty(asked)),
         };
@@ -802,22 +819,28 @@ impl Facts {
         Ok(position)
     }
 
-    /// Declines a name of `file`, whose open text is `text`, that the edits of another open document can change: each
-    /// name with a spelling of `names`, and with `typed` each name that can take its meaning from a type.
-    fn others(&self, (file, text): (&Path, &str), typed: bool, names: &[&[u8]]) -> Result<(), Diagnostic> {
+    /// The other open documents whose edits can change a name of `file`, whose open text is `text`: a name with a spelling
+    /// of `names`, and with `typed` each name that can take its meaning from a type.
+    fn changing(&self, (file, text): (&Path, &str), typed: bool, names: &[&[u8]]) -> impl Iterator<Item = &Path> {
         let edition = project::syntax(self.edition(file));
-        let holds = |added: &BTreeSet<Vec<u8>>| {
+        let holds = move |added: &BTreeSet<Vec<u8>>| {
             rsc_syntax::lex(text.as_bytes(), edition)
                 .any(|token| (text.as_bytes().get(token.range)).is_some_and(|word| added.contains(word)))
         };
-        let reaches = |reach: &Reach| match reach {
+        let reaches = move |reach: &Reach| match reach {
             Reach::Same | Reach::Bodies => false,
             Reach::Added(added) => names.iter().any(|name| added.contains(*name)) || typed && holds(added),
             Reach::Names(changed) => typed || names.iter().any(|name| changed.contains(*name)),
             Reach::All => true,
         };
-        match (self.reach.iter()).find(|(path, (_, reach))| *path != file && reaches(reach)) {
-            Some((path, _)) => {
+        let others = (self.reach.iter()).filter(move |(path, (_, reach))| *path != file && reaches(reach));
+        others.map(|(path, _)| path.as_path())
+    }
+
+    /// Declines a name of `document` that the edits of another open document can change ([`Self::changing`]).
+    fn others(&self, document: (&Path, &str), typed: bool, names: &[&[u8]]) -> Result<(), Diagnostic> {
+        match self.changing(document, typed, names).next() {
+            Some(path) => {
                 let shown = path.strip_prefix(&self.root).unwrap_or(path).display();
                 Err(declined(&format!("an edit of {shown} can change this name"))
                     .help("save that document, then ask again"))
@@ -842,6 +865,7 @@ impl Facts {
             return Ok(empty(asked));
         };
         let mut answer = match (asked, target) {
+            (Asked::Type, _) => empty(asked),
             (Asked::Hover, _) => Answer::Hover(Some((
                 self.located(collected, place),
                 self.hover(runtime, drafts, collected, target).await?,
@@ -853,11 +877,6 @@ impl Facts {
                 let (holder, definition) = self.best(collected, collected.definitions().at(index));
                 let place = definition.name_place.map(|place| self.located(holder, place));
                 Answer::Places(place.into_iter().collect())
-            }
-            (Asked::Type, _) => {
-                let at = placed(drafts.1, self.located(collected, place)).map(|place| place.range.start);
-                let types = self.type_definitions(runtime, (file, text, edit), at, Some((collected, target)));
-                Answer::Places(types.await.unwrap_or_default())
             }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
             (Asked::Highlights, _) => {
@@ -875,7 +894,7 @@ impl Facts {
                 Answer::Calls(asked, self.calls(collected, index, asked))
             }
         };
-        if let (Answer::Places(places), false) = (&mut answer, matches!(asked, Asked::Type)) {
+        if let Answer::Places(places) = &mut answer {
             places.retain(|place| self.files.contains_key(&place.file));
         }
         Ok(answer)
@@ -962,10 +981,9 @@ impl Facts {
     }
 
     /// The answer of `asked` for local number `local` of the edited function of `file`, whose name holds byte `at` of
-    /// the edited text. A parameter or a generic parameter is in the signature, before the change, so the facts give
-    /// its hover.
+    /// the edited text. A generic parameter is in the signature, before the change, so the facts give its hover.
     async fn local(
-        &self,
+        &mut self,
         runtime: &rt::Context,
         (file, text, edit): (&Path, &str, &Edit),
         (function, local): (usize, usize),
@@ -981,8 +999,6 @@ impl Facts {
         };
         let place = |range: Range<usize>| edit.located(range, file.to_owned());
         let named = (locals.names(local)).find(|name| name.start <= at && at <= name.end);
-        let unsaved =
-            || declined("the type of a local of an edited function needs a save").help("save the file, then ask again");
         Ok(match asked {
             Asked::Definition => Answer::Places(place(declared.name.clone()).into_iter().collect()),
             Asked::References(declaration) => Answer::Places(
@@ -1003,7 +1019,7 @@ impl Facts {
                 });
                 highlighted(text, marks.collect())
             }
-            Asked::Hover | Asked::Type if matches!(declared.kind, LocalKind::Parameter | LocalKind::Generic) => {
+            Asked::Hover if declared.kind == LocalKind::Generic => {
                 let Some(saved) = edit.saved(declared.name.start) else {
                     return Ok(empty(asked));
                 };
@@ -1012,13 +1028,17 @@ impl Facts {
                     answer => answer,
                 }
             }
-            Asked::Type => {
-                let at = named.map(|name| name.start);
-                let types = self.type_definitions(runtime, (file, text, Some(edit)), at, None).await;
-                Answer::Places(types.ok_or_else(unsaved)?)
+            Asked::Hover => {
+                let name = declared.name.clone();
+                let types = self.locals(runtime, drafts.0, (file, text), name.end).await;
+                let ty = types.into_iter().find(|(of, _)| *of == name).map(|(_, ty)| ty);
+                let ty = ty.ok_or_else(|| {
+                    declined("the type of this local is not known before a save").help("save the file, then ask again")
+                })?;
+                let shown = format!("```rust\nlet {}: {ty}\n```", text.get(name).unwrap_or_default());
+                Answer::Hover(named.and_then(place).map(|place| (place, shown)))
             }
-            Asked::Hover => return Err(unsaved()),
-            Asked::Implementations | Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
+            Asked::Type | Asked::Implementations | Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
         })
     }
 
@@ -1286,13 +1306,11 @@ impl Facts {
         })
     }
 
-    /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
-    /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
-    /// path starts with `crate`, `self` or `super` (the module of the cursor or its parent), `Self` (the self type of the
-    /// `impl` of the cursor), a crate that the file can name, or a name that the open text or the saved file resolves. A
-    /// name after one `.`
-    /// completes from the members of its receiver ([`Self::members`]), and a name with no path before it completes
-    /// from its scope ([`Self::unqualified`]).
+    /// The names that complete the one at byte `at` of `file`, whose open text is `text`. After a `.` and after the `::` of
+    /// a type, the type engine gives them ([`Self::members`]). After another path, they are the public names of a crate, a
+    /// module or an enum, or each name of a module of the crate of `file` after `crate::`. That path starts with `crate`,
+    /// `self` or `super` (the module of the cursor or its parent), a crate that the file can name, or a name that the open
+    /// text or the saved file resolves. A name with no path completes from its scope ([`Self::unqualified`]).
     ///
     /// # Errors
     ///
@@ -1312,12 +1330,20 @@ impl Facts {
             .unwrap_or_else(|| rsc_syntax::parse(bytes, project::syntax(edition)));
         let end = at.min(bytes.len());
         let start = name_start(bytes, end);
-        let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
-        if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
-            let mut changes = Changes::new();
-            self.drafts(runtime, open, &mut changes).await;
-            let document = (file, text, &changes);
-            return Ok(self.members(runtime, document, start..end, edition, &tree).await);
+        let before = bytes.get(..start).unwrap_or_default();
+        let dotted = before.ends_with(b".") && !before.ends_with(b"..");
+        if dotted || before.ends_with(b"::") {
+            // A `.` in a comment or a literal, or the point of a number, stands behind no value.
+            let mark = |(kind, range): (Kind, Range<usize>)| range.end == start && matches!(kind, Kind::Punct(_));
+            if !tree.root().tokens().any(mark) {
+                return Ok(Answer::Completions(Vec::new(), false));
+            }
+            if let Some(found) = self.members(runtime, open, (file, text), start..end, &tree).await {
+                return Ok(found);
+            }
+            if dotted {
+                return Ok(Answer::Completions(Vec::new(), true));
+            }
         }
         let Some((segments, prefix)) = qualified(text, start..end) else {
             let mut changes = Changes::new();
@@ -1338,84 +1364,44 @@ impl Facts {
             Some(bound) => (bound, false),
             None => (self.first(runtime, holders, place, &tree, &mut enclosing, first)).await,
         };
-        let found = self.descend(holder, rest);
-        // A primitive type, such as `u32::`, is no definition.
-        let primitive = match (*first, rest) {
-            ("str", []) => Some(members::Ty::Str),
-            (name, []) => (INTEGERS.iter().chain(&PRIMITIVES))
-                .find(|primitive| **primitive == name)
-                .copied()
-                .map(members::Ty::Primitive),
-            _ => None,
+        let Some((id, path)) = self.descend(holder, rest) else {
+            return Ok(Answer::Completions(Vec::new(), missing));
         };
-        let (ty, children) = match (found, primitive) {
-            (Some((id, path)), _) => {
-                let kind = self.definition(&id).map(|definition| definition.kind);
-                let ty = matches!(kind, Some("struct" | "enum" | "union")).then(|| members::Ty::Adt(id, Vec::new()));
-                (ty, self.children(&id, &path))
-            }
-            (None, Some(primitive)) => (Some(primitive), Vec::new()),
-            (None, None) => return Ok(Answer::Completions(Vec::new(), missing)),
-        };
-        // After a type: its variants and `new`, its other constructors, other functions and constants, then methods.
-        // The items of the type come from its impls, which check visibility. After a module in a function body: its
-        // functions first.
-        let mut named = match &ty {
-            Some(ty) => self.type_items(holders, edition, (enclosing, &rebound), ty),
-            None => Vec::new(),
-        };
+        let module = (self.definition(&id)).is_none_or(|held| matches!(held.kind, "module" | "crate"));
+        // In a function body, the functions of a module come first. An import with `as _` gives no name. A `use` item can
+        // take only the variants of a type.
         let body = bodies(&tree).any(|(_, block)| block.range().start < start && start < block.range().end);
-        for (name, definition) in children {
-            let group = match (definition.kind, &ty) {
-                ("variant", Some(_)) => 0,
-                ("method" | "function" | "constant", Some(_)) => continue,
-                (_, Some(_)) => 3,
-                ("function" | "macro", None) if body => 0,
-                (_, None) => u8::from(body),
-            };
-            let completion = Completion {
-                name: name.to_owned(),
-                kind: definition.kind,
-                detail: definition.path.to_owned(),
-                import: None,
-            };
-            named.push((group, completion));
-        }
-        // An import with `as _` gives no name.
-        let mut seen = BTreeSet::new();
-        named.retain(|(_, item)| item.name != "_" && seen.insert((item.name.clone(), item.kind)));
-        // A name that equals the `let` or the struct field that the path fills comes first.
-        let path_start = text
-            .get(..start)
-            .and_then(|before| before.rfind(first))
-            .unwrap_or(start);
-        let before: Vec<(Kind, Range<usize>)> = (tree.root().tokens())
-            .take_while(|(_, range)| range.end <= path_start)
-            .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
-            .collect();
-        let expected = members::expected(text, &before, path_start, start);
-        let prefix = prefix.to_lowercase();
-        let mut found: Vec<((u8, bool, u8), Completion)> = (named.into_iter())
-            .filter_map(|(group, completion)| {
-                let other = expected.name.as_ref().is_some_and(|name| *name != completion.name);
-                Some(((rank(&prefix, &completion.name)?, other, group), completion))
+        let (prefix, mut seen) = (prefix.to_lowercase(), BTreeSet::new());
+        let mut found: Vec<((u8, bool), &str, Definition<'_>)> = (self.children(&id, &path).into_iter())
+            .filter(|(name, held)| {
+                *name != "_" && (module || held.kind == "variant") && seen.insert((*name, held.kind))
+            })
+            .filter_map(|(name, held)| {
+                let called = matches!(held.kind, "function" | "macro");
+                Some(((rank(&prefix, name)?, body && !called), name, held))
             })
             .collect();
-        found.sort_by(|(a, x), (b, y)| (a, &x.name, x.kind).cmp(&(b, &y.name, y.kind)));
+        found.sort_by_key(|&(key, name, held)| (key, name, held.kind));
         let incomplete = missing || found.len() > COMPLETIONS;
-        let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
-        Ok(Answer::Completions(found.collect(), incomplete))
+        let names = (found.into_iter().take(COMPLETIONS)).map(|(_, name, held)| Completion {
+            name: name.to_owned(),
+            raw: raw(name, tree.edition()),
+            kind: held.kind,
+            detail: held.path.to_owned(),
+            import: None,
+        });
+        Ok(Answer::Completions(names.collect(), incomplete))
     }
 
-    /// The definition that the first name `first` of a path names at byte `start` of `file`, whose open text is `text`:
-    /// the root of the crate, the module of the cursor or its parent, the self type of the `impl` of the cursor, the
-    /// root of a crate that the file can name, or a name that the saved file resolves. Also whether the store lacks the
-    /// public names of that crate. `enclosing` keeps the module of the cursor after its first read.
+    /// The definition that the first name `first` of a path names at byte `start` of `file`: the root of the crate, the
+    /// module of the cursor or its parent, the root of a crate that the file can name, or a name that the saved file
+    /// resolves. Also whether the store lacks the public names of that crate. `enclosing` keeps the module of the cursor
+    /// after its first read.
     async fn first<'a>(
         &'a self,
         runtime: &rt::Context,
         holders: &[(usize, u32)],
-        (file, text, start): (&Path, &str, usize),
+        (file, _, start): (&Path, &str, usize),
         tree: &rsc_syntax::SyntaxTree<'_>,
         enclosing: &mut Option<Definition<'a>>,
         first: &str,
@@ -1447,11 +1433,6 @@ impl Facts {
                 });
                 module.map(named)
             }
-            // The name of the self type, which the head of the `impl` names in the saved file.
-            "Self" => match members::implemented(tree, text, start) {
-                Some(name) => self.resolved(runtime, local, (file, index), &name).await,
-                None => None,
-            },
             name => {
                 let library = externs.iter().find(|(extern_name, _)| extern_name == name);
                 let library = library.map(|(_, library)| library);
@@ -1738,7 +1719,7 @@ impl Facts {
         (path, left): (&[&str], &mut usize),
     ) -> Option<([u8; 16], String)> {
         *left = left.checked_sub(1)?;
-        for path in [path, &members::expanded(tree, place.2, path)] {
+        for path in [path, &expanded(tree, place.2, path)] {
             let (first, rest) = path.split_first()?;
             let (holder, _) = self.first(runtime, holders, place, tree, module, first).await;
             if let Some(found) = self.descend(holder, rest) {
@@ -2137,10 +2118,10 @@ fn public(
             Some((store.path(&result.dir), api::rmeta(&result.artifacts).cloned()))
         })
         .collect();
-    let sysroot = store.toolchains(&api::dir(collector, None));
+    let sysroot = store.toolchains(&collected::names(collector, None));
     let dir = |library: usize| {
         let (_, digest) = results.get(library)?.as_ref()?.1.as_ref()?;
-        Some(store.toolchains(&api::dir(collector, Some(digest))))
+        Some(store.toolchains(&collected::names(collector, Some(digest))))
     };
     let externs: Externs = (linked.externs.iter())
         .map(|externs| {
@@ -2349,6 +2330,24 @@ fn bound<'t>(tree: &'t rsc_syntax::SyntaxTree<'_>, at: usize) -> Vec<rsc_analysi
         .into_iter()
         .chain(unnamed)
         .collect()
+}
+
+/// The path `names` at byte `at` of `tree`, whose first name takes the path of the `use` of the text that binds it, one
+/// time for each import.
+fn expanded<'t>(tree: &'t rsc_syntax::SyntaxTree<'_>, at: usize, names: &[&'t str]) -> Vec<&'t str> {
+    let mut imports = rsc_analysis::written(tree.root(), at);
+    let mut names = names.to_vec();
+    while let Some(index) = (imports.iter()).position(|written| Some(&written.name) == names.first())
+        && imports[index].keyword == "use"
+    {
+        names.splice(..1, imports.remove(index).path);
+    }
+    names
+}
+
+/// Whether `name` is a keyword of `edition`.
+fn raw(name: &str, edition: rsc_syntax::Edition) -> bool {
+    rsc_syntax::lex(name.as_bytes(), edition).any(|token| token.kind == Kind::Keyword)
 }
 
 /// Each item of `tree` that has a body block, such as a function, with that block.

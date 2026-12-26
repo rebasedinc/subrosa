@@ -1,19 +1,14 @@
-//! The signature of the function, tuple struct or tuple variant that a call names, while its arguments are typed. The
-//! tokens before the cursor give the call, so it needs no closing parenthesis. The saved facts give the callee when no
-//! edit can change what its name means. Else an item of the open text in scope has that name, or its path or the type of
-//! its receiver gives it, as in a completion list ([`super::members`]). The text of a signature always comes from the
-//! current file of its item, so no signature is that of an earlier text.
+//! The signature of the function, tuple struct or tuple variant that a call names, while its arguments are typed. The type
+//! engine finds the call and its callee in the open text ([`super::drafts`]). When it does not know the callee, the saved
+//! facts give the item, if no edit can change what the name means. The text of a signature always comes from the current
+//! file of its item, so no signature is that of an earlier text.
 
 use std::{borrow::Cow, ops::Range, path::Path};
 
-use rsc_analysis::Locals;
-use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_analysis::draft::{Called, Draft, Drafts};
+use rsc_syntax::{Kind, NodeKind, SyntaxTree};
 
-use super::{
-    super::syntax::Document,
-    Answer, Asked, Change, Changes, Facts, Open, Position, Symbol, bodies, declined, docs, edit, edit_of, fields,
-    members::{Called, Callee, callee, name_of, significant},
-};
+use super::{Answer, Asked, Change, Changes, Facts, Open, Position, Symbol, declined, docs, edit_of, fields};
 use crate::{
     diagnostic::Diagnostic,
     evidence::collected::{Collected, Target},
@@ -109,158 +104,81 @@ impl Signature {
     }
 }
 
-/// The innermost call whose arguments hold byte `at` of `text`, with the `tokens` before that byte: what it calls, and
-/// the number of arguments before that byte. An argument of several lines hides the call, as in rust-analyzer: its own
-/// code is then of more use than the call around it.
-fn call(text: &str, tree: &SyntaxTree<'_>, tokens: &[(Kind, Range<usize>)], at: usize) -> Option<(Callee, usize)> {
-    let token = |index: Option<usize>| index.and_then(|index| text.get(tokens.get(index)?.1.clone()));
-    let (mut depth, mut ended) = (0_usize, false);
-    for (index, (kind, open)) in tokens.iter().enumerate().rev() {
-        match kind {
-            Kind::Punct(b')' | b']' | b'}') => depth += 1,
-            Kind::Punct(b'(' | b'[' | b'{') if depth > 0 => depth -= 1,
-            Kind::Punct(b';') if depth == 0 => ended = true,
-            // No argument holds the end of a statement, so this call is not complete.
-            Kind::Punct(b'(') if ended => return None,
-            Kind::Punct(b'(') => {
-                let callee = match callee(text, tokens, index)? {
-                    Callee::Group | Callee::Macro(..) => continue,
-                    callee => callee,
-                };
-                if let Callee::Path(_, first) = callee {
-                    let before = [1, 2, 3].map(|back| token(first.checked_sub(back)));
-                    // The declaration of a function or of a tuple struct, and an attribute.
-                    if matches!(
-                        before,
-                        [Some("fn" | "struct"), ..] | [Some("["), Some("#"), _] | [Some("["), Some("!"), Some("#")]
-                    ) {
-                        return None;
-                    }
-                }
-                let list = (tree.root().descendants())
-                    .filter(|node| node.range().start <= open.start && open.end <= node.range().end)
-                    .last()?;
-                let last = &tokens.last()?.1;
-                let several = (list.child_nodes())
-                    .filter(|node| open.end <= node.range().start)
-                    .filter(|node| node.range().start <= last.start && last.end <= node.range().end)
-                    .any(|node| {
-                        let record = node.kind() == NodeKind::Aggregate && node.text().ends_with(b"}");
-                        node.text().contains(&b'\n') && !record
-                    });
-                let commas = (list.children())
-                    .filter(|child| matches!(child, Element::Token(Kind::Punct(b','), range) if range.end <= at));
-                return (!several).then(|| (callee, commas.count()));
-            }
-            Kind::Punct(b'[' | b'{') => ended = false,
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The function or the tuple struct `name` of `tree` in scope at byte `at`: an item of a block around it, the innermost
-/// first, else of its module.
-fn beside<'f>(tree: &SyntaxTree<'_>, at: usize, name: &str) -> Option<Called<'f>> {
-    let mut scopes = vec![tree.root()];
-    for node in (tree.root().descendants()).filter(|node| node.range().start < at && at < node.range().end) {
-        match node.kind() {
-            // The names around a module do not reach its body.
-            NodeKind::Item if edit::head(node).0 == b"mod" => scopes = vec![node],
-            NodeKind::Block => scopes.push(node),
-            _ => {}
-        }
-    }
-    let mut items = (scopes.into_iter().rev())
-        .flat_map(SyntaxNode::child_nodes)
-        .filter(|node| node.kind() == NodeKind::Item);
-    items.find_map(|item| {
-        let kind = match edit::head(item) {
-            (b"fn", Some(found)) if found == name.as_bytes() => "function",
-            (b"struct", Some(found)) if found == name.as_bytes() => "struct",
-            _ => return None,
-        };
-        Some(Called::Open(kind, name_of(item, name)?))
-    })
-}
-
-/// The bytes of the item or of the variant of `tree` with its name at `name`, before its body.
-fn head(tree: &SyntaxTree<'_>, name: &Range<usize>) -> Option<Range<usize>> {
+/// The bytes of the item or of the variant of `tree` with its name at `name`, before its body, and whether it is a
+/// variant.
+fn head(tree: &SyntaxTree<'_>, name: &Range<usize>) -> Option<(Range<usize>, bool)> {
     let node = (tree.root().descendants())
         .filter(|node| matches!(node.kind(), NodeKind::Item | NodeKind::Field))
         .filter(|node| node.range().start <= name.start && name.end <= node.range().end)
         .last()?;
     let body = node.child_nodes().find(|child| child.kind() == NodeKind::Block);
-    let start = if node.kind() == NodeKind::Field {
-        name.start
-    } else {
-        node.range().start
-    };
-    Some(start..body.map_or_else(|| node.range().end, |body| body.range().start))
+    let variant = node.kind() == NodeKind::Field;
+    let start = if variant { name.start } else { node.range().start };
+    let end = body.map_or_else(|| node.range().end, |body| body.range().start);
+    Some((start..end, variant))
 }
 
 impl Facts {
     /// The signature of the innermost call whose arguments hold byte `at` of `file`, whose open text is `text`, among
-    /// the documents `open`. A call of a closure or of another local has none.
+    /// the documents `open`. A call of a closure or of another local has none, and so has a call of an item that nothing
+    /// tells before a save.
     ///
     /// # Errors
     ///
-    /// SR8302 when an edit can change what the call names, when neither the facts nor the open text tell it, when an
-    /// edit removed the item, and when this host has no source of it.
+    /// SR8302 when an edit removed the item, and when this host has no source of it.
     pub(crate) async fn signature(
         &mut self,
         runtime: &rt::Context,
         open: &[Open<'_>],
         (file, text): (&Path, &str),
         at: usize,
-        document: Option<&Document<'_>>,
     ) -> Result<Answer, Diagnostic> {
-        const NONE: Answer = Answer::Signature(None);
-        let edition = self.edition(file);
-        let tree = document
-            .and_then(|doc| doc.items(text.as_bytes(), edition))
-            .unwrap_or_else(|| rsc_syntax::parse(text.as_bytes(), project::syntax(edition)));
-        let tokens = significant(&tree, at);
-        let Some((callee, active)) = call(text, &tree, &tokens, at) else {
-            return Ok(NONE);
+        const CALLABLE: &[&str] = &["function", "method", "struct", "variant"];
+        let call = |drafts: &mut Drafts<'_>, draft: &Draft, _: &dyn Fn(&str) -> u32| drafts.call(draft);
+        let called = self.drafted(runtime, open, (file, text), at..at, call).await;
+        let Some(Called {
+            callee,
+            name,
+            method,
+            active,
+        }) = called
+        else {
+            return Ok(Answer::Signature(None));
         };
-        let (names, method) = callee.names();
-        let Some(last) = names.last() else { return Ok(NONE) };
         let mut changes = Changes::new();
-        let position = self.position(runtime, open, (file, last.start), &mut changes).await;
-        let edit = edit_of(&changes, file);
-        let saved = match position {
-            Ok(Position::Saved { at, inside }) => {
-                (self.target((file, text, at), Asked::Definition, inside, edit)).map(|found| found.first().copied())
-            }
-            Ok(Position::Local { .. }) => return Ok(NONE),
-            Ok(Position::Nothing) => Ok(None),
-            Err(reason) => Err(reason),
+        let own = match &callee {
+            Some(callee) => self.written(runtime, open, callee).await,
+            None => None,
         };
-        let called = match saved {
-            Ok(Some((.., Target::Binding(_)))) => None,
-            Ok(Some((collected, place, Target::Definition(index)))) => {
-                // The place can be that of the item itself, such as a variant with its fields.
-                let own = collected.definitions().at(index).name_place == Some(place);
-                (!own).then_some(Called::Saved(collected, index))
-            }
-            Err(reason) if matches!(changes.get(file), Some(Change::Other(_))) => return Err(reason),
-            Ok(None) | Err(_) => {
-                let document = (file, text, edit);
-                self.fresh(runtime, document, (&tree, tokens), edition, &callee).await?
-            }
-        };
-        let signature = match called {
-            Some(Called::Open(kind, name)) => {
-                let holder = edit::item(&tree, &name).and_then(|item| edit::head(item).1);
-                let holder = std::str::from_utf8(holder.unwrap_or_default()).unwrap_or_default();
-                head(&tree, &name).and_then(|head| Signature::of(text, (name.start, head), (kind, holder), edition))
-            }
-            Some(Called::Saved(collected, index)) => match self.callable(collected, index) {
+        let signature = if let (Some(callee), Some((text, place))) = (&callee, own) {
+            let edition = self.edition(&place.file);
+            let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
+            let of = callee.path.rsplit("::").nth(1).unwrap_or_default();
+            head(&tree, &place.range).and_then(|(head, variant)| {
+                let kind = if variant { "variant" } else { "" };
+                Signature::of(&text, (place.range.start, head), (kind, of), edition)
+            })
+        } else {
+            let known = match &callee {
+                Some(callee) => self.known(&callee.path, CALLABLE),
+                None => match self.position(runtime, open, (file, name.start), &mut changes).await {
+                    Ok(Position::Saved { at, inside }) => {
+                        let edit = edit_of(&changes, file);
+                        let found = self
+                            .target((file, text, at), Asked::Definition, inside, edit)
+                            .unwrap_or_default();
+                        found.first().and_then(|&(collected, _, target)| match target {
+                            Target::Definition(index) => Some((collected, index)),
+                            Target::Binding(_) => None,
+                        })
+                    }
+                    Ok(_) | Err(_) => None,
+                },
+            };
+            match known.and_then(|(collected, index)| self.callable(collected, index)) {
                 Some((item, head)) => self.current(runtime, open, changes, item, head).await?,
                 None => None,
-            },
-            None => None,
+            }
         };
         Ok(Answer::Signature(signature.map(|mut signature| {
             signature.active = active;
@@ -269,54 +187,6 @@ impl Facts {
             }
             signature
         })))
-    }
-
-    /// The item that `callee` names in the open text, when the saved facts have no such name at its place: an item of
-    /// that text in scope, or the item of its path or of the type of its receiver ([`Self::callee`]). `None` for a local.
-    ///
-    /// # Errors
-    ///
-    /// SR8302 in a function body, when an edit can change what the callee names, or when nothing tells it.
-    async fn fresh(
-        &self,
-        runtime: &rt::Context,
-        document: (&Path, &str, Option<&edit::Edit>),
-        (tree, tokens): (&SyntaxTree<'_>, Vec<(Kind, Range<usize>)>),
-        edition: Edition,
-        callee: &Callee,
-    ) -> Result<Option<Called<'_>>, Diagnostic> {
-        let ((file, text, edit), (names, method)) = (document, callee.names());
-        let Some(at) = names.first().map(|name| name.start) else {
-            return Ok(None);
-        };
-        let spelled: Vec<&str> = names.iter().filter_map(|name| text.get(name.clone())).collect();
-        let body = (bodies(tree))
-            .filter(|(_, block)| block.range().start < at && at < block.range().end)
-            .max_by_key(|(_, block)| block.range().start);
-        if let ([name], false) = (spelled.as_slice(), method) {
-            // A local hides each item with its name.
-            let locals = body.map(|(item, _)| Locals::scope(item, at));
-            let mut visible = (locals.iter()).flat_map(|locals| locals.visible().iter().map(|&at| locals.get(at)));
-            if visible.any(|local| local.is_some_and(|local| text.get(local.name.clone()) == Some(name))) {
-                return Ok(None);
-            }
-            if let Some(called) = beside(tree, at, name) {
-                return Ok(Some(called));
-            }
-        }
-        let bytes: Vec<&[u8]> = spelled.iter().map(|name| name.as_bytes()).collect();
-        let free = edit.map_or(Ok(()), |edit| edit.declines(method, &spelled));
-        let called = match free.and_then(|()| self.others((file, text), method, &bytes)) {
-            Ok(()) => (self.callee(runtime, document, (tree, tokens), edition, callee).await).ok_or_else(|| {
-                declined("no saved check tells what this call names").help("save the file, then ask again")
-            }),
-            Err(reason) => Err(reason),
-        };
-        match called {
-            // The code of an attribute or of a type outside a body calls nothing.
-            Err(_) if body.is_none() => Ok(None),
-            called => called.map(Some),
-        }
     }
 
     /// The item of definition `index` of `collected` when a call can name it, with the bytes of its head in its saved
@@ -375,7 +245,7 @@ impl Facts {
             None | Some(Change::Same) => {}
             Some(Change::Edited(edit)) => {
                 let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
-                let moved = (edit.placed(name)).and_then(|name| Some((head(&tree, &name)?, name)));
+                let moved = (edit.placed(name)).and_then(|name| Some((head(&tree, &name)?.0, name)));
                 (saved, name) =
                     moved.ok_or_else(|| declined("an edit changes this item").help("save the file, then ask again"))?;
             }

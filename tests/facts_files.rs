@@ -1,17 +1,17 @@
 //! Facts files that these tests write by hand from the format that `src/evidence/collector.rs` states.
 
-use subrosa::evidence::collected::{Collected, Place, Target, Type};
+use subrosa::evidence::collected::{Collected, Place, Target};
 
 /// The numbers of a row of each table, in the order of the file.
-const WIDTHS: [usize; 12] = [6, 1, 2, 16, 6, 6, 4, 5, 4, 4, 8, 1];
+const WIDTHS: [usize; 7] = [6, 1, 2, 16, 6, 5, 4];
 /// The file of a place that a definition lacks.
 const NONE: u32 = 0xffff_ffff;
 
-/// `src/lib.rs` is at 0, `demo` at 10, `Point` at 16, `x` at 23, `Shapé` at 24, `Output` at 30 and `u32` at 36.
-const TEXT: &str = "src/lib.rsdemo::Point::xShapéOutputu32";
+/// `src/lib.rs` is at 0, `demo` at 10, `Point` at 16, `x` at 23, `Shapé` at 24 and `u32` at 30.
+const TEXT: &str = "src/lib.rsdemo::Point::xShapéu32";
 
 /// A file with a row of each kind. The words of the first `DefPathHash` have the bytes from 1 to 16.
-fn tables() -> [Vec<u32>; 12] {
+fn tables() -> [Vec<u32>; 7] {
     let hash = [0x0403_0201, 0x0807_0605, 0x0c0b_0a09, 0x100f_0e0d];
     [
         vec![0, 10, 0, 3, 0, 2],
@@ -31,39 +31,19 @@ fn tables() -> [Vec<u32>; 12] {
         .concat(),
         // The field `x` in the struct, and a call of the binding in the method.
         vec![0, 15, 16, 2, 1, 0, 0, 20, 21, 6, 4, 1],
-        vec![0, 26, 27, 36, 3, 3],
+        vec![0, 26, 27, 30, 3],
         vec![0, 16, 5, 1],
-        [
-            [0, 0, 0, 0, 0],
-            [1, 3, 0, 0, 0],
-            [7, 0, 0, 0, 0],
-            [8, 10, 0, 0, 0],
-            [2, 1, 0, 0, 2],
-            [3, 2, 0, 0, 0],
-            [4, 3, 1, 0, 0],
-            [5, 3, 0, 0, 0],
-            [6, 3, 0, 0, 0],
-            [9, 0, 0, 2, 2],
-            [10, 1, 3, 4, 2],
-            [11, 1, 0, 6, 5],
-            [8, 18, 0, 0, 0],
-        ]
-        .concat(),
-        vec![4, 1, 3, 1, 5, 0, 0, 0],
-        vec![1, 2, 3, 1],
-        vec![4, 4, 7, 4, 6, 1, 0, 0, 0, 4, 0, 0, 0, 0, 11, 1],
-        vec![3, 0, 3, 5, 30, 6, 3, 3, 30, 6, 3, 4],
     ]
 }
 
 /// The bytes of a file with `tables` and `text`.
-fn file(tables: &[Vec<u32>; 12], text: &[u8]) -> Vec<u8> {
+fn file(tables: &[Vec<u32>; 7], text: &[u8]) -> Vec<u8> {
     let number = |number: usize| u32::try_from(number).unwrap();
     let counts = tables
         .iter()
         .zip(WIDTHS)
         .map(|(rows, width)| number(rows.len() / width));
-    let numbers = [5].into_iter().chain(counts).chain([number(text.len())]);
+    let numbers = [6].into_iter().chain(counts).chain([number(text.len())]);
     let numbers = numbers.chain(tables.iter().flatten().copied());
     let bytes = numbers.flat_map(u32::to_le_bytes);
     b"sr-facts"
@@ -75,8 +55,7 @@ fn file(tables: &[Vec<u32>; 12], text: &[u8]) -> Vec<u8> {
 }
 
 /// Contract: a reader takes each row of a facts file as the format states it. Oracle: rows that the test writes by hand
-/// from that text. Catches a wrong order or width of a table, a wrong byte order, and a lost shift of a target, a trait
-/// or a visibility.
+/// from that text. Catches a wrong order or width of a table, a wrong byte order, and a lost shift of a target.
 #[test]
 fn a_facts_file_reads_in_place() {
     let facts = Collected::decode(file(&tables(), TEXT.as_bytes())).unwrap();
@@ -122,79 +101,13 @@ fn a_facts_file_reads_in_place() {
             (place(20, 21), Target::Binding(0), 4, true),
         ]
     );
-    let bindings: Vec<_> = facts
-        .bindings()
-        .map(|held| (Some(held.place), held.ty, held.typed))
-        .collect();
-    assert_eq!(bindings, [(place(26, 27), "u32", 3)]);
+    let bindings: Vec<_> = facts.bindings().map(|held| (Some(held.place), held.ty)).collect();
+    assert_eq!(bindings, [(place(26, 27), "u32")]);
     let exports: Vec<_> = facts
         .exports()
         .map(|held| (held.parent, held.name, held.target))
         .collect();
     assert_eq!(exports, [(0, "Point", 1)]);
-    let functions: Vec<_> = facts
-        .functions()
-        .map(|held| (held.def, held.method, held.output, held.visibility))
-        .collect();
-    assert_eq!(functions, [(4, true, 3, 1), (5, false, 0, 0)]);
-    let fields: Vec<_> = facts
-        .fields()
-        .map(|held| (held.holder, held.def, held.ty, held.visibility))
-        .collect();
-    assert_eq!(fields, [(1, 2, 3, 1)]);
-
-    let associated = |types: subrosa::evidence::collected::Rows<'_, _>| -> Vec<(u32, String, u32)> {
-        types
-            .map(|held: subrosa::evidence::collected::Associated<'_>| (held.of, held.name.to_owned(), held.ty))
-            .collect()
-    };
-    let types: Vec<_> = (facts.types())
-        .map(|ty| match ty {
-            Type::Unknown => "unknown".to_owned(),
-            Type::Param(index) => format!("param {index}"),
-            Type::Adt(def, args) => format!("adt {def} {:?}", args.collect::<Vec<_>>()),
-            Type::Ref(mutable, ty) => format!("ref {mutable} {ty}"),
-            Type::Ptr(mutable, ty) => format!("ptr {mutable} {ty}"),
-            Type::Slice(ty) => format!("slice {ty}"),
-            Type::Array(ty) => format!("array {ty}"),
-            Type::Str => "str".to_owned(),
-            Type::Primitive(name) => name.to_owned(),
-            Type::Tuple(types) => format!("tuple {:?}", types.collect::<Vec<_>>()),
-            Type::Projection(ty, of, name) => format!("projection {ty} {of} {name}"),
-            Type::Bounds(traits, types) => format!("bounds {:?} {:?}", traits.collect::<Vec<_>>(), associated(types)),
-        })
-        .collect();
-    assert_eq!(
-        types,
-        [
-            "unknown",
-            "param 3",
-            "str",
-            "u32",
-            "adt 1 [3, 0]",
-            "ref false 2",
-            "ptr true 3",
-            "slice 3",
-            "array 3",
-            "tuple [3, 5]",
-            "projection 1 3 Output",
-            "bounds [3] [(3, \"Output\", 3)]",
-            "!",
-        ]
-    );
-    let impls: Vec<_> = (facts.impls())
-        .map(|held| {
-            let (bounds, items): (Vec<_>, Vec<_>) = (held.bounds.collect(), held.items.collect());
-            (held.of, held.this, associated(held.types), bounds, items)
-        })
-        .collect();
-    assert_eq!(
-        impls,
-        [
-            (Some(3), 4, vec![(3, "Output".to_owned(), 3)], vec![3], vec![]),
-            (None, 4, vec![], vec![], vec![4]),
-        ]
-    );
 }
 
 /// Contract: a reader refuses a file that a damage or another version of the collector left, with the first bad row. No
@@ -212,9 +125,9 @@ fn a_damaged_facts_file_names_its_damage() {
         decode(bytes)
     };
     assert_eq!(decode(Vec::new()), format);
-    assert_eq!(decode(good[..63].to_vec()), format);
+    assert_eq!(decode(good[..43].to_vec()), format);
     assert_eq!(edited(0, b'S'), format);
-    assert_eq!(edited(8, 4), format);
+    assert_eq!(edited(8, 5), format);
     assert_eq!(decode(good[..good.len() - 1].to_vec()), length);
     assert_eq!(decode([&good[..], b" "].concat()), length);
     // The high byte of the count of files.
@@ -250,34 +163,9 @@ fn a_damaged_facts_file_names_its_damage() {
         (4, 1, 1, 14, "reference 1"),
         (5, 0, 2, 25, "binding 0"),
         (5, 0, 4, 9, "binding 0"),
-        (5, 0, 5, 13, "binding 0"),
         (6, 0, 0, 6, "export 0"),
         (6, 0, 2, NONE, "export 0"),
         (6, 0, 3, 6, "export 0"),
-        (7, 0, 0, 12, "type 0"),
-        (7, 3, 1, 19, "type 3"),
-        (7, 4, 1, 6, "type 4"),
-        (7, 4, 4, 13, "type 4"),
-        // The first argument of type 4 is type 4.
-        (11, 0, 0, 4, "type 4"),
-        (7, 5, 1, 5, "type 5"),
-        (7, 6, 2, 2, "type 6"),
-        (7, 7, 1, 7, "type 7"),
-        (7, 10, 2, 6, "type 10"),
-        (7, 10, 4, 1, "type 10"),
-        (7, 11, 1, 6, "type 11"),
-        (7, 11, 4, 4, "type 11"),
-        (8, 1, 0, 4, "function 1"),
-        (8, 0, 1, 2, "function 0"),
-        (8, 0, 2, 13, "function 0"),
-        (8, 0, 3, 7, "function 0"),
-        (9, 0, 0, 6, "field 0"),
-        (9, 0, 2, 13, "field 0"),
-        (10, 0, 0, 7, "impl 0"),
-        (10, 0, 1, 13, "impl 0"),
-        (10, 0, 3, 3, "impl 0"),
-        (10, 0, 5, 7, "impl 0"),
-        (11, 11, 0, 6, "impl 1"),
     ] {
         let mut tables = tables();
         tables[table][row * WIDTHS[table] + at] = value;

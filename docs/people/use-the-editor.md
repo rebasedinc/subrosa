@@ -88,10 +88,12 @@ rust-analyzer starts the command in the directory of the file. `.` therefore sel
 
 ## Limits of the preview
 
-- Navigation, hover, signature help and inlay hints come from the last saved check. Until the next save, a name that an
-  unsaved edit of an open file can change declines and gives its reason, and its hints go away. Most new statements,
-  imports and items change no other name. An edit of a macro, a module, a glob import or an attribute such as `derive`
-  declines each name of the open files.
+- Completion after `.` and `::`, signature help, type hints and go to type definition follow the text as you type. An
+  edit in another package counts after you save it.
+- Other navigation, the hover of an item and the hints of parameter names come from the last saved check. Until the next
+  save, a name that an unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
+  Most new statements, imports and items change no other name. An edit of a macro, a module, a glob import or an
+  attribute such as `derive` declines each name of the open files.
 - References, callers and implementations leave out a package that no check covered since its last change.
 - Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
   of dependencies.
@@ -107,7 +109,6 @@ rust-analyzer starts the command in the directory of the file. `.` therefore sel
   - the types in a method chain, as inlay hints;
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
-  - go to type definition from a call whose type only the compiler infers, such as `collect()`;
   - a way to run a documentation test or a benchmark, or to debug a program;
   - the import of an item that a package exports only through another crate.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a

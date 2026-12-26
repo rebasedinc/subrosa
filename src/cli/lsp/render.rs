@@ -563,6 +563,10 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Resul
                 out.object_start();
                 out.key("label");
                 out.string(&name.name);
+                if name.raw {
+                    out.key("insertText");
+                    out.string(&format!("r#{}", name.name));
+                }
                 out.key("kind");
                 out.u64(completion(name.kind));
                 if !name.detail.is_empty() {

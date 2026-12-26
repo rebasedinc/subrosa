@@ -1896,7 +1896,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<lint::compare::WorkspaceFeatures>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::krate::CrateLint>(),
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     Kind::of::<lint::record::Record>(),
     #[cfg(feature = "editor")]
     Kind::of::<lint::Check>(),

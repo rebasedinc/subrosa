@@ -11,6 +11,7 @@ pub use kind::{Coverage, KINDS, Kind, SCHEMA};
 use crate::{
     digest::B3,
     format::{json::Writer as Json, rustc::Reported, state::persist},
+    toolchain::lower::Found,
 };
 
 /// The identities and input key of one validated producer.
@@ -54,6 +55,8 @@ pub struct Record {
     pub missing: Option<String>,
     /// Producers that must complete first, by unit ID and build-script-run status.
     pub needs: Vec<(B3, bool)>,
+    /// What the run of this unit found, for a build script.
+    pub(crate) found: Option<Found>,
 }
 
 /// The canonical payload of a fact.
@@ -297,5 +300,6 @@ persist!(Record {
     target,
     producer,
     missing,
-    needs
+    needs,
+    found
 });

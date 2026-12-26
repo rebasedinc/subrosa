@@ -1,30 +1,30 @@
 //! The inlay hints of a range of a document: the type of each local that states none, the name of the parameter of an
 //! argument, and what the closing brace of a long block ends. The saved facts give the types and the item that each call
-//! names. The text gives the rest. A type or a name that an edit can change has no hint until the save. The rules of
-//! rust-analyzer select the places and the short labels.
+//! names. The type engine gives the types that an edit can change ([`super::drafts`]). The text gives the rest. A name of
+//! a call that an edit can change has no hint until the save. The rules of rust-analyzer select the places and the short
+//! labels.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use rsc_analysis::{Local, Locals};
+use rsc_analysis::Locals;
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use super::{
     super::syntax::Document,
     Answer, Change, Changes, Edit, Facts, Open, Position, Symbol, bodies,
-    edit::{head, header, holds, members, type_name, words},
+    edit::{head, header, holds, members, significant, type_name, words},
     edit_of,
-    members::{Callee, Ty, callee, name_of, punct, significant},
 };
 use crate::{
     evidence::{
         Known,
         collected::{File, Target},
     },
-    project::{self, Edition},
+    project,
     sys::rt,
 };
 
@@ -70,9 +70,24 @@ struct Source<'t> {
     tree: &'t SyntaxTree<'t>,
     /// The tokens of the text, without white space and comments.
     tokens: Vec<(Kind, Range<usize>)>,
-    edition: Edition,
     /// The bytes that the client shows.
     range: Range<usize>,
+}
+
+/// Whether token `at` is the punctuation `byte`.
+fn punct(tokens: &[(Kind, Range<usize>)], at: usize, byte: u8) -> bool {
+    tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte))
+}
+
+/// The bytes of the name of the item `node`.
+fn name_of(node: SyntaxNode<'_>) -> Option<Range<usize>> {
+    let name = head(node).1?;
+    node.children().find_map(|child| match child {
+        Element::Token(Kind::Ident | Kind::RawIdent, range) if node.source().get(range.clone()) == Some(name) => {
+            Some(range)
+        }
+        Element::Token(..) | Element::Node(_) => None,
+    })
 }
 
 impl<'t> Source<'t> {
@@ -145,9 +160,10 @@ impl<'t> Source<'t> {
                 NodeKind::Expression | NodeKind::Statement => self.blocks(node, &mut found),
                 NodeKind::TokenTree if node.text().ends_with(b"}") => {
                     if let Some(at) = self.end(&node.range())
-                        && let Some(Callee::Macro(name, _)) = callee(self.text, &self.tokens, start)
+                        && let Some(name) = start.checked_sub(2)
+                        && punct(&self.tokens, name + 1, b'!')
                     {
-                        found.push((at, format!("{}!", self.trimmed(name))));
+                        found.push((at, format!("{}!", self.trimmed(self.tokens[name].1.clone()))));
                     }
                 }
                 _ => {}
@@ -294,16 +310,16 @@ fn plain(node: SyntaxNode<'_>) -> Vec<Element<'_>> {
         .collect()
 }
 
-/// The byte of the `(` of the call `node`, and its arguments without their attributes. `None` for another node.
-fn arguments(node: SyntaxNode<'_>) -> Option<(usize, Vec<Vec<Element<'_>>>)> {
-    if node.kind() != NodeKind::Postfix {
+/// The names of what a call names, and whether it is a method.
+type Callee = (Vec<Range<usize>>, bool);
+
+/// What the call `node` names, and its arguments without their attributes. `None` for another node.
+fn arguments(node: SyntaxNode<'_>) -> Option<(Callee, Vec<Vec<Element<'_>>>)> {
+    let mut children = plain(node).into_iter().filter(|_| node.kind() == NodeKind::Postfix);
+    let (Element::Node(callee), Element::Token(Kind::Punct(b'('), _)) = (children.next()?, children.next()?) else {
         return None;
-    }
-    let mut children = plain(node).into_iter();
-    let open = children.find_map(|child| match child {
-        Element::Token(Kind::Punct(b'('), range) => Some(range.start),
-        Element::Token(..) | Element::Node(_) => None,
-    })?;
+    };
+    let callee = (names(callee).collect(), callee.kind() == NodeKind::Postfix);
     let mut arguments = vec![Vec::new()];
     for child in children {
         match &child {
@@ -313,7 +329,7 @@ fn arguments(node: SyntaxNode<'_>) -> Option<(usize, Vec<Vec<Element<'_>>>)> {
             _ => arguments.last_mut()?.push(child),
         }
     }
-    Some((open, arguments))
+    Some((callee, arguments))
 }
 
 /// The name of each parameter of the function or the closure `node`. A pattern that is no name has none.
@@ -335,15 +351,18 @@ fn parameters(node: SyntaxNode<'_>) -> Vec<Option<String>> {
     parameters.map(named).collect()
 }
 
+/// The bytes of each name of a path, or of the last field or method of an expression, without its generic arguments.
+fn names(node: SyntaxNode<'_>) -> impl Iterator<Item = Range<usize>> {
+    node.children().filter_map(|child| match child {
+        Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, range) => Some(range),
+        Element::Token(..) | Element::Node(_) => None,
+    })
+}
+
 /// The names of the path `path`, without its generic arguments.
 fn segments(path: SyntaxNode<'_>) -> Vec<&str> {
-    let named = |child| match child {
-        Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, range) => {
-            std::str::from_utf8(path.source().get(range)?).ok()
-        }
-        Element::Token(..) | Element::Node(_) => None,
-    };
-    path.children().filter_map(named).collect()
+    let text = |range| std::str::from_utf8(path.source().get(range)?).ok();
+    names(path).filter_map(text).collect()
 }
 
 /// The names that the argument `elements` reads: a local with its fields and method calls in source order, or a path with
@@ -473,13 +492,12 @@ impl Facts {
         let tree = document
             .and_then(|doc| doc.items(text.as_bytes(), edition))
             .unwrap_or_else(|| rsc_syntax::parse(text.as_bytes(), project::syntax(edition)));
-        let tokens = significant(&tree, text.len());
+        let tokens = significant(tree.root());
         let source = Source {
             file,
             text,
             tree: &tree,
             tokens,
-            edition,
             range,
         };
         let mut found = source.ends();
@@ -487,11 +505,8 @@ impl Facts {
         self.refresh(runtime, open, file, &mut changes).await;
         if !matches!(changes.get(file), Some(Change::Other(_))) {
             let edit = edit_of(&changes, file);
-            // An edit outside the function bodies, here or in another document, can change each type.
             let typed = self.others((file, text), true, &[]).is_ok();
-            if typed && edit.is_none_or(|edit| !edit.outside) {
-                found.extend(self.types(runtime, &source, edit).await);
-            }
+            found.extend(self.types(runtime, open, &source, edit, typed).await);
             let calls = self.called_in(&source, edit, typed);
             found.extend(self.names(runtime, open, changes, &calls).await);
         }
@@ -508,19 +523,43 @@ impl Facts {
         Answer::Hints(hints.collect())
     }
 
-    /// The type of each local of `source` that states none, from the saved facts. `edit` is inside function bodies. New
-    /// statements keep the types of a function. After another edit, a local keeps a type that its value still gives.
-    async fn types(&self, runtime: &rt::Context, source: &Source<'_>, edit: Option<&Edit>) -> Vec<Found> {
+    /// The type of each local of `source` that states none. The saved facts give it, but in a function that an edit
+    /// changes. An edit outside the function bodies can change each type, here or in another document (not `typed`). The
+    /// type engine then gives the types of each function in the range.
+    async fn types(
+        &mut self,
+        runtime: &rt::Context,
+        open: &[Open<'_>],
+        source: &Source<'_>,
+        edit: Option<&Edit>,
+        typed: bool,
+    ) -> Vec<Found> {
         let patterns = source.patterns();
         let untyped = |name: &Range<usize>| {
             let index = patterns.partition_point(|(pattern, _)| pattern.end < name.end);
             (patterns.get(index))
                 .is_some_and(|(pattern, stated)| pattern.start <= name.start && *stated != Some(name.start))
         };
+        let saved = typed && edit.is_none_or(|edit| !edit.outside);
+        let edited = |item: &Range<usize>| {
+            let changed = edit.is_some_and(|edit| edit.functions().iter().any(|function| function.item == *item));
+            changed || !saved && item.start < source.range.end && source.range.start < item.end
+        };
+        let (items, mut found) = (bodies(source.tree).map(|(item, _)| item), BTreeMap::new());
+        let items: Vec<(Range<usize>, usize)> = items
+            .filter_map(|item| Some((item.range(), name_of(item)?.end)))
+            .collect();
+        for (_, at) in items.iter().filter(|(item, _)| edited(item)) {
+            let types = self.locals(runtime, open, (source.file, source.text), *at).await;
+            found.extend(types.into_iter().map(|(name, ty)| (name.end, (name, ty))));
+        }
         // The lib and the test compile of a crate can hold one file.
-        let mut seen = BTreeSet::new();
-        let mut found: Vec<(Range<usize>, &str, Ty)> = Vec::new();
-        for &(unit, index) in self.files.get(source.file).map_or(&[][..], Vec::as_slice) {
+        let holders = self
+            .files
+            .get(source.file)
+            .filter(|_| saved)
+            .map_or(&[][..], Vec::as_slice);
+        for &(unit, index) in holders {
             let Some(collected) = self.known.get(unit).and_then(Known::collected) else {
                 continue;
             };
@@ -532,54 +571,24 @@ impl Facts {
                     None => Some(place),
                     Some(edit) => edit.placed(place),
                 };
-                if let Some(name) = name.filter(|name| source.shows(name.end) && untyped(name))
+                // An item in the body of a function has types of its own.
+                let own = |name: &Range<usize>| items.iter().rfind(|(item, _)| holds(item, name));
+                if let Some(name) = name.filter(|name| !own(name).is_some_and(|(item, _)| edited(item)))
                     && !binding.ty.is_empty()
-                    && seen.insert(name.start)
                 {
-                    found.push((name, binding.ty, Ty::of(collected, binding.typed, 0)));
+                    found.entry(name.end).or_insert_with(|| (name, binding.ty.to_owned()));
                 }
             }
         }
-        for function in edit.map_or(&[][..], Edit::functions) {
-            // An item inside the body has types of its own.
-            let inner: Vec<Range<usize>> = (bodies(source.tree).map(|(item, _)| item.range()))
-                .filter(|item| *item != function.item && holds(&function.body, item))
-                .collect();
-            let own = |name: &Range<usize>| holds(&function.body, name) && !inner.iter().any(|item| holds(item, name));
-            let local = |name: &Range<usize>| {
-                let index = function.locals.at(name.start)?;
-                Some((index, function.locals.get(index).filter(|local| local.name == *name)?))
-            };
-            let (held, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|(name, ..)| own(name));
-            found = others;
-            // With no context, rustc gives a number the type `i32` or `f64`. A new statement can give it another one.
-            let used = |name: &Range<usize>| local(name).is_some_and(|(index, _)| function.adds(index));
-            let open = held.iter().any(|(name, _, ty)| ty.number() && used(name));
-            let (doubted, kept): (Vec<_>, Vec<_>) =
-                (held.into_iter()).partition(|(.., ty)| function.changed || open && ty.number());
-            found.extend(kept);
-            let doubted: Vec<(&Local, _)> = (doubted.into_iter())
-                .filter_map(|hint| Some((local(&hint.0)?.1, hint)))
-                .collect();
-            if doubted.is_empty() {
-                continue;
-            }
-            let locals: Vec<&Local> = doubted.iter().map(|(local, _)| *local).collect();
-            let document = (source.file, source.text, edit);
-            let syntax = (source.tree, source.tokens.clone());
-            let at = function.body.start + 1;
-            let values = self
-                .valued(runtime, document, syntax, source.edition, (at, &locals))
-                .await;
-            let proved = (doubted.into_iter().zip(values)).filter(|((_, (.., ty)), value)| value.as_ref() == Some(ty));
-            found.extend(proved.map(|((_, hint), _)| hint));
-        }
-        let hint = |(name, ty, _): (Range<usize>, &str, Ty)| {
-            let label = shown(ty)?;
-            let whole = (label != ty).then(|| ty.to_owned());
+        let shows = |name: &Range<usize>| source.shows(name.end) && untyped(name);
+        let hint = |(name, ty): (Range<usize>, String)| {
+            let label = shown(&ty)?;
+            let whole = (label != ty).then_some(ty);
             Some((name.end, Hinted::Type, format!(": {label}"), whole))
         };
-        found.into_iter().filter_map(hint).collect()
+        (found.into_values().filter(|(name, _)| shows(name)))
+            .filter_map(hint)
+            .collect()
     }
 
     /// Each call of `source` with an argument in its range, whose function no edit can change. Without `typed`, an edit of
@@ -588,18 +597,14 @@ impl Facts {
         // The functions of the open text, by the place of their names.
         let functions: BTreeMap<usize, SyntaxNode<'_>> = (source.tree.root().descendants())
             .filter(|node| node.kind() == NodeKind::Item)
-            .filter_map(|item| match head(item) {
-                (b"fn", Some(name)) => Some((name_of(item, std::str::from_utf8(name).ok()?)?.start, item)),
-                _ => None,
-            })
+            .filter(|item| head(*item).0 == b"fn")
+            .filter_map(|item| Some((name_of(item)?.start, item)))
             .collect();
         let shown = |node: &SyntaxNode<'_>| {
             let range = node.range();
             range.start <= source.range.end && source.range.start <= range.end
         };
-        let named = |open: usize, arguments| {
-            let callee = callee(source.text, &source.tokens, source.token(open))?;
-            let (names, method) = callee.names();
+        let named = |(names, method): Callee, arguments| {
             let name = names.last()?;
             let words: Vec<&[u8]> = (names.iter())
                 .filter_map(|name| source.text.as_bytes().get(name.clone()))
@@ -661,7 +666,7 @@ impl Facts {
         };
         (source.tree.root().descendants().filter(shown))
             .filter_map(arguments)
-            .map(|(open, mut arguments)| {
+            .map(|(callee, mut arguments)| {
                 for argument in &mut arguments {
                     let start = match argument.first() {
                         Some(Element::Node(node)) => node.range().start,
@@ -672,10 +677,10 @@ impl Facts {
                         argument.clear();
                     }
                 }
-                (open, arguments)
+                (callee, arguments)
             })
             .filter(|(_, arguments)| arguments.iter().any(|argument| !argument.is_empty()))
-            .filter_map(|(open, arguments)| named(open, arguments))
+            .filter_map(|(callee, arguments)| named(callee, arguments))
             .collect()
     }
 

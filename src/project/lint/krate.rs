@@ -201,19 +201,18 @@ fn report(
                 continue;
             }
         };
-        let (proved, correction) = (hit.proved, hit.correction.clone());
         let mut finding = Finding {
             range: (hit.range.start, hit.range.end),
             rule: hit.rule.to_owned(),
             level: level_name(if level as u8 > cap as u8 { cap } else { level }).to_owned(),
             message: hit.message.to_string(),
-            edits: (hit.edits().into_iter())
+            edits: (hit.edits.into_iter())
                 .map(|(range, applicability, text)| ((range.start, range.end), applicability.to_owned(), text))
                 .collect(),
             proved: None,
         };
-        if let ([(.., text)], true) = (&finding.edits[..], proved) {
-            finding.proved = correction.or_else(|| Some(text.clone()));
+        if let ([(.., text)], true) = (&finding.edits[..], hit.proved) {
+            finding.proved = hit.correction.or_else(|| Some(text.clone()));
         }
         files.entry(paths[file]).or_default().push(finding);
     }

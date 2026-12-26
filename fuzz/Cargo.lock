@@ -152,7 +152,7 @@ dependencies = [
 [[package]]
 name = "rsc-analysis"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
 dependencies = [
  "rsc-resolve",
  "rsc-syntax",
@@ -161,7 +161,7 @@ dependencies = [
 [[package]]
 name = "rsc-fmt"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
 dependencies = [
  "rsc-syntax",
 ]
@@ -169,7 +169,7 @@ dependencies = [
 [[package]]
 name = "rsc-lint"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
 dependencies = [
  "rsc-analysis",
  "rsc-resolve",
@@ -179,7 +179,7 @@ dependencies = [
 [[package]]
 name = "rsc-resolve"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
 dependencies = [
  "rsc-syntax",
 ]
@@ -187,7 +187,7 @@ dependencies = [
 [[package]]
 name = "rsc-syntax"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#10dc4e929e6df6790bd0661cc6c3ca92e1a4cc90"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a7e6067e81568b7c712c6"
 
 [[package]]
 name = "rscodec"

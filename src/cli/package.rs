@@ -5,7 +5,7 @@ use std::{fmt::Write as _, io::Write, path::Path};
 use super::{
     EXIT_FAILED, Environment, Failed, Format,
     args::Parsed,
-    plan::failed_crates,
+    plan::build_errors,
     query::{Operation, inputs},
     records,
     term::{count, duration},
@@ -80,14 +80,8 @@ pub(super) fn rendered(
             super::spill(stdout, stderr);
         }
     }
-    if packages.check.outcome.is_err() || packages.check.stale.is_some() {
-        // Errors of a check whose input changed can come from either state, so its SR5032 comes with them.
-        let mut errors = packages.check.outcome.as_ref().err().cloned().unwrap_or_default();
-        errors.extend(packages.check.stale.clone());
-        return Err((errors, EXIT_FAILED));
-    }
-    if let Some(error) = failed_crates(report) {
-        return Err((vec![error], EXIT_FAILED));
+    if !packages.check.passed() {
+        return Err((build_errors(&packages.check), EXIT_FAILED));
     }
     let verified = packages.verified.as_ref();
     if let Some(built) = verified {
@@ -99,10 +93,8 @@ pub(super) fn rendered(
                 super::spill(stdout, stderr);
             }
         }
-        if built.outcome.is_err() || !built.report.failed.is_empty() || built.stale.is_some() {
-            let mut errors = built.outcome.as_ref().err().cloned().unwrap_or_default();
-            errors.extend(built.stale.clone());
-            errors.extend(failed_crates(&built.report));
+        if !built.passed() {
+            let mut errors = build_errors(built);
             for (archive, _) in &packages.archives {
                 let message = format!(
                     "the archive of `{} {}` does not build as a dependency",

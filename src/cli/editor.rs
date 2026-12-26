@@ -10,7 +10,7 @@ use std::{
 use super::{
     EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format,
     args::Parsed,
-    plan::failed_crates,
+    plan::build_errors,
     query::{Operation, inputs},
     records,
 };
@@ -118,10 +118,7 @@ pub(super) async fn check(
             break;
         }
     }
-    let errors: Vec<Diagnostic> = (build.outcome.err().unwrap_or_default().into_iter())
-        .chain(build.stale)
-        .chain(failed_crates(&build.report))
-        .collect();
+    let errors = build_errors(&build);
     match errors.is_empty() {
         true => Ok(()),
         false => Err((errors, EXIT_FAILED)),
@@ -191,9 +188,8 @@ fn reply(
             match answer.result {
                 Err(failed) => errors.extend(failed),
                 Ok((root, build)) => {
-                    errors.extend(build.warnings);
-                    errors.extend(build.outcome.err().unwrap_or_default());
-                    errors.extend(failed_crates(&build.report));
+                    errors.extend(build.warnings.iter().cloned());
+                    errors.extend(build_errors(&build));
                     messages = Some((root, build.report.rendered));
                 }
             }

@@ -267,14 +267,7 @@ async fn build_messages(
     if build.passed() {
         Ok(())
     } else {
-        Err(build
-            .outcome
-            .err()
-            .unwrap_or_default()
-            .into_iter()
-            .chain(build.stale)
-            .chain(super::plan::failed_crates(&build.report))
-            .collect())
+        Err(super::plan::build_errors(&build))
     }
 }
 

@@ -260,6 +260,36 @@ fn a_package_holds_what_its_crates_and_build_read() {
     );
 }
 
+/// Contract: when the check of a package fails, `sr package` ends with SR5003, as `sr check` does. It names each crate
+/// with errors, and how a compiler ended that gave no text. Catches a command that ends with code 1 and tells nothing.
+/// Oracle: a proc macro that ends the process of its compiler with the code 3.
+#[test]
+fn a_package_whose_check_fails_tells_why() {
+    let scratch = Scratch::new("package-fails");
+    publishable(&scratch, "\"app\", \"ends\"");
+    scratch.write(
+        "ends/subrosa.toml",
+        "[package]\nname = \"ends\"\n\n[crates.ends]\nkind = \"proc-macro\"\n",
+    );
+    scratch.write(
+        "ends/src/lib.rs",
+        "#[proc_macro]\npub fn ends(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+         std::process::exit(3)\n}\n",
+    );
+    let manifest = fs::read_to_string(scratch.0.join("app/subrosa.toml")).unwrap();
+    scratch.write("app/subrosa.toml", &format!("{manifest}\n[deps]\nends = true\n"));
+    scratch.write("app/src/lib.rs", "ends::ends!();\n");
+    let output = scratch.sr(&["package", "-p", "app"]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let error = "error[SR5003]: build failed · 1 crate had errors (app)\n  = note: `app` failed with no error \
+                 diagnostic: it exited with code 3\nRun `sr explain SR5003` for the explanation.\n";
+    assert_eq!(
+        (output.status.code(), stderr.ends_with(error)),
+        (Some(1), true),
+        "{stderr}"
+    );
+}
+
 /// Contract: with `include`, an archive holds only the files that its patterns take, the readme, the license file,
 /// `Cargo.toml`, and `Cargo.lock`, as `cargo package` packs them. A pattern of one name takes a file at any depth. The
 /// published manifest leaves out each crate whose root file the archive does not hold, so the archive builds as a

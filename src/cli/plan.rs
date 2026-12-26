@@ -2055,6 +2055,16 @@ pub(super) fn failed_crates(report: &Report) -> Option<Diagnostic> {
     Some(error)
 }
 
+/// The errors of `build`: those of its outcome, SR5032 when an input changed while it ran, and SR5003 ([`failed_crates`]).
+/// The errors of a build whose input changed can come from either state, so SR5032 comes with them. A compiler can end
+/// with no text, and SR5003 then holds the only reason.
+pub(super) fn build_errors(build: &Build) -> Vec<Diagnostic> {
+    (build.outcome.as_ref().err().into_iter().flatten().cloned())
+        .chain(build.stale.clone())
+        .chain(failed_crates(&build.report))
+        .collect()
+}
+
 /// The errors of the failed runs of `ran`, whose cases are of the kind `noun`: each error that ended a run, then SR5062
 /// for a failed run of `sr fuzz`, whose command takes the options of `rebuilt`, or SR5077 for each failed case of a test or a
 /// benchmark ([`failed`]), then SR5017 with the counts of the cases. A panic names a file below `root`.

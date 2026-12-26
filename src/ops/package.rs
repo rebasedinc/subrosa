@@ -102,7 +102,7 @@ pub(super) async fn packaged(
         (false, feed(), None),
     ))
     .await?;
-    if check.outcome.is_err() || !check.report.failed.is_empty() || check.stale.is_some() {
+    if !check.passed() {
         return Ok(Packages {
             check,
             archives: Vec::new(),
@@ -170,10 +170,7 @@ pub(super) async fn packaged(
         false => (None, None),
     };
     // The receipt and the file of each archive come last, and only after a verification that passed.
-    let passed = verified
-        .as_ref()
-        .is_none_or(|built| built.outcome.is_ok() && built.report.failed.is_empty() && built.stale.is_none());
-    if !wanted.list && passed {
+    if !wanted.list && verified.as_ref().is_none_or(Build::passed) {
         receipts(
             session,
             runtime,

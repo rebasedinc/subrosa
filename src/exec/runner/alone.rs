@@ -137,6 +137,7 @@ impl Lone<'_> {
                 entropy: ran.entropy,
                 stdout,
                 stderr,
+                kept: ran.kept,
             },
         }
     }
@@ -551,6 +552,7 @@ pub(super) struct Ran {
     oom: Option<u64>,
     output: [Option<Blob>; 2],
     verified: Option<(Origin, Option<Differed>)>,
+    kept: Option<PathBuf>,
 }
 
 impl Ran {
@@ -569,6 +571,7 @@ impl Ran {
             oom: None,
             output: [None, None],
             verified: None,
+            kept: None,
         }
     }
 }
@@ -600,11 +603,26 @@ pub(super) fn private_temporary() -> Result<PathBuf, (PathBuf, std::io::Error)> 
     }
 }
 
+/// Removes `temporary`, the private directory of a test process. When the test `failed` and left a file there, the
+/// directory stays for its reader, as the files of each test stay under Cargo. Then this gives its path.
+async fn cleared(runtime: &rt::Context, temporary: PathBuf, failed: bool) -> Option<PathBuf> {
+    let clear = move || {
+        // `remove_dir` takes only an empty directory.
+        if failed && std::fs::remove_dir(&temporary).is_err() {
+            return Some(temporary);
+        }
+        // A directory that does not go costs only its disk.
+        drop(std::fs::remove_dir_all(&temporary));
+        None
+    };
+    runtime.blocking(0, clear).await
+}
+
 /// Runs the case `name` of `lone` alone ([`alone_args`]) with its `settings` and its recorded `peak`. A case that fails
 /// runs again, up to `retries` times, unless subrosa stopped its process. The output of the last process becomes blobs
 /// of the store when the case failed or the output shows. Each case runs with a private temporary directory, which goes
-/// when the case ends. Under `cargo test` all tests of a binary share one process, so a test that names its files by a
-/// count of its process, as ripgrep does, then meets no file of another case.
+/// when the case ends ([`cleared`]). Under `cargo test` all tests of a binary share one process, so a test that names
+/// its files by a count of its process, as ripgrep does, then meets no file of another case.
 async fn alone(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     lone: &Lone<'_>,
@@ -628,10 +646,9 @@ async fn alone(
             return Ran::new(Err(unstarted(&temporary, &error)));
         }
     };
-    let ran = attempts_alone((runtime, stop, token), lone, case, (memory, first), (blobs, &temporary)).await;
-    runtime
-        .blocking(0, move || drop(std::fs::remove_dir_all(&temporary)))
-        .await;
+    let mut ran = attempts_alone((runtime, stop, token), lone, case, (memory, first), (blobs, &temporary)).await;
+    let failed = ran.case == Case::Failed && !matches!(ran.status, Ok(Status::Cancelled | Status::CaptureFailed));
+    ran.kept = cleared(runtime, temporary, failed).await;
     ran
 }
 
@@ -924,15 +941,20 @@ impl Tree {
     /// The full key of the tree from the trace of its last process ([`keyed`]), when that process `ended`, and the
     /// entropy of that process. `ran` is whether the run passed clean in one process, the microseconds of that process,
     /// and whether a process of the run ran after its end. Also the inputs that the trace of that process observed, or
-    /// why it keys none. Its temporary directory goes.
+    /// why it keys none. Then its temporary directory, when it stays ([`cleared`]).
     pub(super) async fn end(
         self,
         (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
         ran: (bool, u64, bool, Option<B3>),
-        ended: bool,
-    ) -> (Option<B3>, Option<Entropy>, Reason, Result<Observed, Reason>) {
-        let found = match (&self.trace, self.last, &self.temporary, ended) {
-            (Some((traced, first, _)), Some((records, seed, started)), Some(temporary), true) => {
+        ended: Option<Status>,
+    ) -> (
+        (Option<B3>, Option<Entropy>),
+        Reason,
+        Result<Observed, Reason>,
+        Option<PathBuf>,
+    ) {
+        let (tree, reason, observed) = match (&self.trace, self.last, &self.temporary, ended) {
+            (Some((traced, first, _)), Some((records, seed, started)), Some(temporary), Some(_)) => {
                 let held = (traced, *first, records);
                 let (keyed, host, reason) = keyed((runtime, store, inputs), held, ran, (started, temporary)).await;
                 let entropy = seed.map(|seed| Entropy {
@@ -941,17 +963,18 @@ impl Tree {
                     host,
                 });
                 let key = keyed.as_ref().ok().map(|(key, _)| *key);
-                (key, entropy, reason, keyed.map(|(_, observed)| observed))
+                ((key, entropy), reason, keyed.map(|(_, observed)| observed))
             }
-            _ => (None, None, Reason::Untraced, Err(Reason::Untraced)),
+            _ => ((None, None), Reason::Untraced, Err(Reason::Untraced)),
         };
-        // A temporary directory that does not go costs only its disk, as that of a case of a libtest binary does.
-        if let Some(temporary) = self.temporary {
-            runtime
-                .blocking(0, move || drop(std::fs::remove_dir_all(&temporary)))
-                .await;
-        }
-        found
+        let kept = match self.temporary {
+            Some(temporary) => {
+                let failed = ended.is_some_and(|status| status != Status::Exited(0));
+                cleared(runtime, temporary, failed).await
+            }
+            None => None,
+        };
+        (tree, reason, observed, kept)
     }
 }
 
@@ -1135,10 +1158,7 @@ pub(super) async fn compare(
         let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
         drop(child);
         let trace = observed_tree(runtime, traced, records, &temporary).await;
-        // Failed cleanup leaves only this private directory on disk.
-        runtime
-            .blocking(0, move || drop(std::fs::remove_dir_all(temporary)))
-            .await;
+        cleared(runtime, temporary, false).await;
         let result = result.ok()?;
         let (status, expected) = if pair { (0, Case::Passed) } else { (101, Case::Failed) };
         if result.status != Status::Exited(status)

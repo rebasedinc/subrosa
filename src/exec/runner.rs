@@ -476,6 +476,8 @@ pub struct Tested {
     /// The full key of the process tree of a run of one process, when its trace can key it, and its entropy: of
     /// its last traced process, or of the pass that stands for its run. Each case of the run shares them.
     pub tree: (Option<B3>, Option<Entropy>),
+    /// The private temporary directory of a run of one process that failed and left a file there.
+    pub kept: Option<PathBuf>,
     /// The expected file that `--bless` writes for a compile-fail case.
     pub blessed: Option<super::Blessed>,
     /// What a campaign of `sr fuzz` gave.
@@ -531,6 +533,8 @@ pub struct Alone {
     pub stdout: Option<Blob>,
     /// The standard error of its last process, kept as its standard output is.
     pub stderr: Option<Blob>,
+    /// Its private temporary directory, when the case failed and left a file there.
+    pub kept: Option<PathBuf>,
 }
 
 /// A pass that `sr test --verify-reuse` ran fresh in place of its reuse, and how the fresh run compares with it.

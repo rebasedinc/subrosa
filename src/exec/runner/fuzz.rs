@@ -614,6 +614,7 @@ async fn ended_with(
         entropy: None,
         stdout,
         stderr,
+        kept: None,
     }
 }
 

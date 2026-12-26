@@ -76,6 +76,7 @@ impl Tested {
             reused: Vec::new(),
             verified: Vec::new(),
             tree: (None, None),
+            kept: None,
             blessed: None,
             campaign: None,
             input: None,
@@ -1055,9 +1056,8 @@ impl<'r> Launch<'r> {
                     .as_ref()
                     .is_ok_and(|r| r.status == Status::Exited(0) && r.stdout.complete() && !r.leaked);
                 let ran = (complete, rt::elapsed(began), false, None);
-                let (key, _, reason, _) = tree
-                    .end((self.runtime, &self.store, self.inputs()), ran, complete)
-                    .await;
+                let ended = complete.then_some(Status::Exited(0));
+                let ((key, _), reason, ..) = tree.end((self.runtime, &self.store, self.inputs()), ran, ended).await;
                 if reason == Reason::Eligible {
                     observation = key;
                 }
@@ -1811,9 +1811,9 @@ impl<'r> Launch<'r> {
                 self.tested.leaked,
                 verifying.as_ref().map(|check| check.origin.key),
             );
-            let (key, entropy, reason, observed) =
-                (tree.end((self.runtime, &self.store, self.inputs()), ran, finished.is_some())).await;
-            if passed && key.is_none() {
+            let (tree, reason, observed, kept) =
+                (tree.end((self.runtime, &self.store, self.inputs()), ran, finished)).await;
+            if passed && tree.0.is_none() {
                 self.tested.decision.launch = launch;
             }
             self.tested.decision.result = if !self.tested.flaky.is_empty() {
@@ -1823,7 +1823,7 @@ impl<'r> Launch<'r> {
             } else {
                 reason
             };
-            (self.tested.tree, fresh) = ((key, entropy), Some(observed));
+            (self.tested.tree, self.tested.kept, fresh) = (tree, kept, Some(observed));
         }
         let compared = verifying.take().filter(|_| finished.is_some());
         self.tested.duration = rt::elapsed(started);

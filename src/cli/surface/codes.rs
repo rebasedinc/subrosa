@@ -1624,7 +1624,9 @@ pub(super) const CODES: &[Code] = &[
                       that runs its own binary again shows the last panic of its name. Each can be the panic of a \
                       process that the test started. The help gives the command that runs the \
                       case again: its package, the options that build its binary, its whole name, its seed when it ran \
-                      with one, and the words after `--`. Run the command in the help line to reproduce that case with the same arguments and seed.",
+                      with one, and the words after `--`. Run the command in the help line to reproduce that case with the same arguments and seed. \
+                      Each process of a test has a temporary directory of its own. The diagnostic names the directory when \
+                      the failed test left a file there. Delete it when you have read it.",
     },
     Code {
         code: "SR5078",

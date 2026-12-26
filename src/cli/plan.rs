@@ -2153,6 +2153,9 @@ fn failed(tested: &Tested, (noun, rebuilt): (&str, &[Vec<String>; 2]), root: Opt
             if let Some((file, text, span)) = at {
                 error = error.with_source(file, text).label(span, "the test panicked here");
             }
+            if let Some(dir) = alone.map_or(&tested.kept, |alone| &alone.kept) {
+                error = error.note(format!("it left files in `{}`", dir.display()));
+            }
             if entropy.is_some_and(|entropy| entropy.host) {
                 error = error.note("its process also read entropy of the host, which the seed does not give again");
             }

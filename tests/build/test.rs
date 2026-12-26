@@ -2879,7 +2879,7 @@ fn own_machine_a_junit_report_names_each_case_of_each_run() {
     assert_eq!(rows, failed, "{summary}");
 }
 
-/// Each case gets an empty directory that disappears on exit. Other Unix users have no access.
+/// Each case gets an empty directory, and that of a pass disappears on exit. Other Unix users have no access.
 /// The name and slash take at most seven bytes of a Unix socket path under an explicit temporary root.
 /// Both cases create `t-0`. Sharing the directory breaks the second create.
 /// An empty `RUSTC_WRAPPER` overrides Cargo's configured wrapper. Otherwise a nested Cargo can leave
@@ -2918,6 +2918,49 @@ fn each_case_runs_with_a_private_temporary_directory() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left, Vec::<std::ffi::OsString>::new());
+}
+
+/// Contract: when a process of `sr test` fails and leaves a file in its private temporary directory, the directory
+/// stays and SR5077 names it. So its reader opens what the test left there, as after `cargo test`. The directory of a
+/// pass goes, and so does an empty one. Catches a removal after a failure, for a case that runs alone and for a crate
+/// with a harness of its own, and a directory that stays with no name. Oracle: the text that each process writes before
+/// it fails.
+#[test]
+fn a_failed_test_leaves_its_files() {
+    let scratch = Scratch::new("test-leaves");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[crates.cases]\nkind = \"test\"\npath = \"tests/cases.rs\"\n\n\
+         [crates.whole]\nkind = \"test\"\npath = \"tests/whole.rs\"\nharness = false\n",
+    );
+    let leave =
+        "fn leave(text: &str) {\n    std::fs::write(std::env::temp_dir().join(\"left\"), text).unwrap();\n}\n\n";
+    let cases = "#[test]\nfn empty() {\n    panic!();\n}\n\n#[test]\nfn fails() {\n    leave(\"case\");\n    panic!();\n}\n\n\
+                 #[test]\nfn passes() {\n    leave(\"pass\");\n}\n";
+    scratch.write("util/tests/cases.rs", &format!("{leave}{cases}"));
+    let whole = "fn main() {\n    leave(\"whole\");\n    panic!();\n}\n";
+    scratch.write("util/tests/whole.rs", &format!("{leave}{whole}"));
+    let temporary = scratch.0.parent().unwrap().join("temporary");
+    fs::create_dir_all(&temporary).unwrap();
+    let output = (scratch.command(&["test", "crate:cases", "crate:whole"]))
+        .env("TMPDIR", &temporary)
+        .env("TMP", &temporary)
+        .env("TEMP", &temporary)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let mut left: Vec<_> = fs::read_dir(&temporary)
+        .unwrap()
+        .map(|dir| {
+            let dir = dir.unwrap().path();
+            let note = format!("  = note: it left files in `{}`\n", dir.display());
+            assert!(stderr.contains(&note), "{note}{stderr}");
+            fs::read_to_string(dir.join("left")).unwrap()
+        })
+        .collect();
+    left.sort_unstable();
+    assert_eq!(left, ["case", "whole"]);
 }
 
 /// Contract: on macOS, with the default temporary directory of the user, a case binds a

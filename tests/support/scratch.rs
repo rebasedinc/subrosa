@@ -29,9 +29,9 @@ pub(crate) fn admission() -> io::Result<(&'static str, PathBuf)> {
     Ok(("SUBROSA_ADMISSION", root))
 }
 
-/// Ends each `sr` below `within` that holds a root of the admission root `root`: one second after its command, a worker
-/// that still runs is killed. Then it waits for the lock of each killed root ([`ended`]), so a flush of the fixture waits
-/// for none. A killed `sr` gives up its groups, which its guardian kills.
+/// Ends each `sr` below `within` that holds a root of the admission root `root`: after one second, a command that still
+/// runs is killed, and its worker ends with it. Then it waits for the lock of each such root ([`ended`]), so a flush of
+/// the fixture waits for none. A killed `sr` gives up its groups, which its guardian kills.
 fn end(root: &Path, within: &Path) {
     // Another test can own the directory of a record. A lookup of it would be an input of this test.
     let within = [Some(within.to_path_buf()), fs::canonicalize(within).ok()];
@@ -54,7 +54,9 @@ fn end(root: &Path, within: &Path) {
                 && within.iter().flatten().any(|within| dir.starts_with(within))
                 && ended(&lock, WORKER).is_err()
             {
-                kill(process);
+                if !reused(process, &entry.path()) {
+                    kill(process);
+                }
                 killed.push(lock);
             }
         }
@@ -65,6 +67,18 @@ fn end(root: &Path, within: &Path) {
             eprintln!("a killed `sr` does not end: {error}");
         }
     }
+}
+
+/// Whether the command `process` of `record` ended, and its number names a process that started after the record. A
+/// worker can outlive its command, and Windows gives the number of an ended process to a new one at once.
+fn reused(process: u32, record: &Path) -> bool {
+    let newer = "(Get-Process -Id $env:SR_PROCESS).StartTime -gt (Get-Item $env:SR_RECORD).LastWriteTime";
+    cfg!(windows)
+        && (std::process::Command::new("powershell").args(["-NoProfile", "-Command", newer]))
+            .env("SR_PROCESS", process.to_string())
+            .env("SR_RECORD", record)
+            .output()
+            .is_ok_and(|asked| asked.stdout.starts_with(b"True"))
 }
 
 /// Each machine admission service of this user, by its process ID and its root: the last argument of its command line,

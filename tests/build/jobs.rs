@@ -664,8 +664,9 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
 
 /// Contract: `sr build` runs in one process unless a build script starts. Then a worker process takes the build, and the
 /// command still gives one report. A script that is not tracked runs in each build and serves that build only, so it
-/// needs no worker. Catches a second process for an unchanged build, for a leaf edit or for such a script, a script
-/// result from before an edit of its input, and a diagnostic that the two processes give twice or not at all.
+/// needs no worker. Catches a second process for an unchanged build, for a checkout with no state, for a leaf edit or
+/// for such a script, a script result from before an edit of its input, and a diagnostic that the two processes give
+/// twice or not at all.
 /// Oracle: the operation ID, whose third part is the process that built, and the units and values of each edit, by hand.
 #[test]
 fn a_build_takes_a_worker_only_to_start_a_build_script() {
@@ -715,6 +716,9 @@ fn a_build_takes_a_worker_only_to_start_a_build_script() {
     };
     scratch.write("util/value", "one");
     assert_eq!(build(), (false, [4, 0], "one\n".to_owned()));
+    assert_eq!(build(), (true, [0, 4], "one\n".to_owned()));
+    // The store keeps each result, and the checkout loses its state.
+    assert_eq!(scratch.sr(&["clean"]).status.code(), Some(0));
     assert_eq!(build(), (true, [0, 4], "one\n".to_owned()));
     scratch.write(
         "app/src/main.rs",

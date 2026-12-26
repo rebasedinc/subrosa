@@ -1233,8 +1233,10 @@ impl Exec<'_> {
             if self.impure.contains_key(&self.identity(index)) {
                 continue;
             }
-            match self.cached(cx, index).await {
-                Ok(Ok(done)) if !done.rejected => self.done[index] = Some(done),
+            // `cached` skips the store for an action that this checkout never ran.
+            let invocation = self.invocation(index);
+            match self.lookup(cx, (index, invocation), Access::Cached).await {
+                Ok(Ok(reused)) if !reused.done.rejected => self.done[index] = Some(reused.done),
                 _ => return false,
             }
         }

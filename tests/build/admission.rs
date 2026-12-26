@@ -207,11 +207,13 @@ fn own_machine_a_cached_test_needs_process_memory_only_if_it_runs() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let memory = r#""reason":"memory""#;
     let (cached_state, verify_state) = loop {
+        // A log is complete only when its command ended before the read.
+        let ended = cached.0.as_mut().unwrap().try_wait().unwrap().is_some();
         let cache = fs::read_to_string(&cached_log).unwrap();
         let fresh = fs::read_to_string(&verify_log).unwrap();
         if cache.contains(memory)
             || (one_cpu && cache.contains(r#""reason":"cpu""#))
-            || (cached.0.as_mut().unwrap().try_wait().unwrap().is_some() && fresh.contains(memory))
+            || (ended && fresh.contains(memory))
         {
             break (cache, fresh);
         }

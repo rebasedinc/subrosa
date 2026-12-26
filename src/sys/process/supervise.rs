@@ -1,8 +1,9 @@
-//! The supervisor of a program that the tracer cannot enter. A static program loads no tracer,
-//! and a program of Go calls the kernel itself. So the tracer starts subrosa in place of such a program, with
-//! `--sr-supervise`. A subrosa server starts the program under a seccomp user-notification filter. It records the program
-//! and permits each call to continue. A filter stays across each fork and exec, so the record holds each process that
-//! the program starts. No process of that subtree loads the tracer, so each call has one recorder.
+//! The supervisor of a program that the tracer cannot enter. A static program loads no tracer, a program of Go calls the
+//! kernel itself, and AppArmor refuses the file of the tracer to a program that it confines. So the tracer starts subrosa
+//! in place of such a program, with `--sr-supervise`. A subrosa server starts the program under a seccomp
+//! user-notification filter. It records the program and permits each call to continue. A filter stays across each fork
+//! and exec, so the record holds each process that the program starts. No process of that subtree loads the tracer, so
+//! each call has one recorder.
 //!
 //! The filter gives the server each call at its entry, before the kernel answers it. So the server makes the lookup of
 //! a metadata call (`stat`, `fstat`, `statx`) itself before the call goes on, and records that reply (`sampled`).
@@ -23,7 +24,7 @@
 
 use std::{
     ffi::{CString, OsStr, OsString},
-    fs::File,
+    fs::{self, File},
     io::{self, BufWriter, Read, Write},
     mem::zeroed,
     os::{
@@ -37,6 +38,7 @@ use std::{
     path::Path,
     process::{Command, ExitCode},
     ptr,
+    sync::OnceLock,
 };
 
 use crate::format::trace::{self, Call, metadata::RIGHTS};
@@ -45,6 +47,39 @@ use crate::model::hash::FastSet;
 /// Private arguments select the supervisor. An application can supply any environment name.
 const STATIC: &str = "--sr-supervise";
 pub(crate) const SUPERVISOR: &str = "SUBROSA_TRACE_SUPERVISOR";
+pub(crate) const CONFINED: &str = "SUBROSA_TRACE_CONFINED";
+
+/// The names of the AppArmor profiles that confine a program of the host, one on each line. A profile has the file name
+/// or the path of its program. The kernel shows no path pattern of a profile to a normal user. A supervised program
+/// keeps its profile.
+pub(crate) fn confined() -> &'static str {
+    static NAMES: OnceLock<String> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = String::new();
+        for profile in fs::read_dir("/sys/kernel/security/apparmor/policy/profiles")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            // The kernel gives an open file here a path that no lookup finds. A bounded read does not ask for the size of
+            // the file, so the record of an outer trace never names that path.
+            let text = |file| {
+                let mut text = String::new();
+                let file = File::open(profile.path().join(file)).ok()?;
+                file.take(4096).read_to_string(&mut text).ok().map(|_| text)
+            };
+            // Each other mode refuses nothing.
+            if text("mode").is_some_and(|mode| matches!(mode.trim_end(), "enforce" | "kill"))
+                && let Some(name) = text("name")
+                // The tracer holds this many bytes, and the NUL byte after them.
+                && names.len() + name.len() < 4096
+            {
+                names.push_str(&name);
+            }
+        }
+        names
+    })
+}
 
 /// The `AUDIT_ARCH` of the host, which `seccomp_data` holds. `None` on an architecture whose calls subrosa does not read.
 /// There the tracer does not run, so no traced action starts the supervisor. A filter with gaps would end a record that

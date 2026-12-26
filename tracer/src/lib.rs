@@ -60,8 +60,9 @@
 //! (`record.rs`). A `G` that no `O` closes keeps the result of the run of this trace.
 //!
 //! On Unix, a static program, a macOS SIP program, or a set-user-ID program can load no tracer.
-//! Such programs write no record. An unobserved child stops reuse of a build script. On Linux, subrosa starts in place of a static program or a
-//! Go program, and writes its record (see `unix::supervised`). Windows fails the action if injection fails.
+//! Such programs write no record. An unobserved child stops reuse of a build script. On Linux, subrosa starts in place
+//! of a static program, a Go program, or a program that AppArmor confines, and writes its record (see
+//! `unix::supervised`). Windows fails the action if injection fails.
 
 // subrosa runs the tracer only as a library in other processes, so it has no unit test: its tests build through subrosa.
 #![no_std]

@@ -139,10 +139,9 @@ impl Tracer {
         // The subrosa binary supervises programs the tracer cannot enter. Other library callers lack that supervisor.
         #[cfg(target_os = "linux")]
         if let Some(sr) = crate::sys::process::program() {
-            env.push((
-                crate::sys::process::supervise::SUPERVISOR.into(),
-                sr.as_os_str().to_owned(),
-            ));
+            use crate::sys::process::supervise;
+            env.push((supervise::SUPERVISOR.into(), sr.as_os_str().to_owned()));
+            env.push((supervise::CONFINED.into(), supervise::confined().into()));
         }
         // No process enters subrosa: each process of subrosa that a traced process starts loads the tracer itself.
         // The tracer compares this name, in the spelling of a record, with the program of each process that it starts.

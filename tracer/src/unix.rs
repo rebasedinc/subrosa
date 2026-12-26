@@ -201,6 +201,9 @@ const X_OK: c_int = 1;
 const AF_UNIX: u16 = 1;
 /// The variable that names subrosa to the tracer, which starts subrosa in place of each program that loads no tracer (Linux).
 const SUPERVISOR: &[u8] = b"SUBROSA_TRACE_SUPERVISOR";
+/// The variable that names the AppArmor profiles that confine a program, one on each line (Linux).
+#[cfg(target_os = "linux")]
+const CONFINED: &[u8] = b"SUBROSA_TRACE_CONFINED";
 const SERVE: &[u8] = b"SUBROSA_TRACE_SERVE";
 const LOADER: &[u8] = b"SUBROSA_TRACE_LOADER";
 /// The variable that names the package of a run of a build script in the store, one prefix on each line.
@@ -294,6 +297,8 @@ struct State {
     serve: Text<PATH>,
     preload: Text<PATH>,
     supervisor: Text<PATH>,
+    #[cfg(target_os = "linux")]
+    confined: Text<PATH>,
     entropy: Text<96>,
     /// The stream of the entropy of the image, or none: the image serves no request.
     stream: Option<entropy::Stream>,
@@ -312,6 +317,8 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     serve: Text::new(),
     preload: Text::new(),
     supervisor: Text::new(),
+    #[cfg(target_os = "linux")]
+    confined: Text::new(),
     entropy: Text::new(),
     stream: None,
     pid: 0,
@@ -489,6 +496,8 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
             DRAFT => state.draft.push(value),
             SERVE => state.serve.push(value),
             SUPERVISOR => state.supervisor.push(value),
+            #[cfg(target_os = "linux")]
+            CONFINED => state.confined.push(value),
             ENTROPY => state.entropy.push(value),
             LOADER => {
                 loader = state.token.as_bytes() == b"0";
@@ -2114,7 +2123,7 @@ impl Start {
                 return None;
             }
             #[cfg(target_os = "linux")]
-            if found && supervised(&program, &mut scratch) {
+            if found && supervised(state, &program, &mut scratch) {
                 let route = if state.supervisor.as_bytes().is_empty()
                     || state.supervisor.as_bytes() == program.as_bytes()
                     || preload.is_some_and(|(_, value)| !value.is_empty())
@@ -2297,11 +2306,11 @@ pub(crate) fn skips(path: &[u8]) -> bool {
 }
 
 /// Whether subrosa supervises host ELF `program` instead of starting it directly. Routes images without
-/// interpreters or with Go notes, which bypass tracer hooks. subrosa never supervises itself. Unrunnable programs and
-/// programs gaining privileges start unchanged. Privileges include set-user-ID, set-group-ID, and file capabilities.
-/// subrosa filters would remove them.
+/// interpreters or with Go notes, which bypass tracer hooks, and programs that AppArmor confines, which cannot open the
+/// tracer. subrosa never supervises itself. Unrunnable programs and programs gaining privileges start unchanged.
+/// Privileges include set-user-ID, set-group-ID, and file capabilities. subrosa filters would remove them.
 #[cfg(target_os = "linux")]
-fn supervised(program: &Text<PATH>, scratch: &mut Scratch) -> bool {
+fn supervised(state: &State, program: &Text<PATH>, scratch: &mut Scratch) -> bool {
     let Some(buffer) = scratch.take(ELF) else {
         return false;
     };
@@ -2316,10 +2325,25 @@ fn supervised(program: &Text<PATH>, scratch: &mut Scratch) -> bool {
     }
     // SAFETY: the scratch holds `ELF` bytes at `buffer`, which nothing else takes.
     let buffer = unsafe { core::slice::from_raw_parts_mut(buffer, ELF) };
-    let supervised = elf::unhooked(fd, buffer) && !elf::privileged(fd);
+    let supervised = (elf::unhooked(fd, buffer) || confined(state, fd)) && !elf::privileged(fd);
     // SAFETY: `fd` is open, and nothing else closes it.
     unsafe { real::close(fd) };
     supervised
+}
+
+/// Whether AppArmor confines the program `fd`: a profile has the path or the file name of this installed program. A
+/// program of the project can have the same name, and no profile confines it.
+#[cfg(target_os = "linux")]
+fn confined(state: &State, fd: c_int) -> bool {
+    let (names, mut path) = (state.confined.as_bytes(), Text::new());
+    if names.is_empty() || !dir_of(fd, &mut path) || !path.as_bytes().starts_with(b"/usr/") {
+        return false;
+    }
+    let path = path.as_bytes();
+    let file = path.rsplit(|&byte| byte == b'/').next();
+    names
+        .split(|&byte| byte == b'\n')
+        .any(|name| name == path || Some(name) == file)
 }
 
 /// Only the supervisor sees these arguments. It starts the program with the original environment.

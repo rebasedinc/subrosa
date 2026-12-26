@@ -1040,6 +1040,28 @@ fn record_events(path: &Path) -> String {
     String::from_utf8(events).unwrap()
 }
 
+/// Contract: a build script that starts `hostname`, as each script of Autoconf does, keeps its result, and the program
+/// writes no error. On Ubuntu 26.04, AppArmor confines this program, and it cannot open the file of the tracer. Catches
+/// the message of the loader, and a program with no record, whose script then runs again in each build. Oracle: the
+/// fixture, by hand.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_that_starts_a_confined_program_keeps_its_result() {
+    let scratch = Scratch::new("confined");
+    let script = r#"fn main() {
+    let name = std::process::Command::new("hostname").output().unwrap();
+    assert!(name.status.success());
+    assert_eq!(String::from_utf8(name.stderr).unwrap(), "");
+}
+"#;
+    scratch.write("util/build.rs", script);
+    for ran in [&["ran, because it has no earlier result"; 2][..], &[]] {
+        assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+        assert_eq!(scratch.why_scripts_ran(), ran);
+        scratch.write("app/src/main.rs", "fn main() {}\n");
+    }
+}
+
 /// Contract (subrosa carries the tracer): on Linux, the tracer starts subrosa for a static program or a program with a
 /// Go note, which it cannot enter. subrosa supervises the program through seccomp user notifications, and the program
 /// gets its own exit code. The record holds the reads of direct system calls and of children, so an edit of such a

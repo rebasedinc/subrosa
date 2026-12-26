@@ -191,7 +191,7 @@ impl Graph {
                 String::new(),
             )?);
         }
-        for (id, children) in ids.iter().zip(resolve::cargo_edges(cargo)) {
+        for (id, children) in ids.iter().zip(lock::cargo::edges(cargo)) {
             self.items[*id].children.extend(children.into_iter().map(|i| ids[i]));
         }
         Ok(())

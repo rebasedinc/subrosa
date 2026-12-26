@@ -2034,7 +2034,7 @@ impl Query for CargoLock {
             let bucket = held.version.compat_bucket();
             Some((identity(&source, &held.name, bucket), source, bucket))
         };
-        for (held, children) in previous.iter().zip(cargo_edges(&previous)) {
+        for (held, children) in previous.iter().zip(lock::cargo::edges(&previous)) {
             let Some((from, source, bucket)) = package(held) else {
                 continue;
             };
@@ -2585,43 +2585,6 @@ pub(crate) fn cargo_source(
     }
 }
 
-/// Resolves each dependency spelling in a Cargo lock to its unique package index.
-pub(crate) fn cargo_edges(locked: &[lock::cargo::Locked]) -> Vec<Vec<usize>> {
-    let mut named: FastMap<&str, Vec<usize>> = FastMap::default();
-    for (at, package) in locked.iter().enumerate() {
-        named.entry(&package.name).or_default().push(at);
-    }
-    locked
-        .iter()
-        .map(|package| {
-            package
-                .dependencies
-                .iter()
-                .filter_map(|dependency| {
-                    let mut parts = dependency.splitn(3, ' ');
-                    let name = parts.next()?;
-                    let version = parts.next().map(Version::parse).transpose().ok()?;
-                    let source = parts.next();
-                    let source = source.map(|s| s.trim_start_matches('(').trim_end_matches(')'));
-                    let candidates = named.get(name)?.iter().copied().filter(|&at| {
-                        version.as_ref().is_none_or(|v| &locked[at].version == v)
-                            && source.is_none_or(|s| locked[at].source.as_deref() == Some(s))
-                    });
-                    let mut found = candidates.clone();
-                    let first = found.next()?;
-                    if found.next().is_none() {
-                        return Some(first);
-                    }
-                    // Cargo omits the source of a path package even when a registry has the same name and version.
-                    let mut paths = candidates.filter(|&at| locked[at].source.is_none());
-                    let local = paths.next()?;
-                    paths.next().is_none().then_some(local)
-                })
-                .collect()
-        })
-        .collect()
-}
-
 /// The translation of the `Cargo.lock` `bytes`: a lock without inputs, which `sr import` writes as `subrosa.lock`.
 /// Keep the registry, Git and patched path records of Cargo and the edges of each workspace member.
 /// A path dependency has no source either. Only the declared name and version identify a member.
@@ -2656,7 +2619,7 @@ pub(crate) fn translate<'a>(
             Some(identity(source, &package.name, package.version.compat_bucket()))
         })
         .collect();
-    let graph = cargo_edges(&locked);
+    let graph = lock::cargo::edges(&locked);
     let edges = |index: usize| {
         let mut deps: Vec<_> = graph[index].iter().filter_map(|&at| identities[at].clone()).collect();
         deps.sort();

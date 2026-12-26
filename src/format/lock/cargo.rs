@@ -10,6 +10,7 @@ use crate::{
         semver::Version,
         toml::{self, Node, Value},
     },
+    model::hash::FastMap,
 };
 
 /// The newest format of `Cargo.lock` that this reader knows.
@@ -152,4 +153,41 @@ pub(crate) fn read_format(bytes: &[u8]) -> Result<(i64, Vec<Locked>), Error> {
         });
     }
     Ok((format, packages))
+}
+
+/// Resolves each dependency spelling in a Cargo lock to its unique package index.
+pub(crate) fn edges(locked: &[Locked]) -> Vec<Vec<usize>> {
+    let mut named: FastMap<&str, Vec<usize>> = FastMap::default();
+    for (at, package) in locked.iter().enumerate() {
+        named.entry(&package.name).or_default().push(at);
+    }
+    locked
+        .iter()
+        .map(|package| {
+            package
+                .dependencies
+                .iter()
+                .filter_map(|dependency| {
+                    let mut parts = dependency.splitn(3, ' ');
+                    let name = parts.next()?;
+                    let version = parts.next().map(Version::parse).transpose().ok()?;
+                    let source = parts.next();
+                    let source = source.map(|s| s.trim_start_matches('(').trim_end_matches(')'));
+                    let candidates = named.get(name)?.iter().copied().filter(|&at| {
+                        version.as_ref().is_none_or(|v| &locked[at].version == v)
+                            && source.is_none_or(|s| locked[at].source.as_deref() == Some(s))
+                    });
+                    let mut found = candidates.clone();
+                    let first = found.next()?;
+                    if found.next().is_none() {
+                        return Some(first);
+                    }
+                    // Cargo omits the source of a path package even when a registry has the same name and version.
+                    let mut paths = candidates.filter(|&at| locked[at].source.is_none());
+                    let local = paths.next()?;
+                    paths.next().is_none().then_some(local)
+                })
+                .collect()
+        })
+        .collect()
 }

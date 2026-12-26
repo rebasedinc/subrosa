@@ -301,7 +301,7 @@ pub(crate) async fn audit_packages(
                         .enumerate()
                         .filter_map(|(i, p)| p.source.is_none().then_some(i))
                         .collect();
-                    (roots, crate::resolve::cargo_edges(packages))
+                    (roots, crate::format::lock::cargo::edges(packages))
                 }
             };
             Paths::new(roots, edges)

@@ -2136,8 +2136,21 @@ pub(crate) struct Held {
     bucket: Bucket,
     source: Option<String>,
     checksum: Option<String>,
-    /// Each dependency, as the file writes it: `name`, `name version`, or `name version (source)`.
-    deps: Vec<String>,
+    /// The index of each package that it depends on.
+    deps: Vec<usize>,
+}
+
+impl Held {
+    /// The package in the form of the export, with the dependencies `deps`.
+    fn locked(&self, deps: Vec<usize>) -> Locked<'_> {
+        Locked {
+            name: &self.name,
+            version: &self.version,
+            source: self.source.as_deref().map(Cow::Borrowed),
+            checksum: self.checksum.as_deref(),
+            deps,
+        }
+    }
 }
 
 /// The root `Cargo.lock` that a project holds: its text, and each of its packages.
@@ -2147,6 +2160,8 @@ pub(crate) struct HeldLock {
     text: String,
     /// Each package. A file that does not read holds none.
     pub(crate) packages: Vec<Held>,
+    /// Whether each dependency of the file names one of its packages.
+    whole: bool,
     /// The URL, the full revision, and the short `rev` of each git source whose `rev` the file writes short.
     pub(crate) short: Vec<(String, String, String)>,
 }
@@ -2175,21 +2190,15 @@ pub(crate) fn held(bytes: &[u8]) -> HeldLock {
             }
         })
         .collect();
-    let packages = (locked.into_iter())
-        .map(|mut package| {
-            if format >= 4 {
-                if let Some(source) = &mut package.source
-                    && let Cow::Owned(raw) = git_query(source, false)
-                {
-                    *source = raw;
-                }
-                for dep in &mut package.dependencies {
-                    if let Some((name, source)) = dep.strip_suffix(')').and_then(|dep| dep.split_once(" ("))
-                        && let Cow::Owned(raw) = git_query(source, false)
-                    {
-                        *dep = format!("{name} ({raw})");
-                    }
-                }
+    let edges = crate::format::lock::cargo::edges(&locked);
+    let whole = (locked.iter().zip(&edges)).all(|(package, deps)| package.dependencies.len() == deps.len());
+    let packages = (locked.into_iter().zip(edges))
+        .map(|(mut package, deps)| {
+            if format >= 4
+                && let Some(source) = &mut package.source
+                && let Cow::Owned(raw) = git_query(source, false)
+            {
+                *source = raw;
             }
             Held {
                 bucket: package.version.compat_bucket(),
@@ -2197,13 +2206,14 @@ pub(crate) fn held(bytes: &[u8]) -> HeldLock {
                 name: package.name,
                 source: package.source,
                 checksum: package.checksum.map(|checksum| checksum.hex().digits(64).to_owned()),
-                deps: package.dependencies,
+                deps,
             }
         })
         .collect();
     HeldLock {
         text: String::from_utf8(bytes.to_vec()).unwrap_or_default(),
         packages,
+        whole,
         short,
     }
 }
@@ -2320,7 +2330,6 @@ fn keep<'v>(packages: &mut Vec<Locked<'v>>, held: &'v [Held], declared: &FastMap
     for (at, package) in packages.iter().enumerate() {
         (lines.entry(line(package.name, bucket(package.version), package.source.as_deref()))).or_insert(at);
     }
-    let places = by_name(held);
     // The place in `packages` of each package of `held`: the native package of its line, else its own once an edge
     // reaches it.
     let mut placed: Vec<Option<usize>> = (held.iter())
@@ -2346,11 +2355,7 @@ fn keep<'v>(packages: &mut Vec<Locked<'v>>, held: &'v [Held], declared: &FastMap
             true => declared.get(packages[to].name),
             false => None,
         };
-        for target in held[from]
-            .deps
-            .iter()
-            .filter_map(|dependency| find(held, &places, dependency))
-        {
+        for &target in &held[from].deps {
             let package = &held[target];
             let record = packages[to].source.is_some();
             if (bound.iter()).any(|&(name, line)| name == package.name && (!record || line == Some(package.bucket)))
@@ -2361,13 +2366,7 @@ fn keep<'v>(packages: &mut Vec<Locked<'v>>, held: &'v [Held], declared: &FastMap
             let at = match placed[target] {
                 Some(at) => at,
                 None => {
-                    packages.push(Locked {
-                        name: &package.name,
-                        version: &package.version,
-                        source: package.source.as_deref().map(Cow::Borrowed),
-                        checksum: package.checksum.as_deref(),
-                        deps: Vec::new(),
-                    });
+                    packages.push(package.locked(Vec::new()));
                     placed[target] = Some(packages.len() - 1);
                     pending.push((packages.len() - 1, target));
                     packages.len() - 1
@@ -2376,37 +2375,6 @@ fn keep<'v>(packages: &mut Vec<Locked<'v>>, held: &'v [Held], declared: &FastMap
             packages[to].deps.push(at);
         }
     }
-}
-
-/// The place of each package of `held` by its name.
-fn by_name(held: &[Held]) -> FastMap<&str, Vec<usize>> {
-    let mut named: FastMap<&str, Vec<usize>> = FastMap::default();
-    for (at, package) in held.iter().enumerate() {
-        named.entry(&package.name).or_default().push(at);
-    }
-    named
-}
-
-/// The package of `held` that `dependency` names: as much of `name version (source)` as names one package. Cargo writes
-/// the source of each package of a name and a version that a package with no source shares, so such a dependency with no
-/// source names the package with none: a member or a path package. `named` holds the place of each package of `held` by
-/// its name ([`by_name`]).
-fn find(held: &[Held], named: &FastMap<&str, Vec<usize>>, dependency: &str) -> Option<usize> {
-    let mut parts = dependency.splitn(3, ' ');
-    let (name, version, source) = (parts.next()?, parts.next(), parts.next());
-    let source = source.map(|source| source.trim_start_matches('(').trim_end_matches(')'));
-    let one = |local: bool| {
-        let mut found = (named.get(name)?.iter()).filter(|&&at| {
-            version.is_none_or(|version| held[at].version == version)
-                && source.is_none_or(|source| held[at].source.as_deref() == Some(source))
-                && (!local || held[at].source.is_none())
-        });
-        match (found.next(), found.next()) {
-            (Some(&at), None) => Some(at),
-            _ => None,
-        }
-    };
-    one(false).or_else(|| (source.is_none() && version.is_some()).then(|| one(true)).flatten())
 }
 
 /// The text of the root `Cargo.lock` of the export, which holds `packages`, in format `version`. With `--locked`, Cargo
@@ -2425,42 +2393,24 @@ fn lock_text(packages: Vec<Locked<'_>>, held: &HeldLock, version: u8) -> String 
 /// dependencies.
 fn binds(held: &HeldLock, packages: &[Locked<'_>]) -> bool {
     // A package by its name, its version, and its source, with its checksum and the package of each dependency.
-    type Bound<'a> = (
-        (&'a str, &'a str, Option<&'a str>),
-        Option<&'a str>,
-        Vec<(&'a str, &'a str, Option<&'a str>)>,
-    );
-    fn of_held(package: &Held) -> (&str, &str, Option<&str>) {
-        (&package.name, &package.version, package.source.as_deref())
+    type Id<'p> = (&'p str, &'p str, Option<&'p str>);
+    fn bound<'p>(packages: &'p [Locked<'_>]) -> Vec<(Id<'p>, Option<&'p str>, Vec<Id<'p>>)> {
+        let id = |package: &'p Locked<'_>| (package.name, package.version, package.source.as_deref());
+        let mut bound: Vec<_> = (packages.iter())
+            .map(|package| {
+                let mut deps: Vec<_> = package.deps.iter().map(|&at| id(&packages[at])).collect();
+                deps.sort_unstable();
+                deps.dedup();
+                (id(package), package.checksum, deps)
+            })
+            .collect();
+        bound.sort_unstable();
+        bound
     }
-    fn of_native<'p>(package: &'p Locked<'_>) -> (&'p str, &'p str, Option<&'p str>) {
-        (package.name, package.version, package.source.as_deref())
-    }
-    let places = by_name(&held.packages);
-    let held: Option<Vec<Bound<'_>>> = (held.packages.iter())
-        .map(|package| {
-            let deps = (package.deps.iter())
-                .map(|dependency| find(&held.packages, &places, dependency).map(|at| of_held(&held.packages[at])))
-                .collect::<Option<Vec<_>>>()?;
-            Some((of_held(package), package.checksum.as_deref(), deps))
-        })
+    let file: Vec<Locked<'_>> = (held.packages.iter())
+        .map(|package| package.locked(package.deps.clone()))
         .collect();
-    let Some(mut held) = held else {
-        return false;
-    };
-    let mut native: Vec<Bound<'_>> = (packages.iter())
-        .map(|package| {
-            let deps = package.deps.iter().map(|&at| of_native(&packages[at])).collect();
-            (of_native(package), package.checksum, deps)
-        })
-        .collect();
-    for (_, _, deps) in held.iter_mut().chain(native.iter_mut()) {
-        deps.sort_unstable();
-        deps.dedup();
-    }
-    held.sort_unstable();
-    native.sort_unstable();
-    held == native
+    held.whole && bound(&file) == bound(packages)
 }
 
 /// The text of a `Cargo.lock` of format `version`, 3 or 4, that holds `packages`: each package by name, version, and

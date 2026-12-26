@@ -279,13 +279,15 @@ fn a_macro_sees_a_changed_project_variable_in_its_environment() {
 /// Contract: a linker that is a shell script names no variable that it reads. So a changed variable of the project links
 /// each program again, with a script of the project and with one of the host, such as the `clang` of the Android NDK. A
 /// second worktree takes the program of the script of the host. It links its own with the script of the project, which
-/// can use its own path. Catches a program with an old value, and one with the path of another worktree. Oracle: the values and the path in the run path that the script gives the program.
+/// can use its own path. Catches a program with an old value, one with the path of another worktree, and a second link
+/// for the plugin that GNU ld loads. Oracle: the values and the path in the run path that the script gives the program.
 #[cfg(unix)]
 #[test]
 fn a_linker_script_sees_a_changed_project_variable_in_its_environment() {
     use std::os::unix::fs::PermissionsExt;
 
-    let script = format!("#!/bin/sh\nexec cc \"$@\" -Wl,-rpath,\"/listed-${{SR_VALUE-absent}}/$0\"\n");
+    let gnu = if cfg!(target_os = "linux") { " -fuse-ld=bfd" } else { "" };
+    let script = format!("#!/bin/sh\nexec cc \"$@\"{gnu} -Wl,-rpath,\"/listed-${{SR_VALUE-absent}}/$0\"\n");
     let program = r#"m::nothing!();
 fn main() {
     let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();

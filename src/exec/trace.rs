@@ -685,10 +685,11 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    fn of(record: &trace::Record<'_>) -> Self {
+    /// What the image of `record` asked. A `linker` of the host loads a plugin of its compiler, and no code of the project.
+    fn of(record: &trace::Record<'_>, linker: bool) -> Self {
         Self {
             environ: record.environ,
-            loaded: record.loaded,
+            loaded: record.loaded && !linker,
         }
     }
 
@@ -960,9 +961,9 @@ pub(super) fn read(
         }
         seen.unsampled |= record.unsampled;
         let parent = start.as_ref().map(|start: &Started| start.parent.as_str());
-        let clock = record.clock && !linker(&record, parent, tracer.entered.as_deref());
-        (seen.clock, seen.entropy) = (seen.clock || clock, seen.entropy || record.entropy);
-        seen.asked = seen.asked.and(Asked::of(&record));
+        let linker = linker(&record, parent, tracer.entered.as_deref());
+        (seen.clock, seen.entropy) = (seen.clock || record.clock && !linker, seen.entropy || record.entropy);
+        seen.asked = seen.asked.and(Asked::of(&record, linker));
         seen.sockets.begin(record.process);
         // The tree killed a process that ran past the linger after its first process ended. Its record
         // holds each event up to the kill, so the kill ends it. An image whose last event starts a run of another
@@ -1114,6 +1115,7 @@ pub(super) fn read(
                         seen.written.insert(written);
                     }
                 }
+                Event::Variable(b"", _) if linker => {}
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
                 // each run. The test launch decides which variables the jobserver supplies.
                 Event::Variable(name, _)
@@ -1220,8 +1222,9 @@ pub(super) fn read(
 /// equal inputs give equal bytes.
 ///
 /// On Linux, that is the linker of the host, `/usr/bin/ld` or `/usr/bin/ld.bfd`, that `collect2` of GCC (`parent`)
-/// started. GNU ld reads the time of day once in each link. The ELF file that it writes holds no time. The linker of
-/// another target, such as the PE linker of MinGW, has another path.
+/// started. GNU ld reads the time of day once in each link. The ELF file that it writes holds no time. It loads the
+/// plugin of GCC, which imports the environment to start `lto-wrapper`. The linker of another target, such as the PE
+/// linker of MinGW, has another path.
 ///
 /// On macOS, that is a link of the tools of Xcode in the developer directory `developer`: its `ld`, or its `clang`
 /// that `rustc` (`parent`) started as its linker and that read no file outside the directory. `ld` reads the time in a

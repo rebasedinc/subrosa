@@ -900,6 +900,7 @@ impl Key<'_> {
                 match at {
                     Symbol::Exe(bin) => self.e.str(self.names.text(self.units.units[bin.index()].krate)),
                     Symbol::File(unit) => self.e.digest(&self.units.units[unit.index()].id),
+                    Symbol::Taken(action) => self.e.digest(&self.units.units[action as usize].id),
                     Symbol::Clippy => {
                         if let Some(driver) = &self.compiler.clippy {
                             self.e.digest(driver);

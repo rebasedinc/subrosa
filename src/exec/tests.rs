@@ -8569,7 +8569,7 @@ fn main() {
     let (checked, _) = scratch.run(&root, Mode::Check);
     let checked = checked.outcome.unwrap();
     let store = scratch.store();
-    let consumed = &record(&store, checked.actions[app].as_ref().unwrap()).consumed;
+    let read = record(&store, checked.actions[app].as_ref().unwrap()).observed.env;
     for input in &units[app].inputs {
         if let plan::Input::File { unit, .. } = *input {
             let extension = match units[unit.index()].kind {
@@ -8577,7 +8577,11 @@ fn main() {
                 CrateKind::Staticlib => ".a",
                 _ => std::env::consts::DLL_SUFFIX,
             };
-            assert!(consumed.contains(&Scratch::artifact(&checked, unit.index(), extension)));
+            let digest = Scratch::artifact(&checked, unit.index(), extension).hex();
+            assert!(
+                read.iter()
+                    .any(|(_, value)| value.as_deref() == Some(digest.digits(64).as_ref()))
+            );
         }
     }
     let (cold, _) = scratch.build(&root);

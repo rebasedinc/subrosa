@@ -41,7 +41,11 @@ use crate::{
         process::{self, ProcessResult, ProcessSpec},
         rt::{self, Budget, Listing, Token, Tokens},
     },
-    toolchain::{Arg, Found, Lowering, Mode, Sink, Symbol, Xcode, lower::SlotPlan, on_path},
+    toolchain::{
+        Arg, Found, Lowering, Mode, Sink, Symbol, Xcode,
+        lower::{SlotPlan, artifact_variables},
+        on_path,
+    },
     view,
 };
 
@@ -1109,6 +1113,18 @@ impl Exec<'_> {
             cx.linked(&path)?;
         }
         Ok(true)
+    }
+
+    /// Each artifact variable of the compile of action `index` whose file its key does not hold, with the producer of
+    /// the file ([`Symbol::Taken`]).
+    pub(super) fn taken(&self, index: usize) -> Vec<(String, usize)> {
+        let (unit, run) = self.lowering.unit(index);
+        let unit = &self.units.units[unit];
+        if run || unit.kind == CrateKind::Build || unit.test_binary() {
+            return Vec::new();
+        }
+        let variables = artifact_variables(self.units, &self.names.read(), unit).into_iter();
+        variables.map(|(name, _, producer)| (name, producer.index())).collect()
     }
 
     /// The name in an observed set of each artifact file that the test crate of action `index` takes.
@@ -3453,6 +3469,7 @@ impl Exec<'_> {
         }
         // Only a complete trace proves that a compile left an artifact file alone: a linker or an assembler can read one
         // that dep-info does not name.
+        let taken = self.taken(index);
         if trace.as_ref().is_none_or(|trace| trace.purity != Purity::Tracked) {
             for name in self.artifact_names(index, top.as_deref()) {
                 let input = (name, Look::Content);
@@ -3460,7 +3477,17 @@ impl Exec<'_> {
                     names.push(input);
                 }
             }
+            if self.needs_trace(index) {
+                let names = taken.iter().map(|(name, _)| name.clone()).collect();
+                env.extend(self.variables(index, &names, &env));
+            }
         }
+        // The output can hold the path of a file that its compile read, so the record names the directory of the file.
+        let read = |name: &str| env.iter().any(|(known, _)| process::same_variable(known, name));
+        let dirs = (taken.iter().filter(|(name, _)| read(name))).filter_map(|&(_, producer)| self.dir(producer));
+        miss.runs.extend(dirs.map(str::to_owned));
+        miss.runs.sort_unstable();
+        miss.runs.dedup();
         let mut paths = Vec::with_capacity(names.len());
         for (name, look) in names {
             let digest = observed_digest(cx, (&self.root, &self.project), &name, look, trace.as_ref()).await?;
@@ -3883,7 +3910,7 @@ impl Exec<'_> {
                 remap
             }
             Symbol::Link(_) if let Some(libraries) = libraries => libraries.as_os_str().to_owned(),
-            Symbol::Output(action) | Symbol::Link(action) => (self.dir(action as usize))
+            Symbol::Output(action) | Symbol::Link(action) | Symbol::Taken(action) => (self.dir(action as usize))
                 .map(|dir| self.store.path(dir).into_os_string())
                 .unwrap_or_default(),
             // `Resolved::arg` gives each directory of the closure its own argument.
@@ -4090,12 +4117,21 @@ impl Sink for Unkeyed<'_> {
     fn arg(&mut self, _: Arg<'_>) {}
 
     fn var(&mut self, name: &str, value: Arg<'_>) {
-        if let Arg::At {
-            at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_) | Symbol::File(_),
-            ..
-        } = value
-        {
-            self.env.paths.push((name.to_owned(), Some(self.resolved.text(value))));
+        match value {
+            Arg::At {
+                at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_) | Symbol::File(_),
+                ..
+            } => (self.env.paths).push((name.to_owned(), Some(self.resolved.text(value)))),
+            // No key holds a path of the store. The bytes of the file decide.
+            Arg::At {
+                at: Symbol::Taken(action),
+                ..
+            } => {
+                let done = self.resolved.exec.done[action as usize].as_ref();
+                let file = done.and_then(|done| done.artifacts.first());
+                (self.env.selected).push((name.to_owned(), file.map(|(_, digest)| digest.hex().digits(64).into())));
+            }
+            _ => {}
         }
     }
 
@@ -4140,7 +4176,7 @@ impl Sink for Compiling<'_> {
 
     fn var(&mut self, name: &str, value: Arg<'_>) {
         if let Arg::At {
-            at: Symbol::Output(action) | Symbol::Link(action),
+            at: Symbol::Output(action) | Symbol::Link(action) | Symbol::Taken(action),
             ..
         } = value
             && self.resolved.exec.dir(action as usize).is_none()

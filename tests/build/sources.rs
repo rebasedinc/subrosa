@@ -519,6 +519,75 @@ fn a_build_makes_a_missing_artifact_file_again_and_each_result_that_names_it() {
     }
 }
 
+/// Contract: after an edit of a program that a package takes as a file, a build compiles only the crates whose compile read
+/// it: `embeds` holds its bytes, `names` its path, and a macro gave `asks` its size and `lists` its path. The library and
+/// `apart` read nothing. The first text brings each result back. A second worktree compiles only the two crates whose macro
+/// can learn where it runs. Catches a compile of each crate of the package, and the worse defect, a crate that holds the
+/// size or the path of an old program. Oracle: the reads of the fixture, by hand, and the text and the size of the program.
+#[test]
+fn an_edit_of_a_taken_program_compiles_only_the_crates_that_read_it() {
+    let scratch = Scratch::new("taken-readers");
+    let macros = "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn size(_: TokenStream) -> TokenStream {\n    \
+                  let guest = std::env::var(\"CARGO_BIN_FILE_GUEST\").unwrap();\n    \
+                  std::fs::metadata(guest).unwrap().len().to_string().parse().unwrap()\n}\n\n\
+                  #[proc_macro]\npub fn path(_: TokenStream) -> TokenStream {\n    \
+                  let guest = std::env::vars().find(|(name, _)| name == \"CARGO_BIN_FILE_GUEST\").unwrap().1;\n    \
+                  format!(\"{guest:?}\").parse().unwrap()\n}\n";
+    let program = |body: &str| format!("fn main() {{\n    {body}\n}}\n");
+    let starts = |path: &str| program(&format!("std::process::Command::new({path}).status().unwrap();"));
+    let readers = [
+        ("apart", program("")),
+        ("asks", program("print!(\"{}\", macros::size!());")),
+        (
+            "embeds",
+            program("print!(\"{}\", include_bytes!(env!(\"CARGO_BIN_FILE_GUEST\")).len());"),
+        ),
+        ("lists", starts("macros::path!()")),
+        ("names", starts("env!(\"CARGO_BIN_FILE_GUEST\")")),
+    ];
+    let entry = "[package]\nname = \"app\"\n\n[deps]\nguest = { artifact = \"bin\" }\nmacros = true\n";
+    for dir in ["one", "two"] {
+        let write = |path: &str, text: &str| scratch.write(&format!("{dir}/{path}"), text);
+        write("subrosa.toml", &super::manifest(&["guest", "macros", "app"], ""));
+        write("guest/subrosa.toml", "[package]\nname = \"guest\"\n");
+        write(
+            "guest/src/main.rs",
+            &program("print!(\"{}\", include_str!(\"../text\"));"),
+        );
+        write(
+            "macros/subrosa.toml",
+            "[package]\nname = \"macros\"\n\n[crates.macros]\nkind = \"proc-macro\"\n",
+        );
+        write("macros/src/lib.rs", macros);
+        write("app/subrosa.toml", entry);
+        write("app/src/lib.rs", "pub fn nothing() {}\n");
+        for (name, text) in &readers {
+            write(&format!("app/src/bin/{name}.rs"), text);
+        }
+    }
+    let build = |dir: &str, text: &str, compiled: usize| {
+        scratch.write(&format!("{dir}/guest/text"), text);
+        let root = scratch.0.join(dir);
+        let built = scratch.command(&["build"]).current_dir(&root).output().unwrap();
+        let expected = format!("profile=dev · {compiled} compiled, {} reused\n", 8 - compiled);
+        assert_eq!(summary(&built), expected, "{}", String::from_utf8_lossy(&built.stderr));
+        let file = |name: &str| root.join(format!("target/debug/{name}{}", std::env::consts::EXE_SUFFIX));
+        let size = fs::metadata(file("guest")).unwrap().len().to_string();
+        let printed = readers
+            .each_ref()
+            .map(|(name, _)| Command::new(file(name)).output().unwrap().stdout);
+        assert!(
+            printed == ["", &size, &size, text, text].map(str::as_bytes),
+            "{dir}: {size}"
+        );
+    };
+    let long = "long".repeat(50_000);
+    build("one", "short", 8);
+    build("one", &long, 5);
+    build("one", "short", 0);
+    build("two", "short", 2);
+}
+
 /// Contract: a build script can write sources of its package, as code generators do: one file, or a new directory that it
 /// moves into the place of the last one. After an edit of the input of the script, one build prints the new text, also
 /// when the edit restores an earlier text or the source is gone. The source is an hour old before the edit, so a build

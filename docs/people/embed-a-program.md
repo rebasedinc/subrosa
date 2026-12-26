@@ -18,7 +18,7 @@ Build a program and the crate that embeds or starts it with one command.
    static GUEST: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_GUEST"));
    ```
 
-3. Run `sr build`. After each edit of `guest`, the next build embeds the new program.
+3. Run `sr build`. After an edit of `guest`, the next build compiles only `guest` and the crates that read it.
 
 ## Start the program in a build script
 

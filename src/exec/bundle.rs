@@ -518,7 +518,7 @@ impl Exec<'_> {
             Symbol::Root => (Base::Root, String::new()),
             Symbol::Exe(unit) => below(&self.exe(names, unit))?,
             Symbol::File(unit) => below(&self.private(unit))?,
-            Symbol::Output(run) => {
+            Symbol::Output(run) | Symbol::Taken(run) => {
                 let dir = self.dir(run as usize).ok_or("an output directory with no result")?;
                 let name = Path::new(dir)
                     .file_name()

@@ -57,7 +57,12 @@ impl Exec<'_> {
                             .eq(was.paths.iter().map(|(path, look, _)| (path, look)))
                             && (now.env.iter().map(|(name, _)| name)).eq(was.env.iter().map(|(name, _)| name))
                     })?;
-                    changed_input(was, now)
+                    let why = changed_input(was, now)?;
+                    let Why::Variable(name) = &why else {
+                        return Some(why);
+                    };
+                    let taken = self.taken(index).into_iter().find(|(known, _)| known == name);
+                    Some(taken.map_or(why, |(_, producer)| self.output_of(producer)))
                 })
                 .or_else(impure)
                 .unwrap_or(Why::Inputs);
@@ -94,12 +99,15 @@ impl Exec<'_> {
                 .find_map(|(&(producer, now), &was)| (now != was).then_some(producer)),
         };
         match changed {
-            Some(producer) => {
-                let unit = self.lowering.unit(producer as usize).0;
-                Why::Output(self.names.read().text(self.units.units[unit].krate).to_owned())
-            }
+            Some(producer) => self.output_of(producer as usize),
             None => Why::Inputs,
         }
+    }
+
+    /// The reason that an output of action `producer` changed.
+    fn output_of(&self, producer: usize) -> Why {
+        let unit = self.lowering.unit(producer).0;
+        Why::Output(self.names.read().text(self.units.units[unit].krate).to_owned())
     }
 
     /// The planned invocation of action `index`, followed by the variables supplied to its build script.

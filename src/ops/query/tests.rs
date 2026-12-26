@@ -3697,7 +3697,7 @@ fn lowered(scratch: &Scratch, plan: &crate::plan::Request, mode: Mode) -> (Vec<S
             Arg::Text(text) => text.to_owned(),
             Arg::At { before, at, after } => {
                 let at = match at {
-                    Symbol::Output(action) | Symbol::Link(action) => label(action as usize),
+                    Symbol::Output(action) | Symbol::Link(action) | Symbol::Taken(action) => label(action as usize),
                     Symbol::Exe(unit) => format!("<exe {}>", names.text(units[unit.index()].krate)),
                     symbol => format!("<{}>", symbol.name()),
                 };

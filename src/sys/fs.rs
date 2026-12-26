@@ -26,7 +26,7 @@ pub use edit::{confined, write_below};
 pub(crate) use flush::flush_behind;
 #[cfg(windows)]
 use flush::flush_file;
-pub(crate) use flush::{ENDED, PendingFlush, parents};
+pub(crate) use flush::{ENDED, MARK, PendingFlush, parents};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use flush::{flush, order};
 #[cfg(windows)]

@@ -2310,14 +2310,16 @@ fn a_failed_compile_gives_its_state_back_after_a_collection() {
     op.end(&store, Vec::new(), true).unwrap();
 }
 
-/// A publisher keeps its temporary object while it runs. A sweep removes the object when its writer dies in this boot.
-/// The child process supplies the live and dead states. The staged file disappears only after the owner exits.
-#[cfg(target_os = "macos")]
+/// Contract: an operation keeps its private files while it runs. When it dies in this boot, a sweep removes each of
+/// them. The mark keeps its lock, because this boot still asks whether the operation completed.
+/// Catches the half-written compiler state of a killed command, often hundreds of megabytes, that stays until the next
+/// boot. Catches a sweep that takes the state of a live compile, and one that changes a published output or its reader.
+/// Oracle: the files that the test wrote, and the names that recovery reads, by hand.
 #[test]
-fn a_sweep_reclaims_a_dead_publishers_temporary_object() {
-    use std::{fs, io::Read as _, os::unix::fs::MetadataExt as _};
+fn a_sweep_reclaims_the_private_files_of_a_dead_operation() {
+    use std::{fs, io::Read as _};
 
-    let scratch = crate::scratch::Scratch::new("object-death").unwrap();
+    let scratch = crate::scratch::Scratch::new("operation-death").unwrap();
     let store = super::Store::new(scratch.join("store"));
     let writer = store.begin(&crate::sys::fs::operation_id()).unwrap();
     let output = store.path("out/kept");
@@ -2326,10 +2328,13 @@ fn a_sweep_reclaims_a_dead_publishers_temporary_object() {
     let bytes = [0x35; 8192];
     fs::write(&previous, bytes).unwrap();
     let mut reader = fs::File::open(&previous).unwrap();
-    let inode = reader.metadata().unwrap().ino();
     let staged = writer.file("object");
     fs::copy(&previous, &staged).unwrap();
-    let mark = writer.dir().join("operation.lock");
+    let state = writer.file("incr").join("unit/s-working");
+    fs::create_dir_all(&state).unwrap();
+    let graph = state.join("dep-graph.part.bin");
+    fs::write(&graph, bytes).unwrap();
+    let mark = writer.dir().to_owned();
     let mut roots = super::Roots::default();
     roots.hold(
         "out/kept".to_owned(),
@@ -2341,16 +2346,15 @@ fn a_sweep_reclaims_a_dead_publishers_temporary_object() {
         store.sweep(&roots, |_, _| u64::MAX, false, None).unwrap()
     };
     assert_eq!(sweep().left, Vec::<String>::new());
-    assert_eq!(fs::read(&staged).unwrap(), bytes);
+    assert_eq!([&staged, &graph].map(|file| fs::read(file).unwrap()), [bytes, bytes]);
     // An interrupted writer releases its operation lock without completing the flush.
     drop(writer);
     assert_eq!(sweep().left, Vec::<String>::new());
-    assert_eq!(
-        fs::symlink_metadata(staged).unwrap_err().kind(),
-        std::io::ErrorKind::NotFound
-    );
-    assert!(mark.is_file());
-    assert_eq!(fs::metadata(previous).unwrap().ino(), inode);
+    let left: Vec<_> = (fs::read_dir(mark).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["operation.lock"]);
+    assert_eq!(fs::read(previous).unwrap(), bytes);
     let mut retained = Vec::new();
     reader.read_to_end(&mut retained).unwrap();
     assert_eq!(retained, bytes);

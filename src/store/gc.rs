@@ -1787,13 +1787,15 @@ impl Scanning<'_> {
 
     fn marks(&mut self) {
         let tmp = self.store.root.join("tmp");
-        // Crash recovery keeps the mark through this boot. No published record names its import tree or temporary objects.
+        // Crash recovery keeps the mark through this boot. No published record names a private file, so each one goes
+        // once its operation is dead. The lock of a mark comes before its first file, so this reads it after the names.
         // Measure these items before the mark so each shared block gets the correct owner.
         for entry in self.scan.entries(&tmp) {
             let mark = tmp.join(&entry);
             let (mut logical, mut bytes) = (0, 0);
             let mut parts = self.scan.entries(&mark);
-            for part in parts.extract_if(.., |part| part == "import" || part.ends_with(".object")) {
+            let ended = !crate::sys::fs::held(&mark.join("operation"));
+            for part in parts.extract_if(.., |part| ended && !crate::sys::fs::MARK.contains(&&**part)) {
                 let name = format!("tmp/{entry}/{part}");
                 self.scan
                     .add(&mark.join(part), name, Class::Staging, (true, false, true));

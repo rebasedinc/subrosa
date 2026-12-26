@@ -223,10 +223,13 @@ pub(super) fn flush_file(path: &Path) -> io::Result<()> {
 /// because a flush reads no item of the store.
 pub(crate) const ENDED: &str = "ended";
 
-/// Removes the private files of the operation of the mark `mark`: each entry but its lock, its manifest, and
-/// [`ENDED`]. The iterative walk keeps the stack use independent of the directory depth.
+/// The files of a mark: its lock, its manifest, and [`ENDED`]. Each other file there is private to the operation.
+pub(crate) const MARK: [&str; 3] = ["operation.lock", "flush", ENDED];
+
+/// Removes the private files of the operation of the mark `mark`: each entry but those of [`MARK`]. The iterative walk
+/// keeps the stack use independent of the directory depth.
 fn clear(mark: &Path) -> io::Result<()> {
-    let kept = ["operation.lock", "flush", ENDED].map(OsStr::new);
+    let kept = MARK.map(OsStr::new);
     let absent = |result: io::Result<()>| match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,

@@ -1,6 +1,7 @@
 # sr fmt
 
 Run `sr --format json fmt --check` to check a native workspace without edits. The default scope is `--workspace`.
+`cargo fmt --all` also formats local path dependencies that are not members. `sr fmt` formats the members only.
 
 The project toolchain's rustfmt is the default. To use the native formatter (preview), set `engine = "native"` under `[format]` in the root `subrosa.toml`.
 The editor and `sr fmt` use the nearest configuration from the crate root's directory up to the workspace root.

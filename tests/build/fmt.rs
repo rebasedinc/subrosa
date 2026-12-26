@@ -502,6 +502,44 @@ fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
     }
 }
 
+/// Contract: a link gives a file of the project a second path, as in `hyper` and `crossbeam`. The native `sr fmt` writes
+/// the file once, and the link stays. A file outside the root keeps its text, as with a path attribute. Catches SR5032
+/// for a link, a link that becomes a file, and a write outside the project. Oracle: `cargo fmt` writes through each link.
+#[cfg(unix)]
+#[test]
+fn sr_fmt_writes_a_file_behind_a_link_once() {
+    use std::path::PathBuf;
+
+    let (scratch, outside) = (Scratch::new("fmt-link"), Scratch::new("fmt-link-outside"));
+    scratch.root(&["app", "util"], NATIVE);
+    scratch.write("app/src/lib.rs", "mod outer;\nmod shared;\n");
+    scratch.write("util/src/lib.rs", "mod shared;\n");
+    scratch.write("util/src/shared.rs", "pub fn   shared() {}\n");
+    outside.write("outer.rs", "pub fn   outer() {}\n");
+    let links = [
+        ("shared.rs", PathBuf::from("../../util/src/shared.rs")),
+        ("outer.rs", outside.0.join("outer.rs")),
+    ];
+    for (name, target) in &links {
+        std::os::unix::fs::symlink(target, scratch.0.join("app/src").join(name)).unwrap();
+    }
+    for (args, code) in [
+        (["fmt", "--check"].as_slice(), 1),
+        (&["fmt"], 0),
+        (&["fmt", "--check"], 0),
+    ] {
+        let output = scratch.command(args).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+    }
+    for (name, target) in links {
+        assert_eq!(fs::read_link(scratch.0.join("app/src").join(name)).unwrap(), target);
+    }
+    let read = |file: PathBuf| fs::read_to_string(file).unwrap();
+    assert_eq!(read(scratch.0.join("util/src/shared.rs")), "pub fn shared() {}\n");
+    assert_eq!(read(outside.0.join("outer.rs")), "pub fn   outer() {}\n");
+}
+
 /// Contract: the native `sr fmt` formats each file that a condition can select: each path of a `cfg_attr`, the ordinary
 /// file beside it, and the modules in each branch of `cfg_if!` and `cfg_select!`. A conditional path moves no inline
 /// module, and a file that does not exist changes nothing. Catches a file of another platform that `sr fmt --check`

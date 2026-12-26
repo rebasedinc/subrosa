@@ -11,7 +11,10 @@ use std::{
 use crate::{
     diagnostic::{Diagnostic, Severity},
     digest::B3,
-    engine::{Cx, Failure, Query, Reads, Value, inputs::FileDigest},
+    engine::{
+        Cx, Failure, Query, Reads, Value,
+        inputs::{FileDigest, RealPath},
+    },
     exec::{Format, Report},
     format::state::persist,
     model::{Names, Sym, hash::FastMap},
@@ -43,7 +46,8 @@ pub(crate) struct Natively;
 pub(crate) struct Native {
     /// Each crate root, with the digest of its diff when one of its files drifts.
     pub(crate) roots: Vec<Format>,
-    /// Each file that drifts, relative to the root, with the digest of the bytes that the check read and its text.
+    /// The real path of each file that drifts, relative to the root, the digest of the bytes that the check read, and
+    /// the formatted text.
     pub(crate) files: Vec<(String, B3, String)>,
     /// The diff of each crate root that drifts, in the order of the roots, as `rustfmt --check` prints it.
     pub(crate) diffs: Vec<String>,
@@ -169,8 +173,9 @@ impl Query for Natively {
             roots.push((format, pending, ignored));
         }
         let mut checked = check_all(cx, roots.iter().map(|(_, pending, _)| pending.clone()).collect()).await?;
+        let real = cx.get::<RealPath>(&root.dir.to_path_buf()).await?;
         // A file that two crate roots declare drifts once, for the first root, as `cargo fmt` prints it.
-        let mut seen = BTreeSet::new();
+        let (mut seen, mut edited) = (BTreeSet::new(), BTreeSet::new());
         for (mut format, pending, ignored) in roots {
             let mut diff = String::new();
             let mut stack = vec![pending];
@@ -187,8 +192,16 @@ impl Query for Natively {
                     (file.drift, file.reports) = (None, Vec::new());
                 }
                 if let Some((text, hunks)) = file.drift {
-                    diff.push_str(&titled(&shown, &hunks));
-                    native.files.push((shown, file.digest, text));
+                    // A link gives a file a second path. The file gets one edit, at its real path, and the link stays.
+                    // A file outside the root belongs to no edit set of the project.
+                    let path = cx.get::<RealPath>(&pending.path()).await?;
+                    let below = |path: &Path| path.strip_prefix((*real).as_deref()?).map(slashed).ok();
+                    if let Some(path) = (*path).as_deref().and_then(below) {
+                        diff.push_str(&titled(&shown, &hunks));
+                        if edited.insert(path.clone()) {
+                            native.files.push((path, file.digest, text));
+                        }
+                    }
                 }
                 let is_error = |report: &Diagnostic| report.severity == Severity::Error;
                 let (errors, warnings): (Vec<_>, Vec<_>) = file.reports.into_iter().partition(is_error);

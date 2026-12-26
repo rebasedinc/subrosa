@@ -2867,6 +2867,7 @@ fn full_lock_checks_an_unlinked_registry_version() {
 }
 
 /// A build dependency can add an executable after the first audit. Recheck the files before a warm approval.
+/// Only the manifests name the edge between the two members.
 #[test]
 fn a_build_scan_follows_dependencies_and_rechecks_changed_files() {
     let scratch = Scratch::new("build-scan");
@@ -2885,10 +2886,6 @@ fn a_build_scan_follows_dependencies_and_rechecks_changed_files() {
     );
     scratch.write("helper/src/lib.rs", "#![no_std]\n// Rust inner attribute\n");
     scratch.write("helper/sample.py", "print(1)\n");
-    scratch.write(
-        "Cargo.lock",
-        "version=4\n[[package]]\nname='tool'\nversion='1.0.0'\ndependencies=['helper']\n[[package]]\nname='helper'\nversion='1.0.0'\n",
-    );
     fs::write(
         scratch.0.join("fixed.gz"),
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),

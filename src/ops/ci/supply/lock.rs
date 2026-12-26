@@ -728,6 +728,16 @@ impl Query for Coverage {
             graph.items[id].entry.member = true;
             members.insert(name, id);
         }
+        // The native lock names no edge between two members.
+        for dir in outline.packages.iter() {
+            let p = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+            let names = cx.names().read();
+            let deps = p.deps.iter().filter_map(|dep| match &dep.target {
+                project::Target::Member(id) => members.get(names.text(*id)).copied(),
+                _ => None,
+            });
+            graph.items[members[names.text(p.name)]].children.extend(deps);
+        }
         for (index, domain) in outline.domains.iter().enumerate() {
             let lock = cx.get::<resolve::Audited>(&(root.clone(), index)).await?;
             let paths = &mut locals[outline.workspace(index)];

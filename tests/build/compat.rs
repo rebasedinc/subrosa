@@ -8,7 +8,6 @@ use super::manifest;
 use super::pinned;
 use super::summary;
 use std::fs;
-#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -74,9 +73,8 @@ fn a_build_runs_when_the_parent_of_sr_ignores_the_signal_of_its_lock_waits() {
 /// Contract: a command of one build of `sr` works while the admission service of another build
 /// runs, as after an upgrade of `sr` while the old service runs under an editor. Catches a client that starts its custody
 /// service, which on Windows copies the program of the helpers, on its reader thread of 64 KiB. A debug build on Windows
-/// overflowed that stack at once (0xC00000FD, 2026-11-17). Oracle: the written contract. The other build is a copy of
-/// this `sr` with an older time, so its digest of the build (`store::build`) differs. A build script that waits until it
-/// removes `go` keeps the service of this build alive, and a removed file is no input of its run.
+/// overflowed that stack at once (0xC00000FD, 2026-11-17). Oracle: the written contract. A build script that waits until
+/// it removes `go` keeps the service of this build alive, and a removed file is no input of its run.
 /// The build script holds one CPU slot, and the other build needs another. Its own machine keeps both slots
 /// available.
 #[test]
@@ -95,17 +93,8 @@ fn own_machine_a_command_of_another_build_works_beside_the_admission_service_of_
         .spawn()
         .unwrap();
     await_file(&started, &mut held, &log);
-    let other = base.join(format!("sr-other{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_sr"), &other).unwrap();
-    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    (fs::File::options().write(true).open(&other).unwrap())
-        .set_modified(older)
-        .unwrap();
     let project = Scratch::new("other-build-project");
-    let sr = project.command(&["build"]);
-    let mut command = Command::new(&other);
-    (command.args(sr.get_args()).env_clear()).current_dir(sr.get_current_dir().unwrap());
-    command.envs(sr.get_envs().filter_map(|(name, value)| Some((name, value?))));
+    let mut command = run_by(&other_build(&scratch, 1), &project.command(&["build"]));
     let output = bounded(&mut command);
     fs::write(&go, "").unwrap();
     let ended = exit_of(held, "the build that keeps the service of this build");
@@ -116,6 +105,28 @@ fn own_machine_a_command_of_another_build_works_beside_the_admission_service_of_
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(ended.success(), "{}", fs::read_to_string(&log).unwrap());
+}
+
+/// A copy of this `sr` with a time that is `hours` older, beside the workspace of `scratch`. It is another build, because
+/// its digest of the build (`store::build`) differs.
+fn other_build(scratch: &Scratch, hours: u64) -> PathBuf {
+    let other = scratch
+        .0
+        .with_file_name(format!("sr-other-{hours}{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_sr"), &other).unwrap();
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(3600 * hours);
+    (fs::File::options().write(true).open(&other).unwrap())
+        .set_modified(older)
+        .unwrap();
+    other
+}
+
+/// The command `sr` with the program `program`.
+fn run_by(program: &Path, sr: &Command) -> Command {
+    let mut command = Command::new(program);
+    (command.args(sr.get_args()).env_clear()).current_dir(sr.get_current_dir().unwrap());
+    command.envs(sr.get_envs().filter_map(|(name, value)| Some((name, value?))));
+    command
 }
 
 /// Contract (warnings, and `cargo`): build scripts run subrosa through `$CARGO`. Unanswered commands

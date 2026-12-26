@@ -129,6 +129,34 @@ fn run_by(program: &Path, sr: &Command) -> Command {
     command
 }
 
+/// Contract (`rt::helper_program`): the first commands of several builds of `sr` work when they start at the same time,
+/// as after an upgrade of `sr` beside an editor. Catches a command that replaces or removes the program of the helpers
+/// that another command is about to start. On 16 CPUs, 60 of 80 such commands failed with SR2002 (os error 2 or 5,
+/// 2026-12-26). Oracle: the written contract.
+#[cfg(windows)]
+#[test]
+fn own_machine_the_first_commands_of_four_builds_start_at_the_same_time() {
+    let scratch = Scratch::new("four-builds");
+    let programs = [1, 2, 3, 4].map(|hours| other_build(&scratch, hours));
+    let projects: Vec<_> = (0..8).map(|n| Scratch::new(&format!("four-builds-{n}"))).collect();
+    let log = |project: &Scratch| project.0.with_file_name("plan.log");
+    let running: Vec<_> = (projects.iter().zip(programs.iter().cycle()))
+        .map(|(project, program)| {
+            (run_by(program, &project.command(&["build", "--plan"])).stdout(Stdio::null()))
+                .stderr(fs::File::create(log(project)).unwrap())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let ended: Vec<_> = running
+        .into_iter()
+        .map(|child| exit_of(child, "a first command"))
+        .collect();
+    for (project, status) in projects.iter().zip(ended) {
+        assert_eq!(status.code(), Some(0), "{}", fs::read_to_string(log(project)).unwrap());
+    }
+}
+
 /// Contract (warnings, and `cargo`): build scripts run subrosa through `$CARGO`. Unanswered commands
 /// add their arguments to the build report and fail. A script that goes on keeps its result, and the
 /// build warns with SR5011 for each command, once. A script that then fails fails with SR5011, which names each

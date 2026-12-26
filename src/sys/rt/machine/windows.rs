@@ -6,6 +6,7 @@ use std::{
     io::{self, Read, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::PathBuf,
@@ -56,7 +57,10 @@ use windows_sys::Win32::{
     UI::Shell::GetUserProfileDirectoryW,
 };
 
-use crate::{digest::B3, sys::rt::Mutex};
+use crate::{
+    digest::B3,
+    sys::{fs, rt::Mutex},
+};
 
 #[expect(unsafe_code, reason = "takes ownership of one new Windows handle")]
 fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
@@ -130,39 +134,41 @@ pub(super) struct Namespace {
 /// editor. So a helper runs a copy of this build, and the user can replace or delete the program of each command.
 ///
 /// The copy is in the parent of the namespace directory, which each boot of the host shares. Its name holds a digest of
-/// the build (`store::build`), which the copy keeps, as a copy keeps the time of its file. A process writes it once,
-/// through a temporary file and a rename. Then it removes each other copy that no process runs. A copy that runs stays
-/// for a later write.
+/// the build (`store::build`), which the copy keeps, as a copy keeps the time of its file. One process at a time writes
+/// a copy, through a temporary file and a rename, and each other writer waits for it. Then it removes each other copy
+/// that no process runs or holds. A copy that stays goes at a later write.
 pub(crate) fn helper_program() -> io::Result<PathBuf> {
-    static PROGRAM: Mutex<Option<PathBuf>> = Mutex::new(None);
+    /// The copy, and a handle that prevents its removal until this process ends.
+    static PROGRAM: Mutex<Option<(PathBuf, File)>> = Mutex::new(None);
     let mut program = PROGRAM.lock();
-    if let Some(program) = &*program {
+    if let Some((program, _)) = &*program {
         return Ok(program.clone());
     }
     let namespace = Namespace::open()?;
     let dir = (namespace.dir.parent()).ok_or_else(|| io::Error::other("the user namespace has no parent directory"))?;
     let name = format!("sr-{}.exe", B3::of(crate::store::build().as_bytes()).hex().digits(24));
     let copy = dir.join(&name);
-    if !copy.is_file() {
-        let temporary = dir.join(format!("{name}.{}", std::process::id()));
-        std::fs::copy(std::env::current_exe()?, &temporary)?;
-        if let Err(error) = std::fs::rename(&temporary, &copy) {
-            // The rename error is primary. A later installation can remove this temporary file.
-            drop(std::fs::remove_file(&temporary));
-            // Another process wrote the copy first.
-            if !copy.is_file() {
-                return Err(error);
-            }
-        }
-        for entry in std::fs::read_dir(dir)?.flatten() {
-            let other = entry.file_name();
-            if other != *name && other.to_str().is_some_and(|other| other.starts_with("sr-")) {
-                // A running service can still hold its old executable. A later installation can remove it.
-                drop(std::fs::remove_file(entry.path()));
+    let hold = || File::options().read(true).share_mode(FILE_SHARE_READ).open(&copy);
+    let mut held = hold();
+    if held.is_err() {
+        let writing = fs::Lock::from(fs::open_lock(&dir.join("program.lock"))?);
+        fs::wait_lock(&writing)?;
+        held = hold();
+        if held.is_err() {
+            let temporary = dir.join(format!("{name}.new"));
+            std::fs::copy(std::env::current_exe()?, &temporary)?;
+            std::fs::rename(&temporary, &copy)?;
+            held = hold();
+            for entry in std::fs::read_dir(dir)?.flatten() {
+                let other = entry.file_name();
+                if other != *name && other.to_str().is_some_and(|other| other.starts_with("sr-")) {
+                    // A running service can still hold its old executable. A later installation can remove it.
+                    drop(std::fs::remove_file(entry.path()));
+                }
             }
         }
     }
-    *program = Some(copy.clone());
+    *program = Some((copy.clone(), held?));
     Ok(copy)
 }
 

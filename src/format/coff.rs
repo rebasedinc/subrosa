@@ -17,6 +17,30 @@ pub fn stabilize(bytes: &mut [u8]) -> Result<(), &'static str> {
         .ok_or("the owned COFF object has invalid debug records")
 }
 
+/// An x64 object in which each function of `names` does nothing and returns zero.
+pub fn idle(names: [&str; 2]) -> Vec<u8> {
+    let words = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+    // The machine and one section, no time, the place of the two symbols, and no more headers.
+    let mut object = words(&[0x0001_8664, 0, 63, 2, 0]);
+    // The section: its length and its place, no relocation or line, and its rights to be read and executed.
+    object.extend(b".text\0\0\0");
+    object.extend(words(&[0, 0, 3, 60, 0, 0, 0, 0x6000_0020]));
+    // `xor eax, eax` and `ret`.
+    object.extend([0x31, 0xC0, 0xC3]);
+    let mut table = Vec::new();
+    for name in names {
+        // The place of the name after the length of the table, no value, section 1, the type of a function, and the
+        // external class.
+        let at = u32::try_from(4 + table.len()).expect("the names are short");
+        object.extend(words(&[0, at, 0, 0x0020_0001]));
+        object.extend([2, 0]);
+        table.extend(name.bytes().chain([0]));
+    }
+    object.extend(words(&[u32::try_from(4 + table.len()).expect("the names are short")]));
+    object.extend(table);
+    object
+}
+
 /// [`stabilize`], which also gives the ranges of `bytes` that change.
 pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
     let big = bytes.starts_with(b"\0\0\xff\xff");

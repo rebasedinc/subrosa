@@ -19,7 +19,7 @@ use std::{
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{MSVC_LINKER, MSVC_OUT, MSVC_STORE};
+pub(super) use windows::{MSVC_LINKER, MSVC_MACRO, MSVC_OUT, MSVC_STORE};
 
 use crate::engine::{Cx, Failure, Query};
 
@@ -182,7 +182,8 @@ pub fn linker_entry(program: &Path, args: &[OsString]) -> Option<ExitCode> {
     #[cfg(windows)]
     if let Some(prepared) = windows::command(args) {
         let error = match prepared {
-            Ok(command) => process::replace(command),
+            Ok(None) => return Some(ExitCode::SUCCESS),
+            Ok(Some(command)) => process::replace(command),
             Err(error) => error,
         };
         let failed = Diagnostic::error("SR5016", "cannot prepare the MSVC link").note(error.to_string());

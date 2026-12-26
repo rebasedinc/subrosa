@@ -971,24 +971,41 @@ fn rustflags_options_with_another_home_are_rejected() {
     }
 }
 
-/// Contract: explicit link and split-debug flags keep the user's Mac output policy.
-/// Catches a codegen spelling that bypasses the fallback, or an option value mistaken for a codegen option.
-/// Oracle: rustc's option rules, with literal link and split-debug keys in each accepted spelling.
+/// Contract: explicit link and split-debug flags keep the user's output policy, on a Mac and with the MSVC linker. The
+/// entry of the MSVC linker serves an argument with no path in it, because it starts the linker in another directory.
+/// Catches a codegen spelling that bypasses the fallback, an option value mistaken for a codegen option, and a map file
+/// that the linker writes into another directory. Oracle: rustc's option rules, with literal link and split-debug keys
+/// in each accepted spelling, and the link options in the documentation of MSVC.
 #[test]
 fn explicit_link_flags_keep_the_existing_output_policy() {
-    let cases: &[(&[&str], bool)] = &[
-        (&["-Clinker=clang"], true),
-        (&["-C", "linker_flavor=darwin"], true),
-        (&["--codegen=link-arg=-dead_strip"], true),
-        (&["--codegen", "split-debuginfo=packed"], true),
-        (&["-Csplit_debuginfo=off"], true),
-        (&["-Ctarget-cpu=generic"], false),
-        (&["-L", "-Clinker=clang"], false),
-        (&["--", "-Clinker=clang"], false),
-        (&["-Z", "linker=clang"], false),
+    let cases: &[(&[&str], [bool; 2])] = &[
+        (&["-Clinker=clang"], [true, true]),
+        (&["-C", "linker_flavor=darwin"], [true, true]),
+        (&["--codegen=link-arg=-dead_strip"], [true, true]),
+        (&["--codegen", "split-debuginfo=packed"], [true, true]),
+        (&["-Csplit_debuginfo=off"], [true, true]),
+        (
+            &[
+                "-Clink-args=/DELAYLOAD:userenv.dll delayimp.lib",
+                "-Clink_arg=-stack:8000000",
+            ],
+            [true, false],
+        ),
+        (&["-Clink-args=/STACK:8000000 /MAP:out.map"], [true, true]),
+        (&["-Clink-arg=/DEFAULTLIB:libs/one.lib"], [true, true]),
+        (&["-Clink-arg=@link.rsp"], [true, true]),
+        (&["-Ctarget-cpu=generic"], [false, false]),
+        (&["-L", "-Clinker=clang"], [false, false]),
+        (&["--", "-Clinker=clang"], [false, false]),
+        (&["-Z", "linker=clang"], [false, false]),
     ];
     for &(flags, expected) in cases {
-        assert_eq!(super::custom_link(flags.iter().copied()), expected, "{flags:?}");
+        let flag = || flags.iter().copied();
+        assert_eq!(
+            [super::custom_link(flag()), super::custom_msvc_link(flag())],
+            expected,
+            "{flags:?}"
+        );
     }
 }
 

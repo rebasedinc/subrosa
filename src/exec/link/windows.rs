@@ -14,16 +14,26 @@ use super::{Exec, MSVC_ROLE, response_bytes};
 use crate::{
     format::{archive, coff, response},
     model::Interner,
+    project::CrateKind,
     sys::fs as native,
 };
 
 pub(in crate::exec) const MSVC_LINKER: &str = "SUBROSA_MSVC_LINKER";
 pub(in crate::exec) const MSVC_OUT: &str = "SUBROSA_MSVC_OUT";
 pub(in crate::exec) const MSVC_STORE: &str = "SUBROSA_MSVC_STORE";
+/// Set for the link of a macro library.
+pub(in crate::exec) const MSVC_MACRO: &str = "SUBROSA_MSVC_MACRO";
 const ARGUMENTS: &str = ".sr-link.rsp";
 const INPUTS: &str = ".sr-link-input";
 const OBJECTS: &str = ".sr-link-objects";
 const LIBRARIES: &str = ".sr-link-libraries";
+
+/// The two functions of the module of the environment that the start and the end of a static C runtime call. The start
+/// copies the whole environment, and no hook sees a read of that copy.
+const ENVIRONMENT: [&str; 2] = [
+    "_initialize_narrow_environment",
+    "__dcrt_uninitialize_environments_nolock",
+];
 
 /// The private files of one compiler invocation.
 pub(in crate::exec) struct Prepared {
@@ -74,12 +84,16 @@ impl Exec<'_> {
             (MSVC_OUT.into(), alias.unwrap_or(out).as_os_str().to_owned()),
             (MSVC_STORE.into(), self.store.root().as_os_str().to_owned()),
         ]);
+        if self.units.units[unit].kind == CrateKind::ProcMacro {
+            env.push((MSVC_MACRO.into(), "1".into()));
+        }
         Some(Prepared { out: out.to_owned() })
     }
 }
 
-/// Selects only a private role or a compiler-owned response. Other nested starts keep the CLI entry.
-pub(super) fn command(args: &[OsString]) -> Option<io::Result<Command>> {
+/// Selects only a private role or a compiler-owned response. Other nested starts keep the CLI entry. `None` in the result
+/// says that the link succeeded.
+pub(super) fn command(args: &[OsString]) -> Option<io::Result<Option<Command>>> {
     let out = PathBuf::from(env::var_os(MSVC_OUT)?);
     let real = native::real(&out);
     let owned = |argument: &OsString| {
@@ -104,7 +118,7 @@ fn response_path(argument: &OsStr) -> Option<PathBuf> {
     path.ok().map(native::plain)
 }
 
-fn prepare(args: &[OsString], out: &Path) -> io::Result<Command> {
+fn prepare(args: &[OsString], out: &Path) -> io::Result<Option<Command>> {
     let real = native::real(out)?;
     let cwd = env::current_dir()?;
     let store = PathBuf::from(env::var_os(MSVC_STORE).ok_or_else(|| io::Error::other("the MSVC link has no store"))?);
@@ -155,15 +169,30 @@ fn prepare(args: &[OsString], out: &Path) -> io::Result<Command> {
     }
     file.flush()?;
     let linker = env::var_os(MSVC_LINKER).ok_or_else(|| io::Error::other("the MSVC link has no tool"))?;
-    let mut command = Command::new(linker);
-    command.current_dir(&real);
-    for name in [MSVC_LINKER, MSVC_OUT, MSVC_STORE] {
-        command.env_remove(name);
-    }
     let mut at = OsString::from("@");
     at.push(path);
-    command.args(["-flavor", "link"]).arg(at);
-    Ok(command)
+    let link = || {
+        let mut command = Command::new(&linker);
+        command.current_dir(&real).args(["-flavor", "link"]).arg(&at);
+        for name in [MSVC_LINKER, MSVC_OUT, MSVC_STORE, MSVC_MACRO] {
+            command.env_remove(name);
+        }
+        command
+    };
+    // An object with two idle functions takes the place of the module of the environment, so the library copies nothing. A
+    // library with code that reads the copy needs that module too. Its link then fails, and runs again without the object.
+    if env::var_os(MSVC_MACRO).is_some() && arguments.iter().any(|argument| argument == "/defaultlib:libcmt") {
+        let object = Path::new(OBJECTS).join("environment.o");
+        fs::create_dir_all(real.join(OBJECTS))?;
+        fs::write(real.join(&object), coff::idle(ENVIRONMENT))?;
+        let linked = link().arg(object).output()?;
+        if linked.status.success() {
+            io::stdout().write_all(&linked.stdout)?;
+            io::stderr().write_all(&linked.stderr)?;
+            return Ok(None);
+        }
+    }
+    Ok(Some(link()))
 }
 
 /// Reads the UTF-16 response of rustc. LLVM also accepts UTF-8 and either UTF-16 byte order.

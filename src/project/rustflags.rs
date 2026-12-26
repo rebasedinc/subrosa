@@ -204,7 +204,29 @@ pub(crate) fn selects_linker<'a>(args: impl Iterator<Item = &'a str>) -> bool {
 
 /// Whether `args` set a linker or debug-output policy that the Mac incremental link must preserve.
 pub(crate) fn custom_link<'a>(args: impl Iterator<Item = &'a str>) -> bool {
-    codegen_options(args).any(|value| value.starts_with("link") || value.starts_with("split"))
+    codegen_options(args).any(output_policy)
+}
+
+/// Whether the codegen option `option` selects the linker, its arguments, or the files of the debug information.
+fn output_policy(option: &str) -> bool {
+    option.starts_with("link") || option.starts_with("split")
+}
+
+/// Whether `args` set a link policy that the entry of the MSVC linker does not serve. The entry starts the linker in another
+/// directory. So it takes a file, which gets its full path, and an option with no path.
+pub(crate) fn custom_msvc_link<'a>(args: impl Iterator<Item = &'a str>) -> bool {
+    const PLAIN: [&str; 4] = ["defaultlib", "delayload", "nodefaultlib", "stack"];
+    let served = |argument: &str| match argument.strip_prefix(['/', '-']) {
+        Some(option) => {
+            let (name, value) = option.split_once(':').unwrap_or((option, ""));
+            PLAIN.iter().any(|plain| name.eq_ignore_ascii_case(plain)) && !value.contains(['/', '\\'])
+        }
+        None => !argument.starts_with('@'),
+    };
+    codegen_options(args).any(|option| match option.split_once('=') {
+        Some(("link-arg" | "link_arg" | "link-args" | "link_args", arguments)) => !arguments.split(' ').all(served),
+        _ => output_policy(option),
+    })
 }
 
 /// Returns the last split-debug setting that Cargo can export and whether any argument remains unrepresented.

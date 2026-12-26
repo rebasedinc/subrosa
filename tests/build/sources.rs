@@ -1073,6 +1073,68 @@ fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() 
     builds("two", "1 compiled, 3 reused");
 }
 
+/// Contract: on Windows, a second worktree takes each crate that uses a macro library with the static C runtime, as with
+/// the shared one. The start of that runtime copies the environment, which holds paths of the worktree, so the library
+/// links with no copy when none of its code reads one. A macro with C code that reads the copy keeps it, and each crate
+/// that uses it serves one worktree. The flags are those of ripgrep. Catches a crate that compiles again in each
+/// worktree, and a macro that loses its environment. Oracle: two compiles by hand, the macro and the crate that uses it,
+/// and `PATH`, which each process has.
+#[cfg(windows)]
+#[test]
+fn a_second_worktree_takes_a_crate_whose_macro_has_the_static_c_runtime() {
+    let scratch = Scratch::new("static-crt");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let flags = "\n[target.\"cfg(all())\"]\nrustflags = [\"-Ctarget-feature=+crt-static\", \
+                 \"-Clink-args=/DELAYLOAD:userenv.dll delayimp.lib\"]\n";
+    let reads = "unsafe { getenv(b\"PATH\\0\".as_ptr()).is_null() }";
+    for (name, missing, second) in [
+        ("quiet", "false", "0 compiled, 2 reused"),
+        ("reads", reads, "1 compiled, 1 reused"),
+    ] {
+        for (worktree, counts) in [("one", "2 compiled, 0 reused"), ("two", second)] {
+            let root = format!("{name}/{worktree}");
+            scratch.write(
+                &format!("{root}/subrosa.toml"),
+                &super::manifest(&["app", "mac"], flags),
+            );
+            scratch.write(
+                &format!("{root}/mac/subrosa.toml"),
+                "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+            );
+            scratch.write(
+                &format!("{root}/mac/src/lib.rs"),
+                &format!(
+                    "unsafe extern \"C\" {{\n    fn getenv(name: *const u8) -> *const u8;\n}}\n\n#[proc_macro]\n\
+                     pub fn missing(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{\n    \
+                     let missing: bool = {missing};\n    missing.to_string().parse().unwrap()\n}}\n"
+                ),
+            );
+            scratch.write(
+                &format!("{root}/app/subrosa.toml"),
+                "[package]\nname = \"app\"\n\n[deps]\nmac = true\n",
+            );
+            scratch.write(
+                &format!("{root}/app/src/main.rs"),
+                "fn main() {\n    println!(\"{}\", mac::missing!());\n}\n",
+            );
+            let root = scratch.0.join(root);
+            let built = scratch
+                .command(&["build", "-p", "app"])
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&built.stderr);
+            assert_eq!(
+                (built.status.code(), summary(&built)),
+                (Some(0), format!("profile=dev · {counts}\n")),
+                "{name}: {stderr}"
+            );
+            let app = Command::new(root.join("target/debug/app.exe")).output().unwrap();
+            assert_eq!(app.stdout, b"false\n", "{name}");
+        }
+    }
+}
+
 /// Contract: stores digest notes for build-read files at least 256 KiB,
 /// with paths and stats. Probe notes hold program, arguments, program stat, and output. Cold builds in other
 /// workspaces reuse stored digest or probe notes while stats match. Changed stats cause file reads or probe reruns.

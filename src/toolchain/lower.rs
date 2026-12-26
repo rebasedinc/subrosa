@@ -1747,7 +1747,7 @@ impl Lowering {
         let codegen = &units.codegen[units.units[unit].codegen.index()];
         codegen.linker.is_none()
             && codegen.split_debuginfo.is_none()
-            && !crate::project::custom_link(codegen.flags(names))
+            && !crate::project::custom_msvc_link(codegen.flags(names))
             && self
                 .to_link(units, names, (unit, &units.units[unit].inputs))
                 .into_iter()

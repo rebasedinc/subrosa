@@ -2505,6 +2505,7 @@ pub(super) fn keyed(name: &str) -> bool {
     #[cfg(windows)]
     if [
         super::link::MSVC_LINKER,
+        super::link::MSVC_MACRO,
         super::link::MSVC_OUT,
         super::link::MSVC_STORE,
         crate::sys::process::PDB_ENDPOINT,

@@ -182,11 +182,12 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     let reused = |set: &[&str], value: Option<&str>| run(set, value).0;
     // The first run records each clean pass.
     assert_eq!(reused(&[], None), but(&clean));
-    // With no change, no clean case starts a process: `sleeps` runs past `slow` when it runs.
+    // With no change, no clean case starts a process: `sleeps` runs past `slow` when it runs. On a loaded host, a case
+    // that always runs can pass it too.
     manifest("one", "slow = 1\n");
     let (shown, stdout) = run(&[], None);
     assert_eq!(shown, but(&[]), "{stdout}");
-    assert!(!stdout.contains(r#""code":"SR5025""#), "{stdout}");
+    assert!(!stdout.contains("a run of `sleeps` "), "{stdout}");
     assert_eq!(explain(&scratch, "test:fails").get("previous").text(), "failed");
     // A file that one case read runs that case alone.
     scratch.write("util/input.txt", "ok two\n");

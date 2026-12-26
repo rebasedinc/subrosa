@@ -597,11 +597,10 @@ pub(crate) async fn snapshot(
             .await
             .map_err(|e| stale(format!("cannot lock the RustSec refresh: {e}")))?;
         let start = Instant::now();
-        let revision =
-            crate::vcs::github_revision(net, "https://api.github.com/repos/RustSec/advisory-db/commits/HEAD")
-                .await
-                .map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?
-                .hex();
+        let revision = crate::vcs::github_head(net, "https://github.com/RustSec/advisory-db")
+            .await
+            .map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?
+            .hex();
         let fetched = crate::resolve::instant();
         let lookup = start.elapsed();
         let source = url(&revision);

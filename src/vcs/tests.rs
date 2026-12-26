@@ -815,6 +815,21 @@ fn a_revision_reads_in_one_spelling() {
     }
 }
 
+/// Contract (`vcs::github`): one request of the Git protocol gives the commit of `HEAD`. Catches a request that a server
+/// refuses, and a revision from an error or from a part of an answer. Oracle: `git upload-pack`, the server of git.
+#[test]
+fn the_git_protocol_gives_the_head_of_a_repository() {
+    let scratch = Scratch::new();
+    let revision = scratch.repository("origin", &[("a", b"a")], &[], &[]);
+    let server = "alias.serve=!GIT_PROTOCOL=version=2 git upload-pack --stateless-rpc .";
+    let answer = scratch.run(&scratch.0.join("origin"), &["-c", server, "serve"], github::LS_HEAD);
+    assert_eq!(github::listed(200, answer.as_bytes()), Revision::of_hex(&revision));
+    let part = answer.strip_suffix("0000").unwrap();
+    for (status, body) in [(403, answer.as_str()), (200, part), (200, "0000")] {
+        assert_eq!(github::listed(status, body.as_bytes()), None, "{status} {body}");
+    }
+}
+
 /// Contract (`vcs::github`): commit API paths identify reference kinds and percent-encode names. Returns revisions
 /// only for 200 responses whose bodies contain commit hex digits. Each other answer falls back to `ls-remote`.
 /// Catches branches requested as tags, retained `refs/` prefixes, and branch `#` or `%` characters truncating URLs.

@@ -29,7 +29,7 @@ mod worktree;
 
 pub use git::{Batch, Entry, Fed, Kind, Listed, Outcome, listing};
 pub use git::{Failed, Submodule, Tree, expand, fetch, resolve, tree};
-pub(crate) use github::lookup as github_revision;
+pub(crate) use github::head as github_head;
 pub(crate) use worktree::case_files;
 pub use worktree::{Base, Change, Comparison, GitDir, Head, Tally, Tracked, Unavailable, compare, overlay};
 

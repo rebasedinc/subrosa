@@ -13,6 +13,7 @@ use super::item_ends;
 use super::json::Json;
 use super::manifest;
 use super::old_rustc;
+use super::origin;
 use super::partitioned;
 use super::pinned;
 use super::publishable;
@@ -2461,7 +2462,8 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
     refuse("warm", &["check", "--locked"]);
 }
 
-/// A pin overrides a refresh. An expired pin or a missing refresh must stop a previously reusable check.
+/// A pin overrides a refresh. An expired pin or a missing refresh must stop a previously reusable check. A refresh asks
+/// the repository of RustSec. The commits API of GitHub refuses the shared address of a CI host after 60 requests.
 #[test]
 fn required_snapshot_freshness_precedes_reuse() {
     let scratch = Scratch::new("supply-freshness");
@@ -2514,6 +2516,14 @@ fn required_snapshot_freshness_precedes_reuse() {
     refused("the RustSec pin for `pin.gz` has expired");
     configure("max-snapshot-age=86400");
     refused("the store has no RustSec refresh");
+    let (proxy, requests) = origin::origin(|_| (403, vec![], vec![]));
+    let refresh = scratch
+        .command(&["audit", "--refresh"])
+        .env("HTTPS_PROXY", proxy)
+        .output()
+        .unwrap();
+    assert_eq!(refresh.status.code(), Some(1));
+    assert_eq!(origin::taken(&requests), ["CONNECT github.com:443 403"]);
 }
 
 /// A change to the verified snapshot or exception must change the verdict of the same locked package.

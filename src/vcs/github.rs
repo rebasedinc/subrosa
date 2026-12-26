@@ -1,9 +1,14 @@
 //! GitHub commits API for resolution. One `sys::net` request replaces `git ls-remote`. Every answer that is not a
-//! revision falls back to `ls-remote`. Stores no API note.
+//! revision falls back to `ls-remote`. Stores no API note. [`head`] has no fallback, so it does not use the API.
 
 use std::fmt::Write as _;
 
 use super::{Origin, Reference, Revision};
+use crate::{
+    diagnostic::Diagnostic,
+    source::{answered, send},
+    sys::net::client::{Class, Method, Net},
+};
 
 /// The `accept` field that makes the API answer with the hex digits of the commit alone.
 pub(super) const ACCEPT: &str = "application/vnd.github.sha";
@@ -37,14 +42,34 @@ pub(super) fn answer(status: u16, body: &[u8]) -> Option<Revision> {
     (status == 200).then(|| Revision::of_hex(hex)).flatten()
 }
 
-pub(crate) async fn lookup(
-    net: &crate::sys::net::client::Net,
-    url: &str,
-) -> Result<Revision, crate::diagnostic::Diagnostic> {
-    use crate::sys::net::client::{Class, Method};
+pub(super) async fn lookup(net: &Net, url: &str) -> Result<Revision, Diagnostic> {
     let fields = vec![("accept".to_owned(), ACCEPT.to_owned())];
-    let (status, _, body) = crate::source::send(net, (Method::Get, url, None), Class::Wait, fields).await?;
-    answer(status, &body).ok_or_else(|| crate::source::answered(url, status))
+    let (status, _, body) = send(net, (Method::Get, url, None), Class::Wait, fields).await?;
+    answer(status, &body).ok_or_else(|| answered(url, status))
+}
+
+/// The request of [`head`]: the command `ls-refs` of the Git protocol, version 2, for `HEAD` alone.
+pub(super) const LS_HEAD: &[u8] = b"0014command=ls-refs\n00010014ref-prefix HEAD\n0000";
+
+/// The commit that `HEAD` names in the GitHub repository `url`, from the Git protocol. The commits API takes 60 requests
+/// in one hour from one address, and the hosts of a CI service share their addresses.
+pub(crate) async fn head(net: &Net, url: &str) -> Result<Revision, Diagnostic> {
+    let url = format!("{url}/git-upload-pack");
+    let fields = vec![
+        ("git-protocol".to_owned(), "version=2".to_owned()),
+        (
+            "content-type".to_owned(),
+            "application/x-git-upload-pack-request".to_owned(),
+        ),
+    ];
+    let (status, _, body) = send(net, (Method::Post, &url, Some(LS_HEAD.into())), Class::Wait, fields).await?;
+    listed(status, &body).ok_or_else(|| answered(&url, status))
+}
+
+/// The revision of an answer to [`LS_HEAD`]: a 200 with one packet, whose length is 50 bytes, and the last packet.
+pub(super) fn listed(status: u16, body: &[u8]) -> Option<Revision> {
+    let hex = body.strip_prefix(b"0032")?.strip_suffix(b" HEAD\n0000")?;
+    Revision::of_hex(str::from_utf8(hex).ok()?).filter(|_| status == 200)
 }
 
 fn encoded(name: &str) -> String {

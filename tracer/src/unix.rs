@@ -514,6 +514,13 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
         return false;
     }
     keep_directory();
+    // The first `realpath` of macOS reads the device of `/` with no lock. Threads that make that call at one time can also
+    // look at the data volume, so a record would differ from run to run. Here, one thread runs, and the image records nothing.
+    #[cfg(target_os = "macos")]
+    // SAFETY: the path ends with a NUL byte, and the buffer holds the longest path of the host.
+    unsafe {
+        real::realpath(c"/".as_ptr(), Text::<PATH>::new().buffer().as_mut_ptr().cast())
+    };
     // SAFETY: `getpid` has no precondition.
     state.pid = unsafe { getpid() };
     if !begin(state) {

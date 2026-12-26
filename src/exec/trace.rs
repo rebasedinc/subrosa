@@ -322,33 +322,6 @@ fn served() -> Cow<'static, [u8]> {
     LIBRARY.into()
 }
 
-/// The library `part` with a second part for the programs of macOS itself, whose ABI is `arm64e`. The two parts differ
-/// only in the CPU subtype: the tracer signs each address that it gives the C library ([`copy`]).
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn universal(part: &[u8]) -> Vec<u8> {
-    const PAGE: usize = 1 << 14;
-    let word = |value: usize| u32::try_from(value).expect("the library is small").to_be_bytes();
-    let subtypes = [0, 0x8000_0002];
-    // The header of a file with two parts, in big-endian words: for each part, its CPU type and subtype, its place, its
-    // length, and the alignment of its place as a power of two.
-    let mut file: Vec<u8> = [0xCAFE_BABE, 2].into_iter().flat_map(word).collect();
-    let size = part.len().next_multiple_of(PAGE);
-    for (index, subtype) in subtypes.into_iter().enumerate() {
-        file.extend(
-            [0x0100_000C, subtype, PAGE + index * size, part.len(), 14]
-                .into_iter()
-                .flat_map(word),
-        );
-    }
-    for subtype in subtypes {
-        file.resize(file.len().next_multiple_of(PAGE), 0);
-        file.extend_from_slice(&part[..8]);
-        file.extend(word(subtype).into_iter().rev());
-        file.extend_from_slice(&part[12..]);
-    }
-    file
-}
-
 /// Selects a Linux tracer by architecture and ABI. Distributions can supply their own vendor name.
 fn tracer_bytes(host: &str) -> Option<Cow<'static, [u8]>> {
     if host == SERVED {
@@ -415,8 +388,6 @@ async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &s
     let begun = runtime.blocking(0, move || begun.operation()).await;
     let operation = begun.map_err(|error| vec![store_error(&error)])?;
     let mut written = Vec::new();
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let bytes = universal(&bytes).into();
     let wrote = write(runtime, store, &operation, (invocation, key), &mut written, bytes).await;
     // The claim kept each peer of the invocation out until the record.
     drop(claim);
@@ -537,9 +508,6 @@ async fn write(
     let publish = move || {
         let store = shared;
         std::fs::write(&private, bytes).at(&private)?;
-        // With no signature, the part for a protected program does not load, so `copies` gives none.
-        #[cfg(target_os = "macos")]
-        copy::sign(&private);
         let dir = store.create_out(&key)?;
         let path = store.path(&dir).join(library);
         std::fs::rename(&private, &path).at(&path)?;

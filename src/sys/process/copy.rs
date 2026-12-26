@@ -10,6 +10,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+use super::macos::macho;
 use crate::sys::tracer;
 
 /// Private arguments select this role.
@@ -49,7 +50,7 @@ pub(crate) fn copies(store: &Path, library: &Path) -> Option<PathBuf> {
 }
 
 /// Signs `file` with no identity, as the linker signs each program that it makes.
-pub(crate) fn sign(file: &Path) -> bool {
+fn sign(file: &Path) -> bool {
     succeeds(
         Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-"])
@@ -64,7 +65,7 @@ fn make(program: &Path, copy: &Path, runs: impl FnOnce(&Path) -> bool) -> io::Re
     let dir = copy.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
     let part = dir.join(format!(".{}", std::process::id()));
-    let bytes = fs::read(program)?;
+    let bytes = image(&fs::read(program)?).ok_or(io::ErrorKind::InvalidData)?;
     fs::write(&part, &bytes)?;
     let mode = |mode| fs::set_permissions(&part, fs::Permissions::from_mode(mode));
     mode(0o755)?;
@@ -73,6 +74,26 @@ fn make(program: &Path, copy: &Path, runs: impl FnOnce(&Path) -> bool) -> io::Re
         mode(0o644)?;
     }
     fs::rename(&part, copy)
+}
+
+/// The part of the program `bytes` for the processor of the host. On Apple silicon it gets the CPU subtype `arm64`, which
+/// the tracer has too: the kernel of macOS 26 runs no `arm64e` program that Apple did not sign. In an `arm64` process, the
+/// instructions that sign and check an address do nothing.
+fn image(bytes: &[u8]) -> Option<Vec<u8>> {
+    let word = |at: usize| Some(u32::from_be_bytes(*bytes.get(at..)?.first_chunk()?));
+    let mut part = bytes;
+    if word(0)? == 0xCAFE_BABE {
+        // An entry holds the CPU type, the CPU subtype, the place, and the length of its part.
+        let at = (8..macho::BYTES)
+            .step_by(20)
+            .find(|&at| word(at) == Some(macho::HOST))?;
+        part = bytes.get(word(at + 8)? as usize..)?.get(..word(at + 12)? as usize)?;
+    }
+    let mut part = part.to_vec();
+    if cfg!(target_arch = "aarch64") {
+        part.get_mut(8..12)?.fill(0);
+    }
+    Some(part)
 }
 
 /// Whether a copy of `program` does what the program does. A copy has no entitlement and another path. The programs that

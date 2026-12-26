@@ -580,30 +580,14 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
     #[cfg(any(target_os = "macos", subrosa_musl))]
     // SAFETY: as above.
     unsafe {
-        pthread_atfork(Some(signed(prepare)), Some(signed(parent)), Some(signed(child)))
+        pthread_atfork(Some(prepare), Some(parent), Some(child))
     };
     #[cfg(target_os = "macos")]
     // SAFETY: as above.
     unsafe {
-        atexit(signed(end))
+        atexit(end)
     };
     true
-}
-
-/// The address of `handler` as the C library of an `arm64e` image calls it: signed with the key and the discriminator of
-/// a C function pointer. In each other image, the instruction does nothing.
-#[cfg(any(target_os = "macos", subrosa_musl))]
-fn signed(handler: unsafe extern "C" fn()) -> unsafe extern "C" fn() {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let handler = {
-        let mut address = handler;
-        // SAFETY: the instruction changes only the unused high bits of the address.
-        unsafe {
-            core::arch::asm!("paciza {0}", inout(reg) address, options(pure, readonly, nostack, preserves_flags));
-        }
-        address
-    };
-    handler
 }
 
 /// Creates an image record with its header under its token. Otherwise, uses a unique image name and records that name

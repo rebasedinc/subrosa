@@ -158,10 +158,10 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
         }
         // rustc strips a library with the `rust-objcopy` of the sysroot, a program that loads libLLVM. The linker
         // drops the local symbols with `-x`, as that strip does, and starts no program. The install name of a library
-        // is its path, unless the link names another. A program of macOS itself takes only a library with chained fixups.
+        // is its path, unless the link names another.
         compile.args([
             "-C",
-            "link-arg=-Wl,-x,-fixup_chains",
+            "link-arg=-Wl,-x",
             "-C",
             "link-arg=-Wl,-install_name,@rpath/libsr_tracer.dylib",
         ]);

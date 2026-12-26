@@ -24,6 +24,22 @@ pub(super) fn identity(package: PackageId) -> String {
     format!("{} {}", package.name(), package.version())
 }
 
+/// The table that declares `edge`.
+fn class(edge: &Dependency) -> &'static str {
+    match edge.kind() {
+        DepKind::Normal => "normal",
+        DepKind::Build => "build",
+        DepKind::Development => "dev",
+    }
+}
+
+/// Whether `binding` of a graph is that of `edge`.
+pub(super) fn binds(binding: &Value, edge: &Dependency) -> bool {
+    binding[0] == edge.name_in_toml().as_str()
+        && binding[1] == class(edge)
+        && binding[2].as_str() == edge.platform().map(ToString::to_string).as_deref()
+}
+
 /// A step of the Cargo feature walk.
 enum Step {
     /// A package is in the build.
@@ -119,14 +135,9 @@ pub(super) fn cargo(resolve: &Resolve, root: PackageId) -> Value {
                     .iter()
                     .filter(|edge| !edge.is_optional() || optional.contains(&(package, edge.name_in_toml())))
                     .map(move |edge| {
-                        let class = match edge.kind() {
-                            DepKind::Normal => "normal",
-                            DepKind::Build => "build",
-                            DepKind::Development => "dev",
-                        };
                         (
                             edge.name_in_toml().to_string(),
-                            class,
+                            class(edge),
                             edge.platform().map(ToString::to_string),
                             identity(target),
                         )

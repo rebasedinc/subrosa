@@ -10,8 +10,8 @@
 //! 1. The graph of subrosa.
 //! 2. The graph of Cargo: each package that a build uses. Its lock can hold more packages.
 //! 3. The graph of Buck2: Cargo resolves, and Reindeer first changes the requirements of the packages (`reindeer.rs`).
-//! 4. The proof, when the first two graphs differ. Cargo gets only the packages that subrosa chose, and it must give the
-//!    graph of subrosa. Else subrosa has no answer.
+//! 4. The proof, when the first two graphs differ. Cargo reads the graph of subrosa as a lock, and it must give the same
+//!    graph. Else subrosa has no answer.
 //!
 //! The parent process reads the index, then forks worker processes that share it. A resolve has no deadline of its
 //! own, so the parent ends each worker whose resolve runs past the bound. The next worker of the slot finishes that
@@ -44,7 +44,7 @@ use cargo::{
     workspace::{Dependency, FeatureValue, PackageId, Registry, SourceId, Summary, dependency::DepKind},
 };
 use cargo_util_schemas::index::IndexPackage;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use subrosa::{
     diagnostic::Diagnostic,
     model::{Joining, Names, Sym, hash::FastMap},
@@ -110,8 +110,8 @@ impl Index for Files<'_> {
 /// The versions of the snapshot for Cargo, as a registry.
 struct Summaries<'s> {
     all: &'s FastMap<InternedString, Vec<Summary>>,
-    /// The packages of a graph, as its records. Cargo can use no other package.
-    only: Option<&'s Map<String, Value>>,
+    /// The graph that Cargo reads as a lock.
+    lock: Option<&'s Value>,
 }
 
 impl Registry for Summaries<'_> {
@@ -121,10 +121,10 @@ impl Registry for Summaries<'_> {
             QueryKind::AlternativeNames | QueryKind::Normalized => true,
         };
         for summary in (self.all.get(&dep.package_name()).into_iter().flatten()).filter(matched) {
-            let summary = match self.only {
+            let summary = match self.lock {
                 None => summary.clone(),
-                Some(only) => match only.get(&graph::identity(summary.package_id())) {
-                    Some(record) => settled(summary, record)?,
+                Some(lock) => match graph::records(lock).get(&graph::identity(summary.package_id())) {
+                    Some(record) => settled(summary, &record["edges"])?,
                     None => continue,
                 },
             };
@@ -232,17 +232,27 @@ fn summary(package: IndexPackage<'_>, source: SourceId) -> Option<Summary> {
     Summary::new(id, deps, &features, links, package.rust_version).ok()
 }
 
-/// `summary` without each weak feature `x?/f` whose dependency `x` is off in `record`. Cargo also locks a package for such
-/// a feature, and that package can conflict with one that a build uses.
-fn settled(summary: &Summary, record: &Value) -> CargoResult<Summary> {
+/// `summary` as Cargo reads it with a lock of `edges`: each dependency takes the version of its edge. It has no weak
+/// feature `x?/f` whose dependency `x` is off. Cargo also locks a package for such a feature, and that package can
+/// conflict with one that a build uses.
+fn settled(summary: &Summary, edges: &Value) -> CargoResult<Summary> {
     let off = |value: &FeatureValue| match value {
         FeatureValue::DepFeature { dep_name, weak, .. } => {
-            *weak && !graph::items(&record["edges"]).any(|edge| edge[0] == dep_name.as_str())
+            *weak && !graph::items(edges).any(|edge| edge[0] == dep_name.as_str())
         }
         _ => false,
     };
+    let summary = summary.clone().map_dependencies(|mut dep| {
+        let bound = graph::items(edges).find(|edge| graph::binds(edge, &dep));
+        if let Some((_, version)) = bound.and_then(|edge| edge[3].as_str()?.split_once(' ')) {
+            let version = version.parse().expect("the version of a package");
+            let package = PackageId::new(dep.package_name(), version, dep.source_id());
+            dep.lock_to(package, VersionReqMatchMode::Default);
+        }
+        dep
+    });
     if !summary.features().values().flatten().any(off) {
-        return Ok(summary.clone());
+        return Ok(summary);
     }
     let features = (summary.features().iter())
         .map(|(&name, values)| {
@@ -523,7 +533,7 @@ fn sr(snapshot: &Snapshot, root: &Candidate) -> Answer {
     }
 }
 
-/// The answer of Cargo for `root` from the packages of `summaries`. The root itself is always as Cargo reads it.
+/// The answer of Cargo for `root` from the packages of `summaries`.
 fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, summaries: &Summaries<'_>) -> Answer {
     let name: InternedString = snapshot.names.read().text(root.name).into();
     let summary = (snapshot.cargo.get(&name).into_iter().flatten())
@@ -533,6 +543,10 @@ fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, summaries:
         return Answer::failed("invalid in Cargo", Duration::ZERO);
     };
     let id = summary.package_id().with_source_id(other());
+    let summary = match summaries.lock {
+        Some(lock) => settled(&summary, &lock["roots"]).expect("the features of a summary"),
+        None => summary,
+    };
     let start = Instant::now();
     let resolve = resolver::resolve(
         &[(summary.override_id(id), ResolveOpts::everything())],
@@ -611,7 +625,7 @@ fn line(
         Some(answer) => Some(answer),
         None => slot.mark(mode as u64, start).then(resolve),
     };
-    let from = |all, only| cargo(snapshot, gctx, root, &Summaries { all, only });
+    let from = |all, lock| cargo(snapshot, gctx, root, &Summaries { all, lock });
     let mut mine = answer(0, &|| sr(snapshot, root))?;
     let theirs = [
         ("cargo", answer(1, &|| from(&snapshot.cargo, None))?),
@@ -620,9 +634,10 @@ fn line(
     if let Ok(graph) = &mine.graph
         && theirs[0].1.graph.as_ref() != Ok(graph)
     {
-        let proof = answer(3, &|| from(&snapshot.cargo, Some(graph::records(graph))))?;
+        let proof = answer(3, &|| from(&snapshot.cargo, Some(graph)))?;
         if proof.graph.as_ref() != Ok(graph) {
-            let reason = proof.graph.err().unwrap_or_else(|| "It gives another graph".to_owned());
+            let other = |other| format!("It gives another graph, with {:?}", graph::only(&other, graph));
+            let reason = proof.graph.map_or_else(|reason| reason, other);
             mine = Answer::failed(&format!("Cargo refuses the graph. {reason}"), mine.time);
         }
     }

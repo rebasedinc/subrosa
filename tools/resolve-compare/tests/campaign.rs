@@ -117,7 +117,7 @@ fn a_run_takes_the_last_version_of_each_crate_or_the_listed_ones() {
 
 /// Contract (`campaign.rs`): a row gives the graph of each tool and what differs. subrosa has an answer only when Cargo
 /// accepts its graph. Catches a wrong group, a hidden older line, a lost unused package, a graph that no tool can build, and a
-/// correct graph that Cargo refuses only for a package that no build uses.
+/// correct graph that Cargo refuses only for a package that no build uses, or for an edge that a lock holds.
 #[test]
 fn a_row_compares_the_graph_of_each_tool() {
     let mut lazy = package("lazy", "1.0.0", &[("rare", "^1.1")]);
@@ -125,6 +125,8 @@ fn a_row_compares_the_graph_of_each_tool() {
     lazy["features"] = json!({"default": ["rare?/extra"]});
     let mut rare = package("rare", "1.1.0", &[("dep", "^2")]);
     rare["features"] = json!({"extra": []});
+    let mut pair = package("pair", "1.0.0", &[("dep", ">=1"), ("dep", "^1"), ("two", "^1")]);
+    pair["deps"][1]["kind"] = json!("dev");
     let root = index(
         "groups",
         &[
@@ -142,6 +144,8 @@ fn a_row_compares_the_graph_of_each_tool() {
             package("right", "1.0.0", &[("left", "^1")]),
             package("ring", "1.0.0", &[("left", "^1")]),
             package("lost", "1.0.0", &[("dep", "^3")]),
+            package("two", "1.0.0", &[("dep", "^2")]),
+            pair,
         ],
     );
     let mut rows = rows(&root, &[]);
@@ -175,6 +179,8 @@ fn a_row_compares_the_graph_of_each_tool() {
         json!({"packages": 2, "copies": 0, "unused": 0})
     );
     assert_eq!(rows["held 1.0.0"]["cargo"]["group"], "onlySr");
+    // A test of `pair` links both of its entries, so subrosa binds them to one version of `dep`. Cargo binds two.
+    assert_eq!(rows["pair 1.0.0"]["cargo"]["group"], "otherVersions");
     for (root, reason) in [
         ("ring 1.0.0", "Cargo refuses the graph. cyclic package dependency: "),
         ("lost 1.0.0", "no version of `dep` matches `^3`"),

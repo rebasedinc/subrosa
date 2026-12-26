@@ -352,7 +352,7 @@ Resolution takes the version of each crate that crates.io published last. Withou
 It compares the dependency graph of `sr` with the graphs of Cargo and of Buck2. A copy is each version of a crate after the first one.
 Reindeer writes the build files of Buck2 and takes its versions from Cargo. The tool applies the rule of Reindeer before Cargo resolves.
 Reindeer takes the newest line of a range such as `>=2, <8`. It stops at an open range such as `>=2` until a person writes a rule.
-When the graphs of `sr` and Cargo differ, Cargo gets only the packages that `sr` chose. `sr` fails when Cargo does not give that graph.
+When the graphs of `sr` and Cargo differ, Cargo reads the graph of `sr` as a lock. `sr` fails when Cargo does not give that graph.
 A resolve that takes more than 10 seconds also fails. Give `--index COMMIT` last to repeat a run with the same commit of the index.
 
 Then it builds and tests 100 crates whose graphs differ, the popular ones first. A crate often carries the lock of its author, which

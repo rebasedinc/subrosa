@@ -1176,7 +1176,7 @@ impl Session {
             return Ok(None);
         }
         // The outputs of an action that saw a change can hold either state, also when each input reads as it did.
-        let found = self.engine.drifted(runtime).await?;
+        let found = self.engine.torn(runtime).await?;
         Ok(changed.or(found).map(|path| stale(&path, root)))
     }
 

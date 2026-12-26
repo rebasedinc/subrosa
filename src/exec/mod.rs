@@ -575,8 +575,8 @@ async fn execute(
         cx.get::<PathKind>(&tracer.library().to_path_buf()).await?;
     }
     errors.extend(exec.end(cx.runtime()).await);
-    // The outcome of a run whose input changed holds only in this run, so the next build keys each action again. An
-    // input that another writer than the build moved fails it. Times that cannot show that an input stayed
+    // The outcome of a run whose input changed holds only in this run, so the next build keys each action again. A
+    // source that another writer than the build moved fails it. Times that cannot show that an input stayed
     // fail nothing: a file system with whole seconds gives them to a file written in the 2 s before the run.
     for (index, path, moved) in std::mem::take(&mut exec.drift) {
         cx.get::<Drift>(&path).await?;
@@ -829,6 +829,12 @@ async fn scope<'p>(
     let real = project::real(cx, root).await?;
     // The output directory holds the outputs of builds and the scratch files of their runs, which are no sources.
     cx.outputs([root.out_of(&real), root.out()]);
+    let paths: Vec<PathBuf> = {
+        let names = cx.names().read();
+        let paths = units.units.iter().filter(|unit| unit.place == Place::Path);
+        paths.map(|unit| real.join(names.text(unit.dir))).collect()
+    };
+    cx.sources((compilers.iter().map(|compiler| compiler.sysroot.clone())).chain(paths));
     // Each action gets the exact value of each variable of the host, as under Cargo.
     let mut host = Vec::new();
     for name in HOST {

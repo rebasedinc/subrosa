@@ -1077,11 +1077,11 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5012",
         summary: "an input changed while its action ran",
-        explanation: "A file that an action read changed while the action ran, or its times cannot show that it \
-                      did not. subrosa keeps no result of that run, so the next build runs the action again. The build \
-                      goes on with the outputs of that run. When the file shows a change from another writer than \
-                      the build, the build then fails with SR5032. Times that only cannot show that the file \
-                      stayed, such as times in whole seconds just before the run, fail nothing. Let writes to the named input finish, then rebuild the affected crate.",
+        explanation: "A file or directory that an action read changed while the action ran, or its times cannot show \
+                      that it did not. subrosa keeps no result of that run, so the next build runs the action again. \
+                      The build goes on with the outputs of that run. When another writer than the build changed a \
+                      source of the build, the build then fails with SR5032. Let writes to the named input finish, \
+                      then rebuild the affected crate.",
     },
     Code {
         code: "SR5013",
@@ -1247,9 +1247,10 @@ pub(super) const CODES: &[Code] = &[
         summary: "an input changed while subrosa used it",
         explanation: "Another writer changed a file while the command used it, so the result could mix two states of \
                       the inputs. The command fails and publishes no part of its result. A file that the command \
-                      wrote does not count, and neither does a file in the store or in `target/`. The store keeps \
-                      each result record, so the next run reuses each one that still holds. The message names the \
-                      file. Run the command again.",
+                      wrote does not count, and neither does a file in the store or in `target/`. In a build, only \
+                      the checkout, the path packages, and the compilers count. A change elsewhere is SR5012, and the \
+                      build goes on. The store keeps each result record, so the next run reuses each one that still \
+                      holds. The message names the file. Run the command again.",
     },
     Code {
         code: "SR5033",

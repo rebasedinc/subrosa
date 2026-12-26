@@ -3702,9 +3702,11 @@ impl Exec<'_> {
             })
             .await;
         // A write earlier in the build cannot reconcile two different replies to this action.
-        if let Some(name) = trace.conflicting() {
+        if let Some(path) = trace.conflicting().map(|name| trace::path(&self.root, name))
+            && cx.sourced(&path)
+        {
             super::report(cx, |report| {
-                report.changed.get_or_insert_with(|| trace::path(&self.root, name));
+                report.changed.get_or_insert(path);
             });
         }
         if run && !trace.written.is_empty() {

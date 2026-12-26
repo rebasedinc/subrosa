@@ -5138,58 +5138,120 @@ fn a_write_above_the_root_is_its_own_in_each_spelling_of_the_root() {
 /// the link, which another writer changes while the script runs. The build fails with SR5032 for that file. Catches a
 /// write that counts at `link/../shared/out.txt` in lexical normal form, the file beside the link: then the change of
 /// the other writer is a write of the run, and the build places files that can hold either state. Oracle: a
-/// change of another writer to a file that the build read fails the build.
+/// change of another writer to a source that the build read fails the build. The file is a source, because it is in the
+/// checkout. In a second layout with no link, it is in a path package outside the checkout.
 #[test]
 fn a_change_beside_the_link_of_the_root_is_no_write_of_the_run() {
-    let scratch = Scratch::new();
-    let (beside, read) = (scratch.dir.join("shared/out.txt"), scratch.dir.join("read"));
-    // The script reads the file beside the link, then tells the test so, and waits up to 30 s for the other writer.
-    let script = format!(
-        "fn main() {{\n    std::fs::write(\"../shared/out.txt\", \"\").unwrap();\n    let beside = {beside:?};\n    \
-         let first = std::fs::read(beside).unwrap();\n    std::fs::write({read:?}, \"\").unwrap();\n    \
-         let start = std::time::Instant::now();\n    \
-         while std::fs::read(beside).unwrap() == first && start.elapsed().as_secs() < 30 {{\n        \
-         std::thread::sleep(std::time::Duration::from_millis(10));\n    }}\n}}\n"
-    );
-    let root = scratch.write(
-        "repo/ws",
-        &[
-            ("subrosa.toml", "[package]\nname = \"beside\"\n"),
-            ("build.rs", &script),
-            ("src/lib.rs", ""),
-        ],
-    );
-    // A `.git` makes `repo` the top of the checkout, so the trace names the write `../shared/out.txt`.
-    for dir in ["repo/.git", "repo/shared", "shared"] {
-        fs::create_dir(scratch.dir.join(dir)).unwrap();
-    }
-    fs::write(&beside, "before").unwrap();
-    let link = scratch.dir.join("link");
-    crate::sys::fs::relink(&root, &link, true).unwrap();
-    scratch.plan(&link);
-    let writer = std::thread::spawn({
-        let beside = beside.clone();
-        move || {
+    for (git, deps) in [
+        (".git", ""),
+        ("repo/.git", "\n[deps]\nshared = { path = \"../../shared\" }\n"),
+    ] {
+        let scratch = Scratch::new();
+        let (beside, read) = (scratch.dir.join("shared/out.txt"), scratch.dir.join("read"));
+        // The script reads the file beside the link, then tells the test so, and waits up to 30 s for the other writer.
+        let script = format!(
+            "fn main() {{\n    std::fs::write(\"../shared/out.txt\", \"\").unwrap();\n    let beside = {beside:?};\n    \
+             let first = std::fs::read(beside).unwrap();\n    std::fs::write({read:?}, \"\").unwrap();\n    \
+             let start = std::time::Instant::now();\n    \
+             while std::fs::read(beside).unwrap() == first && start.elapsed().as_secs() < 30 {{\n        \
+             std::thread::sleep(std::time::Duration::from_millis(10));\n    }}\n}}\n"
+        );
+        let shared = "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        let mut root = scratch.write(
+            "repo/ws",
+            &[
+                ("subrosa.toml", &format!("[package]\nname = \"beside\"\n{deps}")),
+                ("build.rs", &script),
+                ("src/lib.rs", ""),
+                ("../../shared/Cargo.toml", shared),
+                ("../../shared/src/lib.rs", ""),
+                ("../../shared/out.txt", "before"),
+            ],
+        );
+        for dir in [git, "repo/shared"] {
+            fs::create_dir(scratch.dir.join(dir)).unwrap();
+        }
+        if deps.is_empty() {
+            let link = scratch.dir.join("link");
+            crate::sys::fs::relink(&root, &link, true).unwrap();
+            root = link;
+        }
+        scratch.plan(&root);
+        let writer = std::thread::spawn(move || {
             let start = std::time::Instant::now();
             while !read.exists() && start.elapsed().as_secs() < 60 {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             fs::write(&beside, "after").unwrap();
-        }
-    });
-    let (build, _) = scratch.run(&link, Mode::Build);
-    writer.join().unwrap();
-    // The trace names the file as the script names it, or at its real path.
-    let named = (build.stale.as_ref()).and_then(|stale| {
-        let (path, _) = stale.message.strip_prefix('`')?.split_once('`')?;
-        Some((stale.code, fs::canonicalize(path).ok()?))
-    });
-    assert_eq!(
-        named,
-        Some(("SR5032", fs::canonicalize(&beside).unwrap())),
-        "{:?}",
-        build.stale
-    );
+        });
+        let (build, _) = scratch.run(&root, Mode::Build);
+        writer.join().unwrap();
+        // The trace names the file from the root, as the script names it, or at its real path.
+        let named = (build.stale.as_ref()).and_then(|stale| {
+            let (path, _) = stale.message.strip_prefix('`')?.split_once('`')?;
+            Some((stale.code, Path::new(path).ends_with("shared/out.txt")))
+        });
+        assert_eq!(named, Some(("SR5032", true)), "{git}: {:?}", build.stale);
+    }
+}
+
+/// Contract: a change outside the project ends no build. A script looks at a directory beside the project until it sees
+/// a change. Another program changes that directory until the build ends, as a shell changes the home directory and
+/// `xcrun` its cache. The build passes, SR5012 names the change, and the run of the script keeps no result. Catches
+/// SR5032 for a new name in a directory, for new bytes of a file, and for two sizes of one file, while the script runs
+/// and also after it (2026-12-26). Oracle: Cargo, whose build passes.
+#[test]
+fn a_change_outside_the_project_ends_no_build() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let scratch = Scratch::new();
+    for (at, look) in [
+        "std::fs::read_dir(DIR).unwrap().count()",
+        "std::fs::read(FILE).unwrap()",
+        "std::fs::metadata(FILE).unwrap().len()",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let beside = scratch.dir.join(format!("beside-{at}"));
+        let cache = beside.join("cache");
+        fs::create_dir(&beside).unwrap();
+        fs::write(&cache, "").unwrap();
+        let script = format!(
+            "const DIR: &str = {beside:?};\nconst FILE: &str = {cache:?};\n\nfn main() {{\n    \
+             println!(\"cargo::metadata=dir={{DIR}}{{FILE}}\");\n    \
+             let (first, start) = ({look}, std::time::Instant::now());\n    \
+             while {look} == first && start.elapsed().as_secs() < 30 {{\n        \
+             std::thread::sleep(std::time::Duration::from_millis(5));\n    }}\n}}\n"
+        );
+        let files = [
+            ("subrosa.toml", "[package]\nname = \"looks\"\n"),
+            ("build.rs", script.as_str()),
+            ("src/lib.rs", ""),
+        ];
+        let root = scratch.write(&format!("looks-{at}"), &files);
+        scratch.plan(&root);
+        let ended = AtomicBool::new(false);
+        let (build, _) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for name in (0..30_000).take_while(|_| !ended.load(Ordering::Relaxed)) {
+                    fs::write(beside.join(name.to_string()), "").unwrap();
+                    fs::write(&cache, name.to_string()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            });
+            let ran = scratch.run(&root, Mode::Build);
+            ended.store(true, Ordering::Relaxed);
+            ran
+        });
+        let codes: Vec<&str> = build.warnings.iter().map(|warning| warning.code).collect();
+        let stale = build.stale.as_ref().map(|stale| &stale.message);
+        assert_eq!((codes, stale), (vec!["SR5012"], None), "{look}");
+        let (store, outcome) = (scratch.store(), build.outcome.unwrap());
+        let kept: Vec<bool> = (outcome.done().filter(|done| done.run))
+            .map(|done| store.result(&store::key(&done.invocation, &done.observed)).is_some())
+            .collect();
+        assert_eq!(kept, [false], "{look}");
+    }
 }
 
 /// Contract: a file or a directory that another writer changes after the start of a run, and before the run reads or
@@ -6580,12 +6642,12 @@ fn a_directory_query_that_its_program_stops_keys_the_entries_that_it_returned() 
 
 /// Contract: a change of the entries that a directory query returned, while its program runs, is a change of the
 /// directory. A build script asks for `..\sdk\*.dll`, and the test makes `late.dll` while the script holds the
-/// connection of the test. The build warns with SR5012 and fails with SR5032, each for `sdk`. Catches a check that
-/// takes the entries after the run as those that the script received, and a message that names the search name.
-/// Oracle: the rule of SR5032 for a change of another writer to an input.
+/// connection of the test. The build warns with SR5012 for `sdk`. Catches a check that takes the entries after the run
+/// as those that the script received, and a message that names the search name. Oracle: the rule of SR5012 for a change
+/// of another writer to an input.
 #[cfg(windows)]
 #[test]
-fn a_new_entry_of_a_directory_query_while_its_program_runs_fails_the_build() {
+fn a_new_entry_of_a_directory_query_while_its_program_runs_keeps_no_result() {
     let scratch = Scratch::new();
     let (root, sdk, listener) = listing(&scratch, &dlls("searches(1);"));
     let writer = serve(&listener, &sdk, |sdk| fs::write(sdk.join("late.dll"), "").unwrap());
@@ -6597,14 +6659,8 @@ fn a_new_entry_of_a_directory_query_while_its_program_runs_fails_the_build() {
         .filter(|warning| warning.code == "SR5012")
         .map(|warning| named(&warning.message))
         .collect();
-    let sdk = fs::canonicalize(&sdk).unwrap();
-    assert_eq!(
-        (
-            drift,
-            changed.stale.as_ref().map(|stale| (stale.code, named(&stale.message)))
-        ),
-        (vec![Some(sdk.clone())], Some(("SR5032", Some(sdk))))
-    );
+    let stale = changed.stale.as_ref().map(|stale| &stale.message);
+    assert_eq!((drift, stale), (vec![fs::canonicalize(&sdk).ok()], None));
 }
 
 /// Contract: on Windows, a traced name below a skipped prefix in another

@@ -534,6 +534,8 @@ pub struct Engine {
     outputs: Vec<PathBuf>,
     /// The root of each project that the run found, as the request names it ([`Engine::root`]).
     roots: Vec<PathBuf>,
+    /// The path packages and the compilers of a build. `None` in a run with no build ([`Engine::sources`]).
+    sources: Option<FastSet<PathBuf>>,
     records: Table<Node, Record>,
     /// The stamps of input records. Most records are not inputs.
     stamps: Table<Stamp, Stamp>,
@@ -584,12 +586,12 @@ pub struct Engine {
     shared: Option<PathBuf>,
     /// What [`Engine::ownership`] found, until a root, the store, a directory of outputs, or the revision changes.
     owned: OnceCell<Ownership>,
-    /// The inputs of the last check of [`Engine::drifted`] that found no change, and those at a path that the run does
-    /// not own. Both hold while the ownership of their revision holds and the run writes nothing.
-    drift: Option<(Vec<NodeId>, Vec<NodeId>)>,
+    /// The inputs of the last check of [`Engine::moved`] that found no change, and those that it verified. Both hold
+    /// for a check of the same kind, while the ownership of their revision holds and the run writes nothing.
+    drift: Option<(bool, Vec<NodeId>, Vec<NodeId>)>,
 }
 
-type Ownership = (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>);
+type Ownership = (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>, Option<Vec<PathBuf>>);
 
 impl fmt::Debug for Engine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1021,9 +1023,19 @@ impl Cx<'_> {
         self.engine.linked(path)
     }
 
-    /// Whether a change of `path` comes from another writer than this run ([`Engine::own`]).
+    /// Whether a change of `path` ends the command ([`Engine::foreign`]).
     pub(crate) fn foreign(&self, path: &Path) -> bool {
-        !self.engine.own(path)
+        self.engine.foreign(path)
+    }
+
+    /// Whether `path` is in the sources of the build ([`Engine::sources`]).
+    pub(crate) fn sourced(&self, path: &Path) -> bool {
+        self.engine.sourced(path)
+    }
+
+    /// Takes `dirs` as the path packages and the compilers of a build ([`Engine::sources`]).
+    pub(crate) fn sources(&mut self, dirs: impl IntoIterator<Item = PathBuf>) {
+        self.engine.sources(dirs);
     }
 
     /// Takes each of `dirs` as a directory of outputs ([`Engine::outputs`]).
@@ -1061,6 +1073,7 @@ impl Engine {
             held: 0,
             outputs: Vec::new(),
             roots: Vec::new(),
+            sources: None,
             records: Table::default(),
             stamps: Table::default(),
             keys: Interner::new(runtime.graph()),
@@ -1262,6 +1275,19 @@ impl Engine {
     ///
     /// The failure of an input that does not read now.
     pub async fn drifted(&mut self, runtime: &rt::Context) -> Result<Option<PathBuf>, Failure> {
+        self.moved(runtime, false).await
+    }
+
+    /// The first input of [`Engine::drifted`] whose change ends the command ([`Engine::foreign`]).
+    ///
+    /// # Errors
+    ///
+    /// The failure of an input that does not read now.
+    pub(crate) async fn torn(&mut self, runtime: &rt::Context) -> Result<Option<PathBuf>, Failure> {
+        self.moved(runtime, true).await
+    }
+
+    async fn moved(&mut self, runtime: &rt::Context, sources: bool) -> Result<Option<PathBuf>, Failure> {
         let inputs: Vec<NodeId> = (self.records.iter_enumerated())
             .filter(|(_, record)| {
                 record.verified_at == self.revision
@@ -1271,9 +1297,14 @@ impl Engine {
             .collect();
         // Each path needs its ownership once. A repeated check of the same inputs takes the last answer.
         let read: Vec<NodeId> = match self.drift.take() {
-            Some((last, read)) if last == inputs && self.owned.get().is_some() => read,
+            Some((kind, last, read)) if kind == sources && last == inputs && self.owned.get().is_some() => read,
             _ => (inputs.iter().copied())
-                .filter(|&id| self.path_of(&self.records[id]).is_none_or(|path| !self.own(&path)))
+                .filter(|&id| {
+                    (self.path_of(&self.records[id])).is_none_or(|path| match sources {
+                        true => self.foreign(&path),
+                        false => !self.own(&path),
+                    })
+                })
                 .collect(),
         };
         let (started, owned) = (self.started, self.owned.take());
@@ -1293,7 +1324,7 @@ impl Engine {
         for &id in &read {
             self.records[id].verified_at = self.revision;
         }
-        self.drift = Some((inputs, read));
+        self.drift = Some((sources, inputs, read));
         self.held = self.work.computed.len();
         Ok(None)
     }
@@ -1404,6 +1435,15 @@ impl Engine {
         }
     }
 
+    /// Takes `dirs` as the path packages and the compilers of a build. With the root of each project and its checkout,
+    /// they hold the sources of the build. A process of the build can look at each other path of the host too, as a
+    /// search for a tool lists each directory above the project. Any program can change such a path at any time. The
+    /// action that saw the change keeps no result, and the build goes on ([`Engine::foreign`]).
+    pub(crate) fn sources(&mut self, dirs: impl IntoIterator<Item = PathBuf>) {
+        self.sources.get_or_insert_default().extend(dirs);
+        self.owned.take();
+    }
+
     /// Records that a process of this run linked the file `path`, the input of the name that its trace gives.
     /// The link moved the change time of the file, so the late-read check takes its modification time in place of
     /// its change time (`inputs::unlinked`). A change of its identity, its size, or its modification time is still a
@@ -1464,7 +1504,7 @@ impl Engine {
     }
 
     /// Each input that this revision read after a change at or after the start of the revision, from another writer
-    /// than this run, in the order of the reads. Another input of the revision can then hold a value from
+    /// than this run, in the order of the reads. A build gives only its sources. Another input can then hold a value from
     /// before that change, so the inputs of the revision can mix two states. [`Engine::drifted`] then shows whether each
     /// one still holds, and a read before a check that found each one holding counts no more. It gives no path when each
     /// other stamp of the revision shows a change before its start. It takes no stat.
@@ -1479,7 +1519,7 @@ impl Engine {
             if self.linked.contains(&path) && !stamp.unlinked().late(self.started) {
                 return None;
             }
-            (!self.own(&path)).then_some(path)
+            self.foreign(&path).then_some(path)
         })
     }
 
@@ -1490,16 +1530,38 @@ impl Engine {
     /// Each directory that holds no source, and the root of each project of the run with its real path
     /// ([`Engine::root`]). The root of the store, its real path, and each directory of outputs that a build names
     /// ([`Engine::outputs`]) hold no source. The store seals each output and source, and an output of a run is its own.
+    /// The third value is each directory that holds sources of a build ([`Engine::sources`]), in both spellings.
     /// Each real path takes a call to the host, so the first use in a revision finds them, and later uses keep them.
     fn ownership(&self) -> &Ownership {
         self.owned.get_or_init(|| {
             let real = |dir: &PathBuf| crate::sys::fs::real(dir).ok();
             let stores = (self.shared.iter()).flat_map(|store| [Some(store.clone()), real(store)]);
-            let roots = (self.roots.iter()).filter_map(|root| Some((root.clone(), real(root)?)));
-            (
-                stores.flatten().chain(self.outputs.iter().cloned()).collect(),
-                roots.collect(),
-            )
+            let roots: Vec<_> = (self.roots.iter())
+                .filter_map(|root| Some((root.clone(), real(root)?)))
+                .collect();
+            let sources = self.sources.as_ref().map(|dirs| {
+                let tops = (roots.iter()).filter_map(|(_, root)| crate::sys::fs::checkout(root).map(Path::to_path_buf));
+                let dirs = (dirs.iter().chain(&self.roots)).flat_map(|dir| [Some(dir.clone()), real(dir)]);
+                tops.chain(dirs.flatten()).collect()
+            });
+            let unsourced = stores.flatten().chain(self.outputs.iter().cloned()).collect();
+            (unsourced, roots, sources)
+        })
+    }
+
+    /// Whether a change of `path` ends the command: another writer than this run made it, and `path` is in the sources of
+    /// the build.
+    fn foreign(&self, path: &Path) -> bool {
+        self.sourced(path) && !self.own(path)
+    }
+
+    /// Whether `path` is in the sources of the build ([`Engine::sources`]). A command with no build takes each path.
+    fn sourced(&self, path: &Path) -> bool {
+        self.ownership().2.as_ref().is_none_or(|sources| {
+            let holds = |path: &Path| sources.iter().any(|dir| path.starts_with(dir));
+            let plain = !path.components().any(|part| part == Component::ParentDir);
+            plain && holds(path)
+                || holds(&crate::sys::fs::real_name(path).unwrap_or_else(|| crate::sys::fs::normal(path)))
         })
     }
 
@@ -1511,7 +1573,7 @@ impl Engine {
     /// On Unix, `..` after a link names the parent of the target of the link, so the lexical form can name
     /// another file. A path with no real path, also through its directory, is no write of the run.
     fn own(&self, path: &Path) -> bool {
-        let (unsourced, roots) = self.ownership();
+        let (unsourced, roots, _) = self.ownership();
         let (normal, other) = spellings(path, roots);
         if let Some(other) = other {
             return unsourced.iter().any(|dir| normal.starts_with(dir))

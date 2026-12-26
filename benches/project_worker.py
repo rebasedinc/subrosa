@@ -501,11 +501,12 @@ def packages(plan, operation, projects, out):
 def resolution(plan, out):
     """Compare the graphs of each crate. Return the date of the index, and 100 crates whose graphs differ, the popular ones first."""
     tool = ROOT / "tools/resolve-compare"
-    # The tests prove the meaning of each group and the rule of Buck2. They also build the program.
-    execute(["cargo", "test", "--quiet", "--locked", "--release"], tool, 3600)
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory() as temp, ThreadPoolExecutor(1) as pool:
         index, roots = Path(temp) / "index", Path(temp) / "roots"
-        checkout(INDEX, plan["index"], index)
+        fetched = pool.submit(checkout, INDEX, plan["index"], index)
+        # The tests prove the meaning of each group and the rule of Buck2. They also build the program.
+        execute(["cargo", "test", "--quiet", "--locked", "--release"], tool, 3600)
+        fetched.result()
         args = [tool / "target/release/resolve-compare", "campaign", index, out, "--threads", str(os.cpu_count() or 1)]
         if plan["projects"]:
             roots.write_text("".join(project + "\n" for project in plan["projects"]), encoding="utf-8")

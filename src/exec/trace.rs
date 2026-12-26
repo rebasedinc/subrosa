@@ -2020,6 +2020,7 @@ impl Seen {
         // an uncacheable action. Each state that the run saw of a directory must be the state before the run, or one
         // that the tracer sampled after a write of the run to an entry. So no other writer hides behind that write.
         let mut moved = None;
+        let written = std::cell::OnceCell::<FastSet<PathBuf>>::new();
         let mut metadata = BTreeMap::<_, FastMap<_, _>>::new();
         let outputs = place.0.join("target");
         for (call, replies) in std::mem::take(&mut self.metadata) {
@@ -2116,7 +2117,8 @@ impl Seen {
                     Err(change) => change,
                 };
                 // The reply of an open file names its real path, and the run can write it through a link.
-                if (self.written.iter()).any(|path| fs::real(path).is_ok_and(|path| path == changed)) {
+                let real = || self.written.iter().filter_map(|path| fs::real_name(path)).collect();
+                if written.get_or_init(real).contains(changed) {
                     continue;
                 }
                 self.impure

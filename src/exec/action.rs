@@ -4299,13 +4299,7 @@ impl Rule {
 /// saved workspace, refuses no path outside them either. The kernel checks the real path, so a path into the output
 /// directory can lead through a link into a tree of the store.
 pub(super) fn refused(paths: &[PathBuf], writes: &[PathBuf], kept: &[PathBuf]) -> Vec<PathBuf> {
-    let real = |path: &Path| match (crate::sys::fs::real(path), path.parent(), path.file_name()) {
-        (Ok(real), ..) => real,
-        (Err(_), Some(dir), Some(name)) => {
-            crate::sys::fs::real(dir).map_or_else(|_| path.to_path_buf(), |dir| dir.join(name))
-        }
-        (Err(_), ..) => path.to_path_buf(),
-    };
+    let real = |path: &Path| crate::sys::fs::real_name(path).unwrap_or_else(|| path.to_path_buf());
     let [writes, kept] = [writes, kept].map(|dirs| dirs.iter().map(|dir| real(dir)).collect::<Vec<PathBuf>>());
     let mut outside: Vec<PathBuf> = Vec::new();
     for path in paths.iter().map(|path| real(path)) {

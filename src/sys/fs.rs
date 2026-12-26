@@ -175,6 +175,14 @@ pub(crate) fn real(path: &Path) -> io::Result<PathBuf> {
     Ok(plain(fs::canonicalize(path)?))
 }
 
+/// The real path of `path`. An entry that is gone takes the real path of its directory. `None` when that is gone too.
+pub(crate) fn real_name(path: &Path) -> Option<PathBuf> {
+    match real(path) {
+        Ok(real) => Some(real),
+        Err(_) => Some(real(path.parent()?).ok()?.join(path.file_name()?)),
+    }
+}
+
 /// The extended form `\\?\` of an absolute path, which keeps the trailing spaces and dots of a name.
 #[cfg(windows)]
 pub(crate) fn verbatim(path: &Path) -> PathBuf {

@@ -278,6 +278,31 @@ fn main() {
     assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 6 reused\n");
 }
 
+/// Contract: a file that a run makes and removes is no input of the run, also with a directory behind a link. The reply of
+/// the open file names its real path. The shell of macOS makes such a file in `/var/tmp` for each here-document, and
+/// `/var` is a link. Catches SR5012, and a script that runs again in each build. Oracle: the fixture, by hand.
+#[cfg(unix)]
+#[test]
+fn a_script_keeps_its_result_when_it_removes_its_own_file_behind_a_link() {
+    let scratch = Scratch::new("removed-file");
+    let beside = scratch.0.parent().unwrap();
+    std::os::unix::fs::symlink(beside, beside.join("link")).unwrap();
+    scratch.write(
+        "app/build.rs",
+        &r#"fn main() {
+    let file = std::fs::File::create_new(GONE).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    std::fs::remove_file(GONE).unwrap();
+}
+"#
+        .replace("GONE", &format!("{:?}", beside.join("link/gone"))),
+    );
+    let first = scratch.sr(&["build"]);
+    assert_eq!(first.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&first.stderr).contains("SR5012"));
+    assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 4 reused\n");
+}
+
 /// A generator can write inside a directory while an editor replaces that directory. The build must reject both revisions together.
 /// The fixture renames the original directory between reads. The new native identity must cause SR5032.
 #[test]

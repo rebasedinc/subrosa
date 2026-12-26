@@ -1524,12 +1524,8 @@ impl Engine {
         if !parent && unsourced.iter().any(|dir| path.starts_with(dir)) {
             return true;
         }
-        // An entry that is gone takes the real path of its directory, as its write does (`exec::action`).
-        let real = || match crate::sys::fs::real(path) {
-            Ok(real) => Some(real),
-            Err(_) => Some(crate::sys::fs::real(path.parent()?).ok()?.join(path.file_name()?)),
-        };
-        real().is_some_and(|real| unsourced.iter().any(|dir| real.starts_with(dir)) || self.rewritten(&real))
+        crate::sys::fs::real_name(path)
+            .is_some_and(|real| unsourced.iter().any(|dir| real.starts_with(dir)) || self.rewritten(&real))
     }
 
     /// Whether the run wrote `path` itself, or an entry of the directory `path`, or a directory that held `path`, which

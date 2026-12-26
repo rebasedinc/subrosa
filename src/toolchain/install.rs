@@ -58,7 +58,7 @@ const RUST_DIST: &str = "https://static.rust-lang.org/dist";
 const NOTED: u64 = 8 << 20;
 
 /// The rate at which a host with no note of its own decodes xz input, in bytes each second: an M1 Pro.
-const DECODE: f64 = 23e6;
+const DECODE: f64 = 29e6;
 
 /// The bytes of the gzip archive of a component for each byte of its xz archive.
 const RATIO: f64 = 1.6;
@@ -1096,7 +1096,7 @@ fn origin(dist: &Location) -> String {
 
 /// Whether an install takes the xz archive of a component. With no note of
 /// the rate of the link to the dist at `origin`, it does. Otherwise, does so while the rate shared by `downloads`
-/// stays below 1.6 times host xz decoding throughput. Uses the throughput note, otherwise 23 MB/s.
+/// stays below 1.6 times host xz decoding throughput. Uses the throughput note, otherwise 29 MB/s.
 fn prefers_xz(rates: &Path, origin: &str, downloads: usize) -> bool {
     let Some(link) = noted(rates, &format!("link {origin}")) else {
         return true;

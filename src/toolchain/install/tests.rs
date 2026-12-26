@@ -537,7 +537,7 @@ fn an_install_from_xz_and_one_from_gzip_give_one_record() {
 
 /// Contract: a download takes xz while the rate that the store notes for
 /// the link to the origin of the dist, shared by the downloads at once, stays below 1.6 times the noted rate of the xz
-/// decode of the host, or 23 MB/s with no such note. With no note of the link, it takes xz. A note of no positive
+/// decode of the host, or 29 MB/s with no such note. With no note of the link, it takes xz. A note of no positive
 /// finite rate counts as none, and a download shorter than 8 MB notes no rate. Catches a choice that ignores the note
 /// of the link or reads the note of another origin, and a choice against the decode note or the default rate. Catches
 /// downloads at once that each take the whole rate, xz at exactly 1.6 times the rate, and a short download that notes

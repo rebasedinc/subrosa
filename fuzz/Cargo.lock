@@ -192,7 +192,7 @@ source = "git+https://github.com/rebasedinc/rsc?branch=main#7c790b40954ebcfd252a
 [[package]]
 name = "rscodec"
 version = "0.3.0"
-source = "git+https://github.com/loadingalias/rscodec?branch=main#16dea169cf454ca16c7cd75197cd27e1140fc196"
+source = "git+https://github.com/loadingalias/rscodec?branch=main#521f4476647f64a8be6e0c674a8a9197c3298ad8"
 dependencies = [
  "rscrypto",
 ]

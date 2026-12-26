@@ -29,5 +29,4 @@ reset (0xa0), and a dictionary reset (0xe0). `xz -dc` decompresses it and checks
 short rep follows it in state 7. Its last symbol is a match of 273 bytes that passes the end of the first window of
 64 KiB. A decoder that traces the symbols shows each of these.
 
-`cases.txt` holds the length and the SHA-256 of the bytes that `xz -dc` decompresses from each file that the reader
-reads. The reader refuses `text-crc64.xz` and `text-x86.xz`.
+`cases.txt` holds the length and the SHA-256 of the bytes that `xz -dc` decompresses from each file.

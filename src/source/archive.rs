@@ -79,7 +79,7 @@ pub enum Refused {
     /// The gzip member breaks a rule.
     Gzip(gzip::Error),
     /// The xz stream breaks a rule.
-    Xz(xz::Error),
+    Xz(xz::ErrorKind),
     /// The tar archive breaks a rule.
     Tar(tar::Error),
     /// An entry breaks a rule of the writer.
@@ -108,7 +108,7 @@ impl fmt::Display for Refused {
                 )
             }
             Self::Gzip(error) => write!(f, "the archive is not a valid gzip member: {}", error.rule),
-            Self::Xz(error) => write!(f, "the archive is not a valid xz stream: {}", error.rule),
+            Self::Xz(error) => write!(f, "the archive is not a valid xz stream: {error}"),
             Self::Tar(error) => write!(f, "the archive is not a valid tar archive: {}", error.rule),
             Self::Entry { path, rule } => write!(f, "the entry `{path}` {rule}"),
             Self::Bomb { bound } => write!(f, "the entries of the archive hold more than {bound} bytes"),
@@ -146,7 +146,7 @@ pub(crate) struct Reading {
 #[derive(Debug)]
 enum Decompress {
     Gzip(gzip::Reader),
-    Xz(Box<xz::Reader>),
+    Xz(xz::Reader),
 }
 
 impl Reading {
@@ -155,7 +155,7 @@ impl Reading {
         Self {
             hash: Sha256Stream::default(),
             decompress: match xz {
-                true => Decompress::Xz(Box::default()),
+                true => Decompress::Xz(xz::Reader::default()),
                 false => Decompress::Gzip(gzip::Reader::default()),
             },
             tar: tar::Reader::default(),

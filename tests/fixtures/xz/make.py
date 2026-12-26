@@ -81,13 +81,10 @@ properties = bytes([0xC0]) + chunk[1:]
 state = bytes([0xA0]) + chunk[1:5] + chunk[6:]
 lzma2 = stored(1, b"stored.\n") + properties + stored(2, b"more\n") + state + chunk + b"\x00"
 files["chunks.xz"] = stream(lzma2, b"stored.\n" + text + b"more\n" + text + text)
-# The reader refuses these: `cases.txt` lists the others.
-refused = {"text-crc64.xz", "text-x86.xz"}
 lines = []
 for name in sorted(files):
     open(os.path.join(out, name), "wb").write(files[name])
     plain = subprocess.run(["xz", "-dc"], input=files[name], capture_output=True, check=True).stdout
-    if name not in refused:
-        lines.append(f"{name} {len(plain)} {hashlib.sha256(plain).hexdigest()}")
+    lines.append(f"{name} {len(plain)} {hashlib.sha256(plain).hexdigest()}")
 open(os.path.join(out, "cases.txt"), "w").write("\n".join(lines) + "\n")
 print("\n".join(lines))

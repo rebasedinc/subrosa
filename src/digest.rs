@@ -328,7 +328,7 @@ impl B3Stream {
     }
 }
 
-/// The CRC-32 of gzip (RFC 1952), as it streams: the check of each member that `sr` writes, and of each block of xz.
+/// The CRC-32 of gzip (RFC 1952), as it streams: the check of each member that `sr` writes.
 #[derive(Clone, Debug, Default)]
 pub struct Crc32(rscrypto::checksum::Crc32);
 

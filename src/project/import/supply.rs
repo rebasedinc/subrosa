@@ -123,7 +123,7 @@ pub(super) fn convert(
                     (true, "advisories", "db-urls") => {
                         strings(&doc, value).filter(|urls| !urls.is_empty()).map(|urls| {
                             for (index, url) in urls.into_iter().enumerate() {
-                                report.push(source_review(
+                                report.extend(source_review(
                                     &mut advisory_sources,
                                     file,
                                     format!("{path}[{index}]"),
@@ -134,7 +134,7 @@ pub(super) fn convert(
                     }
                     (false, _, _) if audit_setting(&mut audit, &doc, &path, value) => Some(()),
                     (false, "database", "url") => field("url")
-                        .map(|url| report.push(source_review(&mut advisory_sources, file, path.clone(), url))),
+                        .map(|url| report.extend(source_review(&mut advisory_sources, file, path.clone(), url))),
                     (true, "graph", "exclude") => strings(&doc, value)
                         .filter(|specs| {
                             specs
@@ -1267,25 +1267,35 @@ fn unconverted_keys(doc: &Document<'_>, node: &Node<'_>, file: &str, path: &str,
     }
 }
 
-/// Never repeat a credential or follow a checkout URL during import.
-fn source_review(sources: &mut std::collections::BTreeSet<String>, file: &str, path: String, url: &str) -> Line {
+/// Never repeat a credential or follow a checkout URL during import. The database of RustSec needs no review, because
+/// each audit reads it.
+fn source_review(
+    sources: &mut std::collections::BTreeSet<String>,
+    file: &str,
+    path: String,
+    url: &str,
+) -> Option<Line> {
+    let origin = crate::vcs::Origin::parse(url, crate::vcs::Author::User);
+    if origin.is_ok_and(|origin| origin.canonical() == "https://github.com/rustsec/advisory-db") {
+        return None;
+    }
     if !crate::format::log::AdvisorySet::source(url) {
-        return line(
+        return Some(line(
             "SR3003",
             file,
             path,
             "supply an HTTPS source without credentials, a query or a fragment. Keep the external check",
-        );
+        ));
     }
     sources.insert(url.to_owned());
-    line(
+    Some(line(
         "SR3006",
         file,
         path,
         &format!(
             "review the source `{url}` and its publisher key outside the checkout. Set `advisory-trust` and `advisory-dir`"
         ),
-    )
+    ))
 }
 
 fn unconverted(file: &str, path: &str) -> Line {

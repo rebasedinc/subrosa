@@ -7008,6 +7008,7 @@ fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
 
 /// A read-only Cargo audit must name each gap once, including the implicit executable scan. An empty store
 /// exposes an attempted fetch. The complete tree catches generated manifests under target or beside Cargo.toml.
+/// The URL of the RustSec database is no gap, because each audit reads that database.
 #[test]
 fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
     let scratch = scratch::Scratch::new("audit-policy").unwrap();
@@ -7027,7 +7028,7 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
             ),
             (
                 "deny.toml",
-                "[graph]\nexclude-dev=true\n[advisories]\ndb-urls=['https://example.org/team','https://secret@example.org/untrusted']\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\nbypass=[{crate='review',build-script-hash='invalid'}]\n",
+                "[graph]\nexclude-dev=true\n[advisories]\ndb-urls=['https://example.org/team','https://secret@example.org/untrusted','https://github.com/RustSec/advisory-db.git']\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\nbypass=[{crate='review',build-script-hash='invalid'}]\n",
             ),
             (
                 ".cargo/audit.toml",

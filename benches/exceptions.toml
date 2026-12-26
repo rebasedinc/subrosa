@@ -38,12 +38,6 @@ cause = "SR1003. A profile sets the unstable `panic = \"immediate-abort\"`."
 until = 2027-03-31
 
 [[supply-chain]]
-project = "oxc-project/oxc"
-workspace = "."
-cause = "SR6019. The import takes the RustSec URL in `db-urls` as a foreign source that needs a signature."
-until = 2027-03-31
-
-[[supply-chain]]
 project = "zed-industries/zed"
 workspace = "."
 cause = "SR1003. The audit of the Cargo files reads the root of the Git source of `[patch]`, and that file has no `[package]`."

@@ -5,7 +5,9 @@ set -euo pipefail
 if [[ ${1-} != --in-scope ]]; then
   controllers=memory
   if [[ ${1-} == --benchmark ]]; then controllers="memory io"; fi
-  exec sudo -n -E /usr/bin/systemd-run --scope --quiet -p "Delegate=$controllers" -p "User=$(id -un)" \
+  # The sudo of Ubuntu 26.04 has no `-E`. Without the names, a check there loses its settings and still passes.
+  exec sudo -n --preserve-env="$(compgen -e | paste -sd, -)" \
+    /usr/bin/systemd-run --scope --quiet -p "Delegate=$controllers" -p "User=$(id -un)" \
     /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
     /usr/bin/env "PATH=$PATH" "HOME=$HOME" "$0" --in-scope "$@"
 fi

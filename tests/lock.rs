@@ -2679,11 +2679,13 @@ fn the_lock_of_a_domain_records_its_compiler() {
 /// Contract: the machine key `dist` takes the URL of a dist, such as a mirror, as it takes a
 /// directory. `sr lock` GETs the channel manifest's `.sha256` at its rustup-style path, then the manifest. Verifies
 /// SHA-256 and records the build toolchain. The store retains manifests by SHA-256. Fresh locks fetch only `.sha256`:
-/// 91 bytes versus the 943 KB 1.99.1 manifest. Installation reuses manifests without requests. A manifest of other
+/// 91 bytes versus the 943 KB 1.99.1 manifest. The manifest of a date does not change, so a fresh lock with it sends no
+/// request and works offline. Installation reuses manifests without requests. A manifest of other
 /// bytes is SR2004. Missing channel `.sha256` files (404) cause SR6006 naming dist and path. static.rust-lang.org
 /// publishes one per manifest, and rustup requires it. Catches URLs treated as directories, incorrect manifest paths
-/// or store names, missing stored manifests, and redundant GETs. Also catches omitted digest checks and 404 treated
-/// as request failure. Oracle: the fixture manifest and its SHA-256 (`shasum -a 256`), and the log of the origin.
+/// or store names, missing stored manifests, and redundant GETs, such as one in each new worktree of a dated nightly.
+/// Also catches omitted digest checks and 404 treated as request failure. Oracle: the fixture manifests and their
+/// SHA-256 (`shasum -a 256`), and the log of the origin.
 #[test]
 fn a_lock_records_the_build_toolchain_from_a_dist_at_a_url() {
     let scratch = Scratch::new("toolchain-url", "");
@@ -2732,6 +2734,32 @@ fn a_lock_records_the_build_toolchain_from_a_dist_at_a_url() {
     assert_eq!(fresh.status.code(), Some(0), "{}", text(&fresh.stderr));
     assert_eq!(scratch.read("project/subrosa.lock"), stable);
     assert_eq!(origin::taken(&log), ["/dist/channel-rust-stable.toml.sha256 200"]);
+    // The first lock with a date asks the dist. The next fresh lock runs offline.
+    let dated = "2026-10-15/channel-rust-nightly.toml";
+    let sum = format!("{dated}.sha256");
+    fs::create_dir(served.join("dist/2026-10-15")).unwrap();
+    for name in [dated, &sum] {
+        fs::copy(fixtures.join(name), served.join("dist").join(name)).unwrap();
+    }
+    scratch.write(
+        "project/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[toolchain]\nchannel = \"nightly-2026-10-15\"\n",
+    );
+    for (network, requests) in [
+        (None, vec![format!("/dist/{dated} 200"), format!("/dist/{sum} 200")]),
+        (Some("--offline"), Vec::new()),
+    ] {
+        fs::remove_file(scratch.0.join("project/subrosa.lock")).unwrap();
+        scratch.forget();
+        let args: Vec<&str> = ["lock", "--set", &dist].into_iter().chain(network).collect();
+        let output = scratch.sr("registry", &args);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let record = "channel = \"nightly-2026-10-15\"\nrelease = \"1.101.0-nightly\"\ndate = \"2026-10-15\"\n\
+                      commit = \"7df81381d027710708209f36b98d11b1c88f8d2e\"\n\
+                      manifest = \"sha256:dca34741bcb5126567588eedd15432d8605928b0e6183447bac61a21be0a7b24\"\n";
+        assert_eq!(scratch.read("project/subrosa.lock"), toolchain_locked(record));
+        assert_eq!(origin::taken(&log), requests);
+    }
     // A manifest whose bytes differ from its `.sha256` file is refused.
     let channel = |name: &str| {
         let manifest = format!("[package]\nname = \"app\"\n\n[toolchain]\nchannel = \"{name}\"\n");

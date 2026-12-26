@@ -1184,8 +1184,8 @@ fn head(path: &Path) -> Option<(String, B3)> {
 pub(crate) enum Notes {
     /// Cargo translations and locked withdrawal facts under their inputs and index digests.
     CargoLock,
-    /// The payload of each index file that subrosa fetched, under its URL. The key of a note names the format of
-    /// the index records, so a new format starts with no note.
+    /// The payload of each index file that subrosa fetched, under its URL, and the `.sha256` file of each channel manifest
+    /// of a date. The key of a note names the format of the index records, so a new format starts with no note.
     Fetch,
     /// The notes of each checksum log: the latest accepted checkpoint, a lookup by byte digest, or a proven-entry mark.
     Log,

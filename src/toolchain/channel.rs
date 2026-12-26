@@ -13,7 +13,7 @@ use crate::{
         toml,
     },
     source::{Location, Origins},
-    store::Store,
+    store::{Notes, Store},
     sys::net::client::{Class, Method},
 };
 
@@ -168,7 +168,8 @@ pub(crate) fn published(bytes: &[u8]) -> Option<(Version, String, String)> {
 
 /// Channel manifest `path` in `dist`, as a fresh lock reads it. Gives bytes and SHA-256 from the adjacent `.sha256`
 /// file, which static.rust-lang.org publishes for each manifest. The store keeps each manifest by its SHA-256, so the
-/// dist gives only the `.sha256` file while the store holds the manifest.
+/// dist gives only the `.sha256` file while the store holds the manifest. The manifest of a date does not change, so the
+/// store also keeps its `.sha256` file, and the next lock sends no request.
 ///
 /// # Errors
 ///
@@ -176,7 +177,19 @@ pub(crate) fn published(bytes: &[u8]) -> Option<(Version, String, String)> {
 /// Request failures use SR7001 to SR7004.
 pub(crate) async fn current(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Result<(Sha256, Vec<u8>), Failure> {
     let file = format!("{path}.sha256");
-    let text = read(cx, dist, &file).await?;
+    // Only the path of a date has a directory.
+    let note = match (dist, cx.store()) {
+        (Location::Url(base), Some(store)) if path.contains('/') => {
+            Some((Store::new(store.to_path_buf()), format!("{base}/{file}")))
+        }
+        _ => None,
+    };
+    let noted = note.clone();
+    let kept = move || noted.and_then(|(store, url)| store.note(Notes::Fetch, &url));
+    let (text, new) = match cx.runtime().blocking(0, kept).await {
+        Some(text) => (text, None),
+        None => (read(cx, dist, &file).await?, note),
+    };
     // `sha256sum` writes the digest, then the name of the file: `<64 hex>  channel-rust-stable.toml`.
     let word = std::str::from_utf8(&text)
         .ok()
@@ -192,6 +205,10 @@ pub(crate) async fn current(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Res
         Some(bytes) => bytes,
         None => verified(cx, dist, path, (digest, &format!("`{file}` names"))).await?,
     };
+    if let Some((store, url)) = new {
+        let keep = move || store.write_note(Notes::Fetch, &url, &text);
+        cx.runtime().blocking(0, keep).await;
+    }
     Ok((digest, bytes))
 }
 

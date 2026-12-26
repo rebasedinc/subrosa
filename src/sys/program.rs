@@ -9,17 +9,14 @@ use std::{
     pin::{Pin, pin},
     process::{Command, ExitStatus, Stdio},
     task::Poll,
-    time::Duration,
 };
 
 use tokio::io::{AsyncRead, ReadBuf};
 
-use super::rt::until;
+use super::{process::drained, rt::until};
 
 /// No queue sits between the pipes and the caller.
 const CHUNK: usize = 16 * 1024;
-/// A descendant can retain a pipe after the main program exits. Drain ready output before this deadline takes effect.
-const DRAIN: Duration = Duration::from_secs(1);
 
 /// Runs the prepared program until it exits or the caller closes its output.
 pub(crate) fn run(command: Command, emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<ExitStatus> {
@@ -74,14 +71,15 @@ async fn capture(
     let mut output = pin!(output);
     let mut exit = pin!(exit);
     match until(exit.as_mut(), output.as_mut()).await {
-        Ok(drained) => {
-            drained?;
+        Ok(read) => {
+            read?;
             exit.await
         }
         Err(status) => {
             let status = status?;
-            if let Err(drained) = until(output, tokio::time::sleep(DRAIN)).await {
-                drained?;
+            // A descendant can retain a pipe after the program exits.
+            if let Err(read) = until(output, drained()).await {
+                read?;
             }
             Ok(status)
         }

@@ -48,7 +48,7 @@ use std::{
 use tokio::io::AsyncWrite;
 use tokio::{
     io::{AsyncRead, ReadBuf},
-    time::{Instant, Sleep, sleep},
+    time::{Instant, Sleep, sleep, sleep_until},
 };
 #[cfg(unix)]
 pub(crate) use unix::direct;
@@ -64,25 +64,39 @@ use crate::sys::{
     rt::{self, Budget, Charge, Context, Mutex, Reservation, Token},
 };
 
-/// Check after 1, 2, 4, 8 and then at most 16 ms. Linux can scan all of /proc on each check.
-/// Even a busy scheduler makes at most ten more checks during the 100 ms linger.
+/// Check after 1, 2, 4, 8 and then at most 16 ms. Linux can scan all of /proc on each check. 100 ms are ten checks.
+/// The bound counts these waits and not the clock. So a pause of the machine takes one wait, and an event that comes with
+/// the end of the pause still counts.
 struct Backoff {
-    deadline: Instant,
+    left: Duration,
     delay: Duration,
 }
 
 impl Backoff {
     fn new(bound: Duration) -> Self {
         Self {
-            deadline: Instant::now() + bound,
+            left: bound,
             delay: Duration::from_millis(1),
         }
     }
 
     fn next(&mut self) -> Instant {
-        let next = self.deadline.min(Instant::now() + self.delay);
+        let wait = self.delay.min(self.left);
+        self.left -= wait;
         self.delay = (2 * self.delay).min(Duration::from_millis(16));
-        next
+        Instant::now() + wait
+    }
+
+    fn over(&self) -> bool {
+        self.left.is_zero()
+    }
+}
+
+/// Ends when the output pipes of an ended program had [`DRAIN`] to close.
+pub(in crate::sys) async fn drained() {
+    let mut wait = Backoff::new(DRAIN);
+    while !wait.over() {
+        sleep_until(wait.next()).await;
     }
 }
 
@@ -91,11 +105,11 @@ impl Tree {
     async fn wait_empty(&mut self) -> bool {
         let mut wait = Backoff::new(Duration::from_secs(1));
         while !self.empty() {
-            if Instant::now() >= wait.deadline {
+            if wait.over() {
                 return false;
             }
             self.kill();
-            tokio::time::sleep_until(wait.next()).await;
+            sleep_until(wait.next()).await;
         }
         true
     }
@@ -330,7 +344,7 @@ async fn worker_output(
         Err(exit) => {
             let status = exit?;
             // An inherited pipe must not keep a finished worker's caller waiting.
-            rt::until(sleep(DRAIN), read)
+            rt::until(drained(), read)
                 .await
                 .map_err(|()| io::ErrorKind::TimedOut)??;
             status
@@ -1596,7 +1610,8 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         deadline: spec.deadline.is_some(),
         ending: None,
         exited: None,
-        linger: None,
+        wait: Backoff::new(LINGER),
+        linger: false,
         leaked: false,
         killed: spec.observation.as_ref().map(|observation| {
             let mut killed = observation.prefix.as_os_str().to_owned();
@@ -1819,8 +1834,10 @@ struct Supervisor<'c, S> {
     /// Why the child was stopped, when it was.
     ending: Option<Status>,
     exited: Option<ExitStatus>,
+    /// The waits after the exit: for the rest of the tree, then for the end of the pipes.
+    wait: Backoff,
     /// The child exited on its own, and its tree still held a process, which can end within [`LINGER`].
-    linger: Option<Backoff>,
+    linger: bool,
     /// A process of the tree ran past [`LINGER`] after the child exited, so the tree killed it.
     leaked: bool,
     /// The file beside the records of a traced child that names each process that the tree killed at the end of the
@@ -1900,14 +1917,12 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
             // The child is gone. What it left behind after an exit of its own can end within the linger time.
             // Then the tree kills it, so its pipes close.
             self.exited = Some(exit?);
-            if self.ending.is_none() && !tree.empty() {
-                let mut linger = Backoff::new(LINGER);
-                self.timer.as_mut().reset(linger.next());
-                self.linger = Some(linger);
-            } else {
+            self.linger = self.ending.is_none() && !tree.empty();
+            if !self.linger {
                 tree.kill();
-                self.timer.as_mut().reset(Instant::now() + DRAIN);
+                self.wait = Backoff::new(DRAIN);
             }
+            self.timer.as_mut().reset(self.wait.next());
         }
         // `stop` is polled only until some ending starts, so a completed future is never polled again.
         if self.exited.is_none() && self.ending.is_none() {
@@ -1920,14 +1935,14 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
         }
         if self.timer.as_mut().poll(cx).is_ready() {
             match (self.exited, self.ending) {
-                (Some(_), _) if let Some(linger) = &mut self.linger => {
+                (Some(_), _) if self.linger => {
                     let live = !tree.empty();
-                    if live && Instant::now() < linger.deadline {
-                        self.timer.as_mut().reset(linger.next());
+                    if live && !self.wait.over() {
+                        self.timer.as_mut().reset(self.wait.next());
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
                     }
-                    self.linger = None;
+                    self.linger = false;
                     self.leaked = live;
                     let members = tree.members();
                     tree.kill();
@@ -1937,7 +1952,12 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
                     if let Some(killed) = self.killed.as_ref().filter(|_| !members.is_empty()) {
                         drop(std::fs::write(killed, crate::format::trace::killed(&members)));
                     }
-                    self.timer.as_mut().reset(Instant::now() + DRAIN);
+                    self.wait = Backoff::new(DRAIN);
+                    self.timer.as_mut().reset(self.wait.next());
+                    cx.waker().wake_by_ref();
+                }
+                (Some(_), _) if !self.wait.over() => {
+                    self.timer.as_mut().reset(self.wait.next());
                     cx.waker().wake_by_ref();
                 }
                 (Some(_), _) => {
@@ -1957,7 +1977,7 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
             }
         }
         match self.exited {
-            Some(exit) if self.linger.is_none() && pipes.iter().all(Option::is_none) => Poll::Ready(Ok(exit)),
+            Some(exit) if !self.linger && pipes.iter().all(Option::is_none) => Poll::Ready(Ok(exit)),
             _ => Poll::Pending,
         }
     }

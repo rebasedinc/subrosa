@@ -603,6 +603,60 @@ fn a_successful_child_cannot_leave_partial_output() {
     );
 }
 
+/// Contract: the output of a child is whole when the machine pauses longer than [`super::DRAIN`] after the exit, and the
+/// end of a pipe arrives after the pause. Catches a bound that counts the clock: the pause ended it, and a passed test
+/// failed without its output. Oracle: the text of the child. Its pipe hides the end during the pause, and one poll longer.
+/// The two short waits before it let the supervisor see the exit.
+#[test]
+fn a_pause_of_the_machine_loses_no_output() {
+    use std::{
+        pin::Pin,
+        task::{Poll, ready},
+    };
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    struct Late(super::Pipe, u32);
+    impl AsyncRead for Late {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            output: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let Self(pipe, polls) = self.get_mut();
+            ready!(pipe.as_mut().poll_read(cx, output))?;
+            if !output.filled().is_empty() {
+                return Poll::Ready(Ok(()));
+            }
+            *polls += 1;
+            match polls {
+                1 | 2 => std::thread::sleep(Duration::from_millis(50)),
+                3 => std::thread::sleep(Duration::from_millis(1100)),
+                4 => {}
+                _ => return Poll::Ready(Ok(())),
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+    #[cfg(unix)]
+    let talker = shell("printf text");
+    #[cfg(windows)]
+    let talker =
+        shell("$b = [Text.Encoding]::ASCII.GetBytes('text'); [Console]::OpenStandardOutput().Write($b, 0, $b.Length)");
+    let result = Runtime::new().unwrap().run(async |context| {
+        let token = context.tokens().acquire().await.unwrap();
+        let mut child = start(context, &talker, &token, std::future::pending(), |_| {})
+            .await
+            .unwrap();
+        child.pipes[0] = Some(Box::pin(Late(child.pipes[0].take().unwrap(), 0)));
+        child.end().await.unwrap()
+    });
+    assert_eq!(
+        (result.status, output(&result).0),
+        (Status::Exited(0), b"text".to_vec())
+    );
+}
+
 /// A pipe read error stops the child and leaves an incomplete capture, also when the caller pulls stdout.
 /// Catches treating a read error as EOF. Oracle: one literal prefix followed by PermissionDenied at the I/O seam.
 #[test]

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    cli::surface::{ConfigKey, SURFACE},
+    cli::surface::SURFACE,
     diagnostic::{Diagnostic, closest},
     digest::Sink,
     engine::{Cx, Failure, Query, inputs::Env},
@@ -212,13 +212,13 @@ pub fn value<'s>(settings: &'s [Setting], key: &str) -> Option<&'s str> {
     setting(settings, key).map(|setting| setting.value.as_str())
 }
 
-/// The surface key that `name` writes. Accepts a named key, `registries.<name>.<field>`, or `toolchains.<name>`.
-/// Names use ASCII letters, digits, `-`, `_`, and `.`.
-fn known(name: &str) -> Option<&'static ConfigKey> {
+/// The place in the surface of the key that `name` writes. Accepts a named key, `registries.<name>.<field>`, or
+/// `toolchains.<name>`. Names use ASCII letters, digits, `-`, `_`, and `.`.
+fn known(name: &str) -> Option<usize> {
     let toolchain = |text: &str| {
         !text.is_empty() && (text.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     };
-    SURFACE.keys.iter().find(|key| match key.name.split_once("<name>") {
+    SURFACE.keys.iter().position(|key| match key.name.split_once("<name>") {
         None => key.name == name,
         Some(("registries.", field)) => (name.strip_prefix("registries."))
             .and_then(|rest| rest.strip_suffix(field))
@@ -263,15 +263,7 @@ pub(crate) fn set_value(settings: &mut Vec<Setting>, name: &str, value: String, 
         value,
         origin,
     });
-    settings.sort_by(|a, b| {
-        let at = |name: &str| {
-            SURFACE
-                .keys
-                .iter()
-                .position(|key| known(name).is_some_and(|known| std::ptr::eq(known, key)))
-        };
-        (at(&a.key), &a.key).cmp(&(at(&b.key), &b.key))
-    });
+    settings.sort_by_cached_key(|setting| (known(&setting.key), setting.key.clone()));
 }
 
 /// The effective value of each machine key in one operation, which the operation lends to the engine for [`Machine`].

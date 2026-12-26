@@ -1634,16 +1634,6 @@ pub(crate) async fn probe(
     }
     let noted = noted.map(|(store, tuple)| (store.join(fs::PROBE_NOTES), tuple));
     let taken = nanos(std::time::SystemTime::now());
-    // Under the tracer of an outer run, the probe runs under a trace of its own (`exec::probing`).
-    let traced = crate::exec::probing(runtime.buffers());
-    let dir = program.parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut spec = ProcessSpec {
-        deadline: Some(PROBE_DEADLINE),
-        ..ProcessSpec::new(program.to_path_buf(), args.to_vec(), Vec::new(), dir)
-    };
-    if let Some(probe) = &traced {
-        probe.configure(&mut spec);
-    }
     let failed = |reason: String| {
         let probe = format!("{} {}", program.display(), args.join(OsStr::new(" ")).display());
         vec![Diagnostic::error("SR2002", format!("cannot probe `{probe}`: {reason}"))]
@@ -1653,6 +1643,17 @@ pub(crate) async fn probe(
         .acquire()
         .await
         .map_err(|error| failed(error.to_string()))?;
+    // Under the tracer of an outer run, the probe runs under a trace of its own (`exec::probing`). A probe that gets no
+    // token leaves no directory of that trace.
+    let traced = crate::exec::probing(runtime.buffers());
+    let dir = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut spec = ProcessSpec {
+        deadline: Some(PROBE_DEADLINE),
+        ..ProcessSpec::new(program.to_path_buf(), args.to_vec(), Vec::new(), dir)
+    };
+    if let Some(probe) = &traced {
+        probe.configure(&mut spec);
+    }
     let result = process::run(runtime, &spec, &token, future::pending(), |_| {}).await;
     if let Some(traced) = traced {
         runtime.read_trace(move || traced.give()).await;

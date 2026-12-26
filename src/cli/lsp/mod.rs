@@ -1010,9 +1010,9 @@ impl<'s> Client<'s> {
         let uri = call.uri().ok_or(Fault::PARAMS)?;
         let prior = object(&call.params, ["previousResultId"]).ok_or(Fault::PARAMS)?[0].and_then(string);
         let buffer = self.open.get_mut(uri.as_ref()).ok_or(Fault::STALE)?;
-        // A project input can change during the read. The saved check writes the lock of a new project.
-        // One new observation then answers with the current inputs.
-        for last in [false, true] {
+        // A project input can change during a read: the check of a save writes the lock of a new project.
+        // A new observation then answers with the current inputs, until the deadline.
+        loop {
             // A repeat verifies once at delivery. Another file needs a verified engine before discovery.
             let old = self
                 .workspace
@@ -1039,7 +1039,7 @@ impl<'s> Client<'s> {
                 return output;
             }
             // A settings error can precede delivery. A changed project invalidates that error too.
-            if last
+            if Instant::now() >= deadline
                 || (!matches!(output, Err(Fault(-32801, _)))
                     && workspace
                         .engine
@@ -1051,7 +1051,6 @@ impl<'s> Client<'s> {
                 return output;
             }
         }
-        Err(Fault::STALE)
     }
 }
 

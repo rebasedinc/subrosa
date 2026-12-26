@@ -683,6 +683,40 @@ fn trial_syntax_tracks_includes_and_multiline_ranges() {
     }
 }
 
+/// A request of an editor answers while other commands write into the package, as an agent, a build or the check of a
+/// save does. Catches a request that reads the project a fixed number of times: it failed with "Content modified" when
+/// a file appeared during each read. Oracle: the document has the one function `f`.
+#[test]
+fn a_request_answers_after_files_appeared_during_its_reads() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-appear").unwrap());
+    root.root(&["nested"], "");
+    root.write("nested/subrosa.toml", "[package]\nname='member'\nedition='2024'\n");
+    let file = "nested/src/lib.rs";
+    root.write(file, "pub fn f() {}\n");
+    let uri = uri(&root, file);
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify(
+        "textDocument/didOpen",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{}}\n"}}}}"#),
+    );
+    let dir = root.0.join("nested");
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    let symbols = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Each file has a new name, so no two reads of the directory are equal.
+            let mut names = 0..;
+            while std::time::Instant::now() < end {
+                fs::write(dir.join(names.next().unwrap().to_string()), "").unwrap();
+            }
+        });
+        server.call("textDocument/documentSymbol", &doc)
+    });
+    assert_eq!(symbols.get("result").items()[0].get("name").text(), "f", "{symbols:?}");
+    server.close();
+}
+
 /// A save delivers the verdict of `sr check` for the saved bytes of one document version, and syntax stays available.
 /// The repair has the length of the error, so a check of the path and the length keeps the old error. Catches a
 /// reply for a version that a newer edit replaced, and compiler diagnostics that stay after an edit.

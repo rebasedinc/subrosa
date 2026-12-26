@@ -2013,9 +2013,10 @@ impl Exec<'_> {
 
     /// Whether the compile of action `index`, whose trace is `trace`, binds its result to this workspace: it can
     /// ([`Exec::bound`]), and a proc macro learned where it runs ([`trace::Asked`]), or it read a file below the root
-    /// that its dep-info does not name (`undeclared`), or no trace shows what it learned. rustc asks for its working
-    /// directory and its environment itself, and dep-info states the spelling of each file that rustc read. No record
-    /// states the spelling of a read of a proc macro: an absolute name of one worktree reads that file in each other one.
+    /// that neither its dep-info nor an argument of the linker names (`undeclared`), or no trace shows what it learned.
+    /// rustc asks for its working directory and its environment itself, and dep-info states the spelling of each file that
+    /// rustc read. No record states the spelling of a read of a proc macro: an absolute name of one worktree reads that
+    /// file in each other one.
     pub(super) fn binds(&self, index: usize, trace: Option<&trace::Trace>, undeclared: bool) -> bool {
         self.bound(index) && (undeclared || trace.is_none_or(|trace| trace.asked.loaded))
     }
@@ -3426,7 +3427,7 @@ impl Exec<'_> {
                 entry.insert(files.len() - 1);
             }
         }
-        // Whether a process read a file below the root that dep-info does not name ([`Exec::binds`]).
+        // Whether a process read a file below the root that nothing names ([`Exec::binds`]).
         let mut undeclared = false;
         let (mut names, purity) = match &mut trace {
             Some(trace) => {
@@ -3439,11 +3440,18 @@ impl Exec<'_> {
                 // follows in name order. So a trace changes no reason that the order gives, such as the change that
                 // `--since` names.
                 let order = |name: &OsString| rank.get(fixed.get(name).unwrap_or(name)).copied();
+                // The invocation holds the root of a linker argument as a symbol, so each worktree names its own file.
+                let linked = |name: &OsString| {
+                    let file = format!("{{root}}/{}", name.display());
+                    (miss.lines.iter())
+                        .any(|line| line.starts_with("-C link-arg=") && line.replace('\\', "/").ends_with(&file))
+                };
                 // A search names a program, and no file.
                 undeclared = (names.iter()).any(|(name, look)| {
                     matches!(look, Look::Content | Look::Entries)
                         && !Path::new(name).is_absolute()
                         && order(name).is_none()
+                        && !linked(name)
                 });
                 names.sort_by_cached_key(|(name, _)| order(name).unwrap_or(usize::MAX));
                 (names, trace.purity.clone())

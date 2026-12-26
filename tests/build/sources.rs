@@ -1013,6 +1013,63 @@ fn a_macro_that_takes_its_workspace_from_its_process_expands_in_each_workspace()
     assert_eq!(answers, expected);
 }
 
+/// Contract: a second worktree takes the program of the first one, also when a build script gives the linker the absolute
+/// name of a file of its worktree, as that of ripgrep does on Windows. The invocation holds the root as a symbol, so
+/// each worktree reads its own file, and a change of that file links again. Catches a program that serves one worktree
+/// alone, because a macro is in its closure and dep-info names no file of the linker. Oracle: four actions by
+/// hand, the macro, the build script, its run and the program. Only the run gets a path of its worktree.
+#[test]
+fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() {
+    let scratch = Scratch::new("linker-file");
+    // Each worktree is a root of its own beside the store.
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let root = format!(
+        "[workspace]\nmembers = [\"app\", \"mac\"]\n\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    let builds = |worktree: &str, counts: &str| {
+        let mut build = scratch.command(&["build", "-p", "app"]);
+        let built = build.current_dir(scratch.0.join(worktree)).output().unwrap();
+        assert_eq!(
+            (built.status.code(), summary(&built)),
+            (Some(0), format!("profile=dev · {counts}\n")),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+    };
+    for (worktree, counts) in [("one", "4 compiled, 0 reused"), ("two", "1 compiled, 3 reused")] {
+        for (file, text) in [
+            ("subrosa.toml", root.as_str()),
+            (
+                "mac/subrosa.toml",
+                "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+            ),
+            (
+                "mac/src/lib.rs",
+                "#[proc_macro]\npub fn one(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+                 \"1\".parse().unwrap()\n}\n",
+            ),
+            ("app/subrosa.toml", "[package]\nname = \"app\"\n\n[deps]\nmac = true\n"),
+            // Each driver of a linker reads more arguments from the file after `@`.
+            (
+                "app/build.rs",
+                "fn main() {\n    let dir = std::env::current_dir().unwrap();\n    \
+                 println!(\"cargo::rustc-link-arg-bins=@{}\", dir.join(\"link.txt\").display());\n}\n",
+            ),
+            ("app/link.txt", "\n"),
+            (
+                "app/src/main.rs",
+                "fn main() {\n    println!(\"{}\", mac::one!());\n}\n",
+            ),
+        ] {
+            scratch.write(&format!("{worktree}/{file}"), text);
+        }
+        builds(worktree, counts);
+    }
+    scratch.write("two/app/link.txt", "\n\n");
+    builds("two", "1 compiled, 3 reused");
+}
+
 /// Contract: stores digest notes for build-read files at least 256 KiB,
 /// with paths and stats. Probe notes hold program, arguments, program stat, and output. Cold builds in other
 /// workspaces reuse stored digest or probe notes while stats match. Changed stats cause file reads or probe reruns.

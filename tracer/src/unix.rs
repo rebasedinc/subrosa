@@ -100,6 +100,8 @@ mod host {
     pub(crate) const O_TRUNC: c_int = 0x400;
     pub(crate) const O_CLOEXEC: c_int = 0x0100_0000;
     pub(crate) const O_DIRECTORY: c_int = 0x0010_0000;
+    /// Opens a directory that the process can enter and cannot list.
+    pub(crate) const O_SEARCH: c_int = 0x4000_0000 | O_DIRECTORY;
     pub(crate) const MAP_PRIVATE_ANONYMOUS: c_int = 0x1002;
     pub(crate) const ENOSYS: c_int = 78;
     pub(crate) const ENAMETOOLONG: c_int = 63;
@@ -917,6 +919,7 @@ fn executable(program: &mut Text<PATH>) {
 }
 
 /// The working directory of the process, into `cwd`, from the C library.
+#[cfg(target_os = "linux")]
 fn working_directory(cwd: &mut Text<PATH>) {
     let buffer = cwd.buffer().as_mut_ptr().cast();
     // SAFETY: the type is that of `getcwd`, and the buffer holds `PATH` bytes.
@@ -924,6 +927,19 @@ fn working_directory(cwd: &mut Text<PATH>) {
         true => cwd.truncate(0),
         // SAFETY: a success wrote a path that ends with a NUL byte.
         false => unsafe { cwd.written() },
+    }
+}
+
+/// The working directory of the process, into `cwd`, from the kernel. The C library searches for a directory that is gone
+/// with calls that this library takes the place of, and each of them asks for the working directory again.
+#[cfg(target_os = "macos")]
+fn working_directory(cwd: &mut Text<PATH>) {
+    cwd.truncate(0);
+    // SAFETY: the path ends with a NUL byte, and this call alone owns the descriptor.
+    unsafe {
+        let dir = real::open(c".".as_ptr(), host::O_SEARCH | O_CLOEXEC, 0);
+        dir_of(dir, cwd);
+        real::close(dir);
     }
 }
 
@@ -943,7 +959,7 @@ static DIRECTORY: Directory = Directory {
 };
 
 /// Whether a writer could not take [`DIRECTORY`] in time: the thread that holds it can keep a directory from before the
-/// last change. Each reader then asks the C library, until a writer takes it again.
+/// last change. Each reader then asks the host, until a writer takes it again.
 static STALE: AtomicBool = AtomicBool::new(false);
 
 /// The most turns that a reader of [`DIRECTORY`] waits for its writer. A signal handler can interrupt the writer.
@@ -959,8 +975,8 @@ fn spin(turns: &mut u32) -> bool {
     *turns < TURNS
 }
 
-/// Keeps the working directory of the process in [`DIRECTORY`]. The writer that takes it last asks the C library last,
-/// so it keeps the directory after each change.
+/// Keeps the working directory of the process in [`DIRECTORY`]. The writer that takes it last asks the host last, so it
+/// keeps the directory after each change.
 fn keep_directory() {
     let mut turns = 0;
     let sequence = loop {
@@ -3958,7 +3974,7 @@ fn scan() {
     }
 }
 
-/// The next `getcwd`, which the hook and the tracer call.
+/// The next `getcwd`, which the hook calls, and on Linux the tracer.
 static GETCWD: AtomicUsize = AtomicUsize::new(0);
 
 asking!(

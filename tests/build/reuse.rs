@@ -1792,6 +1792,38 @@ fn a_lookup_keeps_its_pass_when_the_directory_gains_an_entry() {
     }
 }
 
+/// Contract (the trace of a program): a program can go back to a directory that it removed, as `rm -r` does for a script
+/// that removes its own directory, and its pass stays reusable. Catches a tracer that asks the C library of macOS where
+/// it is: the library searches with calls that the tracer takes the place of, and each asks again until the stack
+/// overflows. Oracle: the case passes under Cargo.
+#[cfg(unix)]
+#[test]
+fn a_case_goes_back_to_a_directory_that_is_gone() {
+    let scratch = reuse_cases(
+        "test-reuse-removed",
+        r#"
+unsafe extern "C" {
+    fn fchdir(dir: i32) -> i32;
+}
+
+#[test]
+fn goes_back() {
+    use std::{env, fs, os::fd::AsRawFd};
+    let path = env::temp_dir().join("gone");
+    fs::create_dir(&path).unwrap();
+    let dir = fs::File::open(&path).unwrap();
+    fs::remove_dir(&path).unwrap();
+    // SAFETY: the descriptor is open.
+    assert_eq!(unsafe { fchdir(dir.as_raw_fd()) }, 0);
+    env::set_current_dir("/").unwrap();
+}
+"#,
+    );
+    age(&scratch.0);
+    let expected = |reused| vec![("goes_back".to_owned(), reused)];
+    assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
+}
+
 /// The cases of [`a_case_runs_again_after_a_change_of_a_link_or_of_a_right`]. Each asks about `link`, which leads to `a`,
 /// or about the rights of `tool`, and passes only before the change. The time of `a/same` is 10^9 s after the Unix epoch.
 const LINK_CASES: &str = r#"use std::{env, fs, path::{Path, PathBuf}, process::Command, time::{Duration, UNIX_EPOCH}};

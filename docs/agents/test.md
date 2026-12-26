@@ -27,6 +27,7 @@ Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove other inherited test
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.
 Project and runner settings can supply values. Cargo ignores this setting after export.
 Subrosa sets `MAKEFLAGS` to its own jobserver and removes `CARGO_MAKEFLAGS`, so a nested `make -j` supplies the jobs of its children.
+It sets `RUSTC_ICE=0` when no variable sets it. A nightly `rustc` then reads no clock at its start, so a test that starts it can keep its pass.
 
 Use nonempty names without `=` or NUL (`SR0004`). Windows ignores case. Omit `--no-run` (`SR0005`).
 Verify with the same options. Read [sr why reuse](why-reuse.md) before the next run.

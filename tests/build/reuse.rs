@@ -420,11 +420,14 @@ fn a_traced_case_that_runs_subrosa_gives_its_build_the_trace_of_that_subrosa() {
     }
 }
 
-/// The case of [`a_case_that_runs_a_nested_build_stands_for_its_run`]: it builds a package with a build script in its
-/// temporary directory through a nested subrosa, whose store is there too.
+/// The case of [`a_case_that_runs_a_nested_build_stands_for_its_run`]: it asks `rustc` for its sysroot, as
+/// [`pinned::sysroot`] does. Then it builds a package with a build script in its temporary directory through a nested
+/// subrosa, whose store is there too.
 const NESTED_BUILD_CASE: &str = r#"
 #[test]
 fn nested() {
+    let asked = std::process::Command::new("rustc").args(["--print", "sysroot"]).output().unwrap();
+    assert!(asked.status.success());
     let dir = std::env::temp_dir().join("inner");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("subrosa.toml"), MANIFEST).unwrap();
@@ -445,10 +448,11 @@ fn nested() {
 "#;
 
 /// Contract (the promise of v0.1 "No slower in a daily workflow"): a run of `sr test` with no change
-/// starts no process for a case that starts `sr`. The nested subrosa traces its build under a trace of its own, then
-/// gives the tracer of the case what each of its runs did (`sr_observe`), which closes the gap of each run. Its
+/// starts no process for a case that starts `sr` or `rustc`. The nested subrosa traces its build under a trace of its
+/// own, then gives the tracer of the case what each of its runs did (`sr_observe`), which closes the gap of each run. Its
 /// detached helpers, such as its admission custody, leave the run of the case. Catches a gap that no nested subrosa
 /// closes, a helper that outlives the case inside its trace, and a nested build whose observations the case misses.
+/// Catches also a nightly `rustc` that reads the time of day at its start, because the case got no `RUSTC_ICE`.
 /// The first run traces the case. The second reuses its clean pass and reports its origin.
 #[test]
 fn a_case_that_runs_a_nested_build_stands_for_its_run() {

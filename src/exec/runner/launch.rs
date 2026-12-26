@@ -347,10 +347,10 @@ impl Exec<'_> {
 }
 
 /// The environment of the process of a run: the variables of `tests`, with each variable of `run` and of `spec` over
-/// them by name. A nightly `rustc`, which compiles each doctest, reads the time of day at its start unless `RUSTC_ICE`
-/// is `0`. That read keeps each run of the doctests from reuse, so they run with `RUSTC_ICE=0` when no variable of the
-/// run sets it.
-fn environment(tests: &Tests, run: &Run, spec: &mut ProcessSpec, doctest: bool) -> Vec<(OsString, OsString)> {
+/// them by name. A nightly `rustc` reads the time of day at its start unless `RUSTC_ICE` is `0`. That read keeps the
+/// pass of each test that starts `rustc` from reuse, also of a doctest. So a run gets `RUSTC_ICE=0` when no variable of
+/// the run sets it.
+fn environment(tests: &Tests, run: &Run, spec: &mut ProcessSpec) -> Vec<(OsString, OsString)> {
     let user = |name: &str| {
         (tests.env.iter())
             .find(|(key, _)| same_variable(key, name))
@@ -371,7 +371,7 @@ fn environment(tests: &Tests, run: &Run, spec: &mut ProcessSpec, doctest: bool) 
         }
     }
     let ice = |(name, _): &(OsString, OsString)| name.to_str().is_some_and(|name| same_variable(name, "RUSTC_ICE"));
-    if doctest && !env.iter().any(ice) {
+    if !env.iter().any(ice) {
         env.push(("RUSTC_ICE".into(), "0".into()));
     }
     // Order the final names. An overlay has the same position whether it replaced an inherited value or added one.
@@ -570,7 +570,7 @@ impl<'r> Launch<'r> {
                 fixtures.push((Arc::clone(program), file));
             }
         }
-        spec.env = environment(tests, &run, &mut spec, doctest);
+        spec.env = environment(tests, &run, &mut spec);
         if runtime.tokens().machine_enabled() {
             // The token replaces these inputs even when a project removes or sets the inherited names.
             spec.env

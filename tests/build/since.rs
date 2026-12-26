@@ -1514,13 +1514,7 @@ fn since_selects_each_reader_of_a_change_above_the_root() {
 fn since_through_a_junction_selects_as_at_the_real_path() {
     let scratch = since_fixture("since-junction");
     let link = scratch.0.parent().unwrap().join("link");
-    let made = Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(&scratch.0)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    super::link_dir(&scratch.0, &link);
     let checked = |args: &[&str]| {
         let output = scratch.command(args).current_dir(&link).output().unwrap();
         assert_eq!(

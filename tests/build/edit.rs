@@ -11,6 +11,7 @@ use super::edit_line;
 use super::exit_of;
 use super::json::Json;
 use super::keys;
+use super::link_dir;
 use super::manifest;
 use super::pinned;
 use super::records;
@@ -1903,18 +1904,7 @@ fn a_write_of_a_build_script_is_a_write_of_the_build_in_each_spelling() {
             ),
         );
         if through == "shared" {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink("../doc", scratch.0.join("racer/shared")).unwrap();
-            #[cfg(windows)]
-            {
-                let made = Command::new("cmd")
-                    .args(["/c", "mklink", "/J"])
-                    .arg(scratch.0.join("racer").join("shared"))
-                    .arg(scratch.0.join("doc"))
-                    .output()
-                    .unwrap();
-                assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-            }
+            link_dir(&scratch.0.join("doc"), &scratch.0.join("racer").join("shared"));
         }
         let mut fix = scratch.command(&["fix", "--format", "json"]);
         if spelled {
@@ -1938,9 +1928,6 @@ fn a_write_of_a_build_script_is_a_write_of_the_build_in_each_spelling() {
 /// The directory `dir` in another spelling: on Windows its short name, or a junction to it where the volume has
 /// no short names, and on Unix a symlink to it.
 fn spelled_root(dir: &Path) -> PathBuf {
-    let link = dir.with_extension("spelled");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(dir, &link).unwrap();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -1952,11 +1939,9 @@ fn spelled_root(dir: &Path) -> PathBuf {
         if short != dir {
             return short;
         }
-        let made = (Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(dir))
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     }
+    let link = dir.with_extension("spelled");
+    link_dir(dir, &link);
     link
 }
 

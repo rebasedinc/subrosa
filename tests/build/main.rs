@@ -323,6 +323,20 @@ fn clones(dir: &Path) -> bool {
     cloned.status.success()
 }
 
+/// Makes `link` lead to the directory `target`: a symbolic link on Unix, and on Windows a junction, which takes no
+/// privilege.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = (Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    }
+}
+
 /// Moves the time of the file `path`, or of each file and directory below the directory `path`, an hour back.
 /// Stamps taken less than 2 s after file timestamps are racy (`engine::inputs`). The next run rereads the file and
 /// saves state.

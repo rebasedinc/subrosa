@@ -1026,18 +1026,7 @@ fn an_editor_draft_rejects_external_names_of_its_saved_document() {
     let parent = outside.join("source");
     fs::hard_link(&source, &hard).unwrap();
     fs::write(&independent, saved).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&directory, &parent).unwrap();
-    #[cfg(windows)]
-    {
-        let output = Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(&parent)
-            .arg(&directory)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    }
+    super::link_dir(&directory, &parent);
     let request = format!(r#"{{"path":{:?},"version":7}}"#, source.to_str().unwrap());
     for (input, alias) in [(&hard, true), (&parent.join("main.rs"), true), (&independent, false)] {
         // The draft starts with 'c'. Only an actual read of the saved bytes satisfies the assertion.

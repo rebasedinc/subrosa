@@ -40,6 +40,26 @@ fn index_lines_read_like_cargo() {
     );
 }
 
+/// Contract: a file that Cargo keeps of a sparse index gives its ETag and the bytes that the registry served. Another
+/// format and a file that ends early give nothing, because a file with fewer versions hides the newest ones. One cut
+/// looks whole: after a line. So `sr` reads these files only while no Cargo writes them. Oracle: `SummariesCache` of the
+/// pinned Cargo (`sources/registry/index/cache.rs`), read by hand.
+#[test]
+fn a_file_that_cargo_keeps_gives_whole_lines() {
+    let file = b"\x03\x02\0\0\0etag: \"a1\"\x000.1.0\0{\"vers\":\"0.1.0\"}\x000.1.1\0{\"vers\":\"0.1.1\"}\0";
+    let lines = b"{\"vers\":\"0.1.0\"}\n{\"vers\":\"0.1.1\"}\n";
+    assert_eq!(index::kept(file), Some(("\"a1\"", lines.to_vec())));
+    let whole: Vec<usize> = (0..file.len())
+        .filter(|&end| index::kept(&file[..end]).is_some())
+        .collect();
+    assert_eq!(whole, [39]);
+    for at in [0, 1] {
+        let mut newer = file.to_vec();
+        newer[at] += 1;
+        assert_eq!(index::kept(&newer), None);
+    }
+}
+
 /// Contract: `config.json` parsing matches Cargo `RegistryConfig`. Archive URLs from `dl` match Cargo
 /// `crate_url`. Oracle: `RegistryConfig` of `cargo-util-schemas` (serde, kebab-case, `auth-required` with a default)
 /// and `crate_url` of `cargo-util`, both at the pinned Cargo `3960fa69b`, read by hand. Catches missing defaults,

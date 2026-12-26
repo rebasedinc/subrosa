@@ -2346,6 +2346,66 @@ fn a_locked_fetch_reuses_only_the_verified_crates_io_archive() {
     );
 }
 
+/// Contract: a Cargo project builds with no request when Cargo holds its index files and its archives, because
+/// `Cargo.lock` names each version. A requirement that no locked version meets needs a current index file. So does a
+/// build while a Cargo holds its lock, because it writes these files in place. Catches a request for each index file, an
+/// old version in place of a new one, and a read of half a file. Oracle: the format that Cargo writes, and the log of a
+/// proxy that refuses each request.
+#[test]
+fn a_cargo_project_builds_from_the_index_files_that_cargo_holds() {
+    let scratch = Scratch::new("cargo-index");
+    let (home, public) = (scratch.0.join("cargo"), "index.crates.io-1949cf8c6b5b557f");
+    let kept = format!("\x03\x02\0\0\0etag: \"a1\"\x001.0.4\0{}\0", CFG_IF.trim_end());
+    scratch.write(&format!("cargo/registry/index/{public}/.cache/cf/g-/cfg-if"), &kept);
+    scratch.write("cargo/.package-cache", "");
+    let archives = home.join("registry/cache").join(public);
+    fs::create_dir_all(&archives).unwrap();
+    fs::write(archives.join("cfg-if-1.0.4.crate"), CFG_IF_ARCHIVE).unwrap();
+    let (proxy, requests) = origin::origin(|_| (403, vec![], vec![]));
+    let checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801";
+    let build = |case: &str, version: &str| {
+        let package = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        scratch.write(
+            &format!("{case}/Cargo.toml"),
+            &format!("{package}\n[dependencies]\ncfg-if = \"{version}\"\n"),
+        );
+        scratch.write(
+            &format!("{case}/Cargo.lock"),
+            &format!(
+                "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"cfg-if\",\n]\n\n\
+                 [[package]]\nname = \"cfg-if\"\nversion = \"1.0.4\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"
+            ),
+        );
+        scratch.write(
+            &format!("{case}/src/main.rs"),
+            "fn main() { cfg_if::cfg_if! { if #[cfg(all())] {} } }\n",
+        );
+        let store = format!("store={}", scratch.0.join(case).join("store").display());
+        let compiler = format!("toolchains.stable={}", pinned::sysroot());
+        let output = scratch
+            .command(&["build"])
+            .args(
+                ["index=https://index.crates.io", &store, &compiler]
+                    .map(|key| ["--set", key])
+                    .concat(),
+            )
+            .current_dir(scratch.0.join(case))
+            .env("CARGO_HOME", &home)
+            .env("HTTPS_PROXY", &proxy)
+            .output()
+            .unwrap();
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        (output.status.code(), origin::taken(&requests))
+    };
+    assert_eq!(build("held", "1"), (Some(0), vec![]));
+    let refused = (Some(1), vec!["CONNECT index.crates.io:443 403".to_owned()]);
+    assert_eq!(build("newer", "1.0.5"), refused);
+    let cargo = fs::File::open(home.join(".package-cache")).unwrap();
+    cargo.lock().unwrap();
+    assert_eq!(build("busy", "1"), refused);
+}
+
 /// Contract: `$CARGO metadata` of a build script includes each package that Cargo locks. One is for another platform. An
 /// enabled feature names the other one only as `dep?/feature`, so no native lock holds it. A cold build acquires their
 /// sources. After `sr fetch`, a build sends no request for them.

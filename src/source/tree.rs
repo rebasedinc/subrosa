@@ -174,7 +174,7 @@ impl<'e> Trees<'e> {
         };
         let (runtime, store) = (cx.runtime(), cx.store()?.to_path_buf());
         let declared = outline.settings.registries.clone();
-        let mut cargo = cx.lent::<CargoArchives>().map(|cache| cache.0.clone());
+        let mut cargo = cx.lent::<CargoHome>().map(|home| home.archives());
         let origins = cx.lent::<Origins>()?;
         let (net, credentials) = (Arc::clone(&origins.net), Arc::clone(&origins.credentials));
         let staged = origins.staged.clone();
@@ -452,14 +452,29 @@ impl<'e> Trees<'e> {
     }
 }
 
-/// The pinned sparse crates.io archive directory in the caller's Cargo home.
-pub(crate) struct CargoArchives(PathBuf);
+/// The caller's Cargo home, which holds the archives and the index files of crates.io that Cargo fetched.
+#[derive(Clone, Debug)]
+pub(crate) struct CargoHome(PathBuf);
 
-impl CargoArchives {
+impl CargoHome {
     pub(crate) fn of(env: &Variables) -> Option<Self> {
         let values = (env.exact("CARGO_HOME"), env.exact(inputs::USER_HOME));
-        let home = inputs::home(values, ".cargo")?;
-        Some(Self(home.join("registry/cache/index.crates.io-1949cf8c6b5b557f")))
+        inputs::home(values, ".cargo").map(Self)
+    }
+
+    fn archives(&self) -> PathBuf {
+        self.0.join("registry/cache/index.crates.io-1949cf8c6b5b557f")
+    }
+
+    /// The ETag and the lines of the index file of crates.io at `url`. `None` while a Cargo changes these files: it
+    /// writes each one in place, under this lock.
+    pub(super) fn index(&self, url: &str, budget: &rt::Budget) -> Option<(String, Vec<u8>)> {
+        let path = url.strip_prefix(super::CRATES_IO_SPARSE)?.strip_prefix('/')?;
+        let lock = std::fs::File::open(self.0.join(".package-cache")).ok()?;
+        lock.try_lock_shared().ok()?;
+        let dir = self.0.join("registry/index/index.crates.io-1949cf8c6b5b557f/.cache");
+        let bytes = crate::sys::fs::read(&dir.join(path), budget).ok()?.1?;
+        index::kept(&bytes).map(|(etag, lines)| (etag.to_owned(), lines))
     }
 }
 

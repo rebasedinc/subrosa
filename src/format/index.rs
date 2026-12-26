@@ -185,6 +185,22 @@ fn prefix(name: &str) -> String {
     }
 }
 
+/// The ETag and the lines of a file that Cargo keeps of a sparse index: the version of its format, the newest schema of a
+/// line in four bytes, the ETag and a NUL, then for each version its number, a NUL, its line and a NUL. The lines equal the
+/// bytes of the registry. `None` for another format, for a file that ends early, and for a file with no version.
+#[must_use]
+pub fn kept(bytes: &[u8]) -> Option<(&str, Vec<u8>)> {
+    let rest = bytes.strip_prefix(&[3, 2, 0, 0, 0])?.strip_suffix(&[0])?;
+    let mut parts = rest.split(|&byte| byte == 0);
+    let etag = std::str::from_utf8(parts.next()?).ok()?.strip_prefix("etag: ")?;
+    let mut lines = Vec::with_capacity(rest.len());
+    while parts.next().is_some() {
+        lines.extend_from_slice(parts.next()?);
+        lines.push(b'\n');
+    }
+    (!lines.is_empty()).then_some((etag, lines))
+}
+
 /// The record of one line of an index file, or `None` when the line is no record of the format.
 #[must_use]
 pub fn read(line: &[u8]) -> Option<Record<'_>> {

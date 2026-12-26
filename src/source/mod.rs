@@ -14,7 +14,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     task::Poll,
 };
 
@@ -36,7 +36,7 @@ pub use package::{Archive, Entry, Reason};
 pub(crate) use package::{FORMAT, Listings, Packaged, pattern, registry};
 pub(crate) use publish::{Api, Home, Listed, Sent};
 pub(crate) use sparse::{answered, send};
-pub(crate) use tree::{Acquired, CargoArchives, Tree, Trees};
+pub(crate) use tree::{Acquired, CargoHome, Tree, Trees};
 pub(crate) use vendor::{DIR as VENDOR, Vendored};
 
 use crate::{
@@ -62,7 +62,7 @@ use crate::{
     },
     vcs,
 };
-use sparse::Fetched;
+use sparse::{Fetched, Held};
 
 /// The registry whose index the `index` key names.
 pub(crate) const CRATES_IO: &str = "crates-io";
@@ -413,6 +413,10 @@ pub(crate) struct Metadata<'e> {
     net: Option<Arc<Net>>,
     credentials: Arc<Credentials>,
     store: Option<Store>,
+    cargo: Option<CargoHome>,
+    /// With a flag, an index file that this machine holds answers with no request when it has each locked version. Such
+    /// an answer sets the flag.
+    pub(crate) trusts: Option<Arc<AtomicBool>>,
     /// What each read gave the store since the last batch, in the order of the reads.
     kept: Vec<Kept>,
     /// The write of a batch in flight. One write runs at a time, beside the reads and the solves.
@@ -476,7 +480,7 @@ impl<'e> Metadata<'e> {
     pub(crate) fn new(
         (root, names): (Root, Arc<crate::model::Names>),
         (members, staged): (Paths, Vec<Staged>),
-        (indexes, store): (Vec<Indexed>, Option<PathBuf>),
+        (indexes, store, cargo): (Vec<Indexed>, Option<PathBuf>, Option<CargoHome>),
         (net, credentials): (Option<Arc<Net>>, Arc<Credentials>),
         jobs: usize,
     ) -> Self {
@@ -506,6 +510,8 @@ impl<'e> Metadata<'e> {
             net,
             credentials,
             store: store.map(Store::new),
+            cargo,
+            trusts: None,
             kept: Vec::new(),
             writing: None,
             answered: FastMap::default(),
@@ -1161,8 +1167,12 @@ impl<'e> Metadata<'e> {
             }
             (Location::Url(base), Some(net)) => {
                 let credentials = Arc::clone(&self.credentials);
-                // Offline, the notes of the index files answer, so the registry needs no `config.json` and no token.
-                if let (Configured::Unknown, true) = (&self.registries[at].configured, net.offline()) {
+                // Offline, the held index files answer, so the registry needs no `config.json` and no token. crates.io is
+                // known to have a sparse index with no token.
+                if let (Configured::Unknown, true) = (
+                    &self.registries[at].configured,
+                    net.offline() || base == CRATES_IO_SPARSE,
+                ) {
                     self.registries[at].configured = Configured::Sparse(None);
                 }
                 if let Configured::Unknown = self.registries[at].configured {
@@ -1184,10 +1194,14 @@ impl<'e> Metadata<'e> {
                     Configured::Reading(_) | Configured::Unknown => None,
                 };
                 let url = format!("{base}/{path}");
+                let locked = (self.trusts.clone().filter(|_| self.registries[at].log.is_none()))
+                    .map(|answered| (answered, prefer.versions(&key.0, name).to_vec()))
+                    .filter(|(_, locked)| !locked.is_empty());
                 let (store, registry) = (store.clone(), Arc::clone(&registry));
-                let at = url.clone();
+                let (cargo, at) = (self.cargo.clone(), url.clone());
                 let read = Box::pin(async move {
-                    fetch(runtime, &net, (at, token), class, (registry, names, store, budget)).await
+                    let to = (registry, names, store, budget);
+                    fetch(runtime, &net, (at, token), class, to, cargo, locked).await
                 });
                 (url, read)
             }
@@ -1317,20 +1331,29 @@ impl<'e> Metadata<'e> {
 
 /// Fetches the index file at `url` as soon as `class` says, and reads its record on a token helper. A response of 304
 /// takes the record of the bytes of the note from the store. When the store has none, the file comes again with no
-/// condition.
+/// condition. With versions in `locked`, a held file that has each one answers with no request, and sets the flag.
 async fn fetch(
     runtime: &rt::Context,
     net: &Net,
     (url, token): (String, Option<Arc<str>>),
     class: Class,
     (registry, names, store, budget): (Arc<str>, Arc<crate::model::Names>, Option<Store>, rt::Budget),
+    cargo: Option<CargoHome>,
+    locked: Option<(Arc<AtomicBool>, Vec<Version>)>,
 ) -> Result<Read, Diagnostic> {
     let unadmitted = |error| Diagnostic::error("SR6006", format!("cannot admit the index read of `{url}`: {error}"));
     let urgency = urgency(class);
-    let mut noted = true;
+    let mut held = (locked.as_ref()).map_or(Held::Checked, |(answered, _)| Held::Answers(answered));
+    let old = |held: Held<'_>, versions: &Versions| {
+        let has = |version: &Version| versions.candidates().iter().any(|listed| listed.version == *version);
+        matches!(held, Held::Answers(_)) && locked.iter().any(|(_, locked)| !locked.iter().all(has))
+    };
     loop {
+        let (registry, names, store, budget) =
+            (Arc::clone(&registry), Arc::clone(&names), store.clone(), budget.clone());
         let start = runtime.trace().map(|trace| trace.now());
-        let file = sparse::file(runtime, net, store.as_ref(), (&url, token.as_deref()), (urgency, noted)).await?;
+        let copies = (store.as_ref(), cargo.as_ref());
+        let file = sparse::file(runtime, net, copies, (&url, token.as_deref()), (urgency, held)).await?;
         if let (Some(trace), Some(start)) = (runtime.trace(), start) {
             trace.span_alone("metadata fetch", &url, start, |_| {});
         }
@@ -1343,8 +1366,6 @@ async fn fetch(
                 });
             }
             Fetched::Same(digest) => {
-                let (registry, names, store, budget) =
-                    (Arc::clone(&registry), Arc::clone(&names), store.clone(), budget.clone());
                 let recorded = runtime
                     .tokens()
                     .run(move || recorded(&registry, &digest, &names, store.as_ref(), &budget))
@@ -1352,13 +1373,14 @@ async fn fetch(
                     .map_err(unadmitted)?
                     .map_err(exceeded)?;
                 match recorded {
+                    Some(versions) if old(held, &versions) => held = Held::Checked,
                     Some(versions) => {
                         return Ok(Read {
                             index: Some((url, digest)),
                             ..Read::of(versions, None)
                         });
                     }
-                    None => noted = false,
+                    None => held = Held::Unused,
                 }
             }
             Fetched::File(bytes, note) => {
@@ -1385,6 +1407,10 @@ async fn fetch(
                     .await
                     .map_err(unadmitted)?
                     .map_err(exceeded)?;
+                if old(held, &versions) {
+                    held = Held::Checked;
+                    continue;
+                }
                 return Ok(Read {
                     versions,
                     record,

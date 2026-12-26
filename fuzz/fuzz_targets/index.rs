@@ -1,5 +1,5 @@
 //! Each accepted registry index record must retain its fields after serialization.
-//! The target also reads each input as registry `config.json` and as a resolver candidate.
+//! The target also reads each input as registry `config.json`, as a resolver candidate and as a file that Cargo keeps.
 
 #![no_main]
 
@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use subrosa::{
     format::{
-        index::{Record, config, read},
+        index::{Record, config, kept, read},
         json::Writer,
         toml::Date,
     },
@@ -25,6 +25,13 @@ static GRAPH: LazyLock<Budget> = LazyLock::new(|| {
 
 fn run(data: &[u8]) {
     let _ = config(data);
+    if let Some((etag, lines)) = kept(data) {
+        // The five bytes of the versions, `etag: `, and each NUL but that of a line, whose place a newline takes.
+        assert!(
+            etag.len() + lines.len() + 12 < data.len() && lines.ends_with(b"\n"),
+            "{data:?}"
+        );
+    }
     let _ = Candidate::read(&Joining::new(&Names::new(&GRAPH)), "crates-io", data);
     let Some(record) = read(data) else {
         return;

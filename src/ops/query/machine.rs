@@ -45,8 +45,8 @@ impl Machine {
     /// Gives the engine the settings and source origins of this request.
     pub(in crate::ops) fn lend(&mut self, engine: &mut Engine, env: &Variables) -> Arc<crate::sys::net::client::Net> {
         let client = Arc::new(crate::sys::net::client::Net::new(self.net.clone()));
-        if let Some(cache) = crate::source::CargoArchives::of(env) {
-            engine.lend(cache);
+        if let Some(home) = crate::source::CargoHome::of(env) {
+            engine.lend(home);
         }
         engine.lend(crate::source::Origins {
             index: self.index.take(),

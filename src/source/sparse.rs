@@ -1,11 +1,14 @@
 //! The sparse index of a registry over the network: its `config.json`, then the file of each package at its
-//! sparse path. Each file takes one conditional request in an operation. The store records each fetched file's
+//! sparse path. Each file takes at most one conditional request in an operation. The store records each fetched file's
 //! validator (ETag, otherwise modification time) and byte digest. A 304 response reuses the parsed
-//! record without transfer or parsing.
+//! record without transfer or parsing. A file that only Cargo fetched comes from its cache in the same way.
 
-use std::ops::ControlFlow;
+use std::{
+    ops::ControlFlow,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
 
-use super::Credentials;
+use super::{CargoHome, Credentials};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
@@ -42,35 +45,75 @@ pub(super) enum Fetched {
     Absent,
 }
 
-/// GETs `url`'s index file as `class`. Uses the stored note's condition and the registry token, if present. With
-/// `noted` false, the request sends no condition. Offline, the note answers, and a file with no note is SR7007.
+/// How a read of an index file uses the copy that this machine holds: that of the store, else that of Cargo.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Held<'a> {
+    /// The copy answers with no request, and sets this flag.
+    Answers(&'a AtomicBool),
+    /// The request asks whether the copy is current.
+    Checked,
+    /// The request sends no condition.
+    Unused,
+}
+
+/// GETs `url`'s index file as `class`, with the registry token, if present. `held` says how the read uses the held copy.
+/// Offline, that copy answers, and a file with no copy is SR7007.
 pub(super) async fn file(
     runtime: &Context,
     net: &Net,
-    store: Option<&Store>,
+    (store, cargo): (Option<&Store>, Option<&CargoHome>),
     (url, token): (&str, Option<&str>),
-    (class, noted): (Class, bool),
+    (class, held): (Class, Held<'_>),
 ) -> Result<Fetched, Diagnostic> {
-    let note = match (store, noted) {
-        (Some(store), true) => {
-            let (store, at) = (store.clone(), url.to_owned());
-            runtime.blocking(0, move || store.note(Notes::Fetch, &at)).await
+    let (note, lines) = match store {
+        Some(store) if !matches!(held, Held::Unused) => {
+            let (store, cargo, at) = (store.clone(), cargo.cloned(), url.to_owned());
+            let budget = runtime.buffers().clone();
+            let copy = move || match store.note(Notes::Fetch, &at) {
+                // An empty note says that the registry has no such package.
+                Some(note) => (note, None),
+                None => {
+                    cargo
+                        .and_then(|cargo| cargo.index(&at, &budget))
+                        .map_or_else(Default::default, |(etag, lines)| {
+                            (
+                                [B3::of(&lines).as_bytes(), &b"t"[..], etag.as_bytes()].concat(),
+                                Some(lines),
+                            )
+                        })
+                }
+            };
+            runtime.blocking(0, copy).await
         }
-        _ => None,
+        _ => Default::default(),
     };
-    let held = note
-        .as_deref()
-        .and_then(|note| Some((B3::from_bytes(*note.first_chunk()?), note.get(32..)?)));
-    // Offline, the bytes of the note answer, as a 304 would.
-    if net.offline() {
-        return held
-            .map(|(digest, _)| Fetched::Same(digest))
+    let copy = note.first_chunk().map(|digest| (B3::from_bytes(*digest), &note[32..]));
+    let same = |digest| match lines {
+        Some(lines) => Fetched::File(
+            lines,
+            Some(Note {
+                digest,
+                bytes: note.clone(),
+            }),
+        ),
+        None => Fetched::Same(digest),
+    };
+    let answers = match held {
+        Held::Answers(answered) if copy.is_some() => {
+            answered.store(true, Relaxed);
+            true
+        }
+        _ => net.offline(),
+    };
+    if answers {
+        return copy
+            .map(|(digest, _)| same(digest))
             .ok_or_else(|| failure(url, &net::Error::Offline));
     }
     let mut fields = vec![("accept-encoding".to_owned(), "gzip".to_owned())];
     fields.extend(token.map(|token| ("authorization".to_owned(), token.to_owned())));
     // The first byte of a validator names its field: `t` for an ETag, `m` for a time of change.
-    let condition = held.and_then(|(digest, validator)| {
+    let condition = copy.and_then(|(digest, validator)| {
         let field = match validator.first()? {
             b't' => "if-none-match",
             b'm' => "if-modified-since",
@@ -93,7 +136,7 @@ pub(super) async fn file(
             Ok(Fetched::File(body, note))
         }
         304 => match condition {
-            Some(digest) => Ok(Fetched::Same(digest)),
+            Some(digest) => Ok(same(digest)),
             None => Err(failed(
                 url,
                 &format!("{} answered 304 to a request with no condition", origin(url)),

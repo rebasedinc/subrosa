@@ -12,7 +12,10 @@ use std::{
     collections::BTreeMap,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 use super::{Conflict, Explanation, Key, Logged, Prefer, Request, ResolveRequest, Solution, Stats, Stop};
@@ -456,8 +459,25 @@ enum Settle<'u> {
     Nightly,
 }
 
-/// The lock for `domain` of the project at `root`. An update relaxes the preferences and never replays.
+/// The lock for `domain` of the project at `root`. Cargo sends no request for a complete `Cargo.lock`. So the index
+/// files that this machine holds answer first, and any other result comes from current files.
 async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) -> Result<Lock, Failure> {
+    let answered = matches!(how, Settle::Lock | Settle::Plan).then(Arc::<AtomicBool>::default);
+    match settled(cx, root, domain, how, answered.clone()).await {
+        Err(_) if answered.is_some_and(|answered| answered.load(Relaxed)) => settled(cx, root, domain, how, None).await,
+        settled => settled,
+    }
+}
+
+/// The lock of [`settle`]. An update relaxes the preferences and never replays. For the translation of a `Cargo.lock`, a
+/// held index file sets `answered` when it answers. Then a lock that moves a version is an empty failure.
+async fn settled(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    domain: usize,
+    how: Settle<'_>,
+    answered: Option<Arc<AtomicBool>>,
+) -> Result<Lock, Failure> {
     let relaxed = match how {
         Settle::Add(addition) => Some(Update {
             tool: false,
@@ -613,6 +633,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
+    metadata.trusts = answered.filter(|_| matches!(&read, Some(Read::One(cargo)) if translated(cargo)));
     let completion = if matches!(how, Settle::Lock | Settle::Plan | Settle::Audit)
         && tools.is_empty()
         && outline.domains.len() == 1
@@ -722,6 +743,11 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         (&mut new, &mut entering),
     )
     .await?;
+    if metadata.trusts.as_ref().is_some_and(|answered| answered.load(Relaxed))
+        && moves_of(read.as_ref(), &new).0.iter().any(|moved| moved.to.is_some())
+    {
+        return Err(Vec::new());
+    }
     new.patch_use.sort_by(|a, b| a.0.cmp(&b.0));
     new.patch_use.dedup_by(|a, b| a.0 == b.0);
     check_patches(
@@ -1924,12 +1950,13 @@ pub(super) fn service<'e>(
         None => (Vec::new(), None, Arc::default(), Vec::new()),
     };
     let store = cx.store().map(Path::to_path_buf);
+    let cargo = cx.lent::<crate::source::CargoHome>().cloned();
     let jobs = jobs.unwrap_or_else(|| cx.runtime().tokens().count());
     (
         Metadata::new(
             (root.clone(), Arc::clone(cx.names())),
             (packages.clone(), staged),
-            (indexes, store),
+            (indexes, store, cargo),
             (net, credentials),
             jobs,
         ),

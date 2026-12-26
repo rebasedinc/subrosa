@@ -1486,15 +1486,7 @@ fn a_verified_copy_identifies_the_object_that_rustc_can_keep() {
     let (source, copy) = (root.join("source"), root.join("copy"));
     fs::create_dir(&source).unwrap();
     fs::write(source.join("kept.o"), b"object").unwrap();
-    let (_, _, files) = super::slot::contents(
-        &source,
-        "unit".as_ref(),
-        6,
-        Some((&copy, &copy)),
-        None,
-        Default::default(),
-    )
-    .unwrap();
+    let (_, _, files) = super::slot::contents(&source, &copy, 6, Some(&copy), None, Default::default()).unwrap();
     let private = fs::File::open(copy.join("kept.o")).unwrap();
     assert_eq!(files, [(Metadata::of_file(&private).unwrap().tuple, B3::of(b"object"))]);
 }

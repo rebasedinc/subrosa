@@ -157,8 +157,7 @@ impl Store {
                     let seal = crate::format::slot::Snapshot::read(bytes).ok_or_else(|| check.broken(&path))?;
                     let dir = path.with_extension("");
                     if dir.try_exists().map_err(|_| check.broken(&dir))? {
-                        let name = dir.file_name().ok_or_else(|| check.broken(&dir))?;
-                        let found = super::slot::contents(&dir, name, seal.bytes, None, None, Default::default())
+                        let found = super::slot::contents(&dir, &dir, seal.bytes, None, None, Default::default())
                             .ok()
                             .filter(|(_, bytes, _)| *bytes == seal.bytes)
                             .map(|(digest, ..)| digest);

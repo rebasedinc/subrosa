@@ -233,7 +233,6 @@ impl Operation {
                     && (!splits || dir.join(DEBUG_NAMES).is_dir() == split.is_some())
                     && rename_unheld(&dir, &state).is_ok()
                 {
-                    let owner = dir.file_name().unwrap_or(name);
                     let mut branches = Branches::default();
                     let known = Known {
                         files: &stats(&dir, saved.digest),
@@ -242,7 +241,7 @@ impl Operation {
                         floor: change_now(&lock).ok(),
                         tokens: None,
                     };
-                    match contents(&state, owner, saved.bytes, None, None, known) {
+                    match contents(&state, &dir, saved.bytes, None, None, known) {
                         Ok((digest, bytes, files)) if (digest, bytes) == (saved.digest, saved.bytes) => {
                             original = Some(Original {
                                 operation: saved.operation.to_owned(),
@@ -342,7 +341,6 @@ impl Operation {
         if slot.state.parent() != Some(&self.dir) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let name = slot.dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let paid = slot.paid.ok_or(io::ErrorKind::StorageFull)?;
         let current = slot.store.snapshot_charge(&slot.state, paid)?;
         let limit = slot.store.snapshot_room(slot.disk, current.bytes())?;
@@ -355,7 +353,7 @@ impl Operation {
             floor: sealed,
             tokens,
         };
-        let (digest, bytes, files) = contents(&slot.state, name, limit, None, Some(&mut physical), known)?;
+        let (digest, bytes, files) = contents(&slot.state, &slot.dir, limit, None, Some(&mut physical), known)?;
         slot.store
             .retain_snapshot(slot.disk, Some(paid), bytes, physical, &slot.state, |next| {
                 let stat = slot.dir.with_extension("stat");
@@ -416,14 +414,13 @@ impl Slot {
         if self.split.is_some() && debug.try_exists()? {
             fs::rename(debug, self.state.join(DEBUG_NAMES))?;
         }
-        let name = self.dir.file_name().ok_or(io::ErrorKind::InvalidData)?;
         let known = Known {
             files: &self.settled,
             kind: WalkKind::Recover(&original.branches),
             ..Known::default()
         };
         let mut physical = 0;
-        let (digest, bytes, _) = contents(&self.state, name, original.bytes, None, Some(&mut physical), known)?;
+        let (digest, bytes, _) = contents(&self.state, &self.dir, original.bytes, None, Some(&mut physical), known)?;
         if (digest, bytes) != (original.digest, original.bytes) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -586,7 +583,7 @@ fn seed(
             tokens,
             ..Known::default()
         };
-        let (found, length, copied) = contents(&source, name, bytes, Some((state, dir)), None, known)?;
+        let (found, length, copied) = contents(&source, dir, bytes, Some(state), None, known)?;
         if (found, length) != (digest, bytes) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -654,18 +651,19 @@ fn stats(dir: &Path, tree: B3) -> Vec<Settled> {
     }
 }
 
-/// Computes the digest and logical size of the compiler files. Returns each file that the walk settled.
-/// A seed names the private directory and its stable slot. The caller checks the private stamps against the volume clock.
-/// With no copy, a file in `known` takes its digest from there ([`Known`]).
+/// Computes the digest and logical size of the compiler files in `dir`, a state of the slot `slot`. Returns each file that
+/// the walk settled. A seed copies them to the private directory `to`, and its caller checks the private stamps against
+/// the volume clock. With no copy, a file in `known` takes its digest from there ([`Known`]).
 /// The byte limit bounds reads and copies. The nesting and entry limits bound the directory walk.
 pub(super) fn contents(
     dir: &Path,
-    name: &std::ffi::OsStr,
+    slot: &Path,
     limit: u64,
-    seed: Option<(&Path, &Path)>,
+    to: Option<&Path>,
     physical: Option<&mut u64>,
     known: Known<'_>,
 ) -> io::Result<(B3, u64, Vec<Settled>)> {
+    let name = slot.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut hash = Encoder::new(Domain::Fingerprint);
     hash.str("rustc-slot-v1");
     hash.bytes(&native::bytes(name));
@@ -678,13 +676,15 @@ pub(super) fn contents(
             .map(|&(tuple, digest)| ((tuple.0, tuple.1), (tuple, digest)))
             .collect(),
         kind: known.kind,
-        seed,
+        #[cfg(windows)]
+        slot,
+        to,
         pins: known.pins.then(|| dir.join(DEBUG_NAMES)),
         floor: known.floor,
         tokens: known.tokens,
         settled: Vec::new(),
     };
-    walk.dir(dir, seed.map(|(state, _)| state), 16)?;
+    walk.dir(dir, to, 16)?;
     Ok((walk.hash.finish(), limit - walk.remaining, walk.settled))
 }
 
@@ -699,7 +699,11 @@ struct Walk<'a> {
     /// The files of [`Known`], by device and file number, with its other fields.
     known: FastMap<(u64, u64), Settled>,
     kind: WalkKind<'a>,
-    seed: Option<(&'a Path, &'a Path)>,
+    /// The stable path of the slot, which the write rule of its compiles names.
+    #[cfg(windows)]
+    slot: &'a Path,
+    /// The private directory that a seed fills.
+    to: Option<&'a Path>,
     pins: Option<PathBuf>,
     floor: Option<i64>,
     tokens: Option<&'a Tokens>,
@@ -757,10 +761,8 @@ impl Walk<'_> {
             fs::create_dir(target)?;
             // Let new files inherit the rule. A later grant rewrites the access list of each child.
             #[cfg(windows)]
-            if let Some((root, slot)) = self.seed
-                && root == target
-            {
-                crate::sys::fs::grant_as(root, slot)?;
+            if self.to == Some(target) {
+                crate::sys::fs::grant_as(target, self.slot)?;
             }
         }
         self.hash.count(entries.len());
@@ -946,7 +948,7 @@ impl Walk<'_> {
 
     /// A seed checks the clock after copying. Other walks use the floor from before the walk.
     fn settle(&mut self, tuple: Tuple, digest: B3) {
-        if self.seed.is_some() || self.floor.is_some_and(|floor| tuple.4 < floor) {
+        if self.to.is_some() || self.floor.is_some_and(|floor| tuple.4 < floor) {
             self.settled.push((tuple, digest));
         }
     }

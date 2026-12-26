@@ -3471,6 +3471,7 @@ unsafe extern "system" fn final_path_w<const LATER: bool>(
     flags: u32,
 ) -> u32 {
     asked::<LATER>();
+    draft::unsupported(file);
     guarded_call(
         // SAFETY: forward the original ABI and arguments.
         || unsafe { GetFinalPathNameByHandleW(file, path, capacity, flags) },
@@ -3485,6 +3486,7 @@ unsafe extern "system" fn final_path_a<const LATER: bool>(
     flags: u32,
 ) -> u32 {
     asked::<LATER>();
+    draft::unsupported(file);
     guarded_call(
         // SAFETY: forward the original ABI and arguments.
         || unsafe { GetFinalPathNameByHandleA(file, path, capacity, flags) },

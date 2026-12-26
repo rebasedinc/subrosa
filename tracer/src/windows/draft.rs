@@ -3,9 +3,8 @@
 
 use super::{
     Call, CloseHandle, CreateFileW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-    GetFinalPathNameByHandleW, GetLastError, GetProcAddress, Guard, Handle, Identity, IoStatus, NtClose,
-    NtQueryInformationFile, NtQueryObject, Object, Owned, PATH, Text, Validation, event, gap, path, record, state,
-    wide,
+    GetLastError, GetProcAddress, Guard, Handle, Identity, IoStatus, NtClose, NtQueryInformationFile, NtQueryObject,
+    Object, Owned, PATH, Text, Validation, event, gap, path, record, state, wide,
 };
 use core::{
     cell::UnsafeCell,
@@ -121,10 +120,6 @@ pub(super) fn hooks() -> impl Iterator<Item = (usize, usize)> + Clone {
         (NtCreateSection as *const () as usize, section as *const () as usize),
         (SECTION_EX.load(Acquire), section_ex as *const () as usize),
         (NtQueryObject as *const () as usize, query_object as *const () as usize),
-        (
-            GetFinalPathNameByHandleW as *const () as usize,
-            final_name as *const () as usize,
-        ),
         (ReOpenFile as *const () as usize, reopen as *const () as usize),
         (CloseHandle as *const () as usize, close as *const () as usize),
     ]
@@ -579,12 +574,6 @@ unsafe extern "system" fn query_object(file: Handle, class: u32, buffer: Handle,
     unsupported(file);
     // SAFETY: this forwards the exact native object query.
     unsafe { NtQueryObject(file, class, buffer, len, returned) }
-}
-
-unsafe extern "system" fn final_name(file: Handle, buffer: *mut u16, len: u32, flags: u32) -> u32 {
-    unsupported(file);
-    // SAFETY: the caller owns the buffer and receives the original result.
-    unsafe { GetFinalPathNameByHandleW(file, buffer, len, flags) }
 }
 
 unsafe extern "system" fn reopen(file: Handle, access: u32, share: u32, flags: u32) -> Handle {

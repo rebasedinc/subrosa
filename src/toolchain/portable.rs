@@ -517,8 +517,12 @@ pub(crate) async fn loads(runtime: &rt::Context, names: &Names, unit: &Unit, fil
         return Ok(());
     }
     let files = files.to_vec();
-    // The seal reports a file that does not read.
-    let loads = |path: &PathBuf| fs::File::open(path).map_or(true, |mut file| elf::loads(&mut file));
+    // The seal reports a file that does not read. A program of Windows is no ELF file. Defender scans a new one at its
+    // first open, which takes 0.3 s for ripgrep.
+    let loads = |path: &PathBuf| {
+        path.extension().is_some_and(|extension| extension == "exe")
+            || fs::File::open(path).map_or(true, |mut file| elf::loads(&mut file))
+    };
     if runtime.blocking(0, move || files.iter().all(loads)).await {
         return Ok(());
     }

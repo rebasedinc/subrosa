@@ -39,8 +39,8 @@ fn main() -> ExitCode {
         return ExitCode::from(code);
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    if args.first().is_some_and(|command| command == "fmt") {
-        subrosa::sys::small_heaps();
+    if let Some(command) = args.first().filter(|command| *command == "fmt" || *command == "lsp") {
+        subrosa::sys::small_heaps(command == "lsp");
     }
     cli::report_panics();
     let runtime = match Runtime::for_machine() {

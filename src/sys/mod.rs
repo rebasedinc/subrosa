@@ -13,16 +13,22 @@ pub mod rt;
 pub(crate) mod secret;
 pub mod tracer;
 
-/// Keep the heaps of a short command small. Without this, glibc gives each thread a huge page and keeps the memory of
-/// the large blocks that a thread returned. The command calls it before it starts a thread. The programs that it starts
-/// get no huge page either. A host that refuses keeps its defaults, which cost only memory.
+/// Keep the heaps of a command small. Without this, glibc keeps the memory of the large blocks that a thread returned.
+/// A `server` lives long, and each heap keeps a huge page and what its threads returned, so two heaps serve all threads.
+/// This costs `sr fmt` 13% of its time. So a short command has a heap for each thread, without the huge page of glibc.
+/// The programs that it starts get no huge page either. The command calls this before it starts a thread. A host that
+/// refuses keeps its defaults, which cost only memory.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn small_heaps() {
-    // SAFETY: both calls take numbers and change settings of a process that has one thread.
+pub fn small_heaps(server: bool) {
+    // SAFETY: the calls take numbers and change settings of a process that has one thread.
     #[expect(unsafe_code, reason = "sets the limits of the allocator")]
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
-        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+        if server {
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        } else {
+            libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+        }
     }
 }
 

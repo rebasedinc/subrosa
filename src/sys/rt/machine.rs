@@ -354,6 +354,8 @@ pub(super) fn enter(args: &[OsString]) -> Option<ExitCode> {
         }
         [role, chosen @ ..] if role == OsStr::new(SERVE) && chosen.len() < 2 => {
             given(chosen);
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            crate::sys::small_heaps(true);
             server::serve()
         }
         [role, endpoint, chosen @ ..]

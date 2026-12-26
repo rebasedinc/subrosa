@@ -220,30 +220,22 @@ fn a_build_script_gets_the_homes_of_the_user() {
     check(&elsewhere);
 }
 
-/// A build script can read a project variable by enumerating its environment.
-/// The program must print the current value after the project adds, changes, or removes that variable.
-#[test]
-fn a_build_script_sees_a_changed_project_variable_in_its_environment() {
-    let scratch = Scratch::new("script-enumerates-env");
-    scratch.write("src/main.rs", "fn main() { println!(\"{}\", env!(\"VALUE\")); }\n");
-    scratch.write(
-        "build.rs",
-        r#"fn main() {
-    let value = std::env::vars_os().find(|(name, _)| name == "SR_SCRIPT_VALUE");
-    let value = value.as_ref().map_or("absent", |(_, value)| value.to_str().unwrap());
-    println!("cargo:rustc-env=VALUE={value}");
-}"#,
-    );
+/// The value of the variable `SR_VALUE` in the environment of a program that reads no variable by its name.
+const LISTED: &str = r#"std::env::vars_os().find(|(name, _)| name == "SR_VALUE").map_or("absent".to_owned(), |(_, value)| value.into_string().unwrap())"#;
+
+/// The program of `scratch`, whose manifest has the sections `rest`, prints the value of `SR_VALUE` after the root `[env]`
+/// adds, changes, and removes that variable. Oracle: the values, by hand.
+fn prints_each_value(scratch: &Scratch, rest: &str) {
     for (setting, expected) in [
         ("", "absent\n"),
-        ("SR_SCRIPT_VALUE = 'a'", "a\n"),
-        ("SR_SCRIPT_VALUE = 'b'", "b\n"),
+        ("SR_VALUE = 'a'", "a\n"),
+        ("SR_VALUE = 'b'", "b\n"),
         ("", "absent\n"),
     ] {
         scratch.write(
             "subrosa.toml",
             &format!(
-                "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n[env]\n{setting}\n",
+                "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n{rest}[env]\n{setting}\n",
                 pinned::channel()
             ),
         );
@@ -251,6 +243,92 @@ fn a_build_script_sees_a_changed_project_variable_in_its_environment() {
         let stderr = String::from_utf8_lossy(&answer.stderr);
         assert_eq!(answer.status.code(), Some(0), "{stderr}");
         assert_eq!(String::from_utf8_lossy(&answer.stdout), expected, "{stderr}");
+    }
+}
+
+/// Contract: a build script can list its environment, so a changed variable of the project reaches its output.
+#[test]
+fn a_build_script_sees_a_changed_project_variable_in_its_environment() {
+    let scratch = Scratch::new("script-lists-env");
+    scratch.write("src/main.rs", "fn main() { println!(\"{}\", env!(\"VALUE\")); }\n");
+    let script = format!("fn main() {{\n    println!(\"cargo::rustc-env=VALUE={{}}\", {LISTED});\n}}\n");
+    scratch.write("build.rs", &script);
+    prints_each_value(&scratch, "");
+}
+
+/// Contract: a proc macro can list its environment, so a changed variable of the project reaches each expansion. Catches
+/// a compile that keys only the variables that it reads by their names.
+#[test]
+fn a_macro_sees_a_changed_project_variable_in_its_environment() {
+    let scratch = Scratch::new("macro-lists-env");
+    scratch.write("src/main.rs", "fn main() { println!(\"{}\", m::value!()); }\n");
+    scratch.write(
+        "m/subrosa.toml",
+        "[package]\nname = \"m\"\n\n[crates.m]\nkind = \"proc-macro\"\n",
+    );
+    scratch.write(
+        "m/src/lib.rs",
+        &format!(
+            "#[proc_macro]\npub fn value(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{\n    \
+             format!(\"{{:?}}\", {LISTED}).parse().unwrap()\n}}\n"
+        ),
+    );
+    prints_each_value(&scratch, "[deps]\nm = true\n[workspace]\nmembers = [\"m\"]\n");
+}
+
+/// Contract: a linker that is a shell script names no variable that it reads. So a changed variable of the project links
+/// each program again, with a script of the project and with one of the host, such as the `clang` of the Android NDK. A
+/// second worktree takes the program of the script of the host. It links its own with the script of the project, which
+/// can use its own path. Catches a program with an old value, and one with the path of another worktree. Oracle: the values and the path in the run path that the script gives the program.
+#[cfg(unix)]
+#[test]
+fn a_linker_script_sees_a_changed_project_variable_in_its_environment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = format!("#!/bin/sh\nexec cc \"$@\" -Wl,-rpath,\"/listed-${{SR_VALUE-absent}}/$0\"\n");
+    let program = r#"m::nothing!();
+fn main() {
+    let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let program = String::from_utf8_lossy(&program);
+    let given = ["absent", "a", "b"].into_iter().find(|value| program.contains(&format!("/listed-{value}/")));
+    println!("{}", given.unwrap());
+}
+"#;
+    for (name, project) in [("project-linker", true), ("host-linker", false)] {
+        let trees = [name, "other"].map(Scratch::new);
+        let host = trees[0].0.with_extension("cc.sh");
+        let linker = if project { Path::new("tools/cc.sh") } else { &host };
+        for tree in &trees {
+            let link = tree.0.join(linker);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            fs::write(&link, &script).unwrap();
+            fs::set_permissions(&link, fs::Permissions::from_mode(0o755)).unwrap();
+            tree.write("src/main.rs", program);
+            tree.write(
+                "m/subrosa.toml",
+                "[package]\nname = \"m\"\n\n[crates.m]\nkind = \"proc-macro\"\n",
+            );
+            let nothing = "pub fn nothing(_: proc_macro::TokenStream) -> proc_macro::TokenStream";
+            tree.write(
+                "m/src/lib.rs",
+                &format!("#[proc_macro]\n{nothing} {{\n    Default::default()\n}}\n"),
+            );
+        }
+        let target = format!("[target.{}]\nlinker = {linker:?}\n", super::support::host());
+        let rest = format!("[deps]\nm = true\n[workspace]\nmembers = [\"m\"]\n{target}");
+        prints_each_value(&trees[0], &rest);
+        let manifest = fs::read_to_string(trees[0].0.join("subrosa.toml")).unwrap();
+        trees[1].write("subrosa.toml", &manifest);
+        let built = trees[0].command(&["build"]).current_dir(&trees[1].0).output().unwrap();
+        let work = if project {
+            "2 compiled, 0 reused"
+        } else {
+            "0 compiled, 2 reused"
+        };
+        assert_eq!(summary(&built), format!("profile=dev · {work}\n"));
+        let program = fs::read(trees[1].0.join("target/debug/sample")).unwrap();
+        let link = fs::canonicalize(&trees[1].0).unwrap().join(linker);
+        assert!(String::from_utf8_lossy(&program).contains(&format!("/listed-absent/{}", link.display())));
     }
 }
 

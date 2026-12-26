@@ -533,6 +533,13 @@ pub(crate) fn directory_page(
     Some(valid)
 }
 
+/// Code that the image loaded after its start can list its environment. A variable with an empty name stands for each
+/// one.
+pub(crate) fn listed() {
+    mark(LOADED);
+    push([b"e\0"]);
+}
+
 /// The image received native metadata that the validator cannot reproduce ([`UNVERIFIED`]), in code that it loaded
 /// after its start when `later` holds ([`UNATTRIBUTED`]).
 pub(crate) fn unverified(later: bool) {

@@ -33,6 +33,8 @@
 //! | `V` | path | The host refused its write of the path: the rights of the path, or a write rule. On Windows this library holds the rule of a rename check (`windows::refuses`) |
 //! | `K` | path | It gave the file of the path another name (a hard link): it read the path and moved its change time |
 //! | `E` | name | It read the variable |
+//! | `e` | name | Code that it loaded after its start read the variable, or can list the environment (an empty name) |
+//! | `j` | path | It loaded this library after its start, and the library can call another one outside the system |
 //! | `N` | address | It made a socket that can reach past the tree (`socket`), used one with the address, or looked up a name |
 //! | `Q` | name | It searched `PATH` for the program `name` |
 //! | `P` | token, directory, program, count, arguments, optional interpreter | It started the child `token` in `directory`. A fork has no program |

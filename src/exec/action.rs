@@ -2026,18 +2026,25 @@ impl Exec<'_> {
         }
     }
 
-    /// The variables that the run of the build script of action `index` keys: each one of `read`, and each one that the
-    /// run gets with a value that its invocation does not hold. A program of the project can take each one from its
-    /// whole environment with no read of a name.
+    /// The variables that action `index` keys: each one of `read`, which its trace shows, and each one that a program can
+    /// take from its whole environment with no read of a name. The run of a build script, and a compile with the empty
+    /// name in `read`, keys each variable that it gets with a value that its invocation does not hold. A compile with
+    /// [`trace::TABLE`] in `read` keys each entry of the root `[env]`.
     pub(super) fn supplied(&self, index: usize, read: Option<&FastSet<String>>) -> FastSet<String> {
-        let given = (self.host.iter().chain(&self.entries)).filter_map(|(name, _)| Some(name.to_str()?.to_owned()));
-        let tools = self.xcode_vars(index).into_iter().map(|(name, _)| name);
-        let selected = self.unkeyed_env(index).selected.into_iter().map(|(name, _)| name);
-        (read.into_iter().flatten().cloned())
-            .chain(given)
-            .chain(tools)
-            .chain(selected)
-            .collect()
+        let has = |name| read.is_some_and(|read| read.contains(name));
+        let listed = self.lowering.unit(index).1 || has("");
+        let given = |(name, _): &(OsString, OsString)| Some(name.to_str()?.to_owned());
+        let mut names: FastSet<String> = read.into_iter().flatten().cloned().collect();
+        if listed {
+            names.extend(self.host.iter().filter_map(given));
+            names.extend(self.xcode_vars(index).into_iter().map(|(name, _)| name));
+            names.extend(self.unkeyed_env(index).selected.into_iter().map(|(name, _)| name));
+        }
+        if listed || has(trace::TABLE) {
+            names.extend(self.entries.iter().filter_map(given));
+            names.extend(self.revisions.iter().map(|(name, _)| name.clone()));
+        }
+        names
     }
 
     /// The compiler of the unit `unit`.
@@ -2077,6 +2084,11 @@ impl Exec<'_> {
         self.lowering.lower(self.units, &names, index, &mut unkeyed);
         if !run {
             unkeyed.env.selected.extend(self.revisions.iter().cloned());
+            // A program that lists its environment also sees a new variable, so the names have a value too.
+            let revisions = self.revisions.iter().map(|(name, _)| OsStr::new(name));
+            let names: Vec<&OsStr> = self.script_variables().chain(revisions).collect();
+            let names = names.join(OsStr::new("="));
+            unkeyed.env.selected.push((trace::TABLE.to_owned(), Some(names)));
         }
         unkeyed.env
     }
@@ -3402,7 +3414,7 @@ impl Exec<'_> {
         let mut undeclared = false;
         let (mut names, purity) = match &mut trace {
             Some(trace) => {
-                env.extend(self.variables(index, &trace.variables, &env));
+                env.extend(self.variables(index, &self.supplied(index, Some(&trace.variables)), &env));
                 let mut names = std::mem::take(&mut trace.paths);
                 if inside {
                     names.extend(files.into_iter().map(|name| (name, Look::Content)));

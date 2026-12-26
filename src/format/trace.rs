@@ -215,7 +215,7 @@ pub enum Event<'a> {
     /// `K`: it gave the file of the path another name (a hard link). That reads the path and moves its change time.
     Linked(&'a [u8]),
     /// `E`: it read the variable. `e`, with `true`: code that the image loaded after its start read it, such as a proc
-    /// macro in rustc.
+    /// macro in rustc. With an empty name, that code can list the environment.
     Variable(&'a [u8], bool),
     /// `N`: it made a socket that can reach past the tree (`socket`), used a socket with the address, or looked up the
     /// name.

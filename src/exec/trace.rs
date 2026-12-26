@@ -52,6 +52,10 @@ pub(crate) const TRACED: bool = !LIBRARY.is_empty();
 /// observed set.
 const TEMPORARY: [&str; 3] = ["TMPDIR", "TEMP", "TMP"];
 
+/// The root `[env]` in the variables of a trace, where the empty name is the whole environment. A program that gives the
+/// tracer no name that it reads can list what it gets ([`super::action::Exec::supplied`]).
+pub(super) const TABLE: &str = "[env]";
+
 /// The variable of the key of the entropy of a test run (`tracer/src/entropy.rs`). Its value is the entropy of the run,
 /// which the seed of a reused pass names, so it stays out of each observed set.
 const ENTROPY: &str = "SUBROSA_TRACE_ENTROPY";
@@ -933,6 +937,10 @@ pub(super) fn read(
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
+        if scope.compiles() && !compile {
+            seen.asked.loaded = true;
+            seen.variables.insert(String::new());
+        }
         if record.unverified && !compile {
             seen.impure.get_or_insert_with(|| {
                 let Some((query, raw)) = record.refusal else {
@@ -1170,8 +1178,7 @@ pub(super) fn read(
                 // `O`, in the record of the process of that subrosa.
                 Event::Foreign(prefix) => opened.push((program.clone(), prefix.to_vec())),
                 Event::Observed(prefix) => closed.push(prefix.to_vec()),
-                Event::MetadataLibrary(_) => seen.asked.loaded |= !compile,
-                Event::Start(_) | Event::Failed(_) | Event::End => {}
+                Event::MetadataLibrary(_) | Event::Start(_) | Event::Failed(_) | Event::End => {}
             }
         }
         for (dir, open) in listings {
@@ -1289,7 +1296,7 @@ pub(super) fn refused(prefix: &PathBuf, budget: &rt::Budget, mut variable: impl 
     for bytes in records(std::slice::from_ref(prefix), budget) {
         let events = trace::parse(&bytes).map(|record| record.events).unwrap_or_default();
         for event in events {
-            if let Event::Variable(name, late) = event
+            if let Event::Variable(name @ [_, ..], late) = event
                 && let Ok(name) = std::str::from_utf8(name)
             {
                 variable(name, late);
@@ -1372,6 +1379,13 @@ fn arguments(args: &[&[u8]]) -> Vec<String> {
         words.into_iter().map(|word| String::from_utf16_lossy(&word))
     });
     args.skip(1).collect()
+}
+
+/// Whether the file `program` is a script, whose first line names its interpreter.
+fn script(program: &[u8]) -> bool {
+    let mut start = [0; 2];
+    let file = native::name(program).and_then(|path| std::fs::File::open(&*path).ok());
+    file.is_some_and(|mut file| file.read_exact(&mut start).is_ok()) && start == *b"#!"
 }
 
 /// What the parent saw before a child could remove its script.
@@ -1670,12 +1684,20 @@ impl Seen {
     }
 
     /// A process started `program`. Its bytes do not tell whether the host lets a run execute it, so a run that is no
-    /// `compile` also keys that right (Unix).
+    /// `compile` also keys that right (Unix). No record names a variable that the shell of a script reads. A script of the
+    /// checkout is code of the project. It can use each variable of its compile, and its own path. A script of the host,
+    /// such as a `clang` of the Android NDK, can use an entry of the root `[env]`.
     fn started(&mut self, program: &[u8], compile: bool, checkout: &[u8]) {
         self.path(program, Look::Content);
         if cfg!(unix) && !compile {
             let reply = (trace::Call::Executable, trace::Validation::Repeat, false);
             self.replied(reply, &[1], program, checkout);
+        } else if cfg!(unix) && script(program) {
+            let project = after(program, checkout).is_some_and(|rest| rest.starts_with(b"/"));
+            self.variables.insert(if project { "" } else { TABLE }.to_owned());
+            if project {
+                self.local(Purity::WORKSPACE.to_owned());
+            }
         }
     }
 
@@ -1759,6 +1781,7 @@ impl Seen {
         {
             self.missed(format!("`{name}` wrote no record"));
         } else {
+            self.variables.insert(TABLE.to_owned());
             self.untraced.push((dir, program, args));
         }
     }
@@ -2111,7 +2134,8 @@ impl Seen {
             for path in self.linked.iter().filter(|path| !skips(path)) {
                 put(events, b'K', &native::bytes(path.as_os_str()));
             }
-            for variable in &self.variables {
+            let named = |name: &&String| !["", TABLE].contains(&name.as_str());
+            for variable in self.variables.iter().filter(named) {
                 put(events, b'E', variable.as_bytes());
             }
         }

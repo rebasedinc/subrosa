@@ -3501,16 +3501,22 @@ fn told_path<const LATER: bool>(file: Handle, len: u32, capacity: u32) {
     }
 }
 
-unsafe extern "system" fn environment_w<const LATER: bool>() -> *mut u16 {
+/// As [`asked`], for each variable of the environment.
+fn variables<const LATER: bool>() {
     record::mark(record::ENVIRON);
-    asked::<LATER>();
+    if LATER {
+        record::listed();
+    }
+}
+
+unsafe extern "system" fn environment_w<const LATER: bool>() -> *mut u16 {
+    variables::<LATER>();
     // SAFETY: the function has no precondition.
     unsafe { GetEnvironmentStringsW() }
 }
 
 unsafe extern "system" fn environment_a<const LATER: bool>() -> *mut u8 {
-    record::mark(record::ENVIRON);
-    asked::<LATER>();
+    variables::<LATER>();
     // SAFETY: the function has no precondition.
     unsafe { GetEnvironmentStrings() }
 }
@@ -4335,11 +4341,8 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     let later = !(named && system_image(out.as_bytes()));
     // SAFETY: the loader owns the image. The patch uses only ntdll's leaf memory-protection system call.
     match unsafe { patch_image(data.base, data.size as usize, later) } {
-        Some(true) if named => {
-            record::mark(record::LOADED);
-            event(b'j', out.as_bytes());
-        }
-        Some(true) => record::mark(record::LOADED | record::UNATTRIBUTED),
+        Some(true) if named => event(b'j', out.as_bytes()),
+        Some(true) => record::mark(record::UNATTRIBUTED),
         Some(false) => {}
         None => gap(),
     }

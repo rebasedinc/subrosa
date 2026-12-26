@@ -1940,8 +1940,10 @@ fn procfs(path: &[u8]) {
     if entry == Some(b"task") {
         entry = parts.nth(1);
     }
-    if matches!(entry, Some(b"cwd" | b"environ" | b"fd")) {
-        record::mark(record::LOADED);
+    match entry {
+        Some(b"environ") => record::listed(),
+        Some(b"cwd" | b"fd") => record::mark(record::LOADED),
+        _ => {}
     }
 }
 
@@ -2339,7 +2341,7 @@ mod elf {
         sync::atomic::Ordering::Acquire,
     };
 
-    use super::record::{LOADED, UNATTRIBUTED};
+    use super::record;
     use crate::elf::{HEADER, long, word};
 
     /// The offset of `st_mode` in the `struct stat` of the host, in words of 8 bytes.
@@ -2630,34 +2632,35 @@ mod elf {
     ];
     const DT_NEEDED: u64 = 1;
 
-    /// Each flag of what can reach an object that the image loaded after its first `start` objects with no event of its
-    /// own: [`LOADED`] for one that imports a name of [`ENVIRON`], and [`LOADED`] with [`UNATTRIBUTED`] for one that
-    /// needs a library outside the C runtime ([`RUNTIME`]). The code of such a library can be code of the start, as the
-    /// standard library of rustc is for a proc macro with `-C prefer-dynamic`, which `later` of the hooks does not tell
-    /// apart. A process that cannot read its objects ([`rest`]) has both flags.
-    pub(crate) fn unseen(start: usize) -> u32 {
-        let mut flags = 0;
+    /// Records what can reach an object that the image loaded after its first `start` objects with no event of its own.
+    /// One that imports a name of [`ENVIRON`] can list the environment. One that needs a library outside the C runtime
+    /// ([`RUNTIME`]) gives its name. The code of such a library can be code of the start, as the standard library of
+    /// rustc is for a proc macro with `-C prefer-dynamic`, which `late` does not tell apart. An object with no name and
+    /// a process that cannot read its objects ([`rest`]) set [`record::UNATTRIBUTED`].
+    pub(crate) fn unseen(start: usize) {
         let read = rest(start, |object| {
             // SAFETY: the object is loaded, so it maps its dynamic section and the tables that it names.
-            let mut found = unsafe { environment(object.base, object.dynamic) };
-            if found & UNATTRIBUTED != 0 && !object.name.is_null() {
+            match unsafe { lists(object.base, object.dynamic) } {
+                Some(false) => {}
+                Some(true) => record::listed(),
+                None if object.name.is_null() => record::mark(record::UNATTRIBUTED),
                 // SAFETY: a loaded object keeps its name, which ends with a NUL byte.
-                super::push([b"j", unsafe { CStr::from_ptr(object.name) }.to_bytes_with_nul()]);
-                found &= !UNATTRIBUTED;
+                None => super::push([b"j", unsafe { CStr::from_ptr(object.name) }.to_bytes_with_nul()]),
             }
-            flags |= found;
-            flags == LOADED | UNATTRIBUTED
+            false
         });
-        if read { flags } else { LOADED | UNATTRIBUTED }
+        if !read {
+            record::mark(record::UNATTRIBUTED);
+        }
     }
 
-    /// The flags of [`unseen`] for the loaded object at `base` with the dynamic section `dynamic`. An object with no GNU
-    /// hash table has both, as far as the tracer knows.
+    /// Whether the loaded object at `base` with the dynamic section `dynamic` imports a name of [`ENVIRON`]. `None` for
+    /// one that needs a library outside the C runtime, or that has no GNU hash table.
     ///
     /// # Safety
     ///
     /// The object maps its dynamic section at `dynamic`, and each table that the section names.
-    unsafe fn environment(base: usize, dynamic: usize) -> u32 {
+    unsafe fn lists(base: usize, dynamic: usize) -> Option<bool> {
         // SAFETY: the caller gives the section.
         let entries = unsafe { section(dynamic) };
         let [mut strings, mut symbols, mut table] = [0; 3];
@@ -2673,7 +2676,7 @@ mod elf {
             }
         }
         if strings == 0 || symbols == 0 || table == 0 {
-            return LOADED | UNATTRIBUTED;
+            return None;
         }
         // Whether the name at `text` of the string table starts with `start`.
         let starts = |text: usize, start: &[u8]| {
@@ -2688,21 +2691,20 @@ mod elf {
         if (entries.iter().filter(|entry| long(*entry, 0) == DT_NEEDED))
             .any(|entry| !RUNTIME.iter().any(|runtime| starts(strings + size(entry, 8), runtime)))
         {
-            return LOADED | UNATTRIBUTED;
+            return None;
         }
         // The GNU hash table holds each defined symbol from its first index on. Each symbol before it is undefined: an
         // import.
         // SAFETY: the table starts with its four words.
         let first = word(unsafe { at(table, 16) }, 4) as usize;
-        let reads = (1..first).any(|index| {
+        Some((1..first).any(|index| {
             // SAFETY: the symbol table holds each symbol below the first of the hash table.
             let symbol = unsafe { at(symbols + SYMBOL * index, SYMBOL) };
             symbol[6..8] == [0, 0]
                 && ENVIRON
                     .iter()
                     .any(|name| starts(strings + word(symbol, 0) as usize, name))
-        });
-        if reads { LOADED } else { 0 }
+        }))
     }
 
     /// The entries of the dynamic section at `dynamic`, without the null entry that ends them.
@@ -3787,33 +3789,22 @@ fn asked(at: usize) {
     }
 }
 
-/// Whether the code at `at` came with an object that the image loaded after its start, or with no object of the start.
-/// A hook calls it once the image traces, so it reads the code that [`load`] took.
-fn later(at: usize) -> bool {
-    // SAFETY: only `load` writes the code, and it does so before the image traces.
-    !unsafe { &*CODE.0.get() }.holds(at)
-}
-
-/// Whether code that the image loaded after its start receives the native metadata reply of a call that returns to
-/// `at` ([`crate::metadata::LATER`]). rustc stats each path itself, and a compile keys only the kind of its replies. A
-/// proc macro gets each field of its replies, and its compile keys them. A library of the system that the start loaded
-/// makes its calls for its caller, so a reply that a proc macro gets through `fts` of the C library reads as a reply of
-/// the start. std calls each stat itself.
+/// Whether a call returns to `at` in code that came with an object that the image loaded after its start, or with no
+/// object of the start. Such code also gets the native metadata reply of its call ([`crate::metadata::LATER`]). rustc
+/// stats each path itself, and a compile keys only the kind of its replies. A proc macro gets each field of its replies,
+/// and its compile keys them. A library of the system that the start loaded makes its calls for its caller, so a reply
+/// that a proc macro gets through `fts` of the C library reads as a reply of the start. std calls each stat itself.
 fn late(at: usize) -> bool {
-    LOADS.load(Relaxed) && later(at)
+    // SAFETY: only `load` writes the code, and it does so before the image traces.
+    LOADS.load(Relaxed) && !unsafe { &*CODE.0.get() }.holds(at)
 }
 
-/// Marks what can reach an object that the image loaded after its start with no event of its own (`elf::unseen`). The
+/// Records what can reach an object that the image loaded after its start with no event of its own (`elf::unseen`). The
 /// image calls it as it ends and before it replaces its program.
 #[cfg(target_os = "linux")]
 fn scan() {
-    let flags = if LOADS.load(Relaxed) {
-        elf::unseen(START.load(Relaxed))
-    } else {
-        0
-    };
-    if flags != 0 {
-        record::mark(flags);
+    if LOADS.load(Relaxed) {
+        elf::unseen(START.load(Relaxed));
     }
 }
 
@@ -3909,7 +3900,7 @@ fn scan() {
             // SAFETY: the loader gives the NUL-terminated path of this image while it is loaded.
             let name = unsafe { _dyld_get_image_name(index) };
             if name.is_null() {
-                record::mark(record::LOADED | record::UNATTRIBUTED);
+                record::mark(record::UNATTRIBUTED);
             } else {
                 // SAFETY: the loader gave the name of this image.
                 push([b"j", unsafe { CStr::from_ptr(name) }.to_bytes_with_nul()]);
@@ -3989,8 +3980,10 @@ asking!(
 unsafe extern "C" fn environ_at(at: usize) -> *mut *const *const c_char {
     if tracing().is_some_and(own) {
         record::mark(record::ENVIRON);
+        if late(at) {
+            record::listed();
+        }
     }
-    asked(at);
     // SAFETY: `_NSGetEnviron` has no precondition.
     unsafe { _NSGetEnviron() }
 }

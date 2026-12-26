@@ -131,13 +131,18 @@ impl Graph {
         for r in records {
             let (name, _, source) = resolve::identity_of(&r.identity)
                 .ok_or_else(|| invalid(format!("invalid locked source for {}", r.identity)))?;
-            let dir = if let Source::Path(path) = &source {
-                locals.insert((name.clone(), r.version.clone()), path.clone());
-                path.clone()
-            } else {
-                store::locked_source(r)
-                    .ok_or_else(|| invalid(format!("no immutable source for {}", r.identity)))?
-                    .1
+            let dir = match &source {
+                Source::Path(path) => {
+                    locals.insert((name.clone(), r.version.clone()), path.clone());
+                    path.clone()
+                }
+                // The lock that an import writes omits the directory. Only the receipt of the tree can locate it.
+                Source::Git { .. } if r.dir.is_none() => String::new(),
+                _ => {
+                    store::locked_source(r)
+                        .ok_or_else(|| invalid(format!("no immutable source for {}", r.identity)))?
+                        .1
+                }
             };
             let id = self.insert(name, r.version.clone(), source, r.revision.clone(), r.checksum, dir)?;
             by_id.insert(r.identity.as_str(), id);

@@ -3081,7 +3081,8 @@ fn full_lock_scopes_duplicate_exemptions_to_the_configured_targets() {
     assert_eq!(check("x86_64-unknown-linux-gnu", true), linux);
 }
 
-/// Cargo.lock omits Git member directories. A warm audit must check the member even when the Git root is virtual.
+/// Cargo.lock omits Git member directories, and so does the native lock that an import writes from it. A warm audit must
+/// check the member even when the Git root is virtual.
 #[test]
 fn a_locked_git_member_keeps_its_license_check_offline() {
     let scratch = Scratch::new("audit-git-member");
@@ -3124,6 +3125,10 @@ fn a_locked_git_member_keeps_its_license_check_offline() {
         scratch.sr_in("audit", args)
     };
     assert_eq!(audit("['MIT','ISC']", &["lock"]).0, Some(0));
+    let lock = fs::read_to_string(scratch.0.join("subrosa.lock")).unwrap();
+    let imported = lock.replace("dir = \"nested\"\n", "");
+    assert_ne!(imported, lock);
+    scratch.write("subrosa.lock", &imported);
     let (code, out) = audit("['MIT','ISC']", &["audit", "--format", "json"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(records(&out, "diagnostic").is_empty(), "{out}");

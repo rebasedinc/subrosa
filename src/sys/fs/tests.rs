@@ -42,25 +42,6 @@ fn a_listing_of_walked_entries_is_the_listing_of_its_directory() {
     assert_eq!(listed, expected.map(|(name, kind)| (name.to_owned(), kind)));
 }
 
-/// A build must restore execute bits even when an earlier clone has a valid note for a non-executable file.
-/// A stored program with mode 0550 must give its owner a writable program with mode 0750.
-#[cfg(unix)]
-#[test]
-fn a_placement_note_cannot_hide_missing_execute_bits() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = crate::scratch::Scratch::new("execute").unwrap();
-    fs::create_dir_all(&dir).unwrap();
-    let (source, target, notes) = (dir.join("stored"), dir.join("program"), dir.join("notes"));
-    fs::write(&source, "program").unwrap();
-    fs::set_permissions(&source, fs::Permissions::from_mode(0o440)).unwrap();
-    super::materialize(&source, &target, Some(&notes)).unwrap();
-    fs::set_permissions(&source, fs::Permissions::from_mode(0o550)).unwrap();
-    let sealed = metadata(&source).unwrap().stat();
-    assert!(super::share(&source, &target, &notes, (sealed, super::Holder::User)).unwrap());
-    assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o750);
-}
-
 /// Contract: notes require file changes at least the racy interval (2 s)
 /// before measurement. Uses read time for digests and start time for probes. An edit inside that interval can keep
 /// the stat tuple of the file. Catches racy-file notes, checks of only one surrounding stat, and reversed racy

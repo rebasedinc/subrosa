@@ -1639,9 +1639,11 @@ fn a_sweep_removes_the_oldest_use_first_past_twice_the_working_set() {
 }
 
 /// Contract: a workspace that no command used for 7 days is no root. Its state stays, and its next
-/// command refreshes its last use. Catches a root that holds forever, a state that goes with the root, and a last use
-/// that no command refreshes. Oracle: `sr store stats` gives the outputs that a root holds as pinned. Only the root of
-/// the fixture pins outputs, so a last use of 6 days ago pins what one of now pins, and one of 8 days ago pins none.
+/// command refreshes its last use. A build after a sweep of its outputs places the program that it links. Catches a root
+/// that holds forever, a state that goes with the root, a last use that no command refreshes, and an old program in
+/// `target/` whose debug information names files that the sweep removed. Oracle: `sr store stats` gives the outputs that a
+/// root holds as pinned. Only the root of the fixture pins outputs, so a last use of 6 days ago pins what one of now
+/// pins, and one of 8 days ago pins none. The program in `target/` has the bytes of the only program in the store.
 #[test]
 fn a_workspace_that_no_command_used_for_7_days_holds_nothing() {
     let scratch = Scratch::new("idle");
@@ -1675,6 +1677,12 @@ fn a_workspace_that_no_command_used_for_7_days_holds_nothing() {
         .collect();
     assert_eq!(states.len(), 1);
     assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let program = format!("app{}", std::env::consts::EXE_SUFFIX);
+    let linked: Vec<_> = (scratch.outputs().iter())
+        .filter_map(|dir| fs::read(dir.join(&program)).ok())
+        .collect();
+    let placed = fs::read(scratch.0.join("target/debug").join(&program)).unwrap();
+    assert!(linked == [placed], "`target/` keeps the program of the removed outputs");
     let root = (fs::read_dir(&state).unwrap().flatten())
         .map(|dir| dir.path().join("root"))
         .next()

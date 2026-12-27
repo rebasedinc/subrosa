@@ -61,6 +61,8 @@ pub struct Final {
     pub path: PathBuf,
     /// Its file in the store, relative to the store.
     source: String,
+    /// The run that made that file ([`Placement::made`]).
+    made: Option<Stat>,
     /// The value of `Written` once subrosa wrote it.
     pub(crate) written: Option<B3>,
 }
@@ -69,14 +71,24 @@ pub struct Final {
 #[derive(Clone, Copy)]
 enum Placement {
     File(Option<(Stat, Holder)>),
-    Directory,
+    /// With the stat of its program at the seal.
+    Directory(Option<Stat>),
 }
 
 impl Placement {
+    /// The stat at the seal, which shows the run that made the file. An action that runs again after a sweep writes its
+    /// files at the same paths of the store. Its program names other files of debug information than the program before.
+    fn made(self) -> Option<Stat> {
+        match self {
+            Self::File(held) => held.map(|(sealed, _)| sealed),
+            Self::Directory(made) => made,
+        }
+    }
+
     async fn written(self, cx: &mut Cx<'_>, path: &PathBuf, refresh: bool) -> Result<Option<B3>, Failure> {
         let value = match (self, refresh) {
-            (Self::Directory, true) => cx.renew::<Written<true>>(path).await?,
-            (Self::Directory, false) => cx.get::<Written<true>>(path).await?,
+            (Self::Directory(_), true) => cx.renew::<Written<true>>(path).await?,
+            (Self::Directory(_), false) => cx.get::<Written<true>>(path).await?,
             (Self::File(_), true) => cx.renew::<Written>(path).await?,
             (Self::File(_), false) => cx.get::<Written>(path).await?,
         };
@@ -122,6 +134,7 @@ impl Query for Materialized {
                 files: vec![Final {
                     path,
                     source,
+                    made: None,
                     written: Some(*digest),
                 }],
             }]);
@@ -188,7 +201,7 @@ impl Query for Materialized {
                             binary.with_added_extension("dSYM"),
                             format!("{}/{main}.dSYM", done.dir),
                             false,
-                            Placement::Directory,
+                            Placement::Directory(held(done, main, holder).map(|(sealed, _)| sealed)),
                         ));
                     }
                 }
@@ -246,7 +259,7 @@ impl Query for Materialized {
                     }
                 }
                 if owner.is_none()
-                    && let Some(old) = kept.get(&path).filter(|old| old.source == source)
+                    && let Some(old) = (kept.get(&path)).filter(|old| old.source == source && old.made == held.made())
                     && held.written(cx, &path, false).await? == old.written
                 {
                     owners.insert(path.clone(), at);
@@ -258,7 +271,9 @@ impl Query for Materialized {
                     match cx.runtime().metadata(store.path(&source)).await.1 {
                         Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                         Err(error) => return Err(vec![unwritten(&path, &error)]),
-                        Ok(entry) if matches!(held, Placement::Directory) && entry.kind != sys::fs::EntryKind::Dir => {
+                        Ok(entry)
+                            if matches!(held, Placement::Directory(_)) && entry.kind != sys::fs::EntryKind::Dir =>
+                        {
                             return Err(vec![unwritten(
                                 &path,
                                 &io::Error::other("the debug bundle is not a directory"),
@@ -300,7 +315,7 @@ impl Query for Materialized {
                     let placed = match held {
                         Placement::File(Some(held)) => store.share(&from, &to, held)?,
                         Placement::File(None) => store.materialize(&from, &to).map(|()| true)?,
-                        Placement::Directory => store.materialize_directory(&from, &to).map(|()| true)?,
+                        Placement::Directory(_) => store.materialize_directory(&from, &to).map(|()| true)?,
                     };
                     target.map_or(Ok(()), |target| sys::fs::tag(&target))?;
                     Ok(placed)
@@ -314,7 +329,13 @@ impl Query for Materialized {
                 // The check above, or the verification of this query, read the stat of the file that the copy
                 // replaced. The next build compares with the stat of the copy.
                 let written = placement.written(cx, &path, true).await?;
-                slots[at][slot] = Some(Final { path, source, written });
+                let made = placement.made();
+                slots[at][slot] = Some(Final {
+                    path,
+                    source,
+                    made,
+                    written,
+                });
             }
             pending = later;
         }
@@ -604,7 +625,12 @@ persist!(Run {
     runner
 });
 
-persist!(Final { path, source, written });
+persist!(Final {
+    path,
+    source,
+    made,
+    written
+});
 
 pub(crate) const UNIVERSAL: &str = "universal2-apple-darwin";
 pub(crate) const SLICES: [&str; 2] = ["x86_64-apple-darwin", "aarch64-apple-darwin"];

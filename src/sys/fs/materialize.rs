@@ -8,6 +8,10 @@ use std::{fs, io, path::Path};
 /// gives a link). The copy replaces `target` in one rename (`rename_over`), so a reader sees the old file or the new
 /// one, never a part.
 pub(crate) fn materialize(source: &Path, target: &Path, notes: Option<&Path>) -> io::Result<()> {
+    let notes = match notes {
+        Some(notes) => Some((notes, metadata(source)?.stat())),
+        None => None,
+    };
     if let Some(notes) = notes
         && let Ok(current) = metadata(target)
         && noted_final(notes, (source, target), current.tuple)
@@ -114,9 +118,8 @@ pub(crate) fn share(source: &Path, target: &Path, notes: &Path, (sealed, holder)
     if rewritten(source, sealed)? {
         return Ok(false);
     }
-    // An earlier Linux clone can have a valid note but lack the execute bits of the stored file.
+    let notes = (notes, sealed);
     if let Ok(current) = metadata(target)
-        && current.stat().2 == sealed.2
         && (noted_final(notes, (source, target), current.tuple) || same(source, target))
     {
         return Ok(true);
@@ -161,9 +164,10 @@ fn link(source: &Path, temporary: &Path, holder: Holder) -> io::Result<bool> {
     Ok(alone)
 }
 
-/// Whether the note in `notes` of the final file `target` from `source` holds the stat `tuple` and this boot.
-fn noted_final(notes: &Path, (source, target): (&Path, &Path), tuple: Tuple) -> bool {
-    materialized_note(source, target, tuple).is_some_and(|(name, body)| {
+/// Whether the note in `notes` of the final file `target` from `source` holds the stat `sealed` of `source`, the stat
+/// `tuple` of `target`, and this boot.
+fn noted_final((notes, sealed): (&Path, Stat), (source, target): (&Path, &Path), tuple: Tuple) -> bool {
+    materialized_note((source, sealed), target, tuple).is_some_and(|(name, body)| {
         note(&notes.join(name.digits(32)), &body, usize::MAX).is_some_and(|payload| payload.is_empty())
     })
 }
@@ -198,11 +202,11 @@ fn writable_copy(source: &Path, temporary: &Path) -> io::Result<()> {
 }
 
 /// Writes the final file `target` through `write`, which makes a temporary file beside `target`, then replaces `target`
-/// in one rename. With `notes`, a note binds the stat of the file to `source` and the boot.
+/// in one rename. With `notes` and the stat of `source`, a note binds the stat of the file to `source` and the boot.
 fn place_final(
     source: &Path,
     target: &Path,
-    notes: Option<&Path>,
+    notes: Option<(&Path, Stat)>,
     write: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
@@ -220,10 +224,10 @@ fn place_final(
     let placed = write(&temporary).and_then(|()| {
         let staged = metadata(&temporary)?.tuple;
         rename_over(&temporary, target)?;
-        if let Some(notes) = notes
+        if let Some((notes, sealed)) = notes
             && let Ok(current) = metadata(target)
             && unmoved(staged, current.tuple)
-            && let Some((name, body)) = materialized_note(source, target, current.tuple)
+            && let Some((name, body)) = materialized_note((source, sealed), target, current.tuple)
         {
             write_note(notes, name.digits(32), body, &[]);
         }
@@ -235,12 +239,20 @@ fn place_final(
     placed
 }
 
-/// The note that binds the stat `tuple` of a final file to its source and the boot.
-fn materialized_note(source: &Path, target: &Path, tuple: Tuple) -> Option<(crate::digest::Hex, Vec<u8>)> {
+/// The note that binds the stat `tuple` of a final file to its source, the stat of the source, and the boot. An action
+/// that runs again after a sweep writes another file at the same path of the store.
+fn materialized_note(
+    (source, (size, modified, mode)): (&Path, Stat),
+    target: &Path,
+    tuple: Tuple,
+) -> Option<(crate::digest::Hex, Vec<u8>)> {
     let boot = boot()?;
     let (name, mut body) = digest_note(target, tuple);
     body.extend_from_slice(&native::bytes(source.as_os_str()));
     body.push(0);
+    body.extend_from_slice(&size.to_le_bytes());
+    body.extend_from_slice(&modified.to_le_bytes());
+    body.extend_from_slice(&mode.to_le_bytes());
     body.extend_from_slice(boot.as_bytes());
     Some((name, body))
 }

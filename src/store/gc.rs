@@ -2091,30 +2091,7 @@ impl Store {
                 () if name.starts_with("tmp/") => 2,
                 () => 1,
             });
-            let scanned = u64::try_from(now).unwrap_or_default();
-            self.change_sweep(|sweep| {
-                sweep.batches.push(Batch {
-                    scanned,
-                    names: batch,
-                    operations: Vec::new(),
-                });
-            })?;
-            // The batch is in the record first, so each operation is in its list, or it read the batch at its begin.
-            let operations = self.operations();
-            self.change_sweep(|sweep| {
-                let operations = match operations {
-                    Ok(held) => held,
-                    Err(error) => {
-                        // An incomplete operation list cannot authorize removal of this batch.
-                        sweep.batches.retain(|batch| batch.scanned != scanned);
-                        return Err(error);
-                    }
-                };
-                if let Some(written) = sweep.batches.iter_mut().rfind(|written| written.scanned == scanned) {
-                    written.operations = operations;
-                }
-                Ok(())
-            })??;
+            self.add_batch(u64::try_from(now).unwrap_or_default(), batch)?;
             self.complete(roots, (deadline, ci), &mut swept)?;
             go_on()?;
         }
@@ -2139,6 +2116,33 @@ impl Store {
             sweep.left = left;
         })?;
         Ok(swept)
+    }
+
+    /// Adds the batch `names`, which the scan at `scanned` found, to the sweep record. It waits for each operation that runs.
+    fn add_batch(&self, scanned: u64, names: Vec<String>) -> io::Result<()> {
+        self.change_sweep(|sweep| {
+            sweep.batches.push(Batch {
+                scanned,
+                names,
+                operations: Vec::new(),
+            });
+        })?;
+        // The batch is in the record first, so each operation is in its list, or it read the batch at its begin.
+        let operations = self.operations();
+        self.change_sweep(|sweep| {
+            let operations = match operations {
+                Ok(held) => held,
+                Err(error) => {
+                    // An incomplete operation list cannot authorize removal of this batch.
+                    sweep.batches.retain(|batch| batch.scanned != scanned);
+                    return Err(error);
+                }
+            };
+            if let Some(written) = sweep.batches.iter_mut().rfind(|written| written.scanned == scanned) {
+                written.operations = operations;
+            }
+            Ok(())
+        })?
     }
 
     /// Frees space while a command works: it removes items until the store is at most `target` bytes, the cheapest

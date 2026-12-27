@@ -5,10 +5,12 @@
 
 use std::{borrow::Cow, ops::Range, path::Path};
 
-use rsc_analysis::draft::{Called, Draft, Drafts};
+use rsc_analysis::draft::{Called, Drafts};
 use rsc_syntax::{Kind, NodeKind, SyntaxTree};
 
-use super::{Answer, Asked, Change, Changes, Facts, Open, Position, Symbol, declined, docs, edit_of, fields};
+use super::{
+    Answer, Asked, Change, Changes, Facts, Open, Position, Symbol, declined, docs, drafts::Drawn, edit_of, fields,
+};
 use crate::{
     diagnostic::Diagnostic,
     evidence::collected::{Collected, Target},
@@ -134,7 +136,7 @@ impl Facts {
         at: usize,
     ) -> Result<Answer, Diagnostic> {
         const CALLABLE: &[&str] = &["function", "method", "struct", "variant"];
-        let call = |drafts: &mut Drafts<'_>, draft: &Draft, _: &dyn Fn(&str) -> u32| drafts.call(draft);
+        let call = |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.call(drawn.0);
         let called = self.drafted(runtime, open, (file, text), at..at, call).await;
         let Some(Called {
             callee,

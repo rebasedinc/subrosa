@@ -1,13 +1,12 @@
-//! The answers that need the types of the open text, from the type engine of rsc: the members of a type, and the
-//! definitions of the type of a name. One thread has the definitions of the crate of the last document that asked. It
-//! reads each file without the code of its functions, so most edits change no definition, and a question gives new types
-//! only to the item around its cursor.
+//! The answers that need the types of the open text, from the type engine of rsc: the names that complete a name
+//! ([`super::names`]), and the definitions of the type of a name. One thread has the definitions of the crate of the last
+//! document that asked. It reads each file without the code of its functions, so most edits change no definition, and a
+//! question gives new types only to the item around its cursor.
 
 use std::{
     borrow::Cow,
-    cell::{Cell, RefCell},
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::BTreeMap,
     fs,
     hash::BuildHasher,
     ops::Range,
@@ -18,17 +17,10 @@ use std::{
 use rsc_analysis::{
     draft::{self, Defined, Draft, Drafts},
     outline,
-    store::Kind as Of,
 };
 use rsc_syntax::{Kind, SyntaxTree};
 
-use super::{
-    Answer, Asked, COMPLETIONS, Changes, Completion, Definition, Facts, Located, Open, Sources, Target, distant, edit,
-    edit_of,
-    imports::{Importable, Offer},
-    name_start, placed, rank, raw,
-    uses::Uses,
-};
+use super::{Asked, Changes, Definition, Facts, Known, Located, Open, Target, edit, edit_of, placed};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
@@ -51,10 +43,12 @@ const QUESTIONS: usize = 4096;
 
 /// The number of times that each name follows a `.` or a `::`, and that of each `Type::name`, by the hash of the text.
 #[derive(Default)]
-struct Counts(FastMap<u64, u32>);
+pub(super) struct Counts(FastMap<u64, u32>);
 
-/// What a question asks. It gets the definitions, the draft, and the uses of a text in the other files of the crate.
-type Ask = Box<dyn FnOnce(&mut Drafts<'_>, &Draft, &dyn Fn(&str) -> u32) + Send>;
+/// A draft with the tree of its file, and the uses of a text in the other files of the crate.
+pub(super) type Drawn<'a> = (&'a Draft, &'a SyntaxTree<'a>, &'a dyn Fn(&str) -> u32);
+/// What a question asks. It tells whether it has its answer.
+type Ask = Box<dyn FnMut(&mut Drafts<'_>, Drawn<'_>) -> bool + Send>;
 
 /// What the thread takes.
 #[derive(Default)]
@@ -93,38 +87,52 @@ struct Files {
     /// The text of each open document but that of the draft.
     open: BTreeMap<PathBuf, String>,
     read: BTreeMap<PathBuf, Option<File>>,
+    /// The last file that no `mod` item of the crate named, and the files that got such an item for it.
+    shown: (PathBuf, Vec<PathBuf>),
+}
+
+/// Gives `take` each name of a file, as `name` and as `Type::name`, with its first byte and whether a `.` or a `:` stands
+/// before it.
+pub(super) fn words(tree: &SyntaxTree<'_>, mut take: impl FnMut(&[u8], usize, bool)) {
+    let (source, mut last, mut follows) = (tree.source(), 0..0, false);
+    for (kind, range) in tree.root().tokens() {
+        match kind {
+            Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_) => continue,
+            Kind::Ident | Kind::Keyword => {
+                let path = source.get(last.end..range.start) == Some(b"::");
+                let whole = path.then_some(last.start..range.end);
+                for text in [Some(range.clone()), whole].into_iter().flatten() {
+                    take(source.get(text).unwrap_or_default(), range.start, follows);
+                }
+                last = range;
+            }
+            _ => {}
+        }
+        follows = matches!(kind, Kind::Punct(b'.' | b':'));
+    }
 }
 
 impl Counts {
-    /// The uses in `tree`, without the name that starts at byte `cursor`.
-    fn of(tree: &SyntaxTree<'_>, cursor: Option<usize>) -> Self {
-        let (mut uses, mut last, mut follows) = (FastMap::default(), 0..0, false);
-        for (kind, range) in tree.root().tokens() {
-            match kind {
-                Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_) => continue,
-                Kind::Ident | Kind::Keyword => {
-                    if follows && Some(range.start) != cursor {
-                        let whole = (last.end + 2 == range.start).then_some(last.start..range.end);
-                        for text in [Some(range.clone()), whole].into_iter().flatten() {
-                            let text = tree.source().get(text).unwrap_or_default();
-                            *uses.entry(Self::key(text)).or_default() += 1;
-                        }
-                    }
-                    last = range;
-                }
-                _ => {}
+    fn of(tree: &SyntaxTree<'_>) -> Self {
+        let mut counts = Self::default();
+        words(tree, |name, _, follows| {
+            if follows {
+                counts.add(name);
             }
-            follows = matches!(kind, Kind::Punct(b'.' | b':'));
-        }
-        Self(uses)
+        });
+        counts
     }
 
-    fn count(&self, text: &str) -> u32 {
-        self.0.get(&Self::key(text.as_bytes())).copied().unwrap_or_default()
+    pub(super) fn add(&mut self, name: &[u8]) {
+        *self.0.entry(Self::key(name)).or_default() += 1;
     }
 
-    fn key(text: &[u8]) -> u64 {
-        FastState::default().hash_one(text)
+    pub(super) fn count(&self, name: &str) -> u32 {
+        self.0.get(&Self::key(name.as_bytes())).copied().unwrap_or_default()
+    }
+
+    pub(super) fn key(name: &[u8]) -> u64 {
+        FastState::default().hash_one(name)
     }
 }
 
@@ -132,6 +140,18 @@ impl Counts {
 fn unfolded(tree: &SyntaxTree<'_>, at: usize) -> usize {
     let hidden = draft::code(tree).into_iter();
     hidden.fold(at, |at, part| if part.start <= at { at + part.len() } else { at })
+}
+
+/// The files that can have the `mod` item of `file` or of a module around it, the nearest first, each with the name in
+/// that item.
+fn parents(file: &Path) -> impl Iterator<Item = (PathBuf, &str)> {
+    let modules = file.ancestors().skip(usize::from(file.ends_with("mod.rs")));
+    let modules = modules.filter_map(|path| Some((path.parent()?, path.file_stem()?.to_str()?)));
+    modules.flat_map(|(dir, module)| {
+        let near = ["mod.rs", "lib.rs", "main.rs"].map(|name| dir.join(name));
+        let files = [dir.with_extension("rs")].into_iter().chain(near);
+        files.map(move |file| (file, module))
+    })
 }
 
 impl Files {
@@ -164,7 +184,7 @@ impl Files {
             let file = File {
                 digest,
                 outline: Arc::new(outline(&text, &draft::code(&tree))),
-                uses: Counts::of(&tree, None),
+                uses: Counts::of(&tree),
             };
             (file, draft::whole(&tree))
         });
@@ -178,8 +198,8 @@ impl Files {
         !kept
     }
 
-    /// Takes the changes that come with `question`, whose draft is `draft`. True when the crate has other definitions.
-    fn changed(&mut self, question: &mut Question, draft: Option<&Draft>) -> bool {
+    /// Takes the changes of other files that come with `question`. True when the crate has other definitions.
+    fn changed(&mut self, question: &mut Question) -> bool {
         let mut paths = Vec::new();
         for (path, text) in std::mem::take(&mut question.texts) {
             match text {
@@ -192,27 +212,60 @@ impl Files {
             let saved = |file: &Option<File>| file.as_ref().is_none_or(|file| file.digest.is_some());
             paths.extend((self.read.iter().filter(|(_, file)| saved(file))).map(|(path, _)| path.clone()));
         }
+        // The `mod` items for the file of another draft go.
+        if question.draft.as_ref().is_some_and(|draft| draft.0 != self.shown.0) {
+            paths.append(&mut self.shown.1);
+        }
         let mut changed = false;
         for path in paths {
             changed |= self.take(&path);
         }
-        if let Some((path, text, ..)) = &question.draft
-            && let Some(outline) = draft.and_then(Draft::outline)
-            && let Some(Some(held)) = self.read.get_mut(path)
-            && *held.outline != outline
-        {
+        changed
+    }
+
+    /// Takes the outline of a draft of the file at `path` with the tree `tree`. True when it is another one.
+    fn hold(&mut self, path: &Path, tree: &SyntaxTree<'_>, outline: &[u8]) -> bool {
+        let Some(held) = self.read.get_mut(path).and_then(Option::as_mut) else {
+            return false;
+        };
+        let new = *held.outline != outline;
+        if new {
             *held = File {
                 digest: None,
                 outline: Arc::new(outline.to_vec()),
-                uses: Counts::of(&rsc_syntax::parse(text.as_bytes(), self.edition), None),
+                uses: Counts::of(tree),
             };
-            changed = true;
         }
-        changed
+        new
+    }
+
+    /// Gives a file of the crate the `mod` item of `file`, which a `cfg` hides or nobody wrote yet, or that of a module
+    /// around it. True when another file got one.
+    fn show(&mut self, file: &Path) -> bool {
+        file.clone_into(&mut self.shown.0);
+        parents(file).any(|(path, module)| {
+            let item = format!("\nmod {module};\n");
+            let held = self.read.get_mut(&path).and_then(Option::as_mut);
+            let held = held.filter(|held| !held.outline.ends_with(item.as_bytes()));
+            // The name of a file can be no name of a module.
+            let valid = || {
+                rsc_syntax::parse(item.as_bytes(), self.edition)
+                    .diagnostics()
+                    .is_empty()
+            };
+            let Some(held) = held.filter(|_| valid()) else {
+                return false;
+            };
+            held.digest = None;
+            Arc::make_mut(&mut held.outline).extend_from_slice(item.as_bytes());
+            self.shown.1.push(path);
+            true
+        })
     }
 }
 
-/// Answers the questions about the crate `code` of the project at `root`. It reads the crate before the first one.
+/// Answers the questions about the crate `code` of the project at `root`. It reads the crate before the first one, and again
+/// for a question whose draft has other definitions. While the user writes one item, the definitions before it answer.
 fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<Question>) {
     let (types, _) = code.linked(store);
     let edition = code.syntax();
@@ -220,13 +273,14 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<
         edition,
         open: BTreeMap::new(),
         read: BTreeMap::new(),
+        shown: (PathBuf::new(), Vec::new()),
     });
     let mut next = Some(Question::default());
     while next.is_some() {
         let load = |path: &Path| files.borrow_mut().load(normal(&root.join(path)));
-        code.read(load, |krate, source| {
+        code.read(load, |_, source| {
             let files = &mut *files.borrow_mut();
-            let names = krate.files().map(|(name, _)| (code.file(root, name), name));
+            let names = source.files().map(|name| (code.file(root, name), name));
             let names: BTreeMap<PathBuf, &str> = names.collect();
             let mut all = Counts::default();
             for (name, count) in files.read.values().flatten().flat_map(|file| &file.uses.0) {
@@ -236,19 +290,28 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<
             let mut drafts = Drafts::new(source, types.clone(), &set);
             for _ in 0..QUESTIONS {
                 let Some(mut question) = next.take() else { return };
-                let draft = question.draft.as_ref().and_then(|(file, text, cursor, _)| {
-                    // The crate has no such file.
-                    Draft::new(names.get(file)?, text, cursor.clone(), edition)
+                let changed = files.changed(&mut question);
+                let new = question.draft.as_mut().and_then(|(file, text, cursor, ask)| {
+                    let Some(name) = names.get(file) else {
+                        return Some(files.show(file));
+                    };
+                    Draft::read(name, text, cursor.clone(), edition, &set, |draft, tree| {
+                        let held = files.read.get(file).and_then(Option::as_ref);
+                        let held = held.filter(|held| !changed && draft.continues(&held.outline));
+                        let answered = held.is_some_and(|held| {
+                            let uses = |name: &str| all.count(name) - held.uses.count(name);
+                            ask(&mut drafts, (draft, tree, &uses))
+                        });
+                        let outline = draft.outline().filter(|_| !answered);
+                        outline.is_some_and(|outline| files.hold(file, tree, outline))
+                    })
                 });
-                if files.changed(&mut question, draft.as_ref()) {
+                if changed || new == Some(true) {
                     next = Some(question);
                     return;
                 }
-                if let (Some(draft), Some((file, .., ask))) = (draft, question.draft) {
-                    let own = files.read.get(&file).and_then(Option::as_ref);
-                    let others = |text: &str| all.count(text) - own.map_or(0, |own| own.uses.count(text));
-                    ask(&mut drafts, &draft, &others);
-                }
+                // The end of a question without an answer tells its host that nothing comes.
+                drop(question);
                 next = questions.recv().ok();
             }
         });
@@ -259,8 +322,31 @@ impl Facts {
     /// The units whose crate has a module in `file`. The facts of a crate also name files of other crates.
     fn owners(&self, file: &Path) -> impl Iterator<Item = usize> {
         let holders = self.files.get(file).into_iter().flatten();
-        let own = holders.filter(|&&holder| self.module(&[holder], 0).is_some());
+        let own = holders.filter(|&&(unit, index)| {
+            let module = |held: Definition<'_>| {
+                held.local && held.kind == "module" && held.head.is_some_and(|head| head.file == index)
+            };
+            let facts = self.known.get(unit).and_then(Known::collected);
+            facts.is_some_and(|facts| facts.definitions().any(module))
+        });
         own.map(|&(unit, _)| unit)
+    }
+
+    /// The units whose crate has `file`, else those of the nearest file that can have its `mod` item. A `cfg` can hide that
+    /// item, and a new file can have none yet.
+    fn units(&self, file: &Path) -> Vec<usize> {
+        let own: Vec<usize> = self.owners(file).collect();
+        if !own.is_empty() {
+            return own;
+        }
+        let known = parents(file).filter(|(path, _)| self.owners(path).next().is_some());
+        let known: Vec<_> = known.collect();
+        // A package can have a library and a program in one directory.
+        let names = |(path, module): &&(PathBuf, &str)| {
+            fs::read_to_string(path).is_ok_and(|text| text.contains(&format!("mod {module};")))
+        };
+        let parent = known.iter().find(names).or_else(|| known.first());
+        parent.map_or_else(Vec::new, |(path, _)| self.owners(path).collect())
     }
 
     /// Whether no edit of a document of another crate can change a type in `document`. The types of that crate come from
@@ -272,16 +358,15 @@ impl Facts {
     }
 
     /// The thread with the definitions of the crate that holds `file`, which this call starts when another crate has it.
-    /// `None` for a file of no unit, and without the record of the standard library of the toolchain.
+    /// `None` for a file that no unit can have ([`Self::units`]), and without the record of the standard library of the
+    /// toolchain.
     pub(super) async fn thread(&mut self, runtime: &rt::Context, file: &Path) -> Option<&mut Thread> {
-        let held = self.thread.as_ref().is_some_and(|thread| {
-            let answered = || thread.sent.get(file) == Some(&0);
-            thread
-                .unit
-                .is_some_and(|held| answered() || self.owners(file).any(|unit| unit == held))
-        });
+        let held = self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread.drew(file) || self.owners(file).any(|unit| Some(unit) == thread.unit));
         if !held {
-            let units: Vec<usize> = self.owners(file).collect();
+            let units = self.units(file);
             let (root, request, _) = self.key.clone()?;
             let plan = Plan::key(&root, &request, Mode::Check);
             let plan = self.engine.get::<Plan>(runtime, &plan).await.ok()?;
@@ -331,44 +416,60 @@ impl Facts {
         &mut self,
         runtime: &rt::Context,
         open: &[Open<'_>],
+        document: (&Path, &str),
+        cursor: Range<usize>,
+        ask: impl FnMut(&mut Drafts<'_>, Drawn<'_>) -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        let thread = self.thread(runtime, document.0).await?;
+        thread.ask(open, document, cursor, ask)?.next().await
+    }
+}
+
+impl Thread {
+    /// Whether the last draft was one of `file`, in the crate that the current facts have.
+    pub(super) fn drew(&self, file: &Path) -> bool {
+        self.unit.is_some() && self.sent.get(file) == Some(&0)
+    }
+
+    /// Sends the question of [`Facts::drafted`]. `None` when the thread ended, and the next question starts a new one.
+    pub(super) fn ask<T: Send + 'static>(
+        &mut self,
+        open: &[Open<'_>],
         (file, text): (&Path, &str),
         cursor: Range<usize>,
-        ask: impl FnOnce(&mut Drafts<'_>, &Draft, &dyn Fn(&str) -> u32) -> Option<T> + Send + 'static,
-    ) -> Option<T> {
-        let thread = self.thread(runtime, file).await?;
+        mut ask: impl FnMut(&mut Drafts<'_>, Drawn<'_>) -> Option<T> + Send + 'static,
+    ) -> Option<rt::Receiver<T>> {
         let mut texts = Vec::new();
-        thread.sent.retain(|path, _| {
+        self.sent.retain(|path, _| {
             let held = open.iter().any(|(open, ..)| open == path);
             texts.extend((!held).then(|| (path.clone(), None)));
             held
         });
         for &(path, number, text) in open.iter().filter(|(path, ..)| *path != file) {
-            if thread.sent.insert(path.to_owned(), number) != Some(number) {
+            if self.sent.insert(path.to_owned(), number) != Some(number) {
                 texts.push((path.to_owned(), Some(text.to_owned())));
             }
         }
-        thread.sent.insert(file.to_owned(), 0);
-        let (sent, mut answer) = rt::channel();
-        let ask: Ask = Box::new(move |drafts, draft, uses| {
-            if let Some(answer) = ask(drafts, draft, uses) {
-                sent.send(answer);
-            }
+        self.sent.insert(file.to_owned(), 0);
+        let (sent, answer) = rt::channel();
+        let ask: Ask = Box::new(move |drafts, drawn| {
+            let answer = ask(drafts, drawn).map(|answer| sent.send(answer));
+            answer.is_some()
         });
         let question = Question {
             texts,
             saved: false,
             draft: Some((file.to_owned(), text.to_owned(), cursor, ask)),
         };
-        if thread.questions.send(question).is_err() {
-            self.thread = None;
+        let sent = self.questions.send(question);
+        if sent.is_err() {
+            self.unit = None;
         }
-        answer.next().await
+        sent.ok().map(|()| answer)
     }
-}
 
-impl Thread {
     /// The path in the facts of the definition that has the path `path` in the engine.
-    fn path(&self, path: &str) -> String {
+    pub(super) fn path(&self, path: &str) -> String {
         match path.strip_prefix("crate") {
             Some(rest) if rest.is_empty() || rest.starts_with("::") => self.code.name.clone() + rest,
             _ => path.to_owned(),
@@ -393,20 +494,8 @@ impl Thread {
     }
 }
 
-/// The kind name of the collector for a member.
-fn kind(kind: Of) -> &'static str {
-    match kind {
-        Of::Field => "field",
-        Of::Fn => "method",
-        Of::Const => "constant",
-        Of::Type => "type",
-        Of::Variant => "variant",
-        _ => "other",
-    }
-}
-
 /// Whether a `(` stands after the rest of the name at the start of `after`.
-fn called(after: &str) -> bool {
+pub(super) fn called(after: &str) -> bool {
     let rest = after.trim_start_matches(|letter: char| letter.is_alphanumeric() || letter == '_');
     rest.starts_with('(')
 }
@@ -418,149 +507,6 @@ fn name_end(text: &str, at: usize) -> usize {
 }
 
 impl Facts {
-    /// The names that complete the one at `range` of `file` after a `.` or after the `::` of a type, among the documents
-    /// `open`. The better match of the typed letters comes first, then the name that fits the place. Then the crate decides:
-    /// the name that it uses most after this type, one that is no method, and the one with more uses. A method of a trait
-    /// out of scope comes with the import of that trait, except those of `Borrow` and `BorrowMut`, which each type has.
-    /// `None` when nothing tells the type before the name.
-    pub(super) async fn members(
-        &mut self,
-        runtime: &rt::Context,
-        open: &[Open<'_>],
-        (file, text): (&Path, &str),
-        range: Range<usize>,
-        tree: &SyntaxTree<'_>,
-    ) -> Option<Answer> {
-        let (start, typed) = (range.start, text.get(range.clone())?);
-        let (query, call) = (typed.to_lowercase(), called(text.get(range.end..)?));
-        let of = text.get(..start)?.strip_suffix("::").unwrap_or_default();
-        let of = of.get(name_start(of.as_bytes(), of.len())..)?.to_owned();
-        let texts = move |name: &str| [format!("{of}::{name}"), name.to_owned()];
-        let (letters, asked) = (query.clone(), texts.clone());
-        let list = move |drafts: &mut Drafts<'_>, draft: &Draft, uses: &dyn Fn(&str) -> u32| {
-            let wanted = |name: &str| rank(&letters, name).is_some();
-            let offers = drafts.members(draft, &wanted, !letters.is_empty())?.into_iter();
-            let used = |offer: draft::Offer| (asked(&offer.name).map(|text| uses(&text)), offer);
-            Some(offers.map(used).collect::<Vec<_>>())
-        };
-        let mut offers = self.drafted(runtime, open, (file, text), range, list).await?;
-        let own = Counts::of(tree, Some(start));
-        offers.sort_by_cached_key(|([of_type, all], offer)| {
-            let [own_of_type, own] = texts(&offer.name).map(|text| own.count(&text));
-            (
-                rank(&query, &offer.name),
-                offer.import.is_some(),
-                // `F` gives `File` before `from`.
-                !offer.name.starts_with(typed),
-                call && offer.kind == Of::Field,
-                (!offer.named, !offer.fits, offer.kind != Of::Field),
-                Reverse(of_type + own_of_type),
-                offer.method,
-                // Many types have `from` and `default`, so the uses of such a name tell less about this type.
-                Reverse((all + own) * if offer.of_trait { 1 } else { 16 }),
-                offer.steps,
-                offer.name.clone(),
-            )
-        });
-        let thread = self.thread.as_ref()?;
-        let traits = offers
-            .iter()
-            .filter_map(|(_, offer)| Some(thread.path(offer.import.as_ref()?)));
-        let mut traits: BTreeSet<String> = traits.collect();
-        traits.retain(|path| !matches!(path.as_str(), "core::borrow::Borrow" | "core::borrow::BorrowMut"));
-        let mut changes = Changes::new();
-        if !traits.is_empty() {
-            self.drafts(runtime, open, &mut changes).await;
-        }
-        let imports = self.importing((runtime, &changes), (file, tree, start), &traits).await;
-        let (lines, uses, cut) = (Lines::of(text)?, Uses::of(tree, text, start), Cell::new(false));
-        let thread = self.thread.as_ref()?;
-        let completion = |offer: draft::Offer| match &offer.import {
-            None => Some(Completion {
-                raw: raw(&offer.name, tree.edition()),
-                ..Completion::named(&offer.name, kind(offer.kind), &thread.path(&offer.path))
-            }),
-            Some(of) => {
-                distant((typed, &query), &offer.name, &cut)?;
-                let import = imports.get(thread.path(of).as_str())?;
-                Some(import.completes((&offer.name, "method"), &uses, &lines))
-            }
-        };
-        let mut found = offers.into_iter().filter_map(|(_, offer)| completion(offer));
-        let list: Vec<Completion> = found.by_ref().take(COMPLETIONS).collect();
-        let more = found.next().is_some();
-        Some(Answer::Completions(list, more || cut.get()))
-    }
-
-    /// The imports of the traits that give the method at byte `at` of the open text `text` of `file` to its receiver, when
-    /// no member in scope has its name. An import can bind the trait without its name.
-    pub(super) async fn method_offers(
-        &mut self,
-        runtime: &rt::Context,
-        open: &[Open<'_>],
-        (file, text): (&Path, &str),
-        tree: &SyntaxTree<'_>,
-        at: usize,
-    ) -> Vec<Offer> {
-        let mut tokens = tree.root().tokens();
-        let name = tokens
-            .find(|(kind, name)| matches!(kind, Kind::Ident | Kind::RawIdent) && name.start <= at && at <= name.end);
-        let method = |name: Range<usize>| {
-            let method = text.get(name.clone())?.trim_start_matches("r#").to_owned();
-            called(text.get(name.end..)?).then_some((name, method))
-        };
-        let Some((name, method)) = name.and_then(|(_, name)| method(name)) else {
-            return Vec::new();
-        };
-        let list = move |drafts: &mut Drafts<'_>, draft: &Draft, _: &dyn Fn(&str) -> u32| {
-            drafts.members(draft, &|name| name == method, true)
-        };
-        let found = self.drafted(runtime, open, (file, text), name, list).await;
-        let found = found.unwrap_or_default().into_iter().map(|offer| offer.import);
-        // A member in scope needs no import.
-        let (Some(traits), Some(thread)) = (found.collect::<Option<Vec<_>>>(), &self.thread) else {
-            return Vec::new();
-        };
-        let traits = traits.iter().map(|path| thread.path(path)).collect();
-        let mut changes = Changes::new();
-        self.drafts(runtime, open, &mut changes).await;
-        let imports = self.importing((runtime, &changes), (file, tree, at), &traits).await;
-        let mut imports: Vec<_> = imports.into_values().collect();
-        imports.sort_by(|a, b| (a.order, a.path.len(), &a.path).cmp(&(b.order, b.path.len(), &b.path)));
-        let uses = Uses::of(tree, text, at);
-        let mut offers = Vec::new();
-        for import in imports {
-            let mut hidden = import.path.clone();
-            let last = format!("{} as _", import.name);
-            hidden.splice(hidden.len() - 1.., [last.as_str()]);
-            offers.extend([&import.path, &hidden].map(|path| (path.join("::"), uses.add(path))));
-        }
-        offers
-    }
-
-    /// The import of each trait with a path of `traits` for byte `at` of `tree`, the open text of `file`, by that path. One
-    /// trait can have more than one name, and the first one is enough.
-    async fn importing(
-        &self,
-        sources: Sources<'_>,
-        (file, tree, at): (&Path, &SyntaxTree<'_>, usize),
-        traits: &BTreeSet<String>,
-    ) -> BTreeMap<&str, Importable<'_>> {
-        let mut imports = BTreeMap::new();
-        if traits.is_empty() {
-            return imports;
-        }
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let (module, _) = self.cursor(sources.0, holders, (file, tree), at).await;
-        let (std, _) = self.prelude(holders, self.edition(file));
-        let wanted = |_: &str, of: Definition<'_>| (of.kind == "trait" && traits.contains(of.path)).then_some(());
-        let (found, _) = self.imports(sources, (holders, std), module, wanted).await;
-        for ((), import) in found {
-            imports.entry(import.definition.path).or_insert(import);
-        }
-        imports
-    }
-
     /// The type of each local of the item around byte `at` of the open `document`, with the place of its name.
     pub(super) async fn locals(
         &mut self,
@@ -572,7 +518,7 @@ impl Facts {
         if !self.exact(document) {
             return Vec::new();
         }
-        let locals = |drafts: &mut Drafts<'_>, draft: &Draft, _: &dyn Fn(&str) -> u32| drafts.locals(draft);
+        let locals = |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.locals(drawn.0);
         let found = self.drafted(runtime, open, document, at..at, locals).await;
         found.unwrap_or_default()
     }
@@ -627,7 +573,7 @@ impl Facts {
         let end = name_end(text, at);
         let mut changes = Changes::new();
         self.refresh(runtime, open, file, &mut changes).await;
-        let types = |drafts: &mut Drafts<'_>, draft: &Draft, _: &dyn Fn(&str) -> u32| drafts.types(draft);
+        let types = |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.types(drawn.0);
         let found = match self.exact((file, text)) {
             true => self.drafted(runtime, open, (file, text), end..end, types).await,
             false => None,

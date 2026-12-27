@@ -922,11 +922,16 @@ impl<'s> Client<'s> {
                 .ok_or_else(|| Fault::failed("SR8302: open a Rust file of the project"))?,
         };
         let others = dirs(&self.open);
-        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
-        let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
         let open: Vec<_> = (self.open.values())
             .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
             .collect();
+        if let (Coded::Complete(at), Some(facts)) = (&coded, &mut self.facts)
+            && let Some(at) = Lines::new(&buffer.text, self.encoding).offset(at.0, at.1)
+        {
+            facts.ahead(&open, (&buffer.path, &buffer.text), at);
+        }
+        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
         let mut document = (buffer.path.as_path(), buffer.text.as_str(), Some(&buffer.document));
         let (file, saved);
         if let Some(uri) = item {

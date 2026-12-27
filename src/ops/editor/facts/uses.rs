@@ -38,13 +38,15 @@ enum Style {
     Item,
 }
 
-/// A `use` item: its range, its attributes and visibility, its visibility alone, and its tree.
+/// A `use` item: its range, its attributes and visibility, and its tree.
 struct Use<'t> {
     range: Range<usize>,
     head: &'t str,
-    visibility: &'t str,
     tree: Tree<'t>,
 }
+
+/// An import: whether a block has it, the name that it binds, and its path. A glob import binds `*`.
+pub(super) type Import<'t> = (bool, &'t str, Vec<&'t str>);
 
 /// The `use` items of a file or of an inline module, without those of its blocks and inner modules.
 pub(super) struct Uses<'t> {
@@ -79,6 +81,9 @@ impl<'t> Tree<'t> {
     /// Reads the tree that starts at the word `at` of a `use` item.
     fn read(words: &[(&'t str, Range<usize>)], at: &mut usize, depth: usize) -> Option<Self> {
         let start = words.get(*at)?.1.start;
+        if let [(":", _), (":", _), ..] = words.get(*at..)? {
+            *at += 2;
+        }
         let mut path = Vec::new();
         let end = loop {
             let (word, range) = words.get(*at)?;
@@ -125,20 +130,6 @@ impl<'t> Tree<'t> {
         self.path.iter().map(|&(name, _)| order(name)).chain(end).collect()
     }
 
-    /// Whether the tree binds `name` by its name, or can bind it by a glob import. `module` is the name before it.
-    fn binds(&self, name: &str, module: &str) -> (bool, bool) {
-        let last = self.path.last().map_or(module, |&(last, _)| last);
-        let same = |bound: &str| bound.strip_prefix("r#").unwrap_or(bound) == name;
-        match &self.end {
-            End::Name if last == "self" => (same(module), false),
-            End::Name => (same(last), false),
-            End::Alias(alias) => (same(alias), false),
-            End::Glob => (false, true),
-            End::List(list) => (list.iter().map(|tree| tree.binds(name, last)))
-                .fold((false, false), |found, next| (found.0 | next.0, found.1 | next.1)),
-        }
-    }
-
     /// Whether a path of the tree starts with `first`.
     fn holds(&self, first: &str) -> bool {
         match (self.path.first(), &self.end) {
@@ -148,15 +139,18 @@ impl<'t> Tree<'t> {
         }
     }
 
-    /// Adds the path of each import with `as _` to `found`, below the path `above`.
-    fn unnamed(&self, above: &[&'t str], found: &mut Vec<Vec<&'t str>>) {
+    /// Adds each import of the tree to `found`, below the path `above`.
+    fn imports(&self, block: bool, above: &[&'t str], found: &mut Vec<Import<'t>>) {
         let own = self.path.iter().map(|&(name, _)| name);
-        let path: Vec<_> = above.iter().copied().chain(own).collect();
-        match &self.end {
-            End::Alias("_") => found.push(path),
-            End::List(list) => list.iter().for_each(|tree| tree.unnamed(&path, found)),
-            End::Name | End::Alias(_) | End::Glob => {}
-        }
+        let mut path: Vec<_> = above.iter().copied().chain(own).collect();
+        path.pop_if(|name| *name == "self" && matches!(self.end, End::Name));
+        let name = match &self.end {
+            End::List(list) => return list.iter().for_each(|tree| tree.imports(block, &path, found)),
+            End::Name => path.last().copied().unwrap_or_default(),
+            End::Alias(alias) => alias,
+            End::Glob => "*",
+        };
+        found.push((block, name, path));
     }
 
     /// The insertions that add the import `path` to the tree, or `None` when they cannot share one item. A `module` style
@@ -242,61 +236,62 @@ fn style(items: &[Use<'_>]) -> Style {
     style
 }
 
+/// The `use` items of a file, a module or a block of `text`.
+fn read<'t>(scope: SyntaxNode<'t>, text: &'t str) -> impl Iterator<Item = Use<'t>> {
+    let items = scope
+        .child_nodes()
+        .filter(|node| node.kind() == NodeKind::Item && head(*node).0 == b"use");
+    items.filter_map(move |item| {
+        let words: Vec<_> = (item.children())
+            .filter_map(|child| match child {
+                Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _)
+                | Element::Node(_) => None,
+                Element::Token(_, range) => Some((text.get(range.clone())?, range)),
+            })
+            .skip_while(|(word, _)| *word != "use")
+            .collect();
+        Some(Use {
+            range: item.range(),
+            head: text.get(item.range().start..words.first()?.1.start)?.trim(),
+            tree: Tree::read(&words, &mut 1, 0)?,
+        })
+    })
+}
+
+/// The innermost inline module of `tree` that holds byte `at`, or the file, then each block around `at` in it.
+fn scopes<'t>(tree: &'t SyntaxTree<'_>, at: usize) -> Vec<SyntaxNode<'t>> {
+    let mut scopes = vec![tree.root()];
+    let around = (tree.root().descendants()).filter(|node| node.range().start < at && at < node.range().end);
+    for node in around {
+        match node.kind() {
+            NodeKind::Item if head(node).0 == b"mod" => scopes = vec![node],
+            NodeKind::Block => scopes.push(node),
+            _ => {}
+        }
+    }
+    scopes
+}
+
+/// Each import in scope at byte `at` of `tree`, whose source is `text`.
+pub(super) fn imports<'t>(tree: &'t SyntaxTree<'_>, text: &'t str, at: usize) -> Vec<Import<'t>> {
+    let mut found = Vec::new();
+    for (index, scope) in scopes(tree, at).into_iter().enumerate() {
+        read(scope, text).for_each(|item| item.tree.imports(index > 0, &[], &mut found));
+    }
+    found
+}
+
 impl<'t> Uses<'t> {
     /// The `use` items of the innermost inline module of `tree` that holds byte `at`, or of the file. `text` is its source.
     pub(super) fn of(tree: &'t SyntaxTree<'_>, text: &'t str, at: usize) -> Self {
-        let modules = (tree.root().descendants()).filter(|node| {
-            let range = node.range();
-            node.kind() == NodeKind::Item && range.start < at && at < range.end && head(*node).0 == b"mod"
-        });
-        // The innermost module comes last.
-        let scope = modules.last().unwrap_or_else(|| tree.root());
-        let items: Vec<_> = (scope.child_nodes())
-            .filter(|node| node.kind() == NodeKind::Item && head(*node).0 == b"use")
-            .filter_map(|item| {
-                let visibility = item.child_nodes().find(|node| node.kind() == NodeKind::Visibility);
-                let words: Vec<_> = (item.children())
-                    .filter_map(|child| match child {
-                        Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _)
-                        | Element::Node(_) => None,
-                        Element::Token(_, range) => Some((text.get(range.clone())?, range)),
-                    })
-                    .skip_while(|(word, _)| *word != "use")
-                    .collect();
-                Some(Use {
-                    range: item.range(),
-                    head: text.get(item.range().start..words.first()?.1.start)?.trim(),
-                    visibility: visibility.map_or("", |node| text.get(node.range()).unwrap_or_default()),
-                    tree: Tree::read(&words, &mut 1, 0)?,
-                })
-            })
-            .collect();
+        let scope = scopes(tree, at).first().copied().unwrap_or_else(|| tree.root());
+        let items: Vec<_> = read(scope, text).collect();
         Self {
             text,
             scope,
             style: style(&items),
             items,
         }
-    }
-
-    /// The visibility of each item that binds `name`, and of each item that can bind it by a glob import.
-    pub(super) fn visibilities(&self, name: &str) -> [Vec<&'t str>; 2] {
-        let mut found = [Vec::new(), Vec::new()];
-        for item in &self.items {
-            let (named, glob) = item.tree.binds(name, "");
-            found[0].extend(named.then_some(item.visibility));
-            found[1].extend(glob.then_some(item.visibility));
-        }
-        found
-    }
-
-    /// The path of each import with `as _`, which binds no name.
-    pub(super) fn unnamed(&self) -> Vec<Vec<&'t str>> {
-        let mut found = Vec::new();
-        for item in &self.items {
-            item.tree.unnamed(&[], &mut found);
-        }
-        found
     }
 
     /// The insertions that import `path`, in the order of their places. None for a path that an item imports already. An
@@ -403,31 +398,6 @@ impl<'t> Uses<'t> {
             at + line.len()
         } else {
             at
-        }
-    }
-}
-
-/// The visibility that the item states whose name follows `before`, without white space. Empty for none.
-pub(super) fn stated(before: &str) -> String {
-    let mut rest = before.trim_end();
-    loop {
-        let start = rest.trim_end_matches(|char: char| char.is_alphanumeric() || char == '_');
-        match rest.get(start.len()..).unwrap_or_default() {
-            "pub" => return "pub".to_owned(),
-            "async" | "auto" | "const" | "enum" | "extern" | "fn" | "macro" | "mod" | "mut" | "safe" | "static"
-            | "struct" | "trait" | "type" | "union" | "unsafe" => rest = start.trim_end(),
-            // The ABI after `extern`.
-            "" if start.ends_with('"') => {
-                let abi = start.trim_end_matches('"');
-                rest = abi.rsplit_once('"').map_or("", |(before, _)| before).trim_end();
-            }
-            "" if start.ends_with(')') => {
-                let (before, reach) = start.rsplit_once('(').unwrap_or_default();
-                let reach: String = reach.split_whitespace().collect();
-                let public = before.trim_end().ends_with("pub");
-                return if public { format!("pub({reach}") } else { String::new() };
-            }
-            _ => return String::new(),
         }
     }
 }

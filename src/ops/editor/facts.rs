@@ -8,14 +8,13 @@
 
 use std::{
     borrow::Cow,
-    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use rsc_analysis::{INTEGERS, LocalKind, Locals};
+use rsc_analysis::LocalKind;
 use rsc_syntax::{Element, Kind, NodeKind};
 
 use super::api;
@@ -41,7 +40,7 @@ mod drafts;
 mod edit;
 mod hints;
 mod impls;
-mod imports;
+mod names;
 mod proof;
 mod rename;
 mod runs;
@@ -55,35 +54,16 @@ pub(crate) use runs::Run;
 pub(crate) use signature::Signature;
 
 use edit::{Change, Edit, Position, Reach};
+use names::rank;
 
 /// A symbol search gives at most this number of definitions, as rust-analyzer does.
 const SYMBOLS: usize = 128;
-/// A completion list holds at most this number of names. A longer list is incomplete, so the client asks again.
-const COMPLETIONS: usize = 256;
 /// The most bytes of the fields or variants that a hover shows. A longer list shows the head alone.
 const FIELDS: usize = 4096;
 /// A hover shows at most this number of lines of documentation.
 const DOCS: usize = 256;
-/// One list takes the kind of at most this number of imports of the open text from the facts.
-const IMPORTS: usize = 32;
 /// An engine with this number of computed facts starts again, as the engine of the syntax requests does.
 const COMPUTED: usize = 65_536;
-/// The primitive types other than the integers (the Rust reference, Types).
-const PRIMITIVES: [&str; 5] = ["bool", "char", "f32", "f64", "str"];
-/// The keywords that start a name with no path in a function body, at the start of an item, and elsewhere.
-const BODY: &[&str] = &[
-    "async", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if",
-    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "ref", "return", "self", "static", "struct", "super",
-    "trait", "true", "type", "unsafe", "use", "while",
-];
-const ITEM: &[&str] = &[
-    "async", "const", "crate", "enum", "extern", "fn", "impl", "mod", "pub", "self", "static", "struct", "super",
-    "trait", "type", "unsafe", "use",
-];
-const OUTSIDE: &[&str] = &[
-    "crate", "dyn", "fn", "for", "impl", "mut", "self", "super", "unsafe", "where",
-];
-
 /// What a request asks of the name at a position.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Asked {
@@ -219,7 +199,7 @@ pub(crate) struct Completion {
     pub(crate) raw: bool,
     /// One of the kind names of the collector, or `local`, `builtin` or `keyword`.
     pub(crate) kind: &'static str,
-    /// The path of the definition that the name names, the type that a local states, or empty.
+    /// The path of the definition that the name names, the type of a local, or empty.
     pub(crate) detail: String,
     /// The import that brings the name into scope.
     pub(crate) import: Option<Import>,
@@ -231,66 +211,6 @@ pub(crate) struct Completion {
 pub(crate) struct Import {
     pub(crate) path: String,
     pub(crate) edits: Vec<((usize, usize, usize), String)>,
-}
-
-/// A saved file: its bytes, a byte of them in the module of the cursor ([`enclosed`]), and the lengths of the equal ends of
-/// the saved and the open text.
-type Saved = (rt::Bytes, usize, (usize, usize));
-
-/// A name in scope, with the `DefPathHash` of the definition that it names.
-type Bound = (Completion, Option<[u8; 16]>);
-
-/// How the open text changes the names that a module binds in the saved facts.
-#[derive(Default)]
-struct Rebound {
-    /// Each name that the saved module lacks and each name of a block. An import with `as _` has the name `_`.
-    new: Vec<Bound>,
-    /// Each name that the module no longer binds.
-    gone: BTreeSet<String>,
-    /// The definition of each import with `as _` that the module no longer has.
-    unnamed: Vec<[u8; 16]>,
-}
-
-impl Rebound {
-    /// The definition that `name` has when the open text changes it. A new item has none in the facts, and neither has a
-    /// name that the module no longer binds. `None` for a name that the saved facts still give.
-    fn get(&self, name: &str) -> Option<Option<([u8; 16], String)>> {
-        let new = self.new.iter().find(|(item, _)| item.name == name);
-        let new = new.map(|(item, id)| id.map(|id| (id, item.detail.clone())));
-        new.or_else(|| self.gone.contains(name).then_some(None))
-    }
-}
-
-/// The names in scope at a place.
-struct InScope<'f> {
-    /// The names in the order of a completion list, without the keywords.
-    names: Vec<Completion>,
-    /// The definitions that these names give. The facts and the public names of a crate can have two paths for one item.
-    items: BTreeSet<[u8; 16]>,
-    /// Whether the list can miss names.
-    missing: bool,
-    /// The saved module that holds the place.
-    module: Option<Definition<'f>>,
-    /// Whether the crate has `std`.
-    std: bool,
-}
-
-impl Completion {
-    /// `name` with its kind and detail. A macro has its `!`.
-    fn named(name: &str, kind: &'static str, detail: &str) -> Self {
-        let name = if kind == "macro" {
-            format!("{name}!")
-        } else {
-            name.to_owned()
-        };
-        Self {
-            name,
-            raw: false,
-            kind,
-            detail: detail.to_owned(),
-            import: None,
-        }
-    }
 }
 
 /// The facts of the saved check of one project, and the engine that verifies their inputs.
@@ -341,6 +261,8 @@ pub(crate) struct Facts {
     reach: BTreeMap<PathBuf, (u64, Reach)>,
     /// The type engine for the open text.
     thread: Option<drafts::Thread>,
+    /// The answer to [`Facts::ahead`], which [`Facts::complete`] takes.
+    ahead: Option<rt::Receiver<names::Listed>>,
 }
 
 /// The answer when no name holds the position.
@@ -631,6 +553,7 @@ impl Facts {
             charge,
             reach: BTreeMap::new(),
             thread,
+            ahead: None,
         })
     }
 
@@ -1306,600 +1229,6 @@ impl Facts {
         })
     }
 
-    /// The names that complete the one at byte `at` of `file`, whose open text is `text`. After a `.` and after the `::` of
-    /// a type, the type engine gives them ([`Self::members`]). After another path, they are the public names of a crate, a
-    /// module or an enum, or each name of a module of the crate of `file` after `crate::`. That path starts with `crate`,
-    /// `self` or `super` (the module of the cursor or its parent), a crate that the file can name, or a name that the open
-    /// text or the saved file resolves. A name with no path completes from its scope ([`Self::unqualified`]).
-    ///
-    /// # Errors
-    ///
-    /// SR8302 for a path in a file that no current result holds.
-    pub(crate) async fn complete(
-        &mut self,
-        runtime: &rt::Context,
-        open: &[Open<'_>],
-        (file, text): (&Path, &str),
-        at: usize,
-        document: Option<&super::syntax::Document<'_>>,
-    ) -> Result<Answer, Diagnostic> {
-        let bytes = text.as_bytes();
-        let edition = self.edition(file);
-        let tree = document
-            .and_then(|doc| doc.items(bytes, edition))
-            .unwrap_or_else(|| rsc_syntax::parse(bytes, project::syntax(edition)));
-        let end = at.min(bytes.len());
-        let start = name_start(bytes, end);
-        let before = bytes.get(..start).unwrap_or_default();
-        let dotted = before.ends_with(b".") && !before.ends_with(b"..");
-        if dotted || before.ends_with(b"::") {
-            // A `.` in a comment or a literal, or the point of a number, stands behind no value.
-            let mark = |(kind, range): (Kind, Range<usize>)| range.end == start && matches!(kind, Kind::Punct(_));
-            if !tree.root().tokens().any(mark) {
-                return Ok(Answer::Completions(Vec::new(), false));
-            }
-            if let Some(found) = self.members(runtime, open, (file, text), start..end, &tree).await {
-                return Ok(found);
-            }
-            if dotted {
-                return Ok(Answer::Completions(Vec::new(), true));
-            }
-        }
-        let Some((segments, prefix)) = qualified(text, start..end) else {
-            let mut changes = Changes::new();
-            self.drafts(runtime, open, &mut changes).await;
-            let document = (file, text, &changes);
-            return Ok(self.unqualified(runtime, document, start..end, edition, &tree).await);
-        };
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        if holders.is_empty() {
-            return Err(declined("no current check result holds this file").help("save the file, or run `sr check`"));
-        }
-        // The open text can bind the first name with an import, or bind it no more. Else the saved file resolves it.
-        let (first, rest) = (segments.split_first()).ok_or_else(|| declined("the path has no name"))?;
-        let place = (file, text, start);
-        let (mut enclosing, saved) = self.cursor(runtime, holders, (file, &tree), start).await;
-        let rebound = (self.rebound(runtime, holders, place, &tree, (enclosing, saved.as_ref()))).await;
-        let (holder, missing) = match rebound.get(first) {
-            Some(bound) => (bound, false),
-            None => (self.first(runtime, holders, place, &tree, &mut enclosing, first)).await,
-        };
-        let Some((id, path)) = self.descend(holder, rest) else {
-            return Ok(Answer::Completions(Vec::new(), missing));
-        };
-        let module = (self.definition(&id)).is_none_or(|held| matches!(held.kind, "module" | "crate"));
-        // In a function body, the functions of a module come first. An import with `as _` gives no name. A `use` item can
-        // take only the variants of a type.
-        let body = bodies(&tree).any(|(_, block)| block.range().start < start && start < block.range().end);
-        let (prefix, mut seen) = (prefix.to_lowercase(), BTreeSet::new());
-        let mut found: Vec<((u8, bool), &str, Definition<'_>)> = (self.children(&id, &path).into_iter())
-            .filter(|(name, held)| {
-                *name != "_" && (module || held.kind == "variant") && seen.insert((*name, held.kind))
-            })
-            .filter_map(|(name, held)| {
-                let called = matches!(held.kind, "function" | "macro");
-                Some(((rank(&prefix, name)?, body && !called), name, held))
-            })
-            .collect();
-        found.sort_by_key(|&(key, name, held)| (key, name, held.kind));
-        let incomplete = missing || found.len() > COMPLETIONS;
-        let names = (found.into_iter().take(COMPLETIONS)).map(|(_, name, held)| Completion {
-            name: name.to_owned(),
-            raw: raw(name, tree.edition()),
-            kind: held.kind,
-            detail: held.path.to_owned(),
-            import: None,
-        });
-        Ok(Answer::Completions(names.collect(), incomplete))
-    }
-
-    /// The definition that the first name `first` of a path names at byte `start` of `file`: the root of the crate, the
-    /// module of the cursor or its parent, the root of a crate that the file can name, or a name that the saved file
-    /// resolves. Also whether the store lacks the public names of that crate. `enclosing` keeps the module of the cursor
-    /// after its first read.
-    async fn first<'a>(
-        &'a self,
-        runtime: &rt::Context,
-        holders: &[(usize, u32)],
-        (file, _, start): (&Path, &str, usize),
-        tree: &rsc_syntax::SyntaxTree<'_>,
-        enclosing: &mut Option<Definition<'a>>,
-        first: &str,
-    ) -> (Option<([u8; 16], String)>, bool) {
-        let Some(&(unit, index)) = holders.first() else {
-            return (None, false);
-        };
-        // The lib and the test compile of a crate can hold one file. The test compile also links the dev-dependencies.
-        let externs: Vec<_> = (holders.iter())
-            .filter_map(|(unit, _)| self.externs.get(*unit))
-            .flatten()
-            .collect();
-        let local = self
-            .known
-            .get(unit)
-            .and_then(Known::collected)
-            .map(|collected| &**collected);
-        let mut missing = false;
-        let named = |root: Definition<'_>| (root.id, root.path.to_owned());
-        let holder = match first {
-            "crate" => local.and_then(own).map(named),
-            "self" | "super" => {
-                if enclosing.is_none() {
-                    (*enclosing, _) = self.cursor(runtime, holders, (file, tree), start).await;
-                }
-                let module = enclosing.and_then(|module| match first {
-                    "self" => Some(module),
-                    _ => self.parent(holders, module),
-                });
-                module.map(named)
-            }
-            name => {
-                let library = externs.iter().find(|(extern_name, _)| extern_name == name);
-                let library = library.map(|(_, library)| library);
-                let saved = match library {
-                    // A module of the file can have the name of another member.
-                    None | Some(Library::Member(_)) => self.resolved(runtime, local, (file, index), name).await,
-                    Some(Library::Names(_)) => None,
-                };
-                let holder = saved.or_else(|| self.library(name, library?).map(|(_, root)| named(root)));
-                missing = library.is_some() && holder.is_none();
-                holder
-            }
-        };
-        (holder, missing)
-    }
-
-    /// Complete the name at `start..end`. List locals first, then `Self`, module names and macros of ancestor modules.
-    /// Next come the extern and edition preludes, primitive types and keywords. The first name in each namespace wins.
-    /// [`Spot`] selects the names for this position. Missing saved facts or standard library names limit the list.
-    /// The items and imports of the open text that the saved facts lack come before the module names ([`Self::rebound`]).
-    async fn unqualified(
-        &self,
-        runtime: &rt::Context,
-        (file, text, changes): (&Path, &str, &Changes),
-        Range { start, end }: Range<usize>,
-        edition: Edition,
-        tree: &rsc_syntax::SyntaxTree<'_>,
-    ) -> Answer {
-        let function = bodies(tree)
-            .filter(|(_, block)| block.range().start < start && end < block.range().end)
-            .max_by_key(|(_, block)| block.range().start)
-            .map(|(item, _)| item);
-        let spot = spot(tree, (start, end), function.is_some());
-        if spot == Spot::Nothing {
-            return Answer::Completions(Vec::new(), false);
-        }
-        let scope = self
-            .in_scope(runtime, (file, text), start..end, edition, tree, function)
-            .await;
-        let words = match spot {
-            Spot::Body => BODY,
-            Spot::Item => ITEM,
-            Spot::Outside | Spot::Nothing => OUTSIDE,
-        };
-        let words = (words.iter()).filter(|&&word| edition != Edition::E2015 || word != "async");
-        let keywords = words.map(|word| Completion::named(word, "keyword", ""));
-        // The start of an item takes a keyword or a macro call.
-        let wanted = |name: &Completion| spot != Spot::Item || matches!(name.kind, "macro" | "keyword");
-        let typed = text.get(start..end).unwrap_or_default();
-        let prefix = typed.to_lowercase();
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let place = ((runtime, changes), holders, text, start, tree);
-        let (imports, cut) = self.importable(place, ((typed, &prefix), spot), &scope).await;
-        let mut found: Vec<_> = (scope.names.into_iter().chain(keywords))
-            .filter(wanted)
-            .filter_map(|name| Some((rank(&prefix, &name.name)?, name)))
-            .chain(imports)
-            .collect();
-        // A stable sort keeps the order of the names for each rank, with the imports after the names in scope.
-        found.sort_by_key(|&(rank, _)| rank);
-        let incomplete = scope.missing || cut || found.len() > COMPLETIONS;
-        let found = found.into_iter().take(COMPLETIONS).map(|(_, name)| name);
-        Answer::Completions(found.collect(), incomplete)
-    }
-
-    /// The items that complete the name at byte `start` of `text` after their import, with the rank of each ([`distant`]),
-    /// and whether the list misses items. An item in scope needs no import. No item completes in a `use` item, an
-    /// attribute or a visibility.
-    async fn importable(
-        &self,
-        (sources, holders, text, start, tree): (Sources<'_>, &[(usize, u32)], &str, usize, &rsc_syntax::SyntaxTree<'_>),
-        (query, spot): ((&str, &str), Spot),
-        scope: &InScope<'_>,
-    ) -> (Vec<(u8, Completion)>, bool) {
-        let closed = query.0.is_empty() || imports::closed(tree, start);
-        let Some(file) = collected::File::of(text).filter(|_| !closed) else {
-            return (Vec::new(), false);
-        };
-        let cut = Cell::new(false);
-        let wanted = |name: &str, definition: Definition<'_>| {
-            let rank = distant(query, name, &cut)?;
-            (!scope.items.contains(&definition.id) && (spot != Spot::Item || definition.kind == "macro"))
-                .then(|| (rank, !name.to_lowercase().contains(query.1), name.len()))
-        };
-        let found = self.imports(sources, (holders, scope.std), scope.module, wanted).await;
-        let uses = uses::Uses::of(tree, text, start);
-        let imports = (found.0.into_iter()).map(|((rank, ..), import)| {
-            (
-                rank,
-                import.completes((import.name, import.definition.kind), &uses, &file),
-            )
-        });
-        (imports.collect(), found.1 || cut.get())
-    }
-
-    /// The names in scope at `start..end`. `function` is the innermost function whose body holds the place.
-    async fn in_scope(
-        &self,
-        runtime: &rt::Context,
-        (file, text): (&Path, &str),
-        Range { start, end }: Range<usize>,
-        edition: Edition,
-        tree: &rsc_syntax::SyntaxTree<'_>,
-        function: Option<rsc_syntax::SyntaxNode<'_>>,
-    ) -> InScope<'_> {
-        let named = |name: &str, kind, detail: &str| (Completion::named(name, kind, detail), None);
-        let item = |(name, item): (&str, Definition<'_>)| (named(name, item.kind, item.path).0, Some(item.id));
-        let sorted = |mut names: Vec<Bound>| {
-            names.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
-            names
-        };
-        // Each group of names in the order of the list. The locals come innermost first.
-        let mut groups: Vec<Vec<Bound>> = Vec::new();
-        if let Some(item) = function {
-            let locals = Locals::scope(item, start);
-            let visible = (locals.visible().iter()).filter_map(|&index| {
-                let local = locals.get(index)?;
-                let kind = match local.kind {
-                    LocalKind::Generic => "type-parameter",
-                    LocalKind::Parameter | LocalKind::Binding | LocalKind::Label => "local",
-                };
-                let detail = local.ty.clone().and_then(|ty| text.get(ty)).unwrap_or_default();
-                Some(named(text.get(local.name.clone())?, kind, detail))
-            });
-            groups.push(visible.collect());
-        }
-        // `Self` names the type of an `impl` or a `trait` that holds the name.
-        let held = (tree.root().descendants())
-            .filter(|node| node.kind() == NodeKind::Item && node.range().start < start && end < node.range().end)
-            .flat_map(|item| item.children())
-            .any(|child| match child {
-                Element::Token(Kind::Keyword, range) => matches!(text.as_bytes().get(range), Some(b"impl" | b"trait")),
-                Element::Node(_) | Element::Token(..) => false,
-            });
-        if held {
-            groups.push(vec![named("Self", "keyword", "")]);
-        }
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let holding =
-            move || (holders.iter()).filter_map(move |&(unit, _)| Some(&**self.known.get(unit)?.collected()?));
-        let mut missing = holders.is_empty();
-        let (module, saved) = self.cursor(runtime, holders, (file, tree), start).await;
-        let place = (file, text, start);
-        let rebound = (self.rebound(runtime, holders, place, tree, (module, saved.as_ref()))).await;
-        groups.push(rebound.new);
-        if let Some(module) = module {
-            let names =
-                (self.children(&module.id, module.path).into_iter()).filter(|(name, _)| !rebound.gone.contains(*name));
-            // A `macro_rules!` macro of an ancestor module is in scope below it.
-            let ancestors = holding()
-                .flat_map(|collected| collected.definitions())
-                .filter(|definition| {
-                    let parent = definition.path.rsplit_once("::").map(|(parent, _)| parent);
-                    let below = parent.and_then(|parent| module.path.strip_prefix(parent));
-                    definition.local && definition.kind == "macro" && below.is_some_and(|rest| rest.starts_with("::"))
-                });
-            let macros = ancestors.map(|definition| (definition.name, definition));
-            groups.push(sorted(names.chain(macros).map(item).collect()));
-        }
-        let (std, prelude) = self.prelude(holders, edition);
-        let crates = (holders.iter())
-            .filter_map(|&(unit, _)| self.externs.get(unit))
-            .flatten()
-            .filter(|(name, _)| !matches!(name.as_str(), "alloc" | "proc_macro") && (std || name != "std"))
-            .map(|(name, _)| named(name, "crate", ""));
-        groups.push(sorted(crates.collect()));
-        match prelude {
-            Some((root, module)) => {
-                let names = module.map(|(id, path)| self.children(&id, &path)).unwrap_or_default();
-                // The `std` that rustc injects is `#[macro_use]`, so each macro of its root is in scope.
-                let macros = (self.children(&root.id, root.path).into_iter())
-                    .filter(|(_, definition)| definition.kind == "macro");
-                groups.push(sorted(names.into_iter().chain(macros).map(item).collect()));
-            }
-            None => missing = true,
-        }
-        let primitives = INTEGERS
-            .iter()
-            .chain(&PRIMITIVES)
-            .map(|name| named(name, "builtin", ""));
-        groups.push(sorted(primitives.collect()));
-        // The first name of each namespace wins. No list takes a macro that only an attribute calls, or an import with
-        // `as _`.
-        let mut seen = BTreeSet::new();
-        let first = groups.into_iter().flatten().filter(|(name, _)| {
-            let listed = name.kind != "attribute" && name.name != "_";
-            listed && seen.insert((name.name.clone(), namespace(name.kind)))
-        });
-        let (names, items): (_, Vec<_>) = first.unzip();
-        InScope {
-            names,
-            items: items.into_iter().flatten().collect(),
-            missing,
-            module,
-            std,
-        }
-    }
-
-    /// How the open text `text` of `file` changes the names that the saved facts give at its byte `start`. An import has the
-    /// kind and the path of the definition that its path names, and a glob import gives each name below its path. `module`
-    /// is the saved module of the cursor, and `saved` its saved file.
-    async fn rebound<'a>(
-        &'a self,
-        runtime: &rt::Context,
-        holders: &[(usize, u32)],
-        place: (&Path, &str, usize),
-        tree: &rsc_syntax::SyntaxTree<'_>,
-        (mut module, saved): (Option<Definition<'a>>, Option<&Saved>),
-    ) -> Rebound {
-        let (_, text, start) = place;
-        let mut rebound = Rebound::default();
-        // Equal bytes change no name of the module.
-        let older = (saved.filter(|(bytes, ..)| **bytes != *text.as_bytes()))
-            .map(|(bytes, at, _)| (rsc_syntax::parse(bytes, tree.edition()), *at));
-        let old = older.as_ref().map(|(tree, at)| bound(tree, *at)).unwrap_or_default();
-        let now = bound(tree, start);
-        let mut left = IMPORTS;
-        for written in old.iter().filter(|written| !now.contains(written)) {
-            if !matches!(written.name, "*" | "_") {
-                rebound.gone.insert(written.name.to_owned());
-                continue;
-            }
-            let named = self.imported(runtime, holders, place, tree, &mut module, (&written.path, &mut left));
-            let Some((id, path)) = named.await else { continue };
-            match written.name {
-                "*" => {
-                    let names = self.children(&id, &path).into_iter();
-                    rebound.gone.extend(names.map(|(name, _)| name.to_owned()));
-                }
-                _ => rebound.unnamed.push(id),
-            }
-        }
-        for written in &now {
-            let new = written.block || saved.is_none() || older.is_some() && !old.contains(written);
-            let glob = written.name == "*";
-            // An item or an import that stays can bind a name that another one no longer binds.
-            if !(new || rebound.gone.contains(written.name) || glob && !rebound.gone.is_empty()) {
-                continue;
-            }
-            let kind = match written.keyword {
-                "fn" => "function",
-                "struct" => "struct",
-                "enum" => "enum",
-                "union" => "union",
-                "trait" => "trait",
-                "type" => "type",
-                "const" => "constant",
-                "static" => "static",
-                "mod" => "module",
-                "macro_rules" | "macro" => "macro",
-                _ => "other",
-            };
-            let named = self.imported(runtime, holders, place, tree, &mut module, (&written.path, &mut left));
-            match (named.await, glob) {
-                (Some((id, path)), true) => {
-                    let names = (self.children(&id, &path).into_iter())
-                        .filter(|(name, _)| new || rebound.gone.contains(*name))
-                        .map(|(name, item)| (Completion::named(name, item.kind, item.path), Some(item.id)));
-                    rebound.new.extend(names);
-                }
-                (None, true) => {}
-                (Some((id, path)), false) => {
-                    let kind = self.definition(&id).map_or(kind, |definition| definition.kind);
-                    (rebound.new).push((Completion::named(written.name, kind, &path), Some(id)));
-                }
-                (None, false) => {
-                    let path = written.path.join("::");
-                    rebound.new.push((Completion::named(written.name, kind, &path), None));
-                }
-            }
-        }
-        rebound
-    }
-
-    /// The definition that the path `path` of an import at `place` names, while `left` reads are left. Its first name can be
-    /// that of another import of the text.
-    async fn imported<'a>(
-        &'a self,
-        runtime: &rt::Context,
-        holders: &[(usize, u32)],
-        place: (&Path, &str, usize),
-        tree: &rsc_syntax::SyntaxTree<'_>,
-        module: &mut Option<Definition<'a>>,
-        (path, left): (&[&str], &mut usize),
-    ) -> Option<([u8; 16], String)> {
-        *left = left.checked_sub(1)?;
-        for path in [path, &expanded(tree, place.2, path)] {
-            let (first, rest) = path.split_first()?;
-            let (holder, _) = self.first(runtime, holders, place, tree, module, first).await;
-            if let Some(found) = self.descend(holder, rest) {
-                return Some(found);
-            }
-        }
-        None
-    }
-
-    /// The saved module that holds byte `at` of `tree`, the open text of `file`, and its saved file.
-    async fn cursor(
-        &self,
-        runtime: &rt::Context,
-        holders: &[(usize, u32)],
-        (file, tree): (&Path, &rsc_syntax::SyntaxTree<'_>),
-        at: usize,
-    ) -> (Option<Definition<'_>>, Option<Saved>) {
-        if holders.is_empty() {
-            return (None, None);
-        }
-        let (_, read) = runtime.read(file.to_owned()).await;
-        let Some(saved) = read.ok().and_then(|(_, bytes)| bytes) else {
-            return (None, None);
-        };
-        let at = match *saved == *tree.source() {
-            true => enclosed(tree, tree, at),
-            false => enclosed(&rsc_syntax::parse(&saved, tree.edition()), tree, at),
-        };
-        let ends = common(&saved, tree.source());
-        (self.module(holders, at), Some((saved, at, ends)))
-    }
-
-    /// The definition with the `DefPathHash` `id`.
-    fn definition(&self, id: &[u8; 16]) -> Option<Definition<'_>> {
-        (self.api.values().map(|api| &**api).chain(self.collected()))
-            .flat_map(|collected| collected.definitions())
-            .find(|definition| definition.id == *id)
-    }
-
-    /// Whether the crate of the results `holders` has the `std` that rustc injects, and the root of that crate or of
-    /// `core` with the prelude module of `edition`. A crate without that `std` is `no_std`. `None` when the store lacks
-    /// the public names of the standard library.
-    fn prelude(&self, holders: &[(usize, u32)], edition: Edition) -> (bool, Option<Prelude<'_>>) {
-        let std = holders.is_empty()
-            || (holders.iter())
-                .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
-                .any(|collected| {
-                    (collected.definitions())
-                        .any(|definition| definition.local && definition.kind == "crate" && definition.name == "std")
-                });
-        let name = if std { "std" } else { "core" };
-        let root = (self.externs.iter().flatten())
-            .find(|(extern_name, _)| extern_name == name)
-            .and_then(|(_, library)| Some(self.library(name, library)?.1));
-        let year = match edition {
-            Edition::E2015 => "rust_2015",
-            Edition::E2018 => "rust_2018",
-            Edition::E2021 => "rust_2021",
-            Edition::E2024 => "rust_2024",
-        };
-        let prelude = root.map(|root| {
-            (
-                root,
-                self.descend(Some((root.id, root.path.to_owned())), &["prelude", year]),
-            )
-        });
-        (std, prelude)
-    }
-
-    /// The names of the crate `name` in `library`, with its root module. `None` when the store lacks them.
-    fn library(&self, name: &str, library: &Library) -> Option<(&Collected, Definition<'_>)> {
-        match library {
-            Library::Names(dir) => {
-                let api = self.api.get(dir)?;
-                Some((api, root(api, name)?))
-            }
-            Library::Member(unit) => {
-                let facts = self.known.get(*unit)?.collected()?;
-                Some((facts, own(facts)?))
-            }
-        }
-    }
-
-    /// The module of the crate whose body holds byte `at` of the saved file that `holders` hold: the innermost one, else
-    /// the outermost one in that file, as for a byte after the last token of a module file. The first result gives it, as
-    /// it gives each local, because a definition has another `DefPathHash` in each compile of its crate.
-    fn module(&self, holders: &[(usize, u32)], at: usize) -> Option<Definition<'_>> {
-        let at = u32::try_from(at).ok()?;
-        let modules: Vec<(Definition<'_>, Place)> = (holders.iter())
-            .filter_map(|&(unit, index)| {
-                let collected = self.known.get(unit)?.collected()?;
-                let modules = (collected.definitions()).filter_map(move |definition| {
-                    let head = definition.head.filter(|head| head.file == index)?;
-                    (definition.local && definition.kind == "module").then_some((definition, head))
-                });
-                Some(modules)
-            })
-            .flatten()
-            .collect();
-        let size = |(_, head): &&(Definition<'_>, Place)| head.end - head.start;
-        (modules.iter())
-            .filter(|(_, head)| head.start <= at && at <= head.end)
-            .min_by_key(size)
-            .or_else(|| modules.iter().rev().max_by_key(size))
-            .map(|&(definition, _)| definition)
-    }
-
-    /// The module that holds `module`, in the results `holders`.
-    fn parent(&self, holders: &[(usize, u32)], module: Definition<'_>) -> Option<Definition<'_>> {
-        let (parent, _) = module.path.rsplit_once("::")?;
-        (holders.iter())
-            .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
-            .flat_map(|collected| collected.definitions())
-            .find(|definition| definition.local && definition.kind == "module" && definition.path == parent)
-    }
-
-    /// The definition that `name` names in the saved file of index `index` of `local`: the target of a reference with
-    /// that name, such as the last name of a `use` item.
-    async fn resolved(
-        &self,
-        runtime: &rt::Context,
-        local: Option<&Collected>,
-        (file, index): (&Path, u32),
-        name: &str,
-    ) -> Option<([u8; 16], String)> {
-        let local = local?;
-        let (_, read) = runtime.read(file.to_owned()).await;
-        let saved = read.ok()?.1?;
-        let named = (local.references()).find(|reference| {
-            reference.place.file == index
-                && saved.get(reference.place.start as usize..reference.place.end as usize) == Some(name.as_bytes())
-        })?;
-        let Target::Definition(target) = named.target else {
-            return None;
-        };
-        let definition = local.definitions().at(target);
-        Some((definition.id, definition.path.to_owned()))
-    }
-
-    /// The definition below `holder` that the names `segments` name in turn, as a path names it.
-    fn descend(&self, mut holder: Option<([u8; 16], String)>, segments: &[&str]) -> Option<([u8; 16], String)> {
-        for segment in segments {
-            let (id, path) = holder?;
-            let (_, definition) = (self.children(&id, &path).into_iter()).find(|(name, _)| name == segment)?;
-            holder = Some((definition.id, definition.path.to_owned()));
-        }
-        holder
-    }
-
-    /// The names below the definition `id` with the path `path`: each export of it in the public names and in the facts,
-    /// and each local definition whose path is `path` with one more name. A module of a member crate exports each name
-    /// that it binds. An `extern crate` item, such as the `std` that rustc injects, is no such name.
-    fn children(&self, id: &[u8; 16], path: &str) -> Vec<(&str, Definition<'_>)> {
-        let mut found = Vec::new();
-        for collected in self.api.values().map(|api| &**api).chain(self.collected()) {
-            let holders: Vec<u32> = (0..)
-                .zip(collected.definitions())
-                .filter(|(_, definition)| definition.id == *id)
-                .map(|(index, _)| index)
-                .collect();
-            if holders.is_empty() {
-                continue;
-            }
-            let exports = (collected.exports()).filter(|export| holders.contains(&export.parent));
-            found.extend(exports.map(|export| (export.name, collected.definitions().at(export.target))));
-            let below = (collected.definitions()).filter(|definition| {
-                definition.local
-                    && !definition.name.is_empty()
-                    && !matches!(
-                        definition.kind,
-                        "type-parameter" | "const-parameter" | "field" | "crate" | "other"
-                    )
-                    && (definition.path.strip_suffix(definition.name)).and_then(|parent| parent.strip_suffix("::"))
-                        == Some(path)
-            });
-            found.extend(below.map(|definition| (definition.name, definition)));
-        }
-        found
-    }
-
     /// The local definitions whose names hold the letters of `query` in order, in any case: an equal name first, then a
     /// name that starts with it, then the others, each group by name. Each place of a name comes once. The places are in
     /// the bytes of the documents `open`.
@@ -1940,109 +1269,6 @@ impl Facts {
     }
 }
 
-/// Where a name with no path stands in an open document.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Spot {
-    /// No name completes: in a comment, a literal or a lifetime, after `.` or `::`, or where the name is new.
-    Nothing,
-    /// The start of an item outside a function body. A keyword or a macro completes.
-    Item,
-    /// Another place outside a function body, such as a type.
-    Outside,
-    /// A function body.
-    Body,
-}
-
-/// Where the name from byte `start` to byte `at` of `tree` stands. A function body holds it when `body`.
-fn spot(tree: &rsc_syntax::SyntaxTree<'_>, (start, at): (usize, usize), body: bool) -> Spot {
-    let source = tree.source();
-    // The two last tokens before the name, without white space and comments.
-    let mut before: [Option<&[u8]>; 2] = [None, None];
-    for (kind, range) in tree.root().tokens() {
-        if range.start >= at {
-            break;
-        }
-        let text = matches!(
-            kind,
-            Kind::LineComment(_) | Kind::BlockComment(_) | Kind::Literal(_) | Kind::Lifetime | Kind::RawLifetime
-        );
-        if text && at <= range.end {
-            return Spot::Nothing;
-        }
-        if range.end <= start && !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
-            before = [before[1], source.get(range)];
-        }
-    }
-    match before {
-        [Some(b"let"), Some(b"mut")]
-        | [
-            _,
-            Some(b"fn" | b"struct" | b"enum" | b"union" | b"trait" | b"type" | b"mod" | b"const" | b"static" | b"let"),
-        ]
-        | [Some(b":"), Some(b":")] => Spot::Nothing,
-        // A member after `.` is not a range after `..`.
-        [previous, Some(b".")] if !matches!(previous, Some(b".")) => Spot::Nothing,
-        _ if body => Spot::Body,
-        [_, None | Some(b";" | b"{" | b"}" | b"]" | b"pub")] => Spot::Item,
-        _ => Spot::Outside,
-    }
-}
-
-/// The namespace of a kind of name: a name hides each later name of its namespace.
-fn namespace(kind: &str) -> u8 {
-    match kind {
-        "macro" => 2,
-        "local" | "keyword" | "function" | "method" | "constant" | "static" | "variant" | "const-parameter" => 1,
-        _ => 0,
-    }
-}
-
-/// How `name` matches `query`, which is in lower case, when it holds the letters of `query` in order in any case: 0 for
-/// an equal name, 1 for a name that starts with it, 2 for another.
-fn rank(query: &str, name: &str) -> Option<u8> {
-    let name = name.to_lowercase();
-    let mut letters = name.chars();
-    let ordered = query.chars().all(|letter| letters.any(|other| other == letter));
-    ordered.then(|| u8::from(name != query) + u8::from(!name.starts_with(query)))
-}
-
-/// [`rank`] of the name `name` of an item that is not in scope, for the letters `typed`, which `query` has in lower case.
-/// There are many such items. So each letter follows the letter before it or starts a word of the name, and fewer than
-/// three letters match only the start of the name. With an upper-case letter in `typed`, each letter has its case. `cut`
-/// tells that a name needs more letters.
-fn distant((typed, query): (&str, &str), name: &str, cut: &Cell<bool>) -> Option<u8> {
-    let rank = rank(query, name).filter(|_| !query.is_empty())?;
-    let letters: Vec<char> = name.chars().collect();
-    let cased = typed.contains(char::is_uppercase);
-    let same = |at: usize, letter: char| {
-        let own = letters.get(at);
-        own.is_some_and(|&own| own == letter || !cased && own.to_lowercase().eq([letter]))
-    };
-    let upper = |at: usize| letters.get(at).is_some_and(|letter| letter.is_uppercase());
-    // The last capital of `HTTPServer` starts its second word, and no other letter of `PATH` starts one.
-    let starts = |&at: &usize| {
-        let word = |at: usize| !upper(at - 1) || letters.get(at + 1).is_some_and(|next| next.is_lowercase());
-        at == 0 || letters[at - 1] == '_' || upper(at) && word(at)
-    };
-    // The places after the last letter that matched.
-    let mut ends = Vec::new();
-    for (index, letter) in typed.chars().enumerate() {
-        let first = ends.iter().min().copied().unwrap_or(0);
-        let words = (first..letters.len()).filter(starts);
-        let next: BTreeSet<usize> = (ends.iter().copied().filter(|_| index > 0).chain(words))
-            .filter(|&at| same(at, letter))
-            .map(|at| at + 1)
-            .collect();
-        if next.is_empty() {
-            return None;
-        }
-        ends = next.into_iter().collect();
-    }
-    let short = rank == 2 && typed.chars().nth(2).is_none();
-    cut.set(cut.get() || short);
-    (!short).then_some(rank)
-}
-
 /// What tells the names of a crate that a unit links.
 #[derive(Clone, Debug)]
 enum Library {
@@ -2054,8 +1280,6 @@ enum Library {
 
 /// The crates that each unit of a plan can name, by their extern names.
 type Externs = Vec<Vec<(String, Library)>>;
-/// The root of a crate of the standard library, and the `DefPathHash` and path of its prelude module of an edition.
-type Prelude<'f> = (Definition<'f>, Option<([u8; 16], String)>);
 /// The decoded public names of each file.
 type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 
@@ -2179,45 +1403,19 @@ fn public(
     (externs, api, jobs)
 }
 
-/// The root module of the crate of the facts `collected`.
-fn own(collected: &Collected) -> Option<Definition<'_>> {
-    (collected.definitions()).find(|definition| definition.local && !definition.path.contains("::"))
-}
-
-/// The root module of the crate `name` in the public names `api`: the only crate there, or the one with that name.
-fn root<'a>(api: &'a Collected, name: &str) -> Option<Definition<'a>> {
-    let mut roots =
-        (api.definitions()).filter(|definition| definition.kind == "module" && !definition.path.contains("::"));
-    let first = roots.next()?;
-    match roots.next() {
-        None => Some(first),
-        Some(second) => [first, second].into_iter().chain(roots).find(|root| root.path == name),
-    }
-}
-
 /// The names of the path before the name at byte `at` of `text`.
 fn segments(text: &str, at: usize) -> Vec<&str> {
-    let end = at.min(text.len());
-    qualified(text, name_start(text.as_bytes(), end)..end).map_or_else(Vec::new, |(segments, _)| segments)
-}
-
-/// The path before the current name and its typed prefix, separated by `::`.
-fn qualified(text: &str, Range { start, end }: Range<usize>) -> Option<(Vec<&str>, &str)> {
-    let bytes = text.as_bytes();
-    let mut segments = Vec::new();
-    let mut cursor = start;
-    while text.get(..cursor)?.ends_with("::") {
-        let segment_end = cursor - 2;
-        cursor = name_start(bytes, segment_end);
-        if cursor == segment_end {
-            break;
+    let mut start = name_start(text.as_bytes(), at.min(text.len()));
+    let mut found = Vec::new();
+    while let Some(before) = text.get(..start).and_then(|before| before.strip_suffix("::")) {
+        start = name_start(before.as_bytes(), before.len());
+        match before.get(start..) {
+            Some(name) if !name.is_empty() => found.push(name),
+            _ => break,
         }
-        segments.push(text.get(cursor..segment_end)?);
     }
-    segments.reverse();
-    (!segments.is_empty())
-        .then(|| Some((segments, text.get(start..end)?)))
-        .flatten()
+    found.reverse();
+    found
 }
 
 /// A byte of an identifier.
@@ -2265,9 +1463,6 @@ fn path(root: &Path, packages: &BTreeMap<String, Option<PathBuf>>, name: &str) -
 
 /// The change of each open document that an answer names.
 type Changes = BTreeMap<PathBuf, Change>;
-/// What a search for imports reads: the saved files, and how each open document differs from its saved file.
-type Sources<'s> = (&'s rt::Context, &'s Changes);
-
 /// The edit of the document `file` among `changes`.
 fn edit_of<'c>(changes: &'c Changes, file: &Path) -> Option<&'c Edit> {
     match changes.get(file)? {
@@ -2283,71 +1478,6 @@ fn placed(changes: &Changes, place: Located) -> Option<Located> {
         Some(Change::Edited(edit)) => edit.place(place),
         Some(Change::Other(_)) => None,
     }
-}
-
-/// The length of the equal start and of the equal end of `saved` and `text`, which do not overlap.
-fn common(saved: &[u8], text: &[u8]) -> (usize, usize) {
-    let head = saved.iter().zip(text).take_while(|(a, b)| a == b).count();
-    let tail = (saved[head..].iter().rev())
-        .zip(text[head..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    (head, tail)
-}
-
-/// The end of the module of `saved` that the names of the inline modules around byte `at` of `tree` name. A module that
-/// `saved` lacks gives the module around it.
-fn enclosed(saved: &rsc_syntax::SyntaxTree<'_>, tree: &rsc_syntax::SyntaxTree<'_>, at: usize) -> usize {
-    let named = |node: rsc_syntax::SyntaxNode<'_>| match edit::head(node) {
-        (b"mod", Some(name)) if node.kind() == NodeKind::Item => Some(name.to_vec()),
-        _ => None,
-    };
-    let around = (tree.root().descendants()).filter(|node| node.range().start < at && at < node.range().end);
-    let (mut module, mut end) = (saved.root(), saved.source().len());
-    for name in around.filter_map(named) {
-        // A module can be in a function body.
-        let mut inner = module.child_nodes().chain(module.descendants().skip(1));
-        let Some(same) = inner.find(|&node| named(node).as_ref() == Some(&name)) else {
-            break;
-        };
-        (module, end) = (same, same.range().end - 1);
-    }
-    end
-}
-
-/// Each name that the text `tree` binds at byte `at`, and each import with `as _` of its module, with the name `_`.
-fn bound<'t>(tree: &'t rsc_syntax::SyntaxTree<'_>, at: usize) -> Vec<rsc_analysis::Written<'t>> {
-    let text = std::str::from_utf8(tree.source()).unwrap_or_default();
-    let unnamed = uses::Uses::of(tree, text, at).unnamed().into_iter();
-    let unnamed = unnamed.map(|path| rsc_analysis::Written {
-        name: "_",
-        keyword: "use",
-        path,
-        global: false,
-        block: false,
-    });
-    rsc_analysis::written(tree.root(), at)
-        .into_iter()
-        .chain(unnamed)
-        .collect()
-}
-
-/// The path `names` at byte `at` of `tree`, whose first name takes the path of the `use` of the text that binds it, one
-/// time for each import.
-fn expanded<'t>(tree: &'t rsc_syntax::SyntaxTree<'_>, at: usize, names: &[&'t str]) -> Vec<&'t str> {
-    let mut imports = rsc_analysis::written(tree.root(), at);
-    let mut names = names.to_vec();
-    while let Some(index) = (imports.iter()).position(|written| Some(&written.name) == names.first())
-        && imports[index].keyword == "use"
-    {
-        names.splice(..1, imports.remove(index).path);
-    }
-    names
-}
-
-/// Whether `name` is a keyword of `edition`.
-fn raw(name: &str, edition: rsc_syntax::Edition) -> bool {
-    rsc_syntax::lex(name.as_bytes(), edition).any(|token| token.kind == Kind::Keyword)
 }
 
 /// Each item of `tree` that has a body block, such as a function, with that block.

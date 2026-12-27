@@ -11,7 +11,7 @@ use std::{
 use rsc_syntax::{Kind, Literal};
 
 use super::{
-    Facts,
+    Facts, Library,
     edit::{INERT, item},
     identifier,
     rename::Renamable,
@@ -143,7 +143,13 @@ impl Facts {
                     (self.known.iter()).any(|known| known.record.krate == name && known.collected().is_some())
                 };
                 let mut linked = self.externs.iter().flatten();
-                let unknown = |(name, library): &&(String, _)| self.library(name, library).is_none() && !held(name);
+                let unknown = |(name, library): &&(String, Library)| {
+                    let known = match library {
+                        Library::Names(dir) => self.api.contains_key(dir),
+                        Library::Member(unit) => self.known.get(*unit).is_some_and(|known| known.collected().is_some()),
+                    };
+                    !known && !held(name)
+                };
                 if let Some((name, _)) = linked.find(unknown) {
                     return Some(format!("the public names of `{name}` are not known"));
                 }

@@ -86,8 +86,8 @@ rust-analyzer starts the command in the directory of the file. `.` therefore sel
 
 ## Limits of the preview
 
-- Completion after `.` and `::`, signature help, type hints and go to type definition follow the text as you type. An
-  edit in another package counts after you save it.
+- Completion, signature help, type hints and go to type definition follow the text as you type. An edit in another
+  package counts after you save it.
 - Other navigation, the hover of an item and the hints of parameter names come from the last saved check. Until the next
   save, a name that an unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
   Most new statements, imports and items change no other name. An edit of a macro, a module, a glob import or an
@@ -107,10 +107,8 @@ rust-analyzer starts the command in the directory of the file. `.` therefore sel
   - the types in a method chain, as inlay hints;
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
-  - completion after `.` or `::` in the body of a `macro_rules!`, and in code that a `cfg` turns off, such as
-    `#[cfg(windows)]` on Linux;
-  - a way to run a documentation test or a benchmark, or to debug a program;
-  - the import of an item that a package exports only through another crate.
+  - completion after `.` or `::` in the body of a `macro_rules!`;
+  - a way to run a documentation test or a benchmark, or to debug a program.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.
 

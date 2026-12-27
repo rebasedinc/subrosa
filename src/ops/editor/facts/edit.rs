@@ -2,10 +2,13 @@
 
 use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 
-use rsc_analysis::{Locals, Written, written};
+use rsc_analysis::Locals;
 use rsc_syntax::{Alignment, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Located, bodies, declined, segments};
+use super::{
+    Located, bodies, declined, segments,
+    uses::{self, Import},
+};
 use crate::{diagnostic::Diagnostic, evidence::collected::File};
 
 /// The most changed significant tokens of a document that an answer maps to its saved file. A larger edit declines
@@ -180,9 +183,8 @@ impl<'t> Side<'t> {
     }
 
     /// The imports in scope at byte `at`.
-    fn imported(&self, at: usize) -> Vec<Written<'t>> {
-        let written = written(self.tree.root(), at).into_iter();
-        written.filter(|written| written.keyword == "use").collect()
+    fn imported(&self, at: usize) -> Vec<Import<'t>> {
+        uses::imports(self.tree, str::from_utf8(self.tree.source()).unwrap_or_default(), at)
     }
 }
 
@@ -710,8 +712,8 @@ impl Edit {
         let (before, after) = (old.imported(change.old.start), new.imported(change.new.start));
         // Each new name, with the type of its `impl`.
         let mut names: Vec<(&[u8], Option<String>)> = (after.iter())
-            .filter(|import| !before.contains(import))
-            .map(|import| (import.name.as_bytes(), None))
+            .filter(|import| !before.contains(import) && import.1 != "_")
+            .map(|import| (import.1.as_bytes(), None))
             .collect();
         if before.iter().any(|import| !after.contains(import)) || names.iter().any(|(name, _)| *name == b"*") {
             return false;

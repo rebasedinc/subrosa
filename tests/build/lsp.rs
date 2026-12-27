@@ -3318,11 +3318,11 @@ fn completed(server: &mut Server, uri: &str, version: u8, place: (&str, &str, &s
 /// Contract: after a saved check, completion after a path lists the public names of a crate of the store, a module, an
 /// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
 /// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
-/// and V5 step 1). The names come from the metadata of each library, with no second check of its source. After a type,
-/// the list has its variants and functions and those of the traits in scope that it implements, then its methods, with
-/// the names that the crate uses most first. After a module in a function body, its functions come first. Catches a
-/// missing crate, also one with a dash in its name, a private or `#[doc(hidden)]` name of another crate, a name of
-/// another holder, a wrong kind or order, and a path whose first name the saved file resolves to nothing.
+/// and V5 step 1). After a type, the list has its variants and functions and those of the traits in scope that it
+/// implements, then its methods. In each group, the name that the text used last before the cursor comes first, then the
+/// one that the crate uses most. Catches a missing crate, also one with a dash in its name, a private or
+/// `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind or order, and a path whose first name
+/// the saved file resolves to nothing.
 /// Oracle: the items that the sources of the fixture declare, `HashMap::with_capacity` of the standard library, and
 /// the rule of the Rust reference that each module of a crate can name a private import of its root.
 #[test]
@@ -3358,7 +3358,7 @@ fn completion_lists_the_public_names_of_a_path() {
             "HashMap::with_capacity",
             &[("with_capacity", 2), ("with_capacity_and_hasher", 2)],
         ),
-        (8, "crate::", &[("helper", 3), ("main", 3), ("HashMap", 22)]),
+        (8, "crate::", &[("HashMap", 22), ("main", 3), ("helper", 3)]),
         (9, "oak_tree::", &[("rings", 3)]),
     ] {
         let listed = completed(&mut server, &main, version, (app, "println!", typed));
@@ -3419,13 +3419,13 @@ fn servers_compile_the_public_names_of_a_library_once() {
     assert_eq!(compiles[0] + compiles[1], 3, "{compiles:?}");
 }
 
-/// Contract: after a saved check, completion of a name with no path lists the names in scope at the cursor in this
-/// order: the locals, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
-/// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types, then keywords (task 14a, V5 step
-/// 1). A name that matches the typed letters better comes first. The start of an item lists keywords and macros. A
-/// comment and a new name list nothing. A member after `.` lists the members of its receiver. An item or an import
-/// that only the open text has completes before its save, also in a function body, and a path through such an import
-/// lists the names of its target (rsc `written`).
+/// Contract: after a saved check, completion of a name with no path lists the names in scope at the cursor: the locals,
+/// the generic parameters, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
+/// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types and the
+/// keywords (task 14a, V5 step 1). A name that matches the typed letters better comes first, then a name that the place
+/// takes, then a keyword. The start of an item lists keywords and macros. A comment and a new name list nothing. A
+/// member after `.` lists the members of its receiver. An item or an import that only the open text has completes
+/// before its save, also in a function body, and a path through such an import lists the names of its target.
 /// Catches a missing local, generic parameter, `Self`, private import, glob import, local macro, extern crate, prelude name,
 /// `std` macro, primitive type or keyword, a name of another module, a name that two results list twice, a wrong
 /// kind or order, a list in a comment or for a new name, and names in scope after `.`. Catches an unsaved import, glob
@@ -3492,8 +3492,12 @@ fn completion_lists_the_names_in_scope() {
         });
         let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
         assert_eq!(names, expected, "{typed}");
-        // An import can need more than two letters, so the client asks again.
-        assert!(!missing || typed.len() < 3, "{typed}");
+        // A name with an import can need three letters, so the client asks again until the third one.
+        let letters = typed
+            .rsplit(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .next()
+            .unwrap();
+        assert_eq!(missing, letters.len() < 3 && !expected.is_empty(), "{typed}");
     }
     server.close();
 }
@@ -3866,12 +3870,13 @@ fn a_quick_fix_imports_a_name() {
     server.close();
 }
 
-/// Contract: the scope of a name is that of the open text, not that of the saved file (task 14a, slice 3). An item or an
-/// import that an edit removes gives its name no more, a name that lost its import gets that import again, and a trait
-/// gives its methods while an import of the open text names it: by its name, with `as _`, by a glob or in a block.
-/// Catches a removed name that completes or that still counts as imported, a second import of an item that the saved or the
-/// open text imports, the methods of a trait that the open text no longer imports, a lost type after such a method, and the
-/// name `_` of an import in a list.
+/// Contract: the scope of a name is that of the open text, not that of the saved file (task 14a, slice 3). An item or
+/// an import that an edit removes gives its name no more, also one of another open document. A name that lost its
+/// import gets that import again, and a trait gives its methods while an import of the open text names it: by its name,
+/// with `as _`, by a glob or in a block.
+/// Catches a removed name that completes, that a quick fix imports or that still counts as imported, a second import of
+/// an item that the saved or the open text imports, the methods of a trait that the open text no longer imports, a lost
+/// type after such a method, and the name `_` of an import in a list.
 /// Oracle: the scope rules of the Rust reference applied by hand to each text.
 #[test]
 fn a_name_has_the_scope_of_the_open_text() {
@@ -3987,45 +3992,52 @@ fn a_name_has_the_scope_of_the_open_text() {
         let found: Vec<_> = actions.map(|action| action.get("title").text()).collect();
         assert_eq!(found, titles, "{header}{name}");
     }
-    // An edit of another open document removes an item.
+    // An edit of another open document removes an item, so no list and no quick fix imports it.
+    let app = text(&saved);
+    let line = app.lines().position(|line| line.contains("drop((")).unwrap();
     let imports = |server: &mut Server, version: u8| {
-        let place = self::typed(server, &uri, version, (&text(&saved), "drop((", "Squa"));
+        let place = self::typed(server, &uri, version, (&app, "drop((", "Square"));
         let listed = server.call("textDocument/completion", &place);
         let items = listed.get("result").get("items").items().iter();
-        let found = items.filter(|item| item.get("label").text() == "Square");
-        found
-            .map(|item| item.get("detail").text().to_owned())
-            .collect::<Vec<_>>()
+        let items = items.filter(|item| item.get("label").text() == "Square");
+        let fixes = actions(server, &uri, (line, 4), "");
+        let fixes = fixes.get("result").items().iter().map(|fix| fix.get("title").text());
+        let all = items.map(|item| item.get("detail").text()).chain(fixes);
+        all.map(str::to_owned).collect::<Vec<_>>()
     };
-    assert_eq!(imports(&mut server, version + 1), ["use util::shapes::Square"]);
+    let known = ["use util::shapes::Square", "Import `util::shapes::Square`"];
+    assert_eq!(imports(&mut server, version + 1), known);
     let edited = util.replace("    pub struct Square;\n", "");
     server.notify(
         "textDocument/didOpen",
         &opened(&self::uri(&root, "util/src/lib.rs"), &edited),
     );
-    assert!(imports(&mut server, version + 2).is_empty());
+    assert_eq!(imports(&mut server, version + 2), [""; 0]);
     server.close();
 }
 
-/// Contract: after a saved check, completion after one `.` lists the members of the receiver: the fields that the module
-/// of the cursor can see, then the methods of the type and of each trait in scope that it implements, through each
-/// `Deref` step. In each group, the names that the crate uses most come first. The type of the receiver is that of the
-/// open text. A receiver with no type lists nothing and asks again, and a `.` in a comment lists nothing. A receiver in
-/// parentheses has the type of the receiver in them, or `bool` for a comparison. A path after `Self::`, `self::` and
-/// `super::` lists the names of the self type of the `impl`, of the module of the cursor and of its parent, and a path
-/// after a primitive type lists its constants and functions. A member that fits the place comes first: its name equals
-/// the struct field or the `let` that it fills, or its type is the `bool` that `if` or `||` after an operand expects. The
-/// `||` of a closure expects no `bool`. After an edit that gives a local another value, that local and each local that
-/// takes its value have the new type. Each other local keeps its type, also after a second edit, and each place keeps its
-/// module. The text of a field with the name of a keyword has `r#`.
+/// Contract: after a saved check, completion after one `.` lists the members of the receiver: the fields that the
+/// module of the cursor can see, then the methods of the type and of each trait in scope that it implements, through
+/// each `Deref` step. In each group, the name that the text used last before the cursor comes first, then the one that
+/// the crate uses most. The type of the receiver is that of the open text. A receiver with no type lists nothing and
+/// asks again, and a `.` in a comment lists nothing. After a `.`, the client asks again until the third letter, because
+/// a method of a trait without an import can need it. A receiver in parentheses has the type of the receiver in them,
+/// or `bool` for a comparison. A path after `Self::`, `self::` and `super::` lists the names of the self type of the
+/// `impl`, of the module of the cursor and of its parent, and a path after a primitive type lists its constants and
+/// functions. A member that fits the place comes first: its name equals the struct field or the `let` that it fills, or
+/// its type is the `bool` that `if` or `||` after an operand expects. The `||` of a closure expects no `bool`. After an
+/// edit that gives a local another value, that local and each local that takes its value have the new type. Each other
+/// local keeps its type, also after a second edit, and each place keeps its module. The text of a field with the name
+/// of a keyword has `r#`.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, no type after a call that returns an `impl Trait` or a future with the lifetime of an
 /// argument, a missing method of a primitive type or of a literal, a wrong group order, a new local with no type, the
 /// saved type of a local with another value, a lost type after an edit in another place, the module of that edit in
-/// place of the module of the cursor, a list in a comment, a receiver after `:` or in parentheses with no type, a path
-/// head `Self`, `self`, `super` or a primitive type that names nothing, a private function of another module after a
-/// type, and a check of the fixture that ends with an internal error of rustc: with no diagnostic, the forced trimmed
-/// print of a binding of a variant or a method item asks for the trimmed paths.
+/// place of the module of the cursor, a method that no client asks for after its first list, a list in a comment, a
+/// receiver after `:` or in parentheses with no type, a path head `Self`, `self`, `super` or a primitive type that
+/// names nothing, a private function of another module after a type, and a check of the fixture that ends with an
+/// internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or a method item
+/// asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -4056,78 +4068,73 @@ fn completion_lists_the_members_of_a_receiver() {
     // their kinds, and whether the list misses names. An empty list asks for the whole list.
     type Case<'a> = (&'a str, &'a str, &'a [(&'a str, u64)], bool);
     let cases: &[Case<'_>] = &[
-        (body, "pair.left.", &[("side", 5), ("area", 2), ("describe", 2)], false),
+        (body, "pair.left.", &[("side", 5), ("area", 2), ("describe", 2)], true),
         (
             total,
             "self.",
-            &[("names", 5), ("left", 5), ("r#type", 5), ("ready", 2)],
-            false,
+            &[("names", 5), ("left", 5), ("r#type", 5), ("total", 2)],
+            true,
         ),
-        (body, "pair.names.it", &[("iter", 2), ("iter_mut", 2)], false),
+        (body, "pair.names.it", &[("iter", 2), ("iter_mut", 2)], true),
         (
             body,
             "pair.names.iter().ma",
             &[("map", 2), ("map_while", 2), ("max", 2)],
-            false,
+            true,
         ),
-        (body, "text.pu", &[("push", 2), ("push_str", 2)], false),
+        (body, "text.pu", &[("push", 2), ("push_str", 2)], true),
         (
             body,
             "pair.views().ma",
             &[("map", 2), ("map_while", 2), ("max", 2)],
-            false,
+            true,
         ),
         (
             body,
             "pair.titled(\"b\").await.pu",
             &[("push", 2), ("push_str", 2)],
-            false,
+            true,
         ),
         (body, "text.trim().to_up", &[("to_uppercase", 2)], false),
         (body, "\"abc\".char", &[("char_indices", 2), ("chars", 2)], false),
         (body, "pair.total().pow", &[("pow", 2)], false),
-        (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], false),
-        (body, "leaf::inner::Thing::new().", &[("into", 2)], false),
+        (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], true),
+        (body, "leaf::inner::Thing::new().", &[("into", 2)], true),
         (area, "Self::", &[("new", 2), ("from", 2), ("try_from", 2)], false),
         (
             area,
             "super::",
-            &[("main", 3), ("Describe", 8), ("Pair", 22), ("shapes", 9)],
+            &[("shapes", 9), ("Describe", 8), ("Pair", 22), ("main", 3)],
             false,
         ),
         (
             body,
             "self::",
-            &[("main", 3), ("Describe", 8), ("Pair", 22), ("shapes", 9)],
+            &[("shapes", 9), ("Pair", 22), ("main", 3), ("Describe", 8)],
             false,
         ),
         (body, "u32::MA", &[("MAX", 21)], false),
         (body, "String::fr", &[("from", 2)], false),
         (body, "shapes::Square::", &[("new", 2), ("from", 2)], false),
-        (
-            body,
-            "(pair.left).",
-            &[("side", 5), ("area", 2), ("describe", 2)],
-            false,
-        ),
-        (body, "(pair.total() > 1).th", &[("then", 2), ("then_some", 2)], false),
-        (body, "let copy = Pair { left: pair.le", &[("left", 5)], false),
-        (body, "if pair.", &[("ready", 2)], false),
-        (body, "let copy = Pair { names: pair.", &[("names", 5)], false),
-        (body, "let flag = (pair.total() > 1) || pair.", &[("ready", 2)], false),
-        (body, "let total = || pair.", &[("names", 5)], false),
+        (body, "(pair.left).", &[("side", 5), ("area", 2), ("describe", 2)], true),
+        (body, "(pair.total() > 1).th", &[("then", 2), ("then_some", 2)], true),
+        (body, "let copy = Pair { left: pair.le", &[("left", 5)], true),
+        (body, "if pair.", &[("ready", 2)], true),
+        (body, "let copy = Pair { names: pair.", &[("names", 5)], true),
+        (body, "let flag = (pair.total() > 1) || pair.", &[("ready", 2)], true),
+        (body, "let total = || pair.", &[("names", 5)], true),
         (body, "let area = shapes::Square::", &[("area", 2)], false),
         (
             body,
             "let fresh = &pair.names; fresh.it",
             &[("iter", 2), ("iter_mut", 2)],
-            false,
+            true,
         ),
         (
             body,
             "let fresh = Pair { names: Vec::new(), ..pair }; fresh.re",
             &[("ready", 2)],
-            false,
+            true,
         ),
         (body, "missing.", &[], true),
         (body, "// pair.", &[], false),
@@ -4185,10 +4192,14 @@ fn completion_lists_the_members_of_a_receiver() {
     server.close();
 }
 
-/// Contract: an editor with two checkouts of one project lists the members of a type from the checkout of the document.
+/// Contract: an editor with two checkouts of one project lists the members of a type from the checkout of the document,
+/// also in a file whose `mod` item a macro call of the crate writes, as `tokio` does for most of its files. A file
+/// whose `mod` item and that of the module around it are behind a false `cfg`, such as one for Windows on Linux, has
+/// the same answers, and no other file gets the names of its modules.
 /// Catches an answer for the second checkout from the files of the first one, because the crates of both have the same
-/// name, place and libraries.
-/// Oracle: the field that each checkout declares.
+/// name, place and libraries, an empty list in a file that no check has, and a hidden module in the list of another
+/// file.
+/// Oracle: the field that each checkout declares, and the modules that the `cfg` of the root leaves.
 #[test]
 fn completion_reads_the_checkout_of_the_document() {
     let root = Scratch::new("lsp-checkouts");
@@ -4197,19 +4208,32 @@ fn completion_reads_the_checkout_of_the_document() {
         "[package]\nname = \"app\"\n\n[toolchain]\nchannel = \"{}\"\n",
         pinned::channel()
     );
+    let main = "macro_rules! modules {\n    ($($item:item)*) => {\n        $($item)*\n    };\n}\n\nmodules! {\n    mod \
+                held;\n}\n\n#[cfg(any())]\nmod gone;\n\nfn main() {\n    held::run();\n}\n";
+    let deep = "use super::Kept;\n\npub fn run(kept: &Kept) {\n    drop(kept);\n}\n";
     let mut server = Server::new(&root);
     server.initialize("utf-16");
     for (checkout, field) in [("one", "left"), ("two", "right")] {
-        let app = format!(
-            "struct Pair {{\n    {field}: String,\n}}\n\nfn main() {{\n    let pair = Pair {{ {field}: String::new() \
+        let held = format!(
+            "struct Pair {{\n    {field}: String,\n}}\n\npub fn run() {{\n    let pair = Pair {{ {field}: String::new() \
              }};\n    drop(pair.{field});\n}}\n"
         );
         root.write(&format!("{checkout}/subrosa.toml"), &manifest);
-        root.write(&format!("{checkout}/src/main.rs"), &app);
-        let main = uri(&root, &format!("{checkout}/src/main.rs"));
-        server.saves(&main, &app);
-        let (names, _) = completed(&mut server, &main, 2, (&app, "drop(", "pair."));
+        root.write(&format!("{checkout}/src/main.rs"), main);
+        root.write(&format!("{checkout}/src/held.rs"), &held);
+        let file = uri(&root, &format!("{checkout}/src/held.rs"));
+        server.saves(&file, &held);
+        let (names, _) = completed(&mut server, &file, 2, (&held, "drop(", "pair."));
         assert_eq!(names.first(), Some(&(field.to_owned(), 5)), "{checkout}");
+        let gone = format!("#[cfg(any())]\nmod deep;\n\npub struct Kept {{\n    pub {field}: String,\n}}\n");
+        root.write(&format!("{checkout}/src/gone.rs"), &gone);
+        root.write(&format!("{checkout}/src/gone/deep.rs"), deep);
+        let gone = uri(&root, &format!("{checkout}/src/gone/deep.rs"));
+        server.notify("textDocument/didOpen", &opened(&gone, deep));
+        let (names, _) = completed(&mut server, &gone, 2, (deep, "drop(", "kept."));
+        assert_eq!(names.first(), Some(&(field.to_owned(), 5)), "{checkout}");
+        let (names, _) = completed(&mut server, &file, 3, (&held, "drop(", "crate::"));
+        assert_eq!(names, [("held".to_owned(), 9), ("main".to_owned(), 3)], "{checkout}");
     }
     server.close();
 }

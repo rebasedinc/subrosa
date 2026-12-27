@@ -117,12 +117,17 @@ fn a_run_takes_the_last_version_of_each_crate_or_the_listed_ones() {
 
 /// Contract (`campaign.rs`): a row gives the graph of each tool and what differs. subrosa has an answer only when Cargo
 /// accepts its graph. Catches a wrong group, a hidden older line, a lost unused package, a graph that no tool can build, and a
-/// correct graph that Cargo refuses only for a package that no build uses, or for an edge that a lock holds.
+/// correct graph that Cargo refuses only for a package that no build uses, for an edge that a lock holds, or for an optional
+/// dependency that only a weak feature names.
 #[test]
 fn a_row_compares_the_graph_of_each_tool() {
     let mut lazy = package("lazy", "1.0.0", &[("rare", "^1.1")]);
     lazy["deps"][0]["optional"] = json!(true);
     lazy["features"] = json!({"default": ["rare?/extra"]});
+    // Its feature `rare` does not turn the dependency `rare` on, so only the weak feature names that dependency.
+    let mut hidden = lazy.clone();
+    hidden["name"] = json!("hidden");
+    hidden["features"]["rare"] = json!([]);
     let mut rare = package("rare", "1.1.0", &[("dep", "^2")]);
     rare["features"] = json!({"extra": []});
     let mut pair = package("pair", "1.0.0", &[("dep", ">=1"), ("dep", "^1"), ("two", "^1")]);
@@ -138,8 +143,9 @@ fn a_row_compares_the_graph_of_each_tool() {
             package("wide", "1.0.0", &[("dep", ">=1, <3")]),
             package("app", "1.0.0", &[("one", "^1"), ("wide", "^1"), ("lazy", "^1")]),
             lazy,
+            hidden,
             package("idle", "1.0.0", &[("lazy", "^1")]),
-            package("held", "1.0.0", &[("lazy", "^1"), ("rare", "=1.0.0")]),
+            package("held", "1.0.0", &[("lazy", "^1"), ("hidden", "^1"), ("rare", "=1.0.0")]),
             package("left", "1.0.0", &[("right", "^1")]),
             package("right", "1.0.0", &[("left", "^1")]),
             package("ring", "1.0.0", &[("left", "^1")]),
@@ -176,7 +182,7 @@ fn a_row_compares_the_graph_of_each_tool() {
     // Only Cargo needs `rare ^1.1` here, and its lock holds one version of a line.
     assert_eq!(
         rows["held 1.0.0"]["sr"],
-        json!({"packages": 2, "copies": 0, "unused": 0})
+        json!({"packages": 3, "copies": 0, "unused": 0})
     );
     assert_eq!(rows["held 1.0.0"]["cargo"]["group"], "onlySr");
     // A test of `pair` links both of its entries, so subrosa binds them to one version of `dep`. Cargo binds two.

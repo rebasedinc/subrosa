@@ -234,7 +234,8 @@ fn summary(package: IndexPackage<'_>, source: SourceId) -> Option<Summary> {
 
 /// `summary` as Cargo reads it with a lock of `edges`: each dependency takes the version of its edge. It has no weak
 /// feature `x?/f` whose dependency `x` is off. Cargo also locks a package for such a feature, and that package can
-/// conflict with one that a build uses.
+/// conflict with one that a build uses. When no other feature names `x`, the dependency goes too, because Cargo refuses
+/// an optional dependency that no feature names.
 fn settled(summary: &Summary, edges: &Value) -> CargoResult<Summary> {
     let off = |value: &FeatureValue| match value {
         FeatureValue::DepFeature { dep_name, weak, .. } => {
@@ -254,13 +255,24 @@ fn settled(summary: &Summary, edges: &Value) -> CargoResult<Summary> {
     if !summary.features().values().flatten().any(off) {
         return Ok(summary);
     }
-    let features = (summary.features().iter())
-        .map(|(&name, values)| {
-            let kept = values.iter().filter(|value| !off(value));
-            (name, kept.map(|value| value.to_string().into()).collect())
+    let mut features = summary.features().clone();
+    for values in features.values_mut() {
+        values.retain(|value| !off(value));
+    }
+    let named: BTreeSet<_> = (features.values().flatten())
+        .filter_map(|value| match value {
+            FeatureValue::Dep { dep_name } | FeatureValue::DepFeature { dep_name, .. } => Some(*dep_name),
+            FeatureValue::Feature(_) => None,
         })
         .collect();
-    let (deps, version) = (summary.dependencies().to_vec(), summary.rust_version().cloned());
+    let deps = (summary.dependencies().iter())
+        .filter(|dep| !dep.is_optional() || named.contains(&dep.name_in_toml()))
+        .cloned()
+        .collect();
+    let features = (features.iter())
+        .map(|(&name, values)| (name, values.iter().map(|value| value.to_string().into()).collect()))
+        .collect();
+    let version = summary.rust_version().cloned();
     Summary::new(summary.package_id(), deps, &features, summary.links(), version)
 }
 

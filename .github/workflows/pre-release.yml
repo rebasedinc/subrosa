@@ -61,7 +61,9 @@ jobs:
         run: |
           base64 -d <<<"$SIGNATURES" | tar -x --strip-components=1 -C archives
           cd archives
-          if [[ "$RUNNER_OS" == Windows ]]; then unzip -q "subrosa-$TARGET.zip"; else tar -xzf "subrosa-$TARGET.tar.gz"; fi
+          # Git Bash has no `unzip`. The installer uses this program of Windows too.
+          if [[ "$RUNNER_OS" == Windows ]]; then "$SYSTEMROOT/System32/tar.exe" -xf "subrosa-$TARGET.zip"
+          else tar -xzf "subrosa-$TARGET.tar.gz"; fi
 
       - name: Run the check
         shell: bash

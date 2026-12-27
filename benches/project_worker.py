@@ -465,7 +465,8 @@ def packages(plan, operation, projects, out):
         execute(["cargo", "build", "--locked", "--quiet", "--bin", "sr"], seconds=1800)
     sysroot = Path(execute(["rustc", "--print", "sysroot"]))
     cores = os.cpu_count() or 1
-    workers = min(len(projects), max(1, cores // 2))
+    # A Mac of GitHub has three CPUs, and most of a check runs on one thread. So it takes two projects at a time.
+    workers = min(len(projects), (cores + 1) // 2)
 
     def check(project):
         LIMIT.end = deadline
@@ -474,7 +475,7 @@ def packages(plan, operation, projects, out):
         # A repository sets the time of the builds, so it takes the CPUs of four crates.
         share = 4 if operation == "build" and project.startswith("github:") else 1
         try:
-            return compare(plan, operation, project, sysroot, min(cores, cores // workers * share))
+            return compare(plan, operation, project, sysroot, min(cores, round(cores / workers) * share))
         except Exception as error:  # Each other project keeps its result.
             return {"project": project, "unavailable": True, "issues": [{"stage": "worker", "error": repr(error)}]}
 

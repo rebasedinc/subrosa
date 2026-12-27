@@ -116,11 +116,12 @@ pub(crate) fn python(script: &str) -> Command {
 /// crates, or the part `K` of `N` of [`LIST`] with the pinned repositories that `sr` builds (`list:K/N`).
 fn selection(selector: &str) -> Result<(), String> {
     let mut published = now()?;
-    let mut roots = BTreeSet::new();
+    let mut roots = Vec::new();
     let (name, part) = selector.split_once(':').unwrap_or((selector, "1/1"));
     let listed = selector.starts_with("list:");
     if name == "pinned" || listed {
-        // Cargo alone builds none of these three, and their checkouts hold up to 150,000 files.
+        // Cargo alone builds none of these three, and their checkouts hold up to 150,000 files. The corpus names the large
+        // repositories one after the other, so each part of `pinned` gets as many of them.
         let projects = bench::CORPUS.iter().chain(bench::LARGE);
         for project in projects.filter(|project| !["bun", "rust", "servo"].contains(&project.name)) {
             let repository = project
@@ -140,12 +141,13 @@ fn selection(selector: &str) -> Result<(), String> {
                 _ if project.name == "rust-rocksdb" => " build".to_owned(),
                 _ => continue,
             };
-            roots.insert(format!("github:{repository} {}{how}\n", project.rev));
+            roots.push(format!("github:{repository} {}{how}\n", project.rev));
         }
         if listed {
             let crates;
             (published, crates) = read_list()?;
             roots.extend(crates);
+            roots.sort();
         }
         let (part, parts) = (part.split_once('/'))
             .and_then(|(part, parts)| Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?)))
@@ -176,9 +178,7 @@ fn selection(selector: &str) -> Result<(), String> {
                 .filter(|v| version.map_or_else(|| v.pre.is_empty(), |exact| v.to_string() == exact))
                 .max()
                 .ok_or_else(|| format!("no eligible crates.io version for {item}"))?;
-            if !roots.insert(format!("{name} {selected}\n")) {
-                return Err(format!("duplicate selection {name} {selected}"));
-            }
+            roots.push(format!("{name} {selected}\n"));
         }
     }
     println!("{published}");

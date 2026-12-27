@@ -1,9 +1,11 @@
 """Compare the Cargo view of a disposable checkout before import and after export. Then build the imported project."""
+import ctypes
 import filecmp
 import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import tomllib
 from collections import Counter
@@ -105,8 +107,13 @@ def workspaces(tree, cargo, run, results):
 
 
 def twin(tree, path):
-    """A second checkout in a moment. Its files are links, because `sr` and Cargo replace a manifest and never write into one."""
-    return shutil.copytree(tree, path, symlinks=True, copy_function=os.link)
+    """A second checkout in a moment. Its files are links, because `sr` and Cargo replace a manifest and never write into one.
+    A link takes 1 ms on macOS, so there the file system clones the directory."""
+    if sys.platform != "darwin":
+        return shutil.copytree(tree, path, symlinks=True, copy_function=os.link)
+    if ctypes.CDLL(None, use_errno=True).clonefile(os.fsencode(tree), os.fsencode(path), 0):
+        raise OSError(ctypes.get_errno(), f"Cannot clone {tree}")
+    return path
 
 
 def baseline(root, cargo, run, item):
@@ -219,7 +226,8 @@ def migrate(tree, root, cargo, sr, run, item, plan):
                 review(second)
     item["policy_preserved"] = not any("error" in i for i in issues)
     # The agent run of the migration skill counts until these files change.
-    run(["git", "add", "--all", "--force"], tree)
+    # Each file of a twin has a new change time, and Git would read them all again.
+    run(["git", "-c", "core.trustctime=false", "-c", "core.checkStat=minimal", "add", "--all", "--force"], tree)
     item["tree"] = run(["git", "write-tree"], tree)[1]
     exported = run([cargo, "metadata", "--format-version", "1", "--all-features", "--locked"], root, "read export", issues)
     if exported is None:

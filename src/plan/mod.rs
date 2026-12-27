@@ -7,15 +7,17 @@ mod docs;
 mod fetch;
 mod persist;
 pub(crate) mod profile;
+pub(crate) mod shell;
 mod units;
 
 pub(crate) use actions::Lowered;
 #[cfg(feature = "toolchain")]
 pub(crate) use actions::clippy_config;
 pub use actions::{Artifact, Contract, Key, Need};
-pub(crate) use contexts::{Compiler, unread_edition};
+pub(crate) use contexts::{Compiler, KINDS, paged, unread_edition};
 pub use contexts::{
-    Context, Features, Promise, borrowed, contexts, feature_requests, features, minimums, promises, unused_feature,
+    Context, Features, Promise, borrowed, contexts, feature_requests, features, minimums, promises, targets,
+    unused_feature,
 };
 pub(crate) use docs::collisions;
 pub(crate) use fetch::{Fetched, Locked, acquire, locked};

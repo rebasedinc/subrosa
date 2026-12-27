@@ -36,6 +36,12 @@ When a failed test leaves a file there, the directory stays and a note of `SR507
 Use nonempty names without `=` or NUL (`SR0004`). Windows ignores case. Omit `--no-run` (`SR0005`).
 Verify with the same options. Read [sr why reuse](why-reuse.md) before the next run.
 
+## Limits
+
+`timeout` and `slow` of `[test]` and its groups are the seconds of one test. The defaults set no limit.
+A process of several tests gets that time for each of them: library doctests, and a group with `process = "shared"`.
+The compile of doctests has no limit. `SR5024` stops the process and fails each test that had not ended. `SR5025` is a warning.
+
 ## Run a fixture
 
 A fixture is a workspace binary that tests run. Declare its consumers in the root `subrosa.toml`.

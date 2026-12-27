@@ -98,6 +98,29 @@ fn compat_buckets() {
     }
 }
 
+/// Contract: a requirement whose lower bound is the version stays as its author wrote it, and one with a lower bound
+/// below it rises. Catches `1` published as `1.0.0`, which reports a raised requirement for a set of versions that did
+/// not change, and `>=1.0` with a second comparator of the same bound. Oracle: the versions of each requirement, by hand.
+#[test]
+fn a_requirement_rises_only_to_a_higher_lower_bound() {
+    for (requirement, version, expected) in [
+        ("1", "1.0.0", "1"),
+        ("^0.3", "0.3.0", "^0.3"),
+        ("~1", "1.0.0", "~1"),
+        (">=1.0", "1.0.0", ">=1.0"),
+        ("1.*", "1.0.0", "1.*"),
+        ("1", "1.0.1", "1.0.1"),
+        (">=1.0", "1.2.0", ">=1.0, >=1.2.0"),
+        ("1.0.0-rc.1", "1.0.0", "1.0.0"),
+    ] {
+        assert_eq!(
+            VersionReq::raise(requirement, &v(version)),
+            expected,
+            "{requirement} {version}"
+        );
+    }
+}
+
 /// Cargo export can raise a caret or tilde requirement at the largest version component without overflow.
 #[test]
 fn raising_a_requirement_preserves_its_upper_bound_at_u64_max() {

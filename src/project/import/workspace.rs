@@ -3,8 +3,10 @@
 use super::FUZZ;
 use super::{Line, Member, Revisions, Text, line, outside};
 use crate::{
+    diagnostic::Diagnostic,
     format::{
         cfg::Condition,
+        gitignore,
         toml::{key, quote, string_array, tables},
     },
     project::{
@@ -212,8 +214,9 @@ pub(super) fn shared_kept<'w>(
     (kept, repeated)
 }
 
-/// Writes the list `name` of `items` of the table `table` of `file`: each pattern of `include` and `exclude` in its native
-/// form, and a SR3002 line for each one that has none.
+/// Writes the list `name` of `items` of the table `table` of `file`. A pattern of `include` or `exclude` keeps its text,
+/// and `{a,b}` is one pattern for each name. A pattern that matches no path gives a SR3002 line. A malformed one stops
+/// the import, and so does an `include` that keeps no pattern, because `sr` then publishes each file.
 pub(super) fn list_text(
     (name, items): (&str, &[String]),
     (file, table): (&str, &str),
@@ -221,41 +224,33 @@ pub(super) fn list_text(
     report: &mut Vec<Line>,
 ) {
     let mut kept = Vec::with_capacity(items.len());
+    let stop = |message: String, help: &str| Line::from(Diagnostic::error("SR3002", message).help(help.to_owned()));
     for item in items {
-        match matches!(name, "include" | "exclude") {
-            false => kept.push(quote(item)),
-            true => match pattern(item) {
-                Some(native) => kept.push(quote(&native)),
-                None => report.push(line(
-                    "SR3002",
-                    file,
-                    format!("the pattern `{item}` of `{table}.{name}`"),
-                    "a native pattern has no `**` inside, `!`, `?`, or `[`: list the paths that it takes",
-                )),
-            },
+        if !matches!(name, "include" | "exclude") {
+            kept.push(quote(item));
+            continue;
         }
+        let what = format!("the pattern `{item}` of `{table}.{name}`");
+        match gitignore::expanded(item) {
+            Ok(patterns) if patterns.is_empty() => {
+                report.push(line("SR3002", file, what, "it matches no path, also with Cargo"));
+            }
+            Ok(patterns) => kept.extend(patterns.iter().map(|(text, _)| quote(text))),
+            Err(why) => report.push(stop(
+                format!("{file}: {what} is malformed: {why}"),
+                "correct the pattern, then import again",
+            )),
+        }
+    }
+    if name == "include" && kept.is_empty() && !items.is_empty() {
+        report.push(stop(
+            format!("{file}: no pattern of `{table}.include` matches a path"),
+            "name the files of the package, or remove the key to publish each file of the commit",
+        ));
     }
     let path: Vec<&str> = table.split('.').chain([name]).collect();
     text.item(&path);
     writeln!(text, "{name} = [{}]", kept.join(", ")).unwrap_or_default();
-}
-
-/// The native form of the pattern `cargo` of `include` or `exclude`, which Cargo reads as `.gitignore` does: a `/` at
-/// its start or inside matches from the package directory, and one at its end matches only a directory, which a native
-/// pattern takes with each file below it. `**/` at its start is a name at any depth, and `/**` or `/**/*` at its end is a
-/// directory. `None` for a pattern with no native form.
-fn pattern(cargo: &str) -> Option<String> {
-    let text = cargo.strip_suffix('/').unwrap_or(cargo);
-    let native = match text.strip_prefix("**/") {
-        Some(name) if !name.contains('/') => name.to_owned(),
-        Some(_) => return None,
-        None => match text.strip_suffix("/**/*").or_else(|| text.strip_suffix("/**")) {
-            Some(dir) if dir.contains('/') => dir.to_owned(),
-            Some(dir) => format!("/{dir}"),
-            None => text.to_owned(),
-        },
-    };
-    crate::source::pattern(&native).then_some(native)
 }
 
 pub(super) fn publish_text(publish: &Publish, text: &mut Text) {

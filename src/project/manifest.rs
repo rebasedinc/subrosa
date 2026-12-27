@@ -110,6 +110,8 @@ pub(super) struct PackageDraft {
     pub(super) feature_policy: Option<FeaturePolicy>,
     /// `[policy] test-features`.
     pub(super) test_policy: Option<FeaturePolicy>,
+    /// `[policy.targets]`.
+    pub(super) target_policy: Vec<(String, FeaturePolicy)>,
     /// Feature entries that name dependencies, for checks that need their targets.
     pub(super) refs: Vec<Ref>,
 }
@@ -376,8 +378,8 @@ pub(crate) const TOP: &[ManifestKey] = &[
     ),
     key(
         "env",
-        "Each environment variable that each action, each test, and the program of `sr run` get: a string, or \
-         `{ path = \"<path>\" }` below the root.",
+        "Each environment variable that each action, each test, and the program of `sr run` get: a string, \
+         `{ path = \"<path>\" }` below the root, or `{ git = \"revision\" }` for the commit, which only a compile gets.",
     ),
     key(
         "test",
@@ -461,7 +463,10 @@ const PACKAGE: &[ManifestKey] = &[
         "The readme file, relative to the package, or `false` for none.",
     ),
     key("license-file", "The file of the license text, relative to the package."),
-    key("metadata", "A table for other tools. subrosa reads none of it."),
+    key(
+        "metadata",
+        "A table for other tools. `sr doc` takes the features of `[package.metadata.docs.rs]`.",
+    ),
 ];
 const WORKSPACE: &[ManifestKey] = &[
     key(
@@ -690,7 +695,17 @@ pub(crate) const LTO: &[&str] = &["off", "disabled", "thin", "fat"];
 pub(crate) const PANIC: &[&str] = &["unwind", "abort"];
 pub(crate) const DUPLICATES: &[&str] = &["deny-public", "deny", "warn"];
 /// The values of `[policy] required`, in the order that `sr ci` runs them.
-pub(crate) const REQUIRED: &[&str] = &["check", "test", "fuzz", "features", "msrv", "fmt", "supply-chain"];
+pub(crate) const REQUIRED: &[&str] = &[
+    "check",
+    "test",
+    "fuzz",
+    "features",
+    "targets",
+    "msrv",
+    "doc",
+    "fmt",
+    "supply-chain",
+];
 pub(super) const FEATURE_MODES: &[&str] = &["none", "default", "each", "all"];
 /// The name of the package table of a profile that gives each unit of each third-party package its settings, in both
 /// roles, before the table of its own package. It is `package."*"` of Cargo.
@@ -720,6 +735,11 @@ const PROFILE: &[ManifestKey] = &[
     key(
         "packages",
         "The settings of each unit of one package, by its name. `\"*\"` takes each third-party package.",
+    ),
+    key(
+        "cfg",
+        "The cfgs that each crate of the target compiles with: `<name>`, or `<name>=\"<value>\"`. The conditions of \
+         dependencies read them too. A profile keeps those of the profile that it inherits.",
     ),
     key(
         "lto",
@@ -765,18 +785,20 @@ const PROFILE: &[ManifestKey] = &[
         "More rustc flags, in order. A flag with a key of its own is an error (SR1015).",
     ),
 ];
-/// The keys of `[profile.<name>.deps]`, `[profile.<name>.host]`, and `[profile.<name>.packages.<package>]`. `lto` and
-/// `panic` apply to each unit of a target.
-const CLASS: &[ManifestKey] = PROFILE.split_at(6).1;
+/// The keys of `[profile.<name>.deps]`, `[profile.<name>.host]`, and `[profile.<name>.packages.<package>]`. `cfg`, `lto`,
+/// and `panic` apply to each unit of a target.
+const CLASS: &[ManifestKey] = PROFILE.split_at(7).1;
 /// The keys of the root `[test]`.
 const TEST: &[ManifestKey] = &[
     key(
         "timeout",
-        "The seconds after which subrosa stops a process of a test binary, which then fails.",
+        "The seconds that one test can take. After them, subrosa stops its process, which then fails. A process of \
+         several tests gets that time for each of them.",
     ),
     key(
         "slow",
-        "The seconds after which subrosa reports a process of a test binary as slow.",
+        "The seconds after which subrosa reports one test as slow. A process of several tests gets that time for each \
+         of them.",
     ),
     key(
         "retries",
@@ -829,7 +851,8 @@ const POLICY: &[ManifestKey] = &[
         values: REQUIRED,
         ..key(
             "required",
-            "The checks that `sr ci` runs, in the order of the values below.",
+            "The checks that `sr ci` runs, in the order of the values below. `check` takes each crate of each member. \
+             `features` takes the sets of `features`, and `targets` checks each target of `[toolchain] targets`.",
         )
     },
     key(
@@ -850,7 +873,8 @@ const POLICY: &[ManifestKey] = &[
         values: FEATURE_MODES,
         ..key(
             "features",
-            "The feature sets that `sr ci` checks for this package. Give a mode or list individual features and modes such as `mode:default`.",
+            "The feature sets that `sr ci` checks for this package: a mode, or a list. An entry of the list is a \
+             feature, a mode such as `mode:default`, or an array of features that one check turns on together.",
         )
     },
     ManifestKey {
@@ -860,6 +884,11 @@ const POLICY: &[ManifestKey] = &[
             "More feature sets in which `sr ci` runs the tests of this package, in the form of `features`. The `test` check always runs them with the default features.",
         )
     },
+    key(
+        "targets",
+        "The feature sets that the `targets` check of `sr ci` takes for this package, by target, in the form of \
+         `features`. The key `*` is each other target, and a target with no entry takes the default features.",
+    ),
 ];
 /// The rules of `[policy.allow]`. The invariant of unused dependencies reads `unused-dependencies`.
 const RULES: &[ManifestKey] = &[
@@ -1139,9 +1168,10 @@ struct Parts {
     apart: bool,
     feature_policy: Option<FeaturePolicy>,
     test_policy: Option<FeaturePolicy>,
+    target_policy: Vec<(String, FeaturePolicy)>,
     /// Every `dep:x` and `x/f` entry, checked against `uses` once all are known.
     refs: Vec<Ref>,
-    /// Each entry of a list of `[policy]`, with its key, checked against `features`.
+    /// Each feature that a list of `[policy]` names, with its key, checked against `features`.
     policy_features: Vec<(&'static str, (String, Span))>,
     /// The first package-only table, for the error when there is no package.
     first: Option<Span>,
@@ -1365,6 +1395,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             apart: parts.apart,
             feature_policy: parts.feature_policy,
             test_policy: parts.test_policy,
+            target_policy: parts.target_policy,
             refs: parts.refs,
         })
     }
@@ -1420,7 +1451,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         let declared =
             |names: &Interner, name: &str| names.get(name.as_bytes()).is_some_and(|sym| features.contains(&sym));
         for (key, (name, span)) in &parts.policy_features {
-            if !name.starts_with("mode:") && !declared(self.names, name) {
+            if !declared(self.names, name) {
                 let message = format!("`[policy] {key}` names `{name}`, which is not a feature of this package");
                 self.read
                     .push(self.read.error("SR1013", *span, message, "no such feature"));
@@ -2618,6 +2649,9 @@ impl<'d, 'a> Cx<'d, 'a> {
                         profile.inherits = self.read.string(value, "inherits").map(str::to_owned);
                         parents.push((profiles.len(), value.span));
                     }
+                    "cfg" => {
+                        profile.cfg = texts(self.read.names_matching(value, "cfg", rustflags::custom));
+                    }
                     class @ ("deps" | "host") => {
                         let settings = if class == "deps" {
                             &mut profile.deps
@@ -2756,7 +2790,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                     let message = "`target-cpu=native` is machine-local and cannot be a project flag".to_owned();
                     self.read
                         .error("SR1008", span, message, "machine-local")
-                        .help("set it in the machine config, so it never reaches a shared cache")
+                        .help("name the CPU in its place, or leave it out: subrosa has no machine key for it")
                 }
                 Home::Sr => {
                     let message = format!("`{option}` is set by subrosa for every invocation");
@@ -3419,7 +3453,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         };
         for (key, node) in self.entries(table, POLICY, "[policy]") {
             let name = &*key.name;
-            if !matches!(name, "features" | "test-features") && self.role == Role::Member {
+            if !matches!(name, "features" | "test-features" | "targets") && self.role == Role::Member {
                 let message = format!("`policy.{name}` is only allowed in the root manifest");
                 self.read
                     .push(self.read.error("SR1002", key.span, message, "not allowed in a member"));
@@ -3458,29 +3492,81 @@ impl<'d, 'a> Cx<'d, 'a> {
                         }
                     }
                 }
+                "targets" => {
+                    parts.first.get_or_insert(key.span);
+                    let targets = self.read.table(node, "policy.targets");
+                    for (target, node) in targets.into_iter().flat_map(|table| self.read.document.entries(table)) {
+                        let name = &*target.name;
+                        if name != "*" && !target_name(name) {
+                            let message = format!("`{name}` is not the name of a target");
+                            self.read
+                                .push(self.read.error("SR1003", target.span, message, "invalid target"));
+                        }
+                        let policy = self.feature_sets(node, "targets", parts);
+                        parts
+                            .target_policy
+                            .extend(policy.map(|policy| (name.to_owned(), policy)));
+                    }
+                }
                 _ => {
                     parts.first.get_or_insert(key.span);
-                    let (key, policy) = match name {
-                        "features" => ("features", &mut parts.feature_policy),
-                        _ => ("test-features", &mut parts.test_policy),
-                    };
-                    *policy = match &node.value {
-                        Value::Array(_) => {
-                            let entries = self.read.names_matching(node, name, |entry| {
-                                feature_name(entry)
-                                    || entry
-                                        .strip_prefix("mode:")
-                                        .is_some_and(|mode| FEATURE_MODES.contains(&mode))
-                            });
-                            let named = entries.iter().cloned().map(|entry| (key, entry));
-                            parts.policy_features.extend(named);
-                            Some(FeaturePolicy::List(texts(entries)))
-                        }
-                        _ => self.read.choice(node, name, FEATURE_MODES).map(FeaturePolicy::Mode),
-                    };
+                    match name {
+                        "features" => parts.feature_policy = self.feature_sets(node, "features", parts),
+                        _ => parts.test_policy = self.feature_sets(node, "test-features", parts),
+                    }
                 }
             }
         }
+    }
+
+    /// The feature sets of the key `key` of `[policy]`: a mode, or a list. An entry of the list is a feature, a
+    /// `mode:<name>`, or an array of the features that one context turns on together.
+    fn feature_sets(&mut self, node: &'d Node<'a>, key: &'static str, parts: &mut Parts) -> Option<FeaturePolicy> {
+        let Value::Array(array) = &node.value else {
+            return self.read.choice(node, key, FEATURE_MODES).map(FeaturePolicy::Mode);
+        };
+        let (mut sets, mut alone) = (Vec::new(), Vec::new());
+        for item in self.read.document.items(array) {
+            let set = match &item.value {
+                Value::Array(names) => {
+                    if self.read.document.items(names).next().is_none() {
+                        let message = format!("a set of `{key}` names no feature");
+                        let error = self.read.error("SR1003", item.span, message, "empty set");
+                        self.read
+                            .push(error.help("write `\"mode:none\"` for the context with no feature"));
+                        continue;
+                    }
+                    let set = self.read.feature_names(item, key);
+                    parts
+                        .policy_features
+                        .extend(set.iter().cloned().map(|name| (key, name)));
+                    set
+                }
+                Value::String(text) => {
+                    let mode = text.strip_prefix("mode:");
+                    if !mode.map_or_else(|| feature_name(text), |mode| FEATURE_MODES.contains(&mode)) {
+                        let message = format!("invalid name `{text}` in `{key}`");
+                        self.read
+                            .push(self.read.error("SR1005", item.span, message, "invalid name"));
+                        continue;
+                    }
+                    let name = (text.to_string(), item.span);
+                    alone.push(name.clone());
+                    if mode.is_none() {
+                        parts.policy_features.push((key, name.clone()));
+                    }
+                    vec![name]
+                }
+                other => {
+                    let expected = "a feature, a mode, or an array of features";
+                    self.read.mismatch::<()>(item, key, expected, other);
+                    continue;
+                }
+            };
+            sets.push(texts(set));
+        }
+        self.read.distinct(&alone, format_args!("`{key}`"));
+        Some(FeaturePolicy::List(sets))
     }
 
     /// `[policy] min-publish-age` in seconds: `"0"`, or a whole number, one space, and a unit.
@@ -3715,7 +3801,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 format!("unknown key `{}` in {context}", key.name),
                 "unknown key",
             );
-            if allowed == CLASS && has(&PROFILE[4..6], &key.name) {
+            if allowed == CLASS && has(&PROFILE[4..7], &key.name) {
                 let help = format!(
                     "set `{}` in the profile table, because it applies to each unit of a target",
                     key.name

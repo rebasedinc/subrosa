@@ -803,6 +803,8 @@ pub(crate) const FIELDS: &[&str] = &[
     "categories",
     "readme",
     "license-file",
+    "include",
+    "exclude",
     "metadata",
     "links",
     "default-run",
@@ -815,6 +817,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "workspace-lints",
     "feature-policy",
     "test-feature-policy",
+    "target-feature-policy",
     "replaced",
 ];
 
@@ -844,7 +847,16 @@ fn policy(w: &mut Writer, policy: Option<&FeaturePolicy>) {
     match policy {
         None => w.null(),
         Some(FeaturePolicy::Mode(mode)) => w.string(mode),
-        Some(FeaturePolicy::List(names)) => w.strings(names),
+        Some(FeaturePolicy::List(sets)) => {
+            w.array_start();
+            for set in sets {
+                match set.as_slice() {
+                    [one] => w.string(one),
+                    set => w.strings(set),
+                }
+            }
+            w.array_end();
+        }
     }
 }
 
@@ -996,6 +1008,8 @@ fn field_value(
         "categories" => w.strings(&package.categories),
         "readme" => optional(w, package.readme.as_deref()),
         "license-file" => optional(w, package.license_file.as_deref()),
+        "include" => w.strings(&package.include),
+        "exclude" => w.strings(&package.exclude),
         "metadata" => match &package.metadata {
             Some(metadata) => w.raw(metadata),
             None => w.null(),
@@ -1074,6 +1088,14 @@ fn field_value(
         "workspace-lints" => w.bool(!package.apart),
         "feature-policy" => policy(w, package.feature_policy.as_ref()),
         "test-feature-policy" => policy(w, package.test_policy.as_ref()),
+        "target-feature-policy" => {
+            w.object_start();
+            for (target, sets) in &package.target_policy {
+                w.key(target);
+                policy(w, Some(sets));
+            }
+            w.object_end();
+        }
         // The `ui` crate of each test that one replaces.
         _ => {
             w.array_start();

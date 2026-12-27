@@ -17,6 +17,64 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Contract: `--set` gives a key of the root manifest to one run, as if the manifest held it. The next run has the
+/// manifest alone, and no file changes. The JSON output names the key and its origin. A key that needs another lock is
+/// SR6008, a text with no quotes gives the form with them, and a name that no manifest has is SR1016. `sr package` names
+/// the key, because no commit holds it. Catches a run that ignores the key and passes, a key that stays for the next run,
+/// and a lock or an archive that a key changes in silence. Oracle: the lint of rustc for the unused variable, and the
+/// keys of the manifest, by hand.
+#[test]
+fn a_key_of_the_manifest_in_set_changes_one_run() {
+    let scratch = Scratch::new("set-manifest");
+    scratch.write(
+        "util/src/lib.rs",
+        "pub fn greet() -> &'static str {\n    let unused = 0;\n    \"hi\"\n}\n",
+    );
+    scratch.lock();
+    let files = || ["subrosa.toml", "subrosa.lock"].map(|path| fs::read_to_string(scratch.0.join(path)).unwrap());
+    let before = files();
+    let run = |args: &[&str]| {
+        let output = scratch.sr(args);
+        let stderr = String::from_utf8(output.stderr).unwrap().replace("\r\n", "\n");
+        (output.status.code(), stderr, String::from_utf8(output.stdout).unwrap())
+    };
+    let deny = ["--set", "lints.warnings=\"deny\""];
+    let checked = |args: &[&str]| run(&[&["check"], args].concat()).0;
+    assert_eq!(
+        [checked(&[]), checked(&deny), checked(&[])],
+        [Some(0), Some(1), Some(0)]
+    );
+    let (code, _, stdout) = run(&[&["check", "--format", "json"], &deny[..]].concat());
+    let record = r#"{"type":"config","key":"lints.warnings","value":"\"deny\"","origin":"--set"}"#;
+    assert_eq!((code, stdout.lines().next()), (Some(1), Some(record)), "{stdout}");
+    // A key below a quoted name, and one of a table that the manifest holds.
+    let target = "target.\"cfg(all())\".rustflags=[\"--cfg\", \"unused\"]";
+    let (code, stderr, _) = run(&["check", "--set", target, "--set", "workspace.resolver=\"3\""]);
+    let note = "  = note: `--set` adds its keys to this text, so a line can differ from the file\n";
+    let told = ["unknown key `resolver`", note].map(|text| stderr.contains(text));
+    assert_eq!((code, told), (Some(1), [true, true]), "{stderr}");
+    let (code, stderr, _) = run(&["check", "--set", target]);
+    assert_eq!((code, stderr.contains("warning[SR1023]")), (Some(0), true), "{stderr}");
+    for (key, message) in [
+        (
+            "lints.warnings=deny",
+            "error[SR1016]: `--set lints.warnings=deny` is not one key and one value of TOML\n  = help: write a text in quotes: `--set 'lints.warnings=\"deny\"'`\n",
+        ),
+        (
+            "lint.warnings=\"deny\"",
+            "error[SR1016]: `--set lint.warnings`: no such key\n  = help: the keys are: ",
+        ),
+        (
+            "workspace.members=[\"util\"]",
+            "error[SR6008]: `subrosa.lock` needs a change, and `--set` forbids it\n",
+        ),
+    ] {
+        let (code, stderr, _) = run(&["check", "--set", key]);
+        assert_eq!((code, stderr.contains(message)), (Some(1), true), "{key}\n{stderr}");
+    }
+    assert_eq!(files(), before);
+}
+
 /// A successful check proves which dependencies its compiler used, even after an untracked build script.
 /// A later query cannot use that proof. A source edit must replace it.
 #[test]
@@ -2403,7 +2461,7 @@ fn a_test_dependency_of_the_doctests_alone_warns_also_with_test_false() {
 }
 
 /// Contract: each feature policy derives its linear contexts. `none` and a list take no
-/// default features. `each` takes none, then the defaults, then each other feature alone. `all` takes each feature.
+/// default features. A set in a list is one context with each feature of the set. `each` takes none, then the defaults, then each other feature alone. `all` takes each feature.
 /// A context of `test-features` is a declared context too, after those of `features`.
 /// A publishable package also gets each context isolated, first. A private package gets none isolated. Packages come in
 /// the order of their directories.
@@ -2412,7 +2470,7 @@ fn a_test_dependency_of_the_doctests_alone_warns_also_with_test_false() {
 #[test]
 fn each_feature_policy_derives_its_linear_contexts() {
     let scratch = Scratch::new("policies");
-    let members = ["n", "d", "e", "al", "l", "p", "t"];
+    let members = ["n", "d", "e", "al", "l", "p", "s", "t"];
     scratch.write("subrosa.toml", &format!("[workspace]\nmembers = {members:?}\n"));
     let features = "[features]\ndefault = [\"a\"]\na = []\nb = []\n";
     for (name, rest) in [
@@ -2422,6 +2480,7 @@ fn each_feature_policy_derives_its_linear_contexts() {
         ("al", "\n[policy]\nfeatures = \"all\"\n"),
         ("l", "\n[policy]\nfeatures = [\"b\"]\n"),
         ("p", "\n[policy]\nfeatures = \"default\"\n"),
+        ("s", "\n[policy]\nfeatures = [\"mode:none\", [\"b\", \"a\"]]\n"),
         (
             "t",
             "\n[policy]\nfeatures = \"none\"\ntest-features = [\"mode:none\", \"b\"]\n",
@@ -2464,6 +2523,8 @@ fn each_feature_policy_derives_its_linear_contexts() {
             "n none isolated false default false all false []",
             "p default isolated true default true all false []",
             "p default isolated false default true all false []",
+            "s none isolated false default false all false []",
+            "s feature:a,b isolated false default false all false [\"a\", \"b\"]",
             "t none isolated false default false all false []",
             "t feature:b isolated false default false all false [\"b\"]",
         ]

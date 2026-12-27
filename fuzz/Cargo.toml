@@ -111,6 +111,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "gitignore"
+path = "fuzz_targets/gitignore.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "gzip"
 path = "fuzz_targets/gzip.rs"
 test = false

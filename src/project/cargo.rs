@@ -1582,6 +1582,7 @@ pub(super) async fn package(
         apart: false,
         feature_policy: None,
         test_policy: None,
+        target_policy: Vec::new(),
         replaced: Vec::new(),
         skipped: Vec::new(),
         feature_groups: Vec::new(),

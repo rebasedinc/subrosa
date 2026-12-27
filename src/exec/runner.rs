@@ -703,6 +703,12 @@ impl Tested {
         format!("`{}` of {}", self.cases[at].0, self.named())
     }
 
+    /// The count of its cases that ran.
+    fn ran(&self) -> usize {
+        let ran = |case: &Case| matches!(case, Case::Passed | Case::Failed);
+        self.cases.iter().filter(|(_, case)| ran(case)).count()
+    }
+
     /// Its warnings: SR5026 for each flaky case, SR5025 for a slow process, SR5039 for a process that left another
     /// running, SR5068 for each case that ran once more alone after the kernel killed it for memory, SR5072 for each
     /// case that failed alone and passed in one process, then SR5028 when `--failed` found no history of it, and SR5063
@@ -710,10 +716,14 @@ impl Tested {
     #[must_use]
     pub fn warnings(&self) -> Vec<Diagnostic> {
         let named = self.named();
-        let ran = (self.slow.iter().map(|slow| (named.clone(), slow)))
-            .chain((self.alone.iter()).filter_map(|alone| Some((self.case(alone.case), alone.slow.as_ref()?))));
-        let slow = ran.map(|(ran, (slow, table, elapsed))| {
-            let warning = Diagnostic::warning("SR5025", format!("a run of {ran} took longer than {slow} s"));
+        let each = match self.ran() {
+            0 | 1 => String::new(),
+            tests => format!(" for each of its {tests} tests"),
+        };
+        let ran = (self.slow.iter().map(|slow| (named.clone(), each.as_str(), slow)))
+            .chain((self.alone.iter()).filter_map(|alone| Some((self.case(alone.case), "", alone.slow.as_ref()?))));
+        let slow = ran.map(|(ran, each, (slow, table, elapsed))| {
+            let warning = Diagnostic::warning("SR5025", format!("a run of {ran} took longer than {slow} s{each}"));
             warning
                 .note(format!(
                     "`slow` in the `{table}` table of the root `subrosa.toml` sets this limit"
@@ -1690,7 +1700,7 @@ async fn attempts(
 }
 
 /// `tested` with the end of its last process `result`: its status, and its output as blobs of the store. A process
-/// that ran longer than `timeout` gives SR5024, which names the table that set it.
+/// that ran longer than `timeout` for each of its tests gives SR5024, which names the table that set it.
 async fn ended(
     runtime: &rt::Context,
     tested: &mut Tested,
@@ -1698,10 +1708,11 @@ async fn ended(
     (store, operation): (Store, Option<Arc<Operation>>),
     timeout: Option<(u32, String)>,
 ) {
+    let each = tested.harness == Harness::Doctest || tested.cases.len() > 1;
     tested.status = match (result.status, timeout) {
         (Status::Deadline, Some((timeout, table))) => Err(timed_out(
             &tested.named(),
-            timeout,
+            (timeout, if each { " for each test" } else { "" }),
             &table,
             "subrosa stopped it, and each test that had not ended failed",
         )),
@@ -1732,12 +1743,12 @@ fn outcome(case: Case, flaky: bool) -> &'static str {
     }
 }
 
-/// SR5024: a run of `named` took longer than `timeout`, which the table `table` of the root sets. `stopped` says who
-/// stopped it, and what that did to its tests.
-fn timed_out(named: &str, timeout: u32, table: &str, stopped: &str) -> Diagnostic {
+/// SR5024: a run of `named` took longer than `timeout`, which the table `table` of the root sets, with the text `each`
+/// for a process of several tests. `stopped` says who stopped it, and what that did to its tests.
+fn timed_out(named: &str, (timeout, each): (u32, &str), table: &str, stopped: &str) -> Diagnostic {
     Diagnostic::error(
         "SR5024",
-        format!("a run of {named} took longer than its timeout of {timeout} s"),
+        format!("a run of {named} took longer than its timeout of {timeout} s{each}"),
     )
     .note(stopped)
     .help(format!(

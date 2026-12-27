@@ -59,7 +59,7 @@ _sr() {
         --publish-advisories) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --output) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --crate) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --field) COMPREPLY=($(compgen -W "dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy test-feature-policy replaced" -- "$cur")); return ;;
+        --field) COMPREPLY=($(compgen -W "dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file include exclude metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy test-feature-policy target-feature-policy replaced" -- "$cur")); return ;;
         --view) COMPREPLY=($(compgen -W "declared resolved contexts skeleton" -- "$cur")); return ;;
         --out) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --advisory) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
@@ -137,8 +137,8 @@ _sr() {
         "sr remove") words="--tool --package -p --test --build --when --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr fetch") words="--locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr vendor") words="--locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr package") words="--package -p --registry --list --no-verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr publish") words="--package -p --registry --token --no-verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr package") words="--package -p --registry --list --allow-dirty --no-verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr publish") words="--package -p --registry --token --allow-dirty --no-verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr yank") words="--undo --registry --token --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr help") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr explain") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

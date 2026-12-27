@@ -98,20 +98,20 @@ const PROFILE: &[(&str, &str)] = &[
 
 /// Where an option belongs instead of `rustflags`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Home {
+pub(crate) enum Home {
     /// A profile key.
     Profile(&'static str),
     /// Another manifest place, in prose.
     Manifest(&'static str),
     /// subrosa sets it for every invocation.
     Sr,
-    /// The machine config: `target-cpu=native`.
+    /// No place, because it fits one machine: `target-cpu=native`.
     Machine,
 }
 
 /// An option in `rustflags` that belongs elsewhere.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Misplaced {
+pub(crate) struct Misplaced {
     /// The option as written, such as `-C panic` or `--cfg`.
     pub(super) option: String,
     /// The argument that decides it: a codegen option's value, otherwise the option.
@@ -127,18 +127,18 @@ pub(super) fn misplaced<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterato
 }
 
 /// One option in `rustflags`, as rustc reads it, with its home when that is not `rustflags`.
-pub(super) struct Placed<'a> {
+pub(crate) struct Placed<'a> {
     /// The arguments that hold it.
-    pub(super) args: RangeInclusive<usize>,
+    pub(crate) args: RangeInclusive<usize>,
     /// Its name, such as `C` or `cfg`.
-    pub(super) name: &'a str,
+    pub(crate) name: &'a str,
     /// Its value, such as `opt-level=3` or `tokio_unstable`.
-    pub(super) value: Option<&'a str>,
-    pub(super) home: Option<Misplaced>,
+    pub(crate) value: Option<&'a str>,
+    pub(crate) home: Option<Misplaced>,
 }
 
 /// Each option in `args`, in order.
-pub(super) fn placed<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterator<Item = Placed<'a>> {
+pub(crate) fn placed<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterator<Item = Placed<'a>> {
     options(args).map(|flag| Placed {
         args: flag.at..=flag.value.map_or(flag.at, |(_, index)| index),
         name: flag.name,
@@ -208,7 +208,7 @@ pub(crate) fn custom_link<'a>(args: impl Iterator<Item = &'a str>) -> bool {
 }
 
 /// Whether the codegen option `option` selects the linker, its arguments, or the files of the debug information.
-fn output_policy(option: &str) -> bool {
+pub(crate) fn output_policy(option: &str) -> bool {
     option.starts_with("link") || option.starts_with("split")
 }
 
@@ -351,7 +351,7 @@ fn options<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterator<Item = Flag
 /// Where option `name` (after `dashes`, at argument `at`) belongs, if not in `rustflags`.
 fn classify(dashes: &str, name: &str, value: Option<(&str, usize)>, at: usize) -> Option<Misplaced> {
     let home = match name {
-        "cfg" => Home::Manifest("a dependency's `cfg` list"),
+        "cfg" => Home::Manifest("the `cfg` of a profile or of a dependency"),
         "check-cfg" => Home::Manifest("`[cfg]`"),
         "A" | "allow" | "W" | "warn" | "force-warn" | "D" | "deny" | "F" | "forbid" | "cap-lints" => {
             Home::Manifest("`[lints]`")
@@ -404,23 +404,20 @@ fn codegen(dashes: &str, name: &str, (value, index): (&str, usize)) -> Option<Mi
     })
 }
 
-/// SR4004 for a `RUSTFLAGS` that holds a flag: subrosa ignores it, and each flag with a typed home names it. A value
-/// with no flag, such as the empty value that a tool sets to clear the flags of Cargo, gives no warning: Cargo reads no
-/// flag from it either.
-pub(crate) fn ignored(flags: &str) -> Option<Diagnostic> {
-    let mut args = flags.split_whitespace().peekable();
-    args.peek()?;
-    let mut warning = Diagnostic::warning("SR4004", "`RUSTFLAGS` is set, and subrosa ignores it");
-    for Misplaced { option, home, .. } in misplaced(args) {
-        let home = match home {
-            Home::Profile(key) => format!("the profile key `{key}`"),
-            Home::Manifest(home) => home.to_owned(),
-            Home::Sr => "nowhere: subrosa sets it for each invocation".to_owned(),
-            Home::Machine => "the machine config".to_owned(),
-        };
-        warning = warning.note(format!("the home of `{option}` is {home}"));
-    }
-    Some(warning.help("put each other flag in the `rustflags` of a profile"))
+/// The note that names the home of a misplaced option.
+pub(crate) fn home(Misplaced { option, home, .. }: &Misplaced) -> String {
+    let home = match home {
+        Home::Profile(key) => format!("the profile key `{key}`"),
+        Home::Manifest(home) => (*home).to_owned(),
+        Home::Sr => "nowhere: subrosa sets it for each invocation".to_owned(),
+        Home::Machine => "nowhere: it fits one machine, so name the CPU in its place".to_owned(),
+    };
+    format!("the home of `{option}` is {home}")
+}
+
+/// The note of each option of `args` that has a home other than `rustflags`.
+pub(crate) fn homes<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterator<Item = String> {
+    misplaced(args).map(|misplaced| home(&misplaced))
 }
 
 /// The typed spelling of a misplaced `--cfg` or lint-level option with a
@@ -430,11 +427,10 @@ pub(super) fn rewrite(option: &str, value: Option<&str>) -> Option<String> {
     let level = match option {
         "--cfg" => {
             return setting(value).map(|cfg| {
+                let (value, declared) = (toml::quote(value), declaration(cfg));
                 format!(
-                    "pass it to the crate that reads it, `<dependency> = {{ cfg = [{}] }}`, and declare `{}` in that \
-                     package's `[cfg]`",
-                    toml::quote(value),
-                    declaration(cfg)
+                    "write `cfg = [{value}]` in the profile for each crate, or pass it to the crate that reads it, \
+                     `<dependency> = {{ cfg = [{value}] }}`, and declare `{declared}` in that package's `[cfg]`"
                 )
             });
         }

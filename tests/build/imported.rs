@@ -4,8 +4,10 @@ use super::Scratch;
 use super::cargo;
 use super::coded;
 use super::compiled;
+use super::git;
 use super::imported;
 use super::json::Json;
+use super::listing_of_cargo;
 use super::old_rustc;
 use super::pinned;
 use super::records;
@@ -666,6 +668,106 @@ fn an_import_reads_each_publication_key_that_cargo_builds() {
     );
 }
 
+/// Contract: an import and an export keep the files of each archive. Each pattern of `include` and `exclude` keeps its
+/// place, `{a,b}` is one pattern for each name, and one SR3004 line names the hidden files that Cargo packs and subrosa
+/// leaves out. An edit of these keys alone makes `sr export --check` fail (SR3013). A pattern of `exclude` for a directory
+/// wins over one of `include` for a file in it, also in the export, where Cargo reads no `exclude` beside `include`.
+/// Catches a pattern that the import drops, so a private file goes to crates.io, an export with neither key, and a
+/// check that passes with another file list. Oracle: `cargo package --list` of the pinned Cargo before the import
+/// and in each export. Cargo also packs a `Cargo.lock` with a library.
+#[test]
+fn an_import_and_an_export_keep_the_files_of_each_archive() {
+    let scratch = Scratch::new("import-files");
+    let package = |name: &str, keys: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\n\
+             description = \"A package.\"\n{keys}"
+        )
+    };
+    let include = "include = [\"/src/**\", \"!/src/**/gen_?.rs\", \"/data/{table,names}.txt\", \"/data/[0-9]*\", \
+                   \"docs/**/*.md\"]\n";
+    let exclude = "exclude = [\"*.{key,pem}\", \"/big[ab]/\"]\n";
+    for (path, text) in [
+        (
+            "rust-toolchain.toml",
+            &*format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel()),
+        ),
+        (".gitignore", "/target/\n/cargo-home/\n"),
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"named\", \"rest\"]\nresolver = \"3\"\n",
+        ),
+        ("named/Cargo.toml", &*package("named", include)),
+        ("named/src/lib.rs", ""),
+        ("named/src/deep/kept.rs", ""),
+        ("named/src/deep/gen_a.rs", ""),
+        ("named/data/1.bin", ""),
+        ("named/data/names.txt", ""),
+        ("named/data/private.txt", ""),
+        ("named/data/table.txt", ""),
+        ("named/docs/a/b/guide.md", ""),
+        ("named/docs/a/notes.txt", ""),
+        ("rest/Cargo.toml", &*package("rest", exclude)),
+        ("rest/.config/data.json", ""),
+        ("rest/biga/one.txt", ""),
+        ("rest/bigc/one.txt", ""),
+        ("rest/site.key", ""),
+        ("rest/site.pem", ""),
+        ("rest/src/lib.rs", ""),
+    ] {
+        scratch.write(&format!("ws/{path}"), text);
+    }
+    let root = scratch.0.join("ws");
+    let sr = |args: &[&str]| scratch.command(args).current_dir(&root).output().unwrap();
+    let of_cargo = |package: &str| {
+        let mut paths = listing_of_cargo(&root, package);
+        paths.retain(|path| path != "Cargo.lock");
+        paths
+    };
+    let of_subrosa = |package: &str| -> Vec<String> {
+        let listed = sr(&["package", "--list", "--format", "json", "-p", package]);
+        let records = String::from_utf8(listed.stdout).unwrap();
+        (records.lines().filter(|line| line.starts_with(r#"{"type":"file","#)))
+            .map(|line| Json::parse(line).get("path").text().to_owned())
+            .collect()
+    };
+    git::run(&root, &["init", "--quiet"]);
+    git::run(&root, &["add", "."]);
+    git::run(&root, &["commit", "--quiet", "-m", "cargo"]);
+    let (named, mut rest) = (of_cargo("named"), of_cargo("rest"));
+    let imported = coded(&sr(&["import", "--format", "json"]).stdout);
+    let hidden = "SR3004 `sr package` leaves out hidden files that `cargo package` packs: `rest/.config/`";
+    assert_eq!(
+        imported
+            .iter()
+            .filter(|line| line.contains("hidden"))
+            .collect::<Vec<_>>(),
+        [hidden]
+    );
+    assert!(!imported.iter().any(|line| line.contains("pattern")), "{imported:?}");
+    rest.retain(|path| path != ".config/data.json");
+    assert_eq!((of_subrosa("named"), of_subrosa("rest")), (named.clone(), rest.clone()));
+    let export = || {
+        assert_eq!(sr(&["export"]).status.code(), Some(0));
+        git::run(&root, &["add", "."]);
+        (of_cargo("named"), of_cargo("rest"))
+    };
+    assert_eq!(export(), (named.clone(), rest.clone()));
+    assert_eq!(sr(&["export", "--check"]).status.code(), Some(0));
+    let manifest = root.join("named/subrosa.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replacen("include = ", "exclude = [\"/docs/\"]\ninclude = ", 1),
+    )
+    .unwrap();
+    let checked = sr(&["export", "--check", "--format", "json"]);
+    let differs = coded(&checked.stdout).iter().any(|line| line.starts_with("SR3013 "));
+    assert_eq!((checked.status.code(), differs), (Some(1), true));
+    let without: Vec<String> = named.into_iter().filter(|path| !path.starts_with("docs/")).collect();
+    assert_eq!((of_subrosa("named"), export()), (without.clone(), (without, rest)));
+}
+
 /// Contract: `sr package` and `sr publish` refuse with SR4021 each package whose edition needs a newer rustc than its
 /// `rust-version`. Cargo refuses its published manifest at load. The command then gives no archive, and `sr publish`
 /// sends nothing. The rule holds for a member that the package of the request depends on, and for a package that takes
@@ -743,13 +845,11 @@ fn a_package_with_an_edition_above_its_rust_version_does_not_package() {
             .map(|record| Json::parse(record).get("name").text().to_owned())
             .collect();
         let packaged: &[&str] = if refused.is_none() { &["top", "edge"] } else { &[] };
+        let mut told = coded(&listed.stdout);
+        // No repository holds the fixture, and a list says so.
+        told.retain(|line| !line.starts_with("SR4035 "));
         assert_eq!(
-            (
-                cargo.status.success(),
-                listed.status.code(),
-                coded(&listed.stdout),
-                archives
-            ),
+            (cargo.status.success(), listed.status.code(), told, archives),
             (
                 refused.is_none(),
                 Some(i32::from(refused.is_some())),

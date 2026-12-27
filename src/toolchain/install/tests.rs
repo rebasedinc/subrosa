@@ -126,6 +126,7 @@ fn engine(runtime: &rt::Context, store: &Path, dist: &str) -> Engine {
         credentials: Arc::new(Credentials::default()),
         logs: Vec::new(),
         staged: Vec::new(),
+        lowest: Vec::new(),
     });
     let dist = Setting {
         key: "dist".to_owned(),

@@ -14,13 +14,14 @@ pub mod config;
 mod discover;
 pub(crate) mod fmt;
 pub(crate) mod import;
+pub(crate) use import::ProgramProfile;
 #[cfg(feature = "editor")]
 pub(crate) mod lint;
 mod manifest;
 mod modules;
 mod persist;
 mod read;
-mod rustflags;
+pub(crate) mod rustflags;
 mod selector;
 pub mod supply;
 pub(crate) use selector::glob;
@@ -45,7 +46,7 @@ pub(crate) use manifest::{
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
 pub(crate) use read::{is_crate_name, is_name, refused};
 pub(crate) use rustflags::{
-    GLOBAL_CFG, backend, cfgs, custom_link, custom_msvc_link, global, ignored, link_options, remaps, searches,
+    GLOBAL_CFG, backend, cfgs, custom_link, custom_msvc_link, global, homes, link_options, remaps, searches,
     selects_linker, split_debug,
 };
 pub(crate) use selector::DOCTEST;
@@ -64,6 +65,7 @@ use crate::{
     },
     format::{
         cfg::{Condition, Predicate, declaration, setting},
+        json,
         semver::{Bucket, Version, VersionReq},
         toml::Span,
     },
@@ -289,7 +291,7 @@ pub struct Package {
     pub readme: Option<String>,
     /// The file of its license text, relative to its directory.
     pub license_file: Option<String>,
-    /// `[package.metadata]` as JSON, which subrosa reads none of.
+    /// `[package.metadata]` as JSON. subrosa reads only the table of docs.rs (`Package::page`).
     pub metadata: Option<String>,
     /// Its crates, discovered and declared.
     pub crates: Vec<Crate>,
@@ -309,6 +311,9 @@ pub struct Package {
     pub feature_policy: Option<FeaturePolicy>,
     /// In which feature contexts CI also runs the tests.
     pub test_policy: Option<FeaturePolicy>,
+    /// `[policy.targets]`: which feature contexts CI verifies on each target, or for `*` on each target that no other
+    /// entry names. A target with no entry takes the default features.
+    pub target_policy: Vec<(String, FeaturePolicy)>,
     /// Each test of its crates that a `ui` crate replaces. `sr export` reads it: a `ui`
     /// crate that replaces a test gets no SR3012 line, because `cargo test` runs the test that it replaces.
     pub replaced: Vec<Replaced>,
@@ -799,7 +804,32 @@ impl Default for DepSpec {
     }
 }
 
+/// The keys of `[package.metadata.docs.rs]` that select the features of the page of a package.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub(crate) features: Vec<String>,
+    pub(crate) all_features: bool,
+    pub(crate) no_default_features: bool,
+}
+
 impl Package {
+    /// The features of the page of the package on docs.rs. `None` when its `[package.metadata.docs.rs]` selects none, and
+    /// for a value of another type, which docs.rs refuses too.
+    pub(crate) fn page(&self) -> Option<Page> {
+        let mut reader = read::json_at(self.metadata.as_deref()?, &["docs", "rs"])?;
+        (reader.next_event().ok()?? == json::Event::ObjectStart).then_some(())?;
+        let mut page = Page::default();
+        while let Some(key) = reader.next_key()? {
+            match &*key {
+                "features" => page.features = reader.next_strings()?,
+                "all-features" => page.all_features = reader.next_bool()?,
+                "no-default-features" => page.no_default_features = reader.next_bool()?,
+                _ => reader.skip_value().ok()?,
+            }
+        }
+        (page != Page::default()).then_some(page)
+    }
+
     /// Whether a check gives the crates of this member to Clippy: the project selects it, or the own `[lints]` name it.
     pub(crate) fn linted(&self, project: bool) -> bool {
         project && !self.apart || self.lints.iter().any(|lint| lint.tool == Some("clippy"))
@@ -987,8 +1017,8 @@ impl Lint {
 pub enum FeaturePolicy {
     /// `none`, `default`, `each`, or `all`.
     Mode(&'static str),
-    /// Each named feature alone and each context of a listed `mode:<name>`.
-    List(Vec<String>),
+    /// Each entry: the features that one context turns on together, or one `mode:<name>` with its contexts.
+    List(Vec<Vec<String>>),
 }
 
 /// What only the root manifest declares.
@@ -1044,9 +1074,10 @@ impl Settings {
 /// equal, and no build keys its actions again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestSettings {
-    /// `timeout`: the seconds after which subrosa stops a process of a test binary, which then fails.
+    /// `timeout`: the seconds that one test can take, after which subrosa stops its process. A process of several tests
+    /// gets them for each one.
     pub timeout: Option<u32>,
-    /// `slow`: the seconds after which a process of a test binary is slow, which subrosa reports.
+    /// `slow`: the seconds after which subrosa reports one test as slow, and a process of several tests as `timeout`.
     pub slow: Option<u32>,
     /// `retries`: how many times subrosa runs the failed tests of a test binary again.
     pub retries: u32,
@@ -1118,10 +1149,9 @@ pub enum Cores {
 /// from the root `[test]`. A group is named by its index in [`TestSettings::groups`].
 #[derive(Clone, Copy, Debug)]
 pub struct CaseSettings {
-    /// The seconds after which subrosa stops a process of the case, and the group that sets them, else `None` for the
-    /// root `[test]`.
+    /// The seconds that the case can take, and the group that sets them, else `None` for the root `[test]`.
     pub timeout: Option<(u32, Option<usize>)>,
-    /// The seconds after which a process of the case is slow, and the group that sets them, as for `timeout`.
+    /// The seconds after which the case is slow, and the group that sets them, as for `timeout`.
     pub slow: Option<(u32, Option<usize>)>,
     /// How many times a failed case runs again.
     pub retries: u32,
@@ -1230,10 +1260,11 @@ pub(crate) fn group_table(name: &str) -> String {
 /// files below the package, where `*` matches any run of the characters of one name, and a name `**` matches each
 /// directory below, and none. The last name is no `**`.
 pub(crate) fn case_pattern(pattern: &str) -> bool {
+    let named = |name: &str| {
+        !matches!(name, "" | "." | "..") && !name.contains("**") && !name.contains(['!', '?', '[', ']', '\\'])
+    };
     pattern.rsplit('/').next().is_some_and(|last| last != "**")
-        && pattern
-            .split('/')
-            .all(|name| name == "**" || crate::source::pattern(name))
+        && pattern.split('/').all(|name| name == "**" || named(name))
 }
 
 /// The walk of a case pattern through the directories of its package. The caller takes each [`CaseWalk::step`]. Then
@@ -1388,6 +1419,9 @@ pub struct Profile {
     pub name: String,
     /// The profile it starts from. Only custom profiles have one.
     pub inherits: Option<String>,
+    /// `cfg`: each cfg that each crate of the target compiles with, such as `loom`. A profile that inherits this one adds
+    /// its own.
+    pub cfg: Vec<String>,
     /// Settings for each unit. The settings of a class come first.
     pub own: ProfileSettings,
     /// `[profile.<name>.deps]`: settings for the target units of dependencies.
@@ -1898,6 +1932,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<toolchain::Sysroot>(),
     Kind::of::<toolchain::Install>(),
     Kind::of::<cargo::Dependency>(),
+    Kind::of::<ProgramProfile>(),
     Kind::of::<crate::source::Acquired>(),
     // The lowering of a trial and of `sr import` keeps its facts in the state too, so a later load knows each kind.
     Kind::of::<import::CargoMembership>(),
@@ -1913,6 +1948,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::Unbundled>(),
     Kind::of::<config::Config>(),
     Kind::of::<config::Machine>(),
+    Kind::of::<config::Overrides>(),
     Kind::of::<Discover>(),
     Kind::of::<CargoRoot>(),
     Kind::of::<CargoTarget>(),
@@ -1990,6 +2026,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::vcs::GitDir>(),
     Kind::of::<crate::vcs::Head>(),
     Kind::of::<crate::vcs::Tracked>(),
+    Kind::of::<crate::vcs::CheckoutState>(),
     Kind::of::<crate::ops::export::Fresh>(),
     Kind::of::<crate::plan::DomainFeatures>(),
     Kind::of::<crate::plan::FeatureNames>(),
@@ -2010,6 +2047,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::Configured>(),
     Kind::of::<crate::exec::Formatted>(),
     Kind::of::<crate::exec::Packed>(),
+    Kind::of::<crate::source::Files>(),
     Kind::of::<crate::source::Packaged>(),
     Kind::of::<Written<true>>(),
 ];
@@ -2044,6 +2082,10 @@ impl Query for Manifest {
         };
         let role = *role;
         let names = Arc::clone(cx.names());
+        let overrides = match role {
+            Role::Member => Vec::new(),
+            Role::Workspace | Role::Lone => cx.get::<config::Overrides>(root).await?.to_vec(),
+        };
         let (result, parsed) = cx
             .compute(bytes.len(), move || {
                 let text = match discover::text(&file, &bytes) {
@@ -2051,11 +2093,28 @@ impl Query for Manifest {
                     Err(errors) => return (Err(errors), 0),
                 };
                 let result = (|| {
-                    let document = discover::parse(&file, text).map_err(|error| vec![error])?;
+                    let edited;
+                    let text = match overrides.is_empty() {
+                        true => text,
+                        false => {
+                            edited = config::overridden(text, &overrides)?;
+                            &edited
+                        }
+                    };
+                    let placed = |errors: Vec<Diagnostic>| match overrides.is_empty() {
+                        true => errors,
+                        false => (errors.into_iter())
+                            .map(|error| {
+                                error.note("`--set` adds its keys to this text, so a line can differ from the file")
+                            })
+                            .collect(),
+                    };
+                    let document = discover::parse(&file, text).map_err(|error| placed(vec![error]))?;
                     if role == Role::Member && document.get(document.root(), "workspace").is_some() {
                         return Ok(None);
                     }
-                    let mut draft = manifest::lower(&document, role, &file, text, &mut names.write())?;
+                    let mut draft =
+                        manifest::lower(&document, role, &file, text, &mut names.write()).map_err(placed)?;
                     draft.file = file;
                     draft.text = text.to_owned();
                     Ok(Some(draft))
@@ -3520,6 +3579,7 @@ impl Resolver<'_, '_> {
             apart: package.apart,
             feature_policy: package.feature_policy.clone(),
             test_policy: package.test_policy.clone(),
+            target_policy: package.target_policy.clone(),
             replaced,
             skipped,
         })

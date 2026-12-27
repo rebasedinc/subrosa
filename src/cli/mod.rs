@@ -701,6 +701,9 @@ async fn respond(
             )
         })?;
     }
+    if format == Format::Json && command != ["query", "config"] {
+        query::overrides(parsed, stdout)?;
+    }
     // `boxed!(handler, args...)` is `handler(runtime, args..., format, environment, (stdout, stderr))` in its own box.
     macro_rules! boxed {
         ($handler:path, $($arg:expr),+) => {
@@ -742,8 +745,8 @@ async fn respond(
         ["query", "toolchain"] => boxed!(query::toolchain, parsed),
         ["query", "inventory"] => boxed!(query::inventory, parsed),
         ["query", "timings"] => boxed!(timings::run, parsed),
-        ["build"] => boxed!(plan::plan, (parsed, None), Mode::Build),
-        ["doc" | "check"] => boxed!(plan::plan, (parsed, None), Mode::Check),
+        ["build"] => boxed!(plan::plan, parsed, Mode::Build),
+        ["doc" | "check"] => boxed!(plan::plan, parsed, Mode::Check),
         ["ci", "verify"] => return ci::verify(parsed, format, environment, stdout).map(|()| String::new()),
         ["audit"] => boxed!(ci::audit, parsed),
         ["ci"] => boxed!(ci::ci, (parsed, None)),

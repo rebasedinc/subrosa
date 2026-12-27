@@ -25,6 +25,9 @@ Import keeps an artifact dependency with its `artifact`, `target` and `lib` in t
 Compare what each consumer reads through `CARGO_BIN_FILE_*`, `CARGO_BIN_DIR_*`, `CARGO_CDYLIB_*` and `CARGO_STATICLIB_*`.
 Subrosa gives the directory of these files another name and leaves out the dep-info file (`.d`) that Cargo writes there.
 
+The patterns of `include` and `exclude` stay as they are. A malformed one stops the import, and so does an `include` that matches no path (`SR3002`).
+`SR3004` names the hidden files that `cargo package` packs and [sr package](package.md) leaves out. Name each needed one in `include`.
+
 For Nextest setup scripts, inspect each command and the test code that uses its output (`SR3002`).
 Declare [workspace fixtures](test.md#run-a-fixture) in the root manifest after import.
 Keep other setup steps until you verify equivalent behavior.

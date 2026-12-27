@@ -19,7 +19,7 @@ use crate::{
         Cx, Failure, Query,
         inputs::{PathKind, Written, kind_value},
     },
-    format::native,
+    format::{native, state::persist},
     sys::{
         fs::{self, EntryKind},
         process::Status,
@@ -632,6 +632,101 @@ impl Query for Head {
             };
         }
         Ok(Revision::of_hex(&commit).map(|commit| commit.hex()))
+    }
+}
+
+/// The files below a directory of a checkout, as Git sees them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checkout {
+    /// The commit of `HEAD`, as hex. `None` on a branch with no commit.
+    pub(crate) commit: Option<String>,
+    /// The path of the directory from the top of its repository, with `/`. `""` for the top.
+    pub(crate) prefix: String,
+    /// Each path below the directory that differs from the commit, in order, and whether Git ignores it. A directory
+    /// stands for each file below it.
+    differing: Vec<(String, bool)>,
+}
+
+persist!(Checkout {
+    commit,
+    prefix,
+    differing
+});
+
+impl Checkout {
+    /// Whether `path`, from the directory with `/`, differs from the commit, as itself or below a directory that does:
+    /// `Some(true)` when Git ignores it, and `Some(false)` for each other difference. `None` when the commit holds it.
+    pub(crate) fn differs(&self, path: &str) -> Option<bool> {
+        let mut place = path;
+        loop {
+            if let Ok(at) = self.differing.binary_search_by(|(known, _)| known.as_str().cmp(place)) {
+                return Some(self.differing[at].1);
+            }
+            if place.is_empty() {
+                return None;
+            }
+            place = place.rsplit_once('/').map_or("", |(above, _)| above);
+        }
+    }
+}
+
+/// The state of the files below a directory of a checkout ([`Checkout`]). Another repository below the directory, such
+/// as a submodule, is one path of it. The query of its own directory gives its files. No stamp shows that a file is as
+/// the commit holds it, so each run asks Git again. It fails as [`Tracked`] does.
+#[derive(Debug)]
+pub(crate) struct CheckoutState;
+
+impl Query for CheckoutState {
+    const NAME: &'static str = "CheckoutState";
+    const INPUT: bool = true;
+    type Key = PathBuf;
+    type Value = Checkout;
+
+    async fn compute(cx: &mut Cx<'_>, dir: &PathBuf) -> Result<Checkout, Failure> {
+        let text = |path: &[u8]| {
+            let path = path.strip_suffix(b"/").unwrap_or(path);
+            String::from_utf8_lossy(path).into_owned()
+        };
+        let prefix = asked(cx, dir, &["rev-parse", "--show-prefix"]).await?;
+        let prefix = text(prefix.strip_suffix(b"\n").unwrap_or(&prefix));
+        let status = [
+            // Git gives each name in the bytes of the directory, which the listing of a package gives too.
+            "-c",
+            "core.precomposeUnicode=false",
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--ignore-submodules=dirty",
+            "--no-renames",
+            "--",
+            ".",
+        ];
+        let out = asked(cx, dir, &status).await?;
+        let (mut commit, mut differing) = (None, Vec::new());
+        for entry in out.split(|&byte| byte == 0) {
+            if let Some(oid) = entry.strip_prefix(b"# branch.oid ") {
+                commit = (std::str::from_utf8(oid).ok().and_then(Revision::of_hex)).map(|commit| commit.hex());
+            } else if let Some(path) = listed(entry) {
+                let path = text(path);
+                // Git gives each path from the top of the repository.
+                let below = match &*prefix {
+                    "" => Some(&*path),
+                    prefix => path.strip_prefix(prefix).and_then(|path| path.strip_prefix('/')),
+                };
+                // The directory itself, or one above it, stands for each file below it.
+                differing.push((below.unwrap_or_default().to_owned(), entry.starts_with(b"!")));
+            }
+        }
+        differing.sort_unstable();
+        Ok(Checkout {
+            commit,
+            prefix,
+            differing,
+        })
     }
 }
 

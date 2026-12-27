@@ -20,22 +20,52 @@ use crate::{
 /// The least recorded work of a shard, in microseconds: the start of a CI job costs tens of seconds.
 const SHARD: u64 = 30_000_000;
 
-/// The project that supplies native CI policy. Unsharded Cargo CI prepares its trial and uses the default checks.
-pub async fn native_project(
-    runtime: &rt::Context,
-    request: &Request<'_>,
-    trial: bool,
-) -> Answer<Option<project::Project>> {
+/// The project that `sr ci` checks, and what it declares for a check to cover.
+#[derive(Debug)]
+pub struct Declared {
+    /// The project. Unsharded CI of a Cargo workspace prepares its trial.
+    pub project: project::Project,
+    /// Whether it is native, and so supplies the policy. A trial takes the default checks.
+    pub native: bool,
+    /// Each target of `[toolchain] targets`.
+    pub targets: Vec<String>,
+    /// Each fuzz crate, as `package/crate`.
+    pub fuzz: Vec<String>,
+    /// The target of each check that names none. `None` when the project lists no target, or its toolchain is not found.
+    pub here: Option<String>,
+}
+
+/// The project of `request.start`, as `sr ci` checks it. `trial` prepares the trial of a Cargo workspace.
+pub async fn declared(runtime: &rt::Context, request: &Request<'_>, trial: bool) -> Answer<Declared> {
     Session::found(runtime, request, async |session, root| {
-        if trial && root.trial.is_some() {
-            session
-                .lower(runtime, (request.start, request.locked), root.clone())
-                .await?;
-            return Ok(None);
+        let mut root = root.clone();
+        let native = root.trial.is_none();
+        if trial {
+            root = session.lower(runtime, (request.start, request.locked), root).await?;
         }
-        project::load_in(runtime, &mut session.engine, root)
-            .await
-            .map(|(project, _)| Some(project))
+        let (project, _) = project::load_in(runtime, &mut session.engine, &root).await?;
+        let mut fuzz = Vec::new();
+        for package in &project.packages {
+            let package = package.decode()?;
+            let names = project.names.read();
+            let crates = (package.crates.iter()).filter(|krate| krate.kind == project::CrateKind::Fuzz);
+            fuzz.extend(crates.map(|krate| format!("{}/{}", names.text(package.name), names.text(krate.name))));
+        }
+        let targets =
+            (project.settings.toolchain.as_ref()).map_or_else(Vec::new, |toolchain| toolchain.targets.clone());
+        // The first check reports an unknown toolchain.
+        let here = match &project.settings.default_target {
+            _ if targets.is_empty() => None,
+            Some(target) => Some(crate::toolchain::portable::split(target)?.0.to_owned()),
+            None => (session.toolchain(runtime, &root).await.ok()).map(|found| found.host.clone()),
+        };
+        Ok(Declared {
+            project,
+            native,
+            targets,
+            fuzz,
+            here,
+        })
     })
     .await
 }
@@ -209,7 +239,7 @@ async fn planned(
         }
         let mut unstable = vec![None; units.units.len()];
         // A run of tests leaves no root out, as `sr test` leaves none out.
-        if wanted.context.is_some() && wanted.mode == Mode::Check {
+        if wanted.mode == Mode::Check {
             let compiler = session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
             unstable = super::query::unstable(&mut session.engine, runtime, root, (&units, compiler.nightly())).await?;
             let names = session.engine.names().read();

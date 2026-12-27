@@ -112,12 +112,14 @@ pub(super) fn variable_line(lines: &mut Lines<'_>, (name, value): (&str, &str)) 
         Some(row) => lines.row(&[name], row, Some(&quote(value))),
         None => {}
     }
-    // The line names the typed home of each flag that has one, as each build does.
+    // The line names the typed home of each flag that has one.
     if table::alias(name) == Some("build.rustflags")
         && let Some(line) = lines.report.last_mut()
-        && let Some(homes) = crate::project::ignored(&value.replace('\x1f', " "))
     {
-        line.diagnostic.notes.extend(homes.notes.iter().cloned());
+        let notes = &mut line.diagnostic.notes;
+        notes.extend(crate::project::homes(
+            value.split(['\x1f', ' ']).filter(|flag| !flag.is_empty()),
+        ));
     }
 }
 

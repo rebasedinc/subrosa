@@ -694,7 +694,7 @@ fn a_build_takes_a_worker_only_to_start_a_build_script() {
             .map(|record| record.get("message").text().to_owned() + record.get("message").get("message").text())
             .collect();
         given.sort_unstable();
-        let ignored = "`RUSTFLAGS` is set, and subrosa ignores it";
+        let ignored = "this run ignores `RUSTFLAGS`";
         assert_eq!(
             given,
             [ignored, "unused variable: `unused`", "util@0.0.0: given"],

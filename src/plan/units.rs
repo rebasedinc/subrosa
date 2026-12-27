@@ -2,6 +2,7 @@
 //! features and the cause of each. A third-party package takes one feature set for each domain.
 
 use std::{
+    borrow::Cow,
     collections::hash_map,
     fmt, io,
     path::{Path, PathBuf},
@@ -23,9 +24,9 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DomainCompiler, Edition, Entry, Load, Package,
-        ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous, display, inside,
-        registry, undeclared, unreplaced,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DomainCompiler, Edition, Entry, Load, Package, Profile,
+        ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous,
+        display, inside, registry, undeclared, unreplaced,
     },
     resolve::{self, Bound, Owner, Solved},
     source::{Acquired, Tree, Trees},
@@ -1034,8 +1035,9 @@ impl Query for Plan {
         };
         let outline = cx.get::<Load>(root).await?;
         let root_packages = request.root_packages(None, outline.settings.default_members.as_deref())?;
-        let (base, coverage, _) = profile::chain(&outline.settings.profiles, &request.profile)
-            .ok_or_else(|| profile::unknown(&request.profile))?;
+        let mut profiles = Cow::Borrowed(&outline.settings.profiles[..]);
+        let (base, coverage, _) =
+            profile::chain(&profiles, &request.profile).ok_or_else(|| profile::unknown(&request.profile))?;
         // A profile that instruments its first-party class runs no doctest, as `cargo llvm-cov` runs none.
         // rustdoc keeps no doctest binary, so no merge reads its counters.
         let runs_doctests = request.tests && !coverage;
@@ -1089,18 +1091,26 @@ impl Query for Plan {
         // The walk checks each edge that it reads. Without `--locked`, a broken lock
         // resolves again through `Locked`, and the plan walks again. A lock that comes back with the same records means
         // that a manifest in the store and the index of its registry disagree.
-        let locked = cx.lent::<resolve::Report>().is_some_and(|report| report.locked);
+        let locked = cx
+            .lent::<resolve::Report>()
+            .is_some_and(|report| report.locked.is_some());
         let mut resolved = false;
         // Walks do not wait for individual downloads. Missing trees download concurrently, and dependent nodes
         // settle on arrival.
         let mut trees = Trees::new(cx, root).await;
         loop {
             walk.fixtures = request.fixtures;
+            walk.profiled(cx, &profiles, &request.profile)?;
             if request.fixtures || !request.isolated && outline.settings.domain_features() {
                 walk.floor = Some(FastMap::default());
             }
             let roots = match &request.tool {
-                Some(selector) => walk.tool(cx, selector, request.crates.first(), trees.as_mut()).await?,
+                Some(selector) => {
+                    let (roots, own) = walk.tool(cx, selector, request.crates.first(), trees.as_mut()).await?;
+                    walk.profiled(cx, &own, &request.profile)?;
+                    profiles = Cow::Owned(own);
+                    roots
+                }
                 None => {
                     walk.request(cx, (request, &root_packages), (named, runs_doctests, base == "fuzz"))
                         .await?
@@ -1126,12 +1136,13 @@ impl Query for Plan {
                         .filter(|name| walk.compilers[name].profile.is_none())
                         .min();
                     let requested = &walk.facts[Target::REQUESTED.facts].1.target;
+                    let tables = (&outline.settings.targets[..], &profiles[..]);
                     let mut targets = Vec::with_capacity(walk.facts.len());
                     for (at, (name, facts)) in walk.facts.iter().enumerate() {
                         let compiler = &walk.compilers[name];
                         let profile = compiler.profile.as_deref().unwrap_or(&request.profile);
                         let unique_dwo = toolchain::unique_dwo(&compiler.release, compiler.date.as_deref());
-                        let mut profile = profile::on(cx, &outline.settings, profile, (facts, unique_dwo))?;
+                        let mut profile = profile::on(cx, tables, profile, (facts, unique_dwo))?;
                         if Some(*name) != covered {
                             profile.classes.iter_mut().for_each(|class| class.coverage = false);
                         }
@@ -1445,12 +1456,19 @@ impl Target {
     }
 }
 
+/// The cfgs of the profile `name` of `profiles` ([`profile::cfgs`]), by their symbols.
+fn cfgs(cx: &Cx<'_>, profiles: &[Profile], name: &str) -> Result<Vec<Sym>, Failure> {
+    (profile::cfgs(profiles, name)).map(|cfg| cx.intern(cfg)).collect()
+}
+
 /// A compiler of a walk, with the profile of the units that it builds.
 #[derive(Clone)]
 struct Compiler {
     selection: Selection,
     /// The profile that the domain names. None for that of the request.
     profile: Option<String>,
+    /// The cfgs of its profile, which each crate of the target role compiles with.
+    cfgs: Vec<Sym>,
     /// The digest of its identity, zero in a first walk.
     identity: B3,
     /// Its release, 0.0.0 in a first walk.
@@ -1463,11 +1481,17 @@ struct Compiler {
 }
 
 impl Compiler {
-    fn of(selection: &Selection, profile: Option<String>, toolchain: &toolchain::Toolchain, host: usize) -> Self {
+    fn of(
+        selection: &Selection,
+        (profile, cfgs): (Option<String>, Vec<Sym>),
+        toolchain: &toolchain::Toolchain,
+        host: usize,
+    ) -> Self {
         let date = (toolchain.identity.field("commit-date")).filter(|&date| date != "unknown");
         Self {
             selection: selection.clone(),
             profile,
+            cfgs,
             identity: toolchain.identity.digest(),
             release: toolchain.release.clone(),
             date: date.map(str::to_owned),
@@ -1536,6 +1560,9 @@ struct Walk {
     msrv: Option<Version>,
     /// The domain whose sets the walk gives ([`DomainFeatures`]). Such a walk loads no compiler of another domain.
     within: Option<usize>,
+    /// For an installed program, the place of its package and the directory of the workspace that gives its profiles
+    /// ([`ProgramProfile`]).
+    program: Option<(Place, PathBuf)>,
     /// The facts of the host and those of the requested target for the compiler of the request, then the others, each
     /// with its key in `compilers`. None in a first walk ([`Walk::first`]).
     facts: Vec<(usize, Value<Facts>)>,
@@ -1616,7 +1643,12 @@ impl Walk {
             true => Some((cx.intern("rustix")?, cx.intern("rustix_use_libc")?)),
             false => None,
         };
-        let compiler = Compiler::of(selection, None, &platform.toolchain, Target::REQUESTED.host);
+        let compiler = Compiler::of(
+            selection,
+            (None, Vec::new()),
+            &platform.toolchain,
+            Target::REQUESTED.host,
+        );
         walk.compilers.insert(0, compiler);
         walk.facts = vec![(0, platform.host), (0, platform.target)];
         Ok(walk)
@@ -1636,6 +1668,7 @@ impl Walk {
         let compiler = Compiler {
             selection: selection.clone(),
             profile: None,
+            cfgs: Vec::new(),
             identity: B3::from_bytes([0; 32]),
             release: Version::new(0, 0, 0),
             date: None,
@@ -1646,6 +1679,7 @@ impl Walk {
             compilers: [(0, compiler)].into_iter().collect(),
             msrv: msrv.cloned(),
             within: None,
+            program: None,
             facts: Vec::new(),
             names: Arc::clone(cx.names()),
             default: cx.intern("default")?,
@@ -1711,7 +1745,8 @@ impl Walk {
             return Ok(Target::REQUESTED.host);
         }
         let named = cx.get::<DomainCompiler>(&(self.root.clone(), domain)).await?;
-        let profile = cx.get::<Load>(&self.root).await?.domains[domain].profile.clone();
+        let outline = cx.get::<Load>(&self.root).await?;
+        let profile = outline.domains[domain].profile.clone();
         if named.is_none() && profile.is_none() {
             self.compilers.insert(domain, self.compilers[&0].clone());
             return Ok(Target::REQUESTED.host);
@@ -1724,9 +1759,20 @@ impl Walk {
         if host == self.facts.len() {
             self.facts.push((domain, platform.host));
         }
-        let compiler = Compiler::of(selection, profile, &platform.toolchain, host);
+        let cfgs = match &profile {
+            Some(name) => cfgs(cx, &outline.settings.profiles, name)?,
+            None => self.compilers[&0].cfgs.clone(),
+        };
+        let compiler = Compiler::of(selection, (profile, cfgs), &platform.toolchain, host);
         self.compilers.insert(domain, compiler);
         Ok(host)
+    }
+
+    /// Gives the compiler of the request the cfgs of the profile `name` of `profiles`.
+    fn profiled(&mut self, cx: &Cx<'_>, profiles: &[Profile], name: &str) -> Result<(), Failure> {
+        let cfgs = cfgs(cx, profiles, name)?;
+        self.compilers.entry(0).and_modify(|compiler| compiler.cfgs = cfgs);
+        Ok(())
     }
 
     /// The compiler of `domain`: its own, or that of the request.
@@ -1790,7 +1836,7 @@ impl Walk {
         selector: &str,
         binary: Option<&String>,
         trees: Option<&mut Trees<'e>>,
-    ) -> Result<Roots, Failure> {
+    ) -> Result<(Roots, Vec<Profile>), Failure> {
         let root = self.root.clone();
         let lock = cx
             .get::<resolve::ToolSolution>(&(root.clone(), selector.to_owned()))
@@ -1877,34 +1923,56 @@ impl Walk {
         };
         let request = cx.get::<resolve::ToolBindings>(&root).await?;
         let pkg = &self.pkgs[at];
-        let names = cx.names().read();
-        if names.text(pkg.package.name) != name || pkg.package.version.as_deref() != Some(&record.version) {
-            return Err(vec![Diagnostic::error(
-                "SR4007",
-                format!("the source of tool `{name}` disagrees with its locked name or version"),
-            )]);
-        }
-        let bins = pkg.roots(|kind| kind == CrateKind::Bin, false);
-        let wanted = binary
-            .map(String::as_str)
-            .or_else(|| pkg.package.default_run.map(|id| names.text(id)));
-        let mut matching = bins
-            .iter()
-            .filter(|(index, _)| wanted.is_none_or(|name| names.text(pkg.package.crates[*index].name) == name));
-        let selected = matching
-            .next()
-            .copied()
-            .filter(|_| matching.next().is_none())
-            .ok_or_else(|| {
-                vec![
-                    Diagnostic::error("SR4006", format!("tool `{name}` needs one executable"))
-                        .help("select a tool executable with `--bin <name>`"),
-                ]
-            })?;
-        drop(names);
+        let selected = {
+            let names = cx.names().read();
+            if names.text(pkg.package.name) != name || pkg.package.version.as_deref() != Some(&record.version) {
+                return Err(vec![Diagnostic::error(
+                    "SR4007",
+                    format!("the source of tool `{name}` disagrees with its locked name or version"),
+                )]);
+            }
+            let bins = pkg.roots(|kind| kind == CrateKind::Bin, false);
+            let wanted = binary
+                .map(String::as_str)
+                .or_else(|| pkg.package.default_run.map(|id| names.text(id)));
+            let mut matching = bins
+                .iter()
+                .filter(|(index, _)| wanted.is_none_or(|name| names.text(pkg.package.crates[*index].name) == name));
+            matching
+                .next()
+                .copied()
+                .filter(|_| matching.next().is_none())
+                .ok_or_else(|| {
+                    vec![
+                        Diagnostic::error("SR4006", format!("tool `{name}` needs one executable"))
+                            .help("select a tool executable with `--bin <name>`"),
+                    ]
+                })?
+        };
         self.solved.insert(0, Solved::new(lock, request));
         let default = [(self.default, Cause::Request)];
-        Ok((self.start((at, Target::REQUESTED), &[selected], &default), Vec::new()))
+        let roots = (self.start((at, Target::REQUESTED), &[selected], &default), Vec::new());
+        let dir = self.names.read().text(self.pkgs[at].dir).to_owned();
+        let (base, top) = match &source {
+            Source::Path(_) => (Arc::clone(&self.root.dir), None),
+            Source::Registry(_) | Source::Git { .. } => {
+                let top = crate::store::git_tree_of(&dir).unwrap_or(&dir);
+                (Arc::from(cx.store().ok_or_else(malformed)?), Some(PathBuf::from(top)))
+            }
+        };
+        let own = cx.get::<ProgramProfile>(&(base, PathBuf::from(&dir), top)).await?;
+        self.program = Some((self.pkgs[at].place, own.0.clone()));
+        Ok((roots, own.1.clone()))
+    }
+
+    /// Whether `pkg` belongs to the project of the plan: a member, or for an installed program, a package of its
+    /// workspace.
+    fn first_party(&self, pkg: &Pkg) -> bool {
+        pkg.domain.is_some()
+            || self.program.as_ref().is_some_and(|(place, dir)| {
+                std::mem::discriminant(place) == std::mem::discriminant(&pkg.place)
+                    && Path::new(self.names.read().text(pkg.dir)).starts_with(dir)
+            })
     }
 
     /// The domain context roots of one scope. Includes each `domain` member at its `default`, or only those that
@@ -2678,8 +2746,8 @@ impl Walk {
     }
 
     /// Whether each crate of `node` for `target`, whose facts are `facts`, compiles with the custom cfg `cfg`: a
-    /// dependent passes it, it is a legacy `--cfg` of an entry of `[target]` whose condition holds, or it is `fuzzing`
-    /// on the target role of a profile based on `fuzz`.
+    /// dependent passes it, it is a legacy `--cfg` of an entry of `[target]` whose condition holds, or, on the target
+    /// role, it is one of the profile or `fuzzing` of a profile based on `fuzz`.
     fn passed(
         &self,
         node: usize,
@@ -2689,7 +2757,7 @@ impl Walk {
     ) -> bool {
         let requested = || self.compilers[&self.facts[target.facts].0].profile.is_none();
         (self.fuzzing && target.role == Role::Target && cfg == ("fuzzing", None) && requested())
-            || (self.nodes[node].cfg.iter().chain(&self.given[target.given]))
+            || (self.nodes[node].cfg.iter().chain(self.given(target)))
                 .any(|&passed| setting(names.text(passed)) == Some(cfg))
             || (self.global.iter()).any(|(condition, cfgs)| {
                 cfgs.iter().any(|passed| setting(passed) == Some(cfg)) && facts.holds(condition, &|_, _| false)
@@ -3233,20 +3301,19 @@ impl Walk {
             let (node, krate, harness) = slots[slot];
             let (state, pkg) = (&self.nodes[node], &self.pkgs[self.nodes[node].package]);
             let target = state.target.for_crate(pkg.package.crates[krate].kind);
-            let class = match (target.role, pkg.domain) {
+            let first_party = self.first_party(pkg);
+            let class = match (target.role, first_party) {
                 // The test of a first-party proc macro is a program of the project on the host, so it takes the debug
                 // information of the profile, as each other test does.
-                (Role::Host, Some(_)) if harness => Class::FirstParty,
+                (Role::Host, true) if harness => Class::FirstParty,
                 (Role::Host, _) => Class::Host,
-                (_, Some(_)) => Class::FirstParty,
-                (_, None) => Class::Dependency,
+                (_, true) => Class::FirstParty,
+                (_, false) => Class::Dependency,
             };
             let mut setting = settings[6 * target.facts + class as usize + 3 * usize::from(unwind)];
             let packages = &targets[target.facts].packages;
             let of = |name: Sym| packages.iter().filter(move |(held, _)| *held == name);
-            let tables = of(third_party)
-                .filter(|_| pkg.domain.is_none())
-                .chain(of(pkg.package.name));
+            let tables = of(third_party).filter(|_| !first_party).chain(of(pkg.package.name));
             let mut layers = tables.flat_map(|(_, layers)| layers).peekable();
             if layers.peek().is_some() {
                 let mut settings = codegen[setting.index()].clone();
@@ -3319,10 +3386,20 @@ impl Walk {
         }
     }
 
-    /// The cfgs of a crate of `state` for `target`: those that its dependents pass, and those of its program.
+    /// The cfgs of a crate of `state` for `target`: those that its dependents pass, and those of its program and of the
+    /// profile.
     fn cfgs(&self, state: &Node, target: Target) -> Vec<Sym> {
-        let given = self.given[target.given].iter().filter(|cfg| !state.cfg.contains(cfg));
+        let given = self.given(target).filter(|cfg| !state.cfg.contains(cfg));
         state.cfg.iter().chain(given).copied().collect()
+    }
+
+    /// The cfgs that each crate for `target` takes: those that an artifact entry gives its program, then those of the
+    /// profile that the entry does not give. A host unit takes none of the profile.
+    fn given(&self, target: Target) -> impl Iterator<Item = &Sym> {
+        let given = &self.given[target.given];
+        let profile = (self.compilers[&self.facts[target.facts].0].cfgs.iter())
+            .filter(move |cfg| target.role == Role::Target && !given.contains(cfg));
+        given.iter().chain(profile)
     }
 
     /// SR4015 for each package of a variant of `slots` that enables two features of one of its exclusive groups.

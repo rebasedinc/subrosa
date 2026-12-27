@@ -73,6 +73,10 @@ path = "fuzz_targets/evidence.rs"
 kind = "fuzz"
 path = "fuzz_targets/facts.rs"
 
+[crates.gitignore]
+kind = "fuzz"
+path = "fuzz_targets/gitignore.rs"
+
 [crates.gzip]
 kind = "fuzz"
 path = "fuzz_targets/gzip.rs"

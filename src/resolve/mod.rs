@@ -56,7 +56,10 @@ use crate::{
         semver::{Bucket, Version, VersionReq},
         state::{Decoder, Persist, Writer, persist},
     },
-    model::{Joining, Names, Sym, hash::FastMap},
+    model::{
+        Joining, Names, Sym,
+        hash::{FastMap, FastSet},
+    },
     project::{self, Allowance, DUPLICATES, Dep, Feature, Patch, Source, Unread},
     vcs::Revision,
 };
@@ -311,6 +314,8 @@ pub struct Prefer {
     )>,
     versions: FastMap<(Source, Sym), Vec<Version>>,
     pins: FastMap<(Source, Sym), Version>,
+    /// The packages that take the lowest version that the rest of the solution permits ([`Prefer::lowest`]).
+    lowest: FastSet<(Source, Sym)>,
     /// The newest trusted publish of each package that a read lock holds: its version and its publisher. Each higher
     /// version compares with it.
     publishers: FastMap<(Source, Sym), (Version, String)>,
@@ -352,6 +357,20 @@ impl Prefer {
     pub fn pin(&mut self, source: Source, name: Sym, version: Version) {
         self.insert(source.clone(), name, version.clone());
         self.pins.insert((source, name), version);
+    }
+
+    /// Takes the lowest version of `name` from `source` that the rest of the solution permits. The solver decides it
+    /// last, so no other package leaves its preferred version for it. A version that a read lock holds counts no more.
+    pub(crate) fn lowest(&mut self, source: Source, name: Sym) {
+        let package = (source, name);
+        self.versions.remove(&package);
+        self.pins.remove(&package);
+        self.lowest.insert(package);
+    }
+
+    /// Whether `name` from `source` takes its lowest version: one of [`Prefer::lowest`], or the package of a repair.
+    fn takes_lowest(&self, source: &Source, name: Sym) -> bool {
+        self.lowest.contains(&(source.clone(), name)) || self.repair(source, name).is_some()
     }
 
     /// Notes that a read lock holds `version` of `name` from `source`, published by the trusted publisher `publisher`.

@@ -11,19 +11,19 @@ use super::query::{Answer, Build, Request, Session, Worker};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Value, inputs::RealPath},
+    engine::{Query, Value, inputs::RealPath},
     exec::{Feed, Packed, Report, Shared},
     format::{semver::Version, toml},
     model::Interner,
     project::{self, CrateKind, Package, Root},
-    source::{Archive, Home, Listings, Location, Origins, Packaged, Staged},
+    source::{Archive, Files, Home, Listings, Location, Origins, Packaged, Staged, Unraised},
     store::{PackageReceipt, Store},
     sys::rt,
     toolchain::{Find, Mode},
-    view,
+    view::{self, cargo::Raised},
 };
 
-/// The most scratch roots of verification that `target/package/` keeps.
+/// The most scratch roots of earlier commands that `target/package/` keeps.
 const ROOTS: usize = 8;
 
 /// An archive of the command, with its file in `target/package/` once the command writes it.
@@ -36,6 +36,8 @@ pub struct Wanted {
     pub packages: Vec<String>,
     /// `--list`: the selection alone, with no file in `target/package/`.
     pub list: bool,
+    /// `--allow-dirty`: whether an archive can take a file that differs from the commit.
+    pub dirty: bool,
     /// Whether the archives build as a consumer gets them: no `--no-verify`.
     pub verify: bool,
     /// The registry that the command names, or `None` for the one that the `publish` of each package names.
@@ -54,6 +56,7 @@ pub struct Packages {
     pub archives: Vec<Archived>,
     /// The count of the packages of the request, the first archives.
     pub asked: usize,
+    /// SR4035 for each archive that no commit holds, SR4036 for each one that raises a requirement of its manifest, and
     /// SR4014 for each test edge that the published form of an archive leaves out.
     pub warnings: Vec<Diagnostic>,
     /// The build of the archives as a consumer gets them, or `None` with `--no-verify` and `--list`.
@@ -61,8 +64,9 @@ pub struct Packages {
 }
 
 /// `sr package`: the check of the packages of the request and of each publishable member that they depend
-/// on, then the archive of each one, and its file in `target/package/`. SR5001 when no store is configured, and SR4010
-/// for a named package with no registry. The errors of the archives are those of the query `Packaged`.
+/// on, then the archive of each one, and its file in `target/package/`. SR5001 when no store is configured, SR4010 for a
+/// named package with no registry, and SR4035 for a file that differs from the commit. The errors of the archives are
+/// those of the query `Packaged`.
 pub async fn package(runtime: &rt::Context, request: &Request<'_>, wanted: &Wanted) -> Answer<Packages> {
     Session::stored(runtime, request, "package", async |session, root, store| {
         let start = session.start_dir().to_path_buf();
@@ -89,6 +93,7 @@ pub(super) async fn packaged(
     let facts = session.engine.get::<view::Facts>(runtime, root).await?;
     let view = view::read::read(&facts).ok_or_else(view::read::unread)?;
     let (all, asked) = requested(&members, (&project.names.read(), &view), wanted, (root, start))?;
+    let mut warnings = uncommitted(session, runtime, root, (&all, wanted, request.set)).await?;
     let plan = crate::plan::Request {
         packages: all.clone(),
         ..crate::plan::Request::default()
@@ -107,7 +112,7 @@ pub(super) async fn packaged(
             check,
             archives: Vec::new(),
             asked: 0,
-            warnings: Vec::new(),
+            warnings,
             verified: None,
         });
     }
@@ -134,41 +139,61 @@ pub(super) async fn packaged(
         .get::<RealPath>(runtime, &root.dir.join(crate::MANIFEST))
         .await?;
     let real = project::real_of(root, (*manifest).as_deref());
-    let mut archives = Vec::with_capacity(all.len());
-    for name in all {
-        let key = (
+    let key = |name: &str, written: &Unraised| {
+        let format = u32::from(crate::source::FORMAT);
+        (
             root.clone(),
-            (name, wanted.registry.clone(), listings.clone()),
-            (
-                plan.clone(),
-                store.clone(),
-                (!wanted.list, u32::from(crate::source::FORMAT)),
-            ),
-        );
-        archives.push((session.engine.get::<Packaged>(runtime, &key).await?, None));
+            (name.to_owned(), wanted.registry.clone(), listings.clone()),
+            (plan.clone(), store.clone(), (!wanted.list, format, written.clone())),
+        )
+    };
+    let mut archives = archived(session, runtime, all.iter().map(|name| key(name, &Vec::new()))).await?;
+    let mut proofs: Vec<(String, Result<Vec<String>, String>)> = Vec::new();
+    let (mut verified, mut toolchain) = (None, None);
+    if wanted.verify && !wanted.list {
+        let packages: Vec<_> = (all.iter())
+            .filter_map(|name| view.member(name).map(|package| (name.as_str(), package)))
+            .collect();
+        // The scratch root can make `target/` in the root, which is a write of the run.
+        session.engine.wrote(&real.join("target"))?;
+        // Each archive with a raised requirement also has a form with the requirements of its manifest.
+        let mut written: Unraised = (archives.iter())
+            .filter(|(archive, _)| !archive.raised.is_empty())
+            .map(|(archive, _)| {
+                let packages = archive.raised.iter().map(|edge| edge.package.clone());
+                (archive.name.clone(), packages.collect())
+            })
+            .collect();
+        if !written.is_empty() {
+            let forms = archived(session, runtime, all.iter().map(|name| key(name, &written))).await?;
+            for (name, _) in &written {
+                let of = |(archive, _): &&Archived| archive.name == *name;
+                let raised = archives.iter().find(of).map_or(&[][..], |(archive, _)| &archive.raised);
+                let lowest = (raised.iter().map(|edge| (edge.registry.clone(), edge.package.clone()))).collect();
+                let asked: Vec<_> = packages.iter().filter(|(known, _)| known == name).copied().collect();
+                let scratch = Scratch {
+                    archives: &forms,
+                    asked,
+                    lowest,
+                };
+                proofs.push((name.clone(), proof(runtime, request, &real, scratch, &held).await));
+            }
+            for ((_, packages), (_, proof)) in written.iter_mut().zip(&proofs) {
+                packages.retain(|name| proof.as_ref().is_ok_and(|linked| linked.contains(name)));
+            }
+            archives = archived(session, runtime, all.iter().map(|name| key(name, &written))).await?;
+        }
+        let scratch = Scratch {
+            archives: &archives,
+            asked: packages.into_iter().take(asked).collect(),
+            lowest: Vec::new(),
+        };
+        let built = scratch.built(runtime, request, &real, (&held, feed())).await?;
+        (verified, toolchain) = (Some(built.build), Some(built.toolchain));
+        let (dir, kept) = (real.join("target/package"), ROOTS + 1 + proofs.len());
+        runtime.blocking(0, move || pruned(&dir, kept)).await;
     }
     drop(session.engine.reclaim::<Report>());
-    let (verified, toolchain) = match wanted.verify && !wanted.list {
-        true => {
-            let binaries: Vec<(bool, bool)> = (archives.iter().take(asked))
-                .map(|(archive, _)| {
-                    let package = members
-                        .iter()
-                        .find(|package| project.names.read().text(package.name) == archive.name);
-                    let has = |kinds: &[CrateKind]| {
-                        package.is_some_and(|package| package.crates.iter().any(|krate| kinds.contains(&krate.kind)))
-                    };
-                    (has(&[CrateKind::Lib, CrateKind::ProcMacro]), has(&[CrateKind::Bin]))
-                })
-                .collect();
-            let archived = (&archives[..], asked, &binaries[..]);
-            // The scratch root can make `target/` in the root, which is a write of the run.
-            session.engine.wrote(&real.join("target"))?;
-            let (built, toolchain) = verify(runtime, request, &real, archived, (&held, feed())).await?;
-            (Some(built), Some(toolchain))
-        }
-        false => (None, None),
-    };
     // The receipt and the file of each archive come last, and only after a verification that passed.
     if !wanted.list && verified.as_ref().is_none_or(Build::passed) {
         receipts(
@@ -186,9 +211,13 @@ pub(super) async fn packaged(
             *file = Some(path);
         }
     }
-    let warnings = (archives.iter())
-        .flat_map(|(archive, _)| view::cargo::untested(&view, &archive.name, &archive.registry))
-        .collect();
+    for (archive, _) in &archives {
+        if !wanted.list && !archive.raised.is_empty() {
+            let proof = proofs.iter().find(|(name, _)| *name == archive.name);
+            warnings.push(bounds(archive, proof.map(|(_, proof)| proof)));
+        }
+        warnings.extend(view::cargo::untested(&view, &archive.name, &archive.registry));
+    }
     Ok(Packages {
         check,
         archives,
@@ -196,6 +225,70 @@ pub(super) async fn packaged(
         warnings,
         verified,
     })
+}
+
+/// SR4035 for each package of `all` whose archive takes a file that differs from the commit, and for the keys of the root
+/// manifest in `set`, the `--set` options: an error, or a warning with `--allow-dirty` and `--list`. One more warning names
+/// each package whose archive no commit names.
+async fn uncommitted(
+    session: &mut Session,
+    runtime: &rt::Context,
+    root: &Root,
+    (all, wanted, set): (&[String], &Wanted, &[(String, String)]),
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    let permitted = wanted.dirty || wanted.list;
+    let form = if permitted {
+        Diagnostic::warning
+    } else {
+        Diagnostic::error
+    };
+    let (mut found, mut unnamed) = (Vec::new(), Vec::new());
+    let set: Vec<String> = project::config::manifest_keys(set)
+        .map(|key| format!("`--set {key}`"))
+        .collect();
+    if !set.is_empty() {
+        let message = format!(
+            "each archive takes {}, which no commit holds",
+            crate::diagnostic::and(&set)
+        );
+        found.push(form("SR4035", message).help("write the key in the manifest, or permit it with `--allow-dirty`"));
+    }
+    for name in all {
+        let selection = (session.engine)
+            .get::<Files>(runtime, &(root.clone(), name.clone()))
+            .await?;
+        if selection.commit.is_none() {
+            unnamed.push(format!("`{name}`"));
+        }
+        let files = &selection.uncommitted;
+        if files.is_empty() {
+            continue;
+        }
+        let count = match files.len() {
+            1 => "a file that differs".to_owned(),
+            count => format!("{count} files that differ"),
+        };
+        let mut diagnostic = form(
+            "SR4035",
+            format!("the archive of `{name}` takes {count} from the commit"),
+        );
+        for (path, ignored) in files {
+            let ignored = if *ignored { ", which Git ignores" } else { "" };
+            diagnostic = diagnostic.note(format!("`{path}`{ignored}"));
+        }
+        found.push(diagnostic.help("commit each file, or permit it with `--allow-dirty`"));
+    }
+    if !permitted && !found.is_empty() {
+        return Err(found);
+    }
+    if !unnamed.is_empty() {
+        let message = format!("no commit names the archive of {}", crate::diagnostic::and(&unnamed));
+        found.push(
+            Diagnostic::warning("SR4035", message)
+                .note("no commit of a Git repository holds the package, so each file of its directory enters"),
+        );
+    }
+    Ok(found)
 }
 
 /// Writes the receipt of each archive into the store, with the identity of the build
@@ -248,157 +341,293 @@ async fn receipts(
     Ok(())
 }
 
-/// The verification build: the archives of the command as a registry gives them to a consumer. A
-/// scratch root in `target/package/`, a workspace of its own, depends on each package of the request at its version.
-/// Its session in this command lends each archive as a staged version, and builds the packages as dependency units,
-/// with the events of the build in `feed`. Gives the build and the identity of its toolchain.
-async fn verify(
+/// The archive of each key of `keys`, with no file in `target/package/`.
+async fn archived(
+    session: &mut Session,
+    runtime: &rt::Context,
+    keys: impl Iterator<Item = <Packaged as Query>::Key>,
+) -> Result<Vec<Archived>, Vec<Diagnostic>> {
+    let mut archives = Vec::new();
+    for key in keys {
+        archives.push((session.engine.get::<Packaged>(runtime, &key).await?, None));
+    }
+    Ok(archives)
+}
+
+/// The proof of the requirements that the manifest of the one package of `scratch` writes: a check of its archive with
+/// each of its features, where each package of `scratch.lowest` has the lowest version that the solution permits. A pass
+/// gives the packages that a crate of the package links on this host. A failure gives its first error.
+async fn proof(
     runtime: &rt::Context,
     request: &Request<'_>,
     real: &Path,
-    (archives, asked, binaries): (&[Archived], usize, &[(bool, bool)]),
-    (held, feed): (&Store, Option<Arc<Feed>>),
-) -> Result<(Build, B3), Vec<Diagnostic>> {
-    let staged: Vec<Staged> = (archives.iter())
-        .map(|(archive, _)| Staged {
-            registry: archive.registry.clone(),
-            name: archive.name.clone(),
-            version: Version::parse(&archive.version).unwrap_or(Version::new(0, 0, 0)),
-            line: archive.line.clone(),
-            checksum: archive.sha256,
-            archive: held.blob_path(&archive.blob),
-        })
-        .collect();
-    // The name of the scratch root: the BLAKE3 of the name, the version, and the checksum of each staged version.
-    let named: String = (staged.iter())
-        .map(|staged| format!("{} {} {}\n", staged.name, staged.version, staged.checksum))
-        .collect();
-    let scratch = real
-        .join("target/package")
-        .join(format!("verify-{}", B3::of(named.as_bytes()).hex().digits(32)));
-    let manifest = scratch_manifest(real, &archives[..asked], binaries, runtime).await?;
-    let domain_lock = real.join(crate::LOCK);
-    let (dir, prune) = (scratch.clone(), real.join("target/package"));
-    let written = runtime
-        .blocking(0, move || -> std::io::Result<()> {
-            std::fs::create_dir_all(dir.join("src"))?;
-            write_new(&dir.join(crate::MANIFEST), manifest.as_bytes())?;
-            write_new(&dir.join("src/lib.rs"), b"")?;
-            // The resolve of a new scratch root prefers the versions of the lock of the domain of the first package.
-            if !dir.join(crate::LOCK).exists() && domain_lock.is_file() {
-                std::fs::copy(&domain_lock, dir.join(crate::LOCK))?;
-            }
-            std::fs::write(dir.join(".used"), b"")?;
-            pruned(&prune, &dir);
-            Ok(())
-        })
-        .await;
-    written.map_err(|error| {
-        let message = format!("cannot write the scratch root `{}`: {error}", scratch.display());
-        vec![Diagnostic::error("SR5013", message)]
-    })?;
-    let inner = Request {
-        start: &scratch,
-        env: request.env,
-        set: request.set,
-        explain: false,
-        counts: request.counts,
-        locked: false,
-        held: None,
-        worker: Worker::Never,
-        verify_reuse: false,
+    scratch: Scratch<'_>,
+    held: &Store,
+) -> Result<Vec<String>, String> {
+    let said = |error: &Diagnostic| format!("error[{}]: {}", error.code, error.message);
+    let built = match scratch.built(runtime, request, real, (held, None)).await {
+        Ok(built) if built.build.passed() => return Ok(built.linked),
+        Ok(built) => built.build,
+        Err(errors) => return Err(errors.first().map(said).unwrap_or_default()),
     };
-    let (mut session, start) = Session::start(runtime, &inner).await?;
-    let store = session.store("verify")?;
-    if let Some(mut origins) = session.engine.reclaim::<Origins>() {
-        origins.staged = staged;
-        session.engine.lend(origins);
+    let report = &built.report;
+    if let Some(given) = report.rendered.iter().find(|given| given.reported.is_error()) {
+        let code = (given.reported.code()).map_or_else(String::new, |code| format!("[{code}]"));
+        let message = given.reported.message();
+        let place =
+            (given.reported.primary()).map_or_else(String::new, |span| format!(" ({}:{})", span.file, span.line));
+        return Err(format!(
+            "error{code}: {}{place}",
+            message.lines().next().unwrap_or_default()
+        ));
     }
-    let found = project::find(runtime, &mut session.engine, &start).await;
-    let result = match &found {
-        Ok(scratch_root) => {
-            session.lend_resolves(false);
-            let plan = crate::plan::Request {
-                packages: vec![verify_name(&archives[..asked]).to_owned()],
-                ..crate::plan::Request::default()
-            };
-            let built = (session.build(
-                runtime,
-                &inner,
-                scratch_root,
-                (&plan, Mode::Build, store),
-                (false, feed, None),
-            ))
-            .await;
-            let toolchain = match session.engine.get::<project::Selected>(runtime, scratch_root).await {
-                Ok(selection) => {
-                    (session.engine.get::<Find>(runtime, &selection).await).map(|toolchain| toolchain.identity.digest())
-                }
-                Err(errors) => Err(errors),
-            };
-            let built = built.and_then(|built| toolchain.map(|toolchain| (built, toolchain)));
-            (built, session.resolved().resolved)
-        }
-        Err(errors) => (Err(errors.clone()), Vec::new()),
-    };
-    let answer = session.answer(runtime, found.ok().as_deref(), false, result).await;
-    // The command gives the warnings of the close of the verification build, such as SR5049.
-    let warnings = answer.warnings;
-    match answer.result {
-        Ok((mut built, toolchain)) => {
-            built.warnings.extend(warnings);
-            Ok((built, toolchain))
-        }
-        Err(mut errors) => {
-            errors.extend(warnings);
-            Err(errors)
-        }
-    }
+    let coded = built.outcome.as_ref().err().and_then(|errors| errors.first());
+    let coded = coded.or(built.stale.as_ref()).map(said);
+    Err(coded.or_else(|| report.unsaid.first().cloned()).unwrap_or_default())
 }
 
-/// The name of the package of the scratch root: `verify`, or `verify-1` when a package of the request has that name.
-fn verify_name(asked: &[Archived]) -> &'static str {
-    match asked.iter().any(|(archive, _)| archive.name == "verify") {
-        true => "verify-1",
-        false => "verify",
+/// SR4036 for `archive`, which raises requirements of its manifest to the versions that the lock tested: each one, and
+/// why. `proof` is what the check with the lowest versions gave, or `None` with `--no-verify`.
+fn bounds(archive: &Archive, proof: Option<&Result<Vec<String>, String>>) -> Diagnostic {
+    let name = &archive.name;
+    let mut raised = Vec::new();
+    for Raised {
+        package,
+        written,
+        tested,
+        ..
+    } in &archive.raised
+    {
+        let line = format!("`{package}`: `{written}` becomes `{tested}`, the version of the lock");
+        // Several tables of a manifest can hold one requirement.
+        if !raised.contains(&line) {
+            raised.push(line);
+        }
     }
-}
-
-/// The `subrosa.toml` of the scratch root: an empty `[workspace]`, and the package
-/// `verify` with one edge for each package of the request, `asked`, at its exact version, in its registry. Its crate is
-/// empty and takes the first edition, which each toolchain of a project knows. A package
-/// with binaries is an artifact need, with its library when it has one, as `binaries` says. It copies the `[toolchain]
-/// channel`, the `[registries]`, and the `[policy]` of the root at `real`.
-async fn scratch_manifest(
-    real: &Path,
-    asked: &[Archived],
-    binaries: &[(bool, bool)],
-    runtime: &rt::Context,
-) -> Result<String, Vec<Diagnostic>> {
-    let path = real.join(crate::MANIFEST);
-    let root = runtime
-        .blocking(0, move || std::fs::read_to_string(path))
-        .await
-        .unwrap_or_default();
-    let mut text = format!(
-        "[workspace]\n\n[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[deps]\n",
-        verify_name(asked)
+    let count = match raised.len() {
+        1 => "a requirement".to_owned(),
+        count => format!("{count} requirements"),
+    };
+    let warning = Diagnostic::warning(
+        "SR4036",
+        format!("the archive of `{name}` raises {count} of its manifest"),
     );
-    for ((archive, _), &(library, binary)) in asked.iter().zip(binaries) {
-        let mut parts = vec![format!("version = \"={}\"", archive.version)];
-        if archive.registry != crate::source::CRATES_IO {
-            parts.push(format!("registry = {}", toml::quote(&archive.registry)));
+    let warning = raised.into_iter().fold(warning, Diagnostic::note);
+    let why = match proof {
+        None => "`--no-verify` makes no check with a lower version".to_owned(),
+        Some(Ok(_)) => format!("no crate of `{name}` links it on this host, so no check proves a lower version"),
+        Some(Err(first)) => {
+            format!("the check of `{name}` with each feature and the lowest permitted versions fails: {first}")
         }
-        if binary {
-            parts.push("artifact = [\"bin\"]".to_owned());
-            if library {
-                parts.push("lib = true".to_owned());
+    };
+    warning
+        .note(why)
+        .help("write the tested version in the manifest, or correct the package for the lower one")
+}
+
+/// A scratch root in `target/package/`, a workspace of its own that depends on packages as a consumer does.
+struct Scratch<'a> {
+    /// The archive of each package of the command, which its session takes as a staged version.
+    archives: &'a [Archived],
+    /// The packages that it depends on, each at the version of its archive.
+    asked: Vec<(&'a str, &'a view::read::Package)>,
+    /// The registry and the name of each package that takes its lowest permitted version, for a [`proof`]. Empty for the
+    /// verification of the archives.
+    lowest: Vec<(String, String)>,
+}
+
+/// What a [`Scratch`] built.
+struct Verified {
+    build: Build,
+    /// The identity of its toolchain.
+    toolchain: B3,
+    /// The packages that the crates of its packages link.
+    linked: Vec<String>,
+}
+
+impl Scratch<'_> {
+    /// Builds the packages as dependency units, or checks them for a [`proof`], with the events of the build in `feed`.
+    /// Its resolve prefers the versions of the lock of the project.
+    async fn built(
+        self,
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        real: &Path,
+        (held, feed): (&Store, Option<Arc<Feed>>),
+    ) -> Result<Verified, Vec<Diagnostic>> {
+        let proves = !self.lowest.is_empty();
+        let staged: Vec<Staged> = (self.archives.iter())
+            .map(|(archive, _)| Staged {
+                registry: archive.registry.clone(),
+                name: archive.name.clone(),
+                version: Version::parse(&archive.version).unwrap_or(Version::new(0, 0, 0)),
+                line: archive.line.clone(),
+                checksum: archive.sha256,
+                archive: held.blob_path(&archive.blob),
+            })
+            .collect();
+        let manifest = self.manifest(real, runtime).await?;
+        // The name of the scratch root: the BLAKE3 of its manifest, and of the name, the version, and the checksum of
+        // each staged version.
+        let named: String = (staged.iter())
+            .map(|staged| format!("{} {} {}\n", staged.name, staged.version, staged.checksum))
+            .chain([manifest.clone()])
+            .collect();
+        let kind = if proves { "lowest" } else { "verify" };
+        let name = format!("{kind}-{}", B3::of(named.as_bytes()).hex().digits(32));
+        let scratch = real.join("target/package").join(name);
+        let (dir, domain_lock) = (scratch.clone(), real.join(crate::LOCK));
+        let written = runtime
+            .blocking(0, move || -> std::io::Result<()> {
+                std::fs::create_dir_all(dir.join("src"))?;
+                write_new(&dir.join(crate::MANIFEST), manifest.as_bytes())?;
+                write_new(&dir.join("src/lib.rs"), b"")?;
+                // The resolve of a new scratch root prefers the versions of the lock of the domain of the first package.
+                if !dir.join(crate::LOCK).exists() && domain_lock.is_file() {
+                    std::fs::copy(&domain_lock, dir.join(crate::LOCK))?;
+                }
+                std::fs::write(dir.join(".used"), b"")
+            })
+            .await;
+        written.map_err(|error| {
+            let message = format!("cannot write the scratch root `{}`: {error}", scratch.display());
+            vec![Diagnostic::error("SR5013", message)]
+        })?;
+        // A consumer builds with keys of its own.
+        let set = project::config::machine_keys(request.set);
+        let inner = Request {
+            start: &scratch,
+            env: request.env,
+            set: &set,
+            explain: false,
+            counts: request.counts,
+            locked: false,
+            held: None,
+            worker: Worker::Never,
+            verify_reuse: false,
+        };
+        let (mut session, start) = Session::start(runtime, &inner).await?;
+        session.judges = false;
+        let store = session.store("verify")?;
+        let consumer = self.consumer().to_owned();
+        let asked: Vec<String> = self.asked.iter().map(|(name, _)| (*name).to_owned()).collect();
+        if let Some(mut origins) = session.engine.reclaim::<Origins>() {
+            (origins.staged, origins.lowest) = (staged, self.lowest);
+            session.engine.lend(origins);
+        }
+        let found = project::find(runtime, &mut session.engine, &start).await;
+        let result = match &found {
+            Ok(root) => {
+                session.lend_resolves(false);
+                let plan = crate::plan::Request {
+                    packages: vec![consumer],
+                    ..crate::plan::Request::default()
+                };
+                let mode = if proves { Mode::Check } else { Mode::Build };
+                let run = async {
+                    let options = (false, feed, None);
+                    let build = (session.build(runtime, &inner, root, (&plan, mode, store), options)).await?;
+                    let selection = session.engine.get::<project::Selected>(runtime, root).await?;
+                    let toolchain = session.engine.get::<Find>(runtime, &selection).await?;
+                    let linked = match build.passed() {
+                        true => linked(&mut session, runtime, (root, &plan, mode), &asked).await?,
+                        false => Vec::new(),
+                    };
+                    Ok(Verified {
+                        build,
+                        toolchain: toolchain.identity.digest(),
+                        linked,
+                    })
+                };
+                let built = run.await;
+                (built, session.resolved().resolved)
+            }
+            Err(errors) => (Err(errors.clone()), Vec::new()),
+        };
+        let answer = session.answer(runtime, found.ok().as_deref(), false, result).await;
+        // The command gives the warnings of the close of the build, such as SR5049.
+        let warnings = answer.warnings;
+        match answer.result {
+            Ok(mut built) => {
+                built.build.warnings.extend(warnings);
+                Ok(built)
+            }
+            Err(mut errors) => {
+                errors.extend(warnings);
+                Err(errors)
             }
         }
-        writeln!(text, "{} = {{ {} }}", toml::key(&archive.name), parts.join(", ")).unwrap_or_default();
     }
-    text.push_str(&copied(&root));
-    Ok(text)
+
+    /// The name of the package of the scratch root: `verify`, or `verify-1` when it depends on a package of that name.
+    fn consumer(&self) -> &'static str {
+        match self.asked.iter().any(|(name, _)| *name == "verify") {
+            true => "verify-1",
+            false => "verify",
+        }
+    }
+
+    /// The `subrosa.toml` of the scratch root: an empty `[workspace]`, and its package with one edge for each package
+    /// that it depends on, at its exact version, in its registry. Its crate is empty and takes the first edition, which
+    /// each toolchain of a project knows. A package with binaries is an artifact need, with its library when it has one.
+    /// A [`proof`] takes each feature, because a consumer can. The manifest copies the `[toolchain] channel`, the
+    /// `[registries]`, and the `[policy]` of the root at `real`.
+    async fn manifest(&self, real: &Path, runtime: &rt::Context) -> Result<String, Vec<Diagnostic>> {
+        let path = real.join(crate::MANIFEST);
+        let root = runtime
+            .blocking(0, move || std::fs::read_to_string(path))
+            .await
+            .unwrap_or_default();
+        let mut text = format!(
+            "[workspace]\n\n[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[deps]\n",
+            self.consumer()
+        );
+        for &(name, package) in &self.asked {
+            let Some((archive, _)) = self.archives.iter().find(|(archive, _)| archive.name == name) else {
+                continue;
+            };
+            let mut parts = vec![format!("version = \"={}\"", archive.version)];
+            if archive.registry != crate::source::CRATES_IO {
+                parts.push(format!("registry = {}", toml::quote(&archive.registry)));
+            }
+            if !self.lowest.is_empty() && !package.features.is_empty() {
+                let features: Vec<String> = package.features.iter().map(|(name, _)| toml::quote(name)).collect();
+                parts.push(format!("features = [{}]", features.join(", ")));
+            }
+            let has = |kinds: &[CrateKind]| {
+                package
+                    .crates
+                    .iter()
+                    .any(|krate| kinds.iter().any(|kind| krate.kind == kind.as_str()))
+            };
+            if has(&[CrateKind::Bin]) {
+                parts.push("artifact = [\"bin\"]".to_owned());
+                if has(&[CrateKind::Lib, CrateKind::ProcMacro]) {
+                    parts.push("lib = true".to_owned());
+                }
+            }
+            writeln!(text, "{} = {{ {} }}", toml::key(name), parts.join(", ")).unwrap_or_default();
+        }
+        text.push_str(&copied(&root));
+        Ok(text)
+    }
+}
+
+/// The name of each package whose library or file a crate of a package of `packages` takes, in the plan of `request`.
+async fn linked(
+    session: &mut Session,
+    runtime: &rt::Context,
+    (root, request, mode): (&Root, &crate::plan::Request, Mode),
+    packages: &[String],
+) -> Result<Vec<String>, Vec<Diagnostic>> {
+    let key = crate::plan::Plan::key(root, request, mode);
+    let plan = session.engine.get::<crate::plan::Plan>(runtime, &key).await?;
+    let names = session.engine.names().read();
+    Ok((plan.units.iter())
+        .filter(|unit| packages.iter().any(|name| name == names.text(unit.package)))
+        .flat_map(|unit| &unit.inputs)
+        .map(|input| names.text(plan.units[input.unit().index()].package).to_owned())
+        .collect())
 }
 
 /// The tables of the root manifest `text` that a scratch root takes: `channel` of `[toolchain]`, and `[registries]`
@@ -474,23 +703,22 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
-/// Removes each scratch root of `dir` but the [`ROOTS`] newest, by the time of their last use, and `kept`.
-fn pruned(dir: &Path, kept: &Path) {
+/// Removes each scratch root of `dir` but the `kept` newest, by the time of their last use.
+fn pruned(dir: &Path, kept: usize) {
     let mut roots: Vec<(std::time::SystemTime, PathBuf)> = (std::fs::read_dir(dir).into_iter().flatten().flatten())
         .map(|entry| entry.path())
         .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("verify-"))
+            (path.file_name().map(|name| name.to_string_lossy()))
+                .is_some_and(|name| name.starts_with("verify-") || name.starts_with("lowest-"))
         })
-        .filter(|path| path != kept)
         .map(|path| {
             let used = std::fs::metadata(path.join(".used")).and_then(|metadata| metadata.modified());
             (used.unwrap_or(std::time::UNIX_EPOCH), path)
         })
         .collect();
     roots.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
-    for (_, path) in roots.into_iter().skip(ROOTS - 1) {
-        // An old verification root that stays costs space until the next prune.
+    for (_, path) in roots.into_iter().skip(kept) {
+        // An old scratch root that stays costs space until the next prune.
         drop(std::fs::remove_dir_all(path));
     }
 }

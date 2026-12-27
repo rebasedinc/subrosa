@@ -559,6 +559,7 @@ impl<'r> Launch<'r> {
             });
         spec.deadline = settings.timeout.map(|seconds| Duration::from_secs(seconds.into()));
         let doctest = harness == Harness::Doctest;
+        spec.rounds = doctest.then_some(super::list::round);
         // Rustdoc reports each case when it runs the library. Only a selector that can exclude a case needs its list.
         let selector = tests
             .selector
@@ -976,7 +977,7 @@ impl<'r> Launch<'r> {
             first,
             history: Ok(reuse::Key::Saved(B3::from_bytes(*key))),
             explain: false,
-            timeout: self.settings.timeout,
+            timeout: None,
         };
         let (_, verdict) = self
             .inputs()
@@ -1354,7 +1355,7 @@ impl<'r> Launch<'r> {
                     .copied()
                     .unwrap_or(chosen.root)
                     .timeout
-                    .map(|(seconds, _)| seconds);
+                    .map(|(seconds, _)| Duration::from_secs(seconds.into()));
                 Check {
                     first,
                     history,
@@ -1501,11 +1502,13 @@ impl<'r> Launch<'r> {
         } else {
             Err(self.tested.decision.execution)
         };
+        // The time of a run of doctests holds that of their compile, which has no limit.
+        let limit = run.timeout.filter(|_| !self.doctest);
         let check = Check {
             first,
             history,
             explain: true,
-            timeout: run.timeout.map(|(seconds, _)| seconds),
+            timeout: limit.map(|(seconds, _)| each_of(names.len(), seconds)),
         };
         let mode = (self.verifying, self.affected, given.is_some());
         let (decision, verdict) = self
@@ -1749,7 +1752,9 @@ impl<'r> Launch<'r> {
             }
             args
         };
-        self.spec.deadline = run.timeout.map(|(seconds, _)| Duration::from_secs(seconds.into()));
+        // rustdoc gives the count of its doctests when they start ([`super::list::round`]).
+        let tests = if doctest { 1 } else { chosen.len() };
+        self.spec.deadline = run.timeout.map(|(seconds, _)| each_of(tests, seconds));
         let timeout = run
             .timeout
             .map(|(seconds, group)| (seconds, self.settings.table(group)));
@@ -1828,7 +1833,7 @@ impl<'r> Launch<'r> {
         let compared = verifying.take().filter(|_| finished.is_some());
         self.tested.duration = rt::elapsed(started);
         self.tested.slow = (run.slow)
-            .filter(|&(slow, _)| slowest > Duration::from_secs(slow.into()))
+            .filter(|&(slow, _)| slowest > each_of(self.tested.ran(), slow))
             .map(|(slow, group)| (slow, self.settings.table(group), slowest));
         match ran {
             Ok(Some(result)) => ended(self.runtime, &mut self.tested, result, self.blobs.clone(), timeout).await,
@@ -1844,4 +1849,9 @@ impl<'r> Launch<'r> {
         }
         Ok(())
     }
+}
+
+/// The time of one process of `tests` tests, each of which can take `seconds`.
+fn each_of(tests: usize, seconds: u32) -> Duration {
+    Duration::from_secs(seconds.into()).saturating_mul(u32::try_from(tests).unwrap_or(u32::MAX).max(1))
 }

@@ -187,7 +187,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1008",
         summary: "machine-local flag in a project",
-        explanation: "A project manifest sets a flag that only fits one machine, such as `target-cpu=native`. Set it in the machine config so it never reaches a shared cache.",
+        explanation: "A project manifest sets a flag that only fits one machine, such as `target-cpu=native`. Name the CPU in its place, or leave the flag out. subrosa has no machine key for it.",
     },
     Code {
         code: "SR1009",
@@ -243,9 +243,11 @@ pub(super) const CODES: &[Code] = &[
         code: "SR1016",
         summary: "unknown configuration key",
         explanation: "The machine config file or `--set` names a key that is not a configuration key, or gives \
-                      a key a value of the wrong type. A proxy variable, such as `https_proxy`, that names no proxy \
-                      URL gets this code too, and so does a `SOURCE_DATE_EPOCH` that is no count of seconds. Run \
-                      `sr query config` to list the keys.",
+                      a key a value of the wrong type. `--set` also takes each key of the root `subrosa.toml`, with a \
+                      value of TOML, such as `--set 'lints.warnings=\"deny\"'`. It sets one value and replaces no \
+                      table. `sr export` and `sr tool` take no such key. A proxy variable, such as `https_proxy`, that \
+                      names no proxy URL gets this code too, and so does a `SOURCE_DATE_EPOCH` that is no count of \
+                      seconds. Run `sr query config` to list the keys of the machine.",
     },
     Code {
         code: "SR1017",
@@ -675,11 +677,13 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR4004",
-        summary: "RUSTFLAGS is ignored",
-        explanation: "A native project does not read the `RUSTFLAGS` environment variable, because a flag of the \
-                      shell would change builds that the project does not declare. The warning names the typed \
-                      home of each flag that has one: a profile key, `[lints]`, `[cfg]`, or the `cfg` list of a \
-                      dependency. Put each other flag in the `rustflags` of a profile.",
+        summary: "variables of Cargo that a run ignores",
+        explanation: "subrosa reads no variable of Cargo or rustup, because a value of one shell would change builds \
+                      that the project does not declare. One warning names each set variable that adds no check to a \
+                      run of Cargo: a linker, debug information, an optimization, `CARGO_INCREMENTAL`, \
+                      `CARGO_TERM_*`, or a wrapper such as sccache. A note names the home of each flag of rustc: a \
+                      profile key, `[lints]`, `[cfg]`, or the `rustflags` of a profile. A variable that asks for a \
+                      check is the error SR4037. Unset the variable, or put its value in the manifest.",
     },
     Code {
         code: "SR4005",
@@ -752,7 +756,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR4012",
         summary: "file that the archive cannot hold",
-        explanation: "The archive holds the files below the directory of its package. A build that reads a file \
+        explanation: "The archive holds files below the directory of its package. A build that reads a file \
                       outside that directory and below the root fails in each consumer, so `sr package` names the \
                       file and the action that read it. The archive also holds no link to a directory, no path \
                       that the unpack of a consumer refuses, and no more bytes than that unpack takes: 512 MiB, or \
@@ -986,6 +990,50 @@ pub(super) const CODES: &[Code] = &[
                       writes a report for them. The tests of a domain with a `profile` never have counters.",
     },
     Code {
+        code: "SR4035",
+        summary: "archive that no commit holds",
+        explanation: "A registry keeps each version forever, so `sr package` and `sr publish` stop when a file of an \
+                      archive differs from the commit of `HEAD`. Each note names one: a changed file, a file that Git \
+                      does not track, a file that Git ignores and `include` takes, or a manifest or a lock that gives \
+                      the published `Cargo.toml` and `Cargo.lock`. Commit the file, or leave it out with `exclude`. \
+                      `--allow-dirty` permits it, and `.cargo_vcs_info.json` in the archive then says so. A warning \
+                      names a package that no commit of a Git repository holds. Its archive takes each file of its \
+                      directory and names no commit.",
+    },
+    Code {
+        code: "SR4036",
+        summary: "requirement that an archive raises",
+        explanation: "A consumer can take each version that a published requirement permits. So `sr package` and \
+                      `sr publish` check the archive once more, with each of its features, and with the lowest version \
+                      that each requirement of its manifest permits. Every other package keeps the version of the \
+                      lock. When the check passes, the archive keeps the requirement of the manifest. The archive \
+                      raises a requirement to the version of the lock when that check fails, when no crate of the \
+                      package links the dependency on this host, and with `--no-verify`, which makes no check. A note \
+                      names each such requirement and its new form, and the last note gives the reason. Write the \
+                      version of the lock in the manifest, or correct the package for the lower one.",
+    },
+    Code {
+        code: "SR4037",
+        summary: "check that only the shell asks for",
+        explanation: "A variable such as `RUSTFLAGS=\"-D warnings\"` makes Cargo fail where subrosa could pass, because \
+                      subrosa reads no variable of Cargo or rustup. So a run stops when such a variable asks for a \
+                      check that the run does not make: a denied lint, a cfg, a target, a target feature, a panic \
+                      strategy, an overflow or debug check, a sanitizer, a runner, or another toolchain. The error \
+                      gives the option that makes the check in this run and the text that makes it in the manifest. \
+                      With `warnings = \"deny\"` in `[lints]`, a run makes the check of `-D warnings`, so the variable \
+                      can stay for the Cargo jobs of the same workflow. A run below `cargo` or a proxy of rustup \
+                      does not judge the variables that these set for their children, and `sr tool` judges none.",
+    },
+    Code {
+        code: "SR4038",
+        summary: "a target or a fuzz crate with no check",
+        explanation: "`[toolchain] targets` names each target of the project, and a member can have a fuzz crate. No check \
+                      of `[policy] required` covers what the warning names, so an error there passes `sr ci`. The \
+                      check `targets` checks the crates that users build on each target. It takes the default \
+                      features of a package, or the feature sets that its `[policy.targets]` gives the target. The \
+                      checks `check` and `fuzz` cover each fuzz crate.",
+    },
+    Code {
         code: "SR5001",
         summary: "no store",
         explanation: "A build writes each output into the store, which the `store` configuration key names. Its \
@@ -1190,7 +1238,9 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A process of `sr test` ran longer than its `timeout`, so subrosa stopped its process tree. The \
                       first group of the root `[test]` that takes the case and sets `timeout` sets it, else `[test]` \
                       itself, and the help names that table. A libtest case runs in a process of its own, so only \
-                      that case failed. In a doctest or a custom harness, each selected case that had not ended \
+                      that case failed. The doctests of a library, and the tests of a group with `process = \
+                      \"shared\"`, run in one process. It gets `timeout` for each of its tests, and the compile of \
+                      doctests has no limit. There, and in a custom harness, each selected case that had not ended \
                       failed. For a fuzz crate, `timeout` applies to each input, and libFuzzer fails the input that \
                       it ran. A retry of `retries` runs the failed cases again. Raise `timeout`, or make the test end \
                       sooner.",
@@ -1198,8 +1248,8 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5025",
         summary: "a slow test",
-        explanation: "A test process exceeded its `slow` limit. The warning gives the longest attempt and the table \
-                      that sets the limit. The first matching group that sets `slow` supplies the limit. Other cases \
+        explanation: "A test process exceeded its `slow` limit, which a process of several tests gets for each of \
+                      them. The warning gives the longest attempt and the table that sets the limit. The first matching group that sets `slow` supplies the limit. Other cases \
                       use the root `[test]`. The run keeps its outcome. The warning names each libtest case that ran \
                       in its own process and exceeded the limit. Make the test faster, or raise `slow`.",
     },
@@ -1698,6 +1748,20 @@ pub(super) const CODES: &[Code] = &[
                       on a host that builds and runs them.",
     },
     Code {
+        code: "SR5086",
+        summary: "withheld shell variable",
+        explanation: "Cargo gives each build script and each compile the whole environment of the shell. subrosa gives \
+                      them variables of the host such as `HOME` and `PATH`, each entry of the root `[env]`, and each \
+                      variable that a build script names with `cargo::rerun-if-env-changed`. So another shell cannot \
+                      change a result in silence. The code that the message names read a variable of your shell that \
+                      is none of these, so it found no value, and the build can differ from that of Cargo. Write the \
+                      variable in the root `[env]`, or `cargo::rerun-if-env-changed` in the build script. When the \
+                      value does not change the result, unset the variable. A variable of the session, such as `TERM` or \
+                      `USER`, gives no warning, and neither does one that only rustc read for itself. A build that \
+                      takes an earlier result runs no code, so it does not give this warning again. The message holds \
+                      no value, because a value can be a secret.",
+    },
+    Code {
         code: "SR6001",
         summary: "a registry serves no publish time",
         explanation: "`[policy] min-publish-age` holds back each version that is newer than its span. \
@@ -1959,9 +2023,11 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR7009",
         summary: "version with other bytes",
-        explanation: "The index of the registry lists the version of the package with a checksum other than that \
-                      of this archive. A version number holds one archive forever, so `sr publish` sends nothing. \
-                      Raise the version of the package, then publish again.",
+        explanation: "The index of the registry lists the version of the package with a checksum other than that of \
+                      this archive, and the two archives do not hold the same files. A note tells when subrosa cannot \
+                      compare them. The commit that an archive names is no difference. A version number holds one \
+                      archive forever, so `sr publish` sends nothing. Raise the version of the package, then publish \
+                      again.",
     },
     Code {
         code: "SR7010",

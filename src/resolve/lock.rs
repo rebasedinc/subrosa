@@ -49,8 +49,9 @@ use crate::{
 /// operation lends it (`Engine::lend`). Where metadata comes from is no input of a lock: a replay reads none.
 #[derive(Debug, Default)]
 pub struct Report {
-    /// `--locked`: a needed change is SR6008.
-    pub locked: bool,
+    /// The option that forbids a change of a lock, so a needed one is SR6008: `--locked`, or `--set` of a key of the root
+    /// manifest, which changes no file.
+    pub locked: Option<&'static str>,
     /// The resolution instant of the operation, in seconds since the Unix epoch.
     pub now: i64,
     /// The machine key `jobs`: the most index files that the metadata service reads at once, else one for each token.
@@ -564,7 +565,7 @@ async fn settled(
         Some(Read::One(lock)) => Some(lock),
         _ => None,
     };
-    let locked = cx.lent::<Report>().is_some_and(|report| report.locked);
+    let locked = cx.lent::<Report>().and_then(|report| report.locked);
     let tools_changed = held.is_some_and(|lock| {
         tools.len() != lock.tools.len()
             || tools
@@ -572,7 +573,7 @@ async fn settled(
                 .zip(&lock.tools)
                 .any(|(decl, tool)| decl.selected(tool, &lock.packages, &outline).is_none())
     });
-    if locked && tools_changed && root.trial.is_none() {
+    if locked.is_some() && tools_changed && root.trial.is_none() {
         return Err(vec![
             Diagnostic::error("SR6008", format!("`{file}` does not match `[tools]`"))
                 .help("review the root tool declarations and run `sr lock`"),
@@ -623,10 +624,10 @@ async fn settled(
     };
     // In a trial, `--locked` has the meaning of Cargo (owner, 2026-12-02): the trial completes its own lock, and only a
     // move of a record of `Cargo.lock` needs a change.
-    if locked && !current && root.trial.is_none() {
-        return Err(vec![stale(&file, read.as_ref(), &inputs)]);
+    if let Some(option) = locked.filter(|_| !current && root.trial.is_none()) {
+        return Err(vec![stale((&file, option), read.as_ref(), &inputs)]);
     }
-    if locked && !forbidden.is_empty() {
+    if locked.is_some() && !forbidden.is_empty() {
         return Err(vec![unsolved(&file, forbidden)]);
     }
     let runtime = cx.runtime();
@@ -634,6 +635,10 @@ async fn settled(
     let application = update.filter(|change| !change.tool);
     let mut prefer = preferences(read.as_ref(), cx.names(), application, Some(&default)).map_err(resource)?;
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
+    let lowest = cx.lent::<Origins>().map(|origins| origins.lowest.clone());
+    for (registry, name) in lowest.unwrap_or_default() {
+        prefer.lowest(Source::Registry(registry.into()), cx.intern(&name)?);
+    }
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
     metadata.trusts = answered.filter(|_| matches!(&read, Some(Read::One(cargo)) if translated(cargo)));
@@ -656,7 +661,7 @@ async fn settled(
     if let Some(completion) = &completion {
         metadata.indexes_read = Some(Default::default());
         if matches!(how, Settle::Plan | Settle::Audit)
-            && locked
+            && locked.is_some()
             && root.trial.is_some()
             && cx.lent::<Origins>().is_some_and(|origins| origins.net.offline())
             && let Some(store) = &store
@@ -778,7 +783,7 @@ async fn settled(
             replays(cx, draft, &file, lock);
             return Ok(std::mem::take(lock));
         }
-        if locked {
+        if locked.is_some() {
             let error = broken(&file, lock, (&new, &solution), &cx.names().read());
             metadata.end(runtime, solution).await;
             return Err(vec![error]);
@@ -786,10 +791,10 @@ async fn settled(
     }
     // The other domain of a trial is the package of cargo-fuzz beside the workspace. Cargo does not read that package here,
     // so its `Cargo.lock` can be old or absent.
-    if locked
+    if let Some(option) = locked
         && root.trial.is_some()
         && domain == 0
-        && let Some(error) = cargo_locked(moves_of(read.as_ref(), &new).0)
+        && let Some(error) = cargo_locked(moves_of(read.as_ref(), &new).0, option)
     {
         metadata.end(runtime, solution).await;
         return Err(vec![error]);
@@ -3066,21 +3071,22 @@ impl Role<'_> {
         }
     }
 
-    /// The SR6008 of a new record of the role in `file`: the input that it changes, and how to add the record.
-    fn locked(self, file: &str) -> Diagnostic {
-        let error = Diagnostic::error("SR6008", format!("`{file}` needs a change, and `--locked` forbids it"));
+    /// The SR6008 of a new record of the role in `file`, which `option` forbids: the input that it changes, and how to add
+    /// the record.
+    fn locked(self, file: &str, option: &str) -> Diagnostic {
+        let error = Diagnostic::error("SR6008", format!("`{file}` needs a change, and `{option}` forbids it"));
         match self {
             Self::Build(_) => error.note("changed: the build toolchain (`[toolchain] channel`)"),
             // Only an MSRV context reads the record, and `sr lock` reads no dist for it.
             Self::Minimum(release) => error
                 .note(format!("changed: the toolchain of `rust-version` {release}"))
                 .help(format!(
-                    "run `sr check --msrv` once without `--locked`, then commit `{file}`"
+                    "run `sr check --msrv` once without `{option}`, then commit `{file}`"
                 )),
             // Only a request with a sanitizer reads the record, and `sr lock` reads no dist for it.
             Self::Nightly(channel) => error
                 .note(format!("changed: the toolchain of the `nightly` role (`{channel}`)"))
-                .help(format!("run the command once without `--locked`, then commit `{file}`")),
+                .help(format!("run the command once without `{option}`, then commit `{file}`")),
         }
     }
 
@@ -3137,8 +3143,12 @@ impl Role<'_> {
                 format!("the toolchain `{channel}` needs its channel manifest, and no `dist` key names a dist");
             return Err(vec![Diagnostic::error("SR6006", message)]);
         };
-        if root.trial.is_none() && cx.lent::<Report>().is_some_and(|report| report.locked) {
-            return Err(vec![self.locked(file)]);
+        if let Some(option) = cx
+            .lent::<Report>()
+            .and_then(|report| report.locked)
+            .filter(|_| root.trial.is_none())
+        {
+            return Err(vec![self.locked(file, option)]);
         }
         match published(cx, &channel, &dist).await? {
             Some(record) if !self.takes(&record) => {
@@ -3778,10 +3788,10 @@ fn moves_of(read: Option<&Read>, new: &Lock) -> (Vec<Move>, bool) {
     (moves(old, new), translated.is_some())
 }
 
-/// SR6008: `--locked` in a trial, and `moves` of its lock that add a record or move one: Cargo would change
+/// SR6008: `option` in a trial, and `moves` of its lock that add a record or move one: Cargo would change
 /// `Cargo.lock`. Names each such record. A record that leaves the lock, or a toolchain, changes no record of `Cargo.lock`.
 /// `None` with no such move.
-fn cargo_locked(moves: Vec<Move>) -> Option<Diagnostic> {
+fn cargo_locked(moves: Vec<Move>, option: &str) -> Option<Diagnostic> {
     let notes: Vec<String> = (moves.into_iter())
         .filter(|moved| identity_of(&moved.identity).is_some())
         .filter_map(|moved| match (moved.from, moved.to) {
@@ -3790,11 +3800,14 @@ fn cargo_locked(moves: Vec<Move>) -> Option<Diagnostic> {
             (_, None) => None,
         })
         .collect();
-    let error = Diagnostic::error("SR6008", "`Cargo.lock` needs a change, and `--locked` forbids it");
+    let error = Diagnostic::error(
+        "SR6008",
+        format!("`Cargo.lock` needs a change, and `{option}` forbids it"),
+    );
     (!notes.is_empty()).then(|| {
-        (notes.into_iter())
-            .fold(error, Diagnostic::note)
-            .help("update `Cargo.lock` with Cargo, or run the command without `--locked`")
+        (notes.into_iter()).fold(error, Diagnostic::note).help(format!(
+            "update `Cargo.lock` with Cargo, or run the command without `{option}`"
+        ))
     })
 }
 
@@ -3808,7 +3821,7 @@ pub(crate) fn keeps_cargo_lock(file: &str, cargo: &[u8], completed: &[u8]) -> Re
     let Read::One(completed) = read(completed)? else {
         return Ok(false);
     };
-    Ok(cargo_locked(moves_of(Some(&read(cargo)?), &completed).0).is_none())
+    Ok(cargo_locked(moves_of(Some(&read(cargo)?), &completed).0, "--locked").is_none())
 }
 
 /// Each record that differs between `old` and `new`: the build toolchain, then each package by identity.
@@ -4157,12 +4170,14 @@ fn differ(changed: &mut Vec<String>, what: &str, new: &[String], old: &[String])
     );
 }
 
-/// SR6008: `--locked` and a lock that needs a change. Names each input that changed.
-fn stale(file: &str, read: Option<&Read>, inputs: &Lock) -> Diagnostic {
-    let error = Diagnostic::error("SR6008", format!("`{file}` needs a change, and `--locked` forbids it"));
-    (changed(file, read, inputs).into_iter())
-        .fold(error, Diagnostic::note)
-        .help("run `sr lock`, then commit the lock")
+/// SR6008: a lock that needs a change, which `option` forbids. Names each input that changed.
+fn stale((file, option): (&str, &str), read: Option<&Read>, inputs: &Lock) -> Diagnostic {
+    let error = Diagnostic::error("SR6008", format!("`{file}` needs a change, and `{option}` forbids it"));
+    let error = (changed(file, read, inputs).into_iter()).fold(error, Diagnostic::note);
+    match option {
+        "--set" => error.help("run `sr lock` without `--set`, and write a key that changes the lock in `subrosa.toml`"),
+        _ => error.help("run `sr lock`, then commit the lock"),
+    }
 }
 
 /// Notes differences between lock `file`'s `read` inputs and `inputs`. Names a missing or conflicted lock, changed

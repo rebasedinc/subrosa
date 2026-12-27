@@ -170,6 +170,90 @@ fn failed_build_code_names_the_missing_shell_variable() {
     assert!(error.contains("E0308") && !error.contains(omitted), "{error}");
 }
 
+/// Contract (SR5086): a build that passes names each variable of the shell that its code read and did not get, one time
+/// each: one of a build script, one of a proc macro, and one of `option_env!`. The warning gives the entry of the root
+/// `[env]`, and no value. A variable that the root `[env]` holds, that `--set` gives, or that the script declares gives
+/// none, and neither does one of the session of a person, nor one that rustc reads for itself. Catches a program that
+/// differs from that of Cargo with no message, and a warning in each build of each project: `rustc --version` reads `CI`
+/// and `USER`. Oracle: the variables that each source reads, by hand. The program of Cargo prints `fast macro crate` for
+/// them (record of 26 December 2026).
+#[test]
+fn a_build_that_passes_names_each_withheld_shell_variable() {
+    let scratch = Scratch::new("withheld-variable");
+    let script = "fn main() {\n    println!(\"cargo::rerun-if-env-changed=DECLARED\");\n    \
+                  let mode = [\"SCRIPT_INPUT\", \"DECLARED\"].map(|name| std::env::var(name).unwrap_or(\"none\".to_owned()));\n    \
+                  let _ = [\"LANG\", \"TERM_PROGRAM\"].map(std::env::var_os);\n    \
+                  std::process::Command::new(std::env::var_os(\"RUSTC\").unwrap()).arg(\"-vV\").output().unwrap();\n    \
+                  println!(\"cargo::rustc-env=MODE={}\", mode.join(\" \"));\n}\n";
+    scratch.write("app/build.rs", script);
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[crates.util]\nkind = \"proc-macro\"\n",
+    );
+    let expand = "#[proc_macro]\npub fn emit(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+                  let input = std::env::var(\"MACRO_INPUT\").unwrap_or(\"none\".to_owned());\n    \
+                  proc_macro::TokenTree::from(proc_macro::Literal::string(&input)).into()\n}\n";
+    scratch.write("util/src/lib.rs", expand);
+    let program = "fn main() {\n    println!(\"{} {} {}\", env!(\"MODE\"), util::emit!(), option_env!(\"CRATE_INPUT\").unwrap_or(\"none\"));\n}\n";
+    scratch.write("app/src/main.rs", program);
+    // What the program prints, and each warning of the build.
+    let run = |args: &[&str]| {
+        let mut command = scratch.command(&[&["run"], args].concat());
+        let shell = [
+            ("SCRIPT_INPUT", "fast"),
+            ("DECLARED", "told"),
+            ("MACRO_INPUT", "macro"),
+            ("CRATE_INPUT", "crate"),
+        ];
+        let session = [
+            ("USER", "someone"),
+            ("LANG", "C"),
+            ("TERM_PROGRAM", "shell"),
+            ("CI", "true"),
+        ];
+        let output = command.envs(shell).envs(session).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap().replace("\r\n", "\n");
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        let warnings: Vec<String> = (stderr
+            .split("\n\n")
+            .flat_map(|part| part.split("warning[SR5086]: ").skip(1)))
+        .map(|warning| {
+            warning
+                .lines()
+                .take_while(|line| !line.starts_with("warning"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+        (
+            String::from_utf8(output.stdout).unwrap().trim_end().to_owned(),
+            warnings,
+        )
+    };
+    let (printed, warnings) = run(&[]);
+    assert_eq!(printed, "none told none none");
+    let first = |(name, reader): (&str, &str)| {
+        format!("subrosa withholds the shell variable `{name}` that {reader} of `app` read")
+    };
+    let read = [
+        ("CRATE_INPUT", "the compile"),
+        ("MACRO_INPUT", "the compile"),
+        ("SCRIPT_INPUT", "the build script"),
+    ];
+    let named: Vec<&str> = warnings.iter().filter_map(|warning| warning.lines().next()).collect();
+    assert_eq!(named, read.map(first), "{warnings:?}");
+    let notes = "\n  = note: Cargo gives a build each variable of the shell, so this build can differ from that of Cargo\n  \
+                 = help: in `subrosa.toml` of the root, write `MACRO_INPUT = \"<value>\"` in `[env]`\n  \
+                 = help: for one run, pass `--set 'env.MACRO_INPUT=\"<value>\"'`";
+    assert!(warnings[1].contains(notes), "{}", warnings[1]);
+    scratch.root(
+        &["app", "util"],
+        "\n[env]\nMACRO_INPUT = \"macro\"\nSCRIPT_INPUT = \"fast\"\n",
+    );
+    let given = run(&["--set", "env.CRATE_INPUT=\"crate\""]);
+    assert_eq!(given, ("fast told macro crate".to_owned(), Vec::new()));
+}
+
 /// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
 /// `USERPROFILE` on Windows, and the homes of Cargo and rustup, as below Cargo. They are the defaults when the host sets
 /// none, as rustup gives them to Cargo, so a build below Cargo reuses each result of a shell. Catches a script that

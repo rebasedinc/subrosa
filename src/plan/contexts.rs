@@ -28,8 +28,9 @@ impl Query for Compiler {
     }
 }
 
-/// Each root crate kind. A required context takes each one, because an invariant merges each consumer.
-const REQUIRED: [CrateKind; 7] = [
+/// Each root crate kind but `fuzz`, which only a profile of its own checks. A required context takes each one, because
+/// an invariant merges each consumer.
+pub(crate) const KINDS: [CrateKind; 7] = [
     CrateKind::Lib,
     CrateKind::Bin,
     CrateKind::Test,
@@ -42,7 +43,7 @@ const REQUIRED: [CrateKind; 7] = [
 /// One policy context. Planning supplies its units and their feature causes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
-    /// `none`, `default`, `all`, or `feature:<name>`.
+    /// `none`, `default`, `all`, or `feature:` and the name of each feature of the set, with a comma between two.
     pub name: String,
     /// The existing planner request. Policy contexts run in check mode.
     pub request: Request,
@@ -53,16 +54,17 @@ pub struct Context {
 }
 
 impl Context {
-    /// The context for people: its package and its policy label, then `(isolated)` for an isolated request, or the
-    /// `rust-version` of an MSRV context.
+    /// The context for people: its package and its policy label, then the target that it names, and `(isolated)` for an
+    /// isolated request, or the `rust-version` of an MSRV context.
     #[must_use]
     pub fn label(&self) -> String {
+        let target = (self.request.target.as_ref()).map_or_else(String::new, |target| format!(" on {target}"));
         let kind = match (&self.request.msrv, self.request.isolated) {
             (Some(bound), _) => format!(" (msrv {bound})"),
             (None, true) => " (isolated)".to_owned(),
             (None, false) => String::new(),
         };
-        format!("{}: {}{kind}", self.request.packages[0], self.name)
+        format!("{}: {}{target}{kind}", self.request.packages[0], self.name)
     }
 
     /// Each feature that the request of the context names. [`contexts`] makes each context, so its request holds the
@@ -83,7 +85,7 @@ impl Context {
 pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>, Failure> {
     let base = Request {
         target: target.map(str::to_owned),
-        kinds: REQUIRED.to_vec(),
+        kinds: KINDS.to_vec(),
         once: true,
         ..Request::default()
     };
@@ -149,31 +151,13 @@ fn expand(
         default: false,
         tested: false,
     };
-    let one = |name: &str| context(&format!("feature:{name}"), vec![name.to_owned()], false, false);
+    let set = |names: Vec<String>| context(&format!("feature:{}", names.join(",")), names, false, false);
     let mode = |mode: &str| -> Result<Vec<Context>, Failure> {
         Ok(match mode {
             "none" => vec![context("none", Vec::new(), false, false)],
             "default" => vec![context("default", Vec::new(), false, true)],
             "all" if !package.feature_groups.is_empty() => {
-                let grouped: FastSet<_> = package
-                    .feature_groups
-                    .iter()
-                    .flat_map(|(_, members)| members)
-                    .copied()
-                    .collect();
-                let selected: FastSet<_> = package
-                    .feature_groups
-                    .iter()
-                    .filter_map(|(_, members)| members.first())
-                    .copied()
-                    .collect();
-                let features = package
-                    .features
-                    .iter()
-                    .filter(|feature| !grouped.contains(&feature.name) || selected.contains(&feature.name))
-                    .map(|feature| names.text(feature.name).to_owned())
-                    .collect();
-                vec![context("all", features, false, false)]
+                vec![context("all", all(package, names), false, false)]
             }
             "all" => vec![context("all", Vec::new(), true, false)],
             "each" => {
@@ -187,7 +171,7 @@ fn expand(
                 }
                 selected.extend(package.features.iter().filter_map(|feature| {
                     let name = names.text(feature.name);
-                    (name != "default").then(|| one(name))
+                    (name != "default").then(|| set(vec![name.to_owned()]))
                 }));
                 selected
             }
@@ -205,13 +189,119 @@ fn expand(
     };
     let (mut selected, mut seen) = (Vec::new(), FastSet::default());
     for entry in entries {
-        match entry.strip_prefix("mode:") {
+        match entry.first().and_then(|name| name.strip_prefix("mode:")) {
             Some(name) => selected.extend(mode(name)?),
-            None => selected.push(one(entry)),
+            None => {
+                // One set has one label, in each order of its features.
+                let mut names = entry.clone();
+                names.sort_unstable();
+                selected.push(set(names));
+            }
         }
     }
     selected.retain(|context| seen.insert(context.name.clone()));
     Ok(selected)
+}
+
+/// Each feature of `package`, and of each exclusive group only the first one.
+fn all(package: &Package, names: &Interner) -> Vec<String> {
+    let others: FastSet<_> = (package.feature_groups.iter())
+        .flat_map(|(_, members)| members.iter().skip(1))
+        .collect();
+    (package.features.iter())
+        .filter(|feature| !others.contains(&feature.name))
+        .map(|feature| names.text(feature.name).to_owned())
+        .collect()
+}
+
+/// The contexts of the check `targets` of `sr ci`: on each target of `[toolchain] targets`, the crates that users build
+/// of each package, with the feature sets of its `[policy.targets]`, else with its default features.
+///
+/// # Errors
+///
+/// An invalid retained package or feature policy. SR1003 for an entry of `[policy.targets]` that names no target of the
+/// project.
+pub fn targets(project: &Project, _: Option<&str>) -> Result<Vec<Context>, Failure> {
+    let listed = (project.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.targets);
+    let (mut contexts, mut errors) = (Vec::new(), Vec::new());
+    for package in &project.packages {
+        let package = package.decode()?;
+        let names = project.names.read();
+        for (target, _) in &package.target_policy {
+            if target != "*" && !listed.contains(target) {
+                let name = names.text(package.name);
+                let message = format!(
+                    "`[policy.targets]` of package `{name}` names `{target}`, which is no target of the project"
+                );
+                errors.push(
+                    Diagnostic::error("SR1003", message).help("add it to `[toolchain] targets`, or remove the entry"),
+                );
+            }
+        }
+        let base = Request {
+            kinds: KINDS.into_iter().filter(|kind| !kind.dev()).collect(),
+            once: true,
+            ..Request::default()
+        };
+        if !package.crates.iter().any(|krate| base.kinds.contains(&krate.kind)) {
+            continue;
+        }
+        for target in listed {
+            let stated = |name: &str| (package.target_policy.iter()).find(|(target, _)| target == name);
+            let policy = stated(target).or_else(|| stated("*"));
+            let base = Request {
+                target: Some(target.clone()),
+                ..base.clone()
+            };
+            let policy = policy.map_or(&FeaturePolicy::Mode("default"), |(_, policy)| policy);
+            contexts.extend(expand((&package, &names), policy, &base)?);
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(contexts),
+        false => Err(errors),
+    }
+}
+
+/// `request`, a doc request that names no feature, with the features that docs.rs gives the page of each root package
+/// ([`Package::page`]). So a local page shows the items of the public page. With no such table in a root package, the
+/// request stays, and it shares its plan with `sr check`.
+///
+/// # Errors
+///
+/// An invalid retained package.
+pub(crate) fn paged(project: &Project, request: Request) -> Result<Request, Failure> {
+    let (mut named, mut stated) = (Vec::new(), false);
+    for package in &project.packages {
+        let package = package.decode()?;
+        let names = project.names.read();
+        let name = names.text(package.name);
+        if !request.packages.is_empty() && !request.packages.iter().any(|root| root == name) {
+            continue;
+        }
+        let page = package.page();
+        stated |= page.is_some();
+        let page = page.unwrap_or_default();
+        let mut features = page.features;
+        if page.all_features {
+            features.extend(all(&package, &names));
+        } else if !page.no_default_features && package.features.iter().any(|one| names.text(one.name) == "default") {
+            features.push("default".to_owned());
+        }
+        // `x/f` names a feature of a dependency, as it does on the command line.
+        named.extend(features.into_iter().map(|feature| match feature.contains('/') {
+            true => feature,
+            false => format!("{name}/{feature}"),
+        }));
+    }
+    Ok(match stated {
+        true => Request {
+            features: Listed::new(named),
+            default_features: false,
+            ..request
+        },
+        false => request,
+    })
 }
 
 /// The MSRV context of each policy context of each package that states `rust-version`: its request with
@@ -268,7 +358,7 @@ pub fn promises(project: &Project, target: Option<&str>) -> Result<Vec<(String, 
         };
         context.request.msrv = Some(bound.clone());
         context.request.isolated = true;
-        context.request.kinds = REQUIRED.into_iter().filter(|kind| !kind.dev()).collect();
+        context.request.kinds = KINDS.into_iter().filter(|kind| !kind.dev()).collect();
         minimums.push(context);
     }
     Ok(promises.into_iter().map(|(name, _, promise)| (name, promise)).collect())

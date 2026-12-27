@@ -18,8 +18,8 @@ use census::{TRYBUILD, census, comments_of, fact_line};
 pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
 pub(crate) use members::FUZZ;
-use members::{APART, Member, outside};
-pub(in crate::project) use members::{CargoMember, CargoMembership, apart, glob};
+use members::{APART, Member, glob, outside};
+pub(in crate::project) use members::{CargoMember, CargoMembership, apart};
 #[cfg(feature = "toolchain")]
 pub(in crate::project) use package::flag_sources;
 use package::{flagged, lints_text, package_text};
@@ -47,9 +47,10 @@ use std::{
 };
 
 use super::{
-    CrateKind, Edition, Entry, Package,
+    CrateKind, Edition, Entry, Package, Profile,
     cargo::{self, CargoDep, CargoLint, CargoManifest, CargoWorkspace, Context},
     discover::{self, display},
+    manifest::{self, Role},
     rooted,
 };
 use crate::{
@@ -149,6 +150,41 @@ impl Query for KeepsCargoLock {
             return Ok(false);
         };
         crate::resolve::keeps_cargo_lock(file, cargo.as_bytes(), &completed)
+    }
+}
+
+/// The profiles with which `cargo install` builds the program of a package, in the native form, and the directory of the
+/// `Cargo.toml` that holds them: that of the workspace of the package, else that of the package. Cargo takes none of a
+/// project that installs the program. The key holds a base, the directory of the package from there, and the one above
+/// which the search for the workspace does not go.
+#[derive(Debug)]
+pub(crate) struct ProgramProfile;
+
+impl Query for ProgramProfile {
+    const NAME: &'static str = "ProgramProfile";
+    type Key = (Arc<Path>, PathBuf, Option<PathBuf>);
+    type Value = (PathBuf, Vec<Profile>);
+
+    async fn compute(cx: &mut Cx<'_>, (base, package, top): &Self::Key) -> Result<Self::Value, Failure> {
+        let (mut dir, mut cargo) = (package.clone(), cargo::load(cx, base, package).await?);
+        if cargo.workspace.is_none()
+            && let Some((above, _)) = cargo::workspace_above(cx, base, package, top.as_deref()).await?
+        {
+            (cargo, dir) = (cargo::load(cx, base, &above).await?, above);
+        }
+        cargo.profiles.retain(|(name, _)| name == "release");
+        let mut text = Text::new(false);
+        let sources: [(&str, &Profiles); 1] = [("Cargo.toml", &cargo.profiles)];
+        profiles_text((&sources, None), (&[], false), &mut text, &mut Vec::new());
+        let document = discover::parse(crate::MANIFEST, &text).map_err(|error| vec![error])?;
+        let draft = manifest::lower(
+            &document,
+            Role::Workspace,
+            crate::MANIFEST,
+            &text,
+            &mut cx.names().write(),
+        )?;
+        Ok((dir, draft.settings.profiles))
     }
 }
 

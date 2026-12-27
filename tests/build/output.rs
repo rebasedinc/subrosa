@@ -781,6 +781,7 @@ fn equal_editor_drafts_share_each_compile_between_private_copies() {
 
 /// Equal invalid drafts share the binary and harness checks. Discarding a source error runs each check twice.
 /// Treating its record as success hides the error. A repaired input must invalidate it even with unchanged draft bytes.
+/// The draft reads a variable of the shell of its caller, which can hold a secret. SR5086 names it and never its value.
 #[test]
 fn equal_invalid_drafts_share_errors_until_an_input_changes() {
     let scratch = Scratch::new("editor-invalid");
@@ -808,7 +809,8 @@ fn equal_invalid_drafts_share_errors_until_an_input_changes() {
     scratch.write("app/src/number.rs", "7\n");
     let fixed = drafted(draft(&scratch, "fixed", path, buffer));
     assert_eq!((fixed.0, started(&fixed.2, "app")), (Some(0), 2), "{}", fixed.1);
-    let end = Json::parse(fixed.1.trim());
+    assert!(fixed.1.contains("SR_EDITOR_CALLER") && !fixed.1.contains("private-caller-value"));
+    let end = Json::parse(fixed.1.lines().last().unwrap());
     assert_eq!(end.get("type").text(), "editor-check");
     assert_eq!(end.get("passed"), &Json::Bool(true));
     assert_eq!(fs::read(scratch.0.join(path)).unwrap(), saved);

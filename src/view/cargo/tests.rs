@@ -367,7 +367,7 @@ fn a_ui_case_is_no_target_of_cargo() {
         &Lock::default(),
         ("macros", "crates-io", ("subrosa.toml", "")),
         (|path| files.contains(&path), None, None),
-        &[],
+        (&[], |_: &[&str]| panic!("a library publishes no profile")),
     )
     .unwrap();
     assert_eq!(published, manifest);
@@ -516,8 +516,9 @@ fn the_metadata_names_each_built_file_that_a_dependency_needs() {
 /// need of built files that leaves a test with no word, or that stops a package with no line of its manifest, an
 /// index line whose registry no reader of an index knows, a readme by its path in the workspace, and metadata that is
 /// dropped or that does not read back. Oracle: the packaging rules and the manifest and lock formats of Cargo,
-/// by hand: `1` and 1.2.3 give `1.2.3`, `~1` and 1.4.0 give `~1, >=1.4.0`, and an `msrv` record 1.1.0 below a `default`
-/// record 1.2.0 gives `1.1.0`. The fields of the metadata of a publish are those of the web API of Cargo.
+/// by hand: `1` and 1.2.3 give `1.2.3`, `1` and 1.0.0 stay `1`, `~1` and 1.4.0 give `~1, >=1.4.0`, and an `msrv` record
+/// 1.1.0 below a `default` record 1.2.0 gives `1.1.0`. The fields of the metadata of a publish are those of the web API
+/// of Cargo.
 #[test]
 fn the_published_manifest_is_the_cargo_view_of_the_package() {
     let external = |name: &str, requirement: &str, registry: &str| {
@@ -600,7 +601,7 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
         ..Lock::default()
     };
     let indexed = line(&view, &lock, ("app", "crates-io"), &"0".repeat(64));
-    let internal = r#"{"name":"internal","req":"1.0.0","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","registry":"sparse+https://corp.test/index/","package":null}"#;
+    let internal = r#"{"name":"internal","req":"1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","registry":"sparse+https://corp.test/index/","package":null}"#;
     assert!(indexed.contains(internal), "{indexed}");
     let metadata = publish_metadata(
         &view,
@@ -630,7 +631,15 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
     let native = "[deps]\ntool = { member = \"util\", artifact = \"bin\", lib = true }\n";
     let needed = text.replace(r#""name":"tool","class":"test""#, r#""name":"tool","class":"normal""#);
     let form = ("app", "crates-io", ("app/subrosa.toml", native));
-    let errors = published(&read(&needed).unwrap(), &lock, form, (|_| true, None, None), &[]).unwrap_err();
+    let none = |_: &[&str]| Ok(String::new());
+    let errors = published(
+        &read(&needed).unwrap(),
+        &lock,
+        form,
+        (|_| true, None, None),
+        (&[], none),
+    )
+    .unwrap_err();
     let refused: Vec<_> = (errors.iter())
         .map(|error| {
             (
@@ -657,7 +666,11 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
         &lock,
         ("app", "crates-io", ("app/subrosa.toml", native)),
         (|path| files.contains(&path), Some("README.md"), Some("LICENSE")),
-        &staged,
+        (&staged, |locked: &[&str]| {
+            let mut locked = locked.to_vec();
+            locked.sort_unstable();
+            Ok(format!("\n[profile.release]\nlto = true\n# {}\n", locked.join(" ")))
+        }),
     )
     .unwrap();
     assert_eq!(
@@ -675,10 +688,11 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
             "\n[[bin]]\nname = \"app\"\npath = \"src/main.rs\"\nbench = false\n",
             "\n[features]\nfast = [\"x?/f\"]\n",
             "\n[dependencies]\n",
-            "internal = { version = \"1.0.0\", registry-index = \"sparse+https://corp.test/index/\" }\n",
+            "internal = { version = \"1\", registry-index = \"sparse+https://corp.test/index/\" }\n",
             "low = { version = \"1.1.0\" }\none = { version = \"1.2.3\" }\ntilde = { version = \"~1, >=1.4.0\" }\n",
-            "util = { version = \"0.3.1\" }\nx = { version = \"1.0.0\", optional = true }\n",
+            "util = { version = \"0.3.1\" }\nx = { version = \"1\", optional = true }\n",
             "\n[dev-dependencies]\nfixtures = { version = \"0.2.0\" }\n",
+            "\n[profile.release]\nlto = true\n# app fixtures internal low one tilde util x\n",
         )
     );
     let crates_io = "registry+https://github.com/rust-lang/crates.io-index";

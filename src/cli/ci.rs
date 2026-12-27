@@ -34,6 +34,7 @@ use crate::{
         export::Checked,
         query::{self, Held, Request},
     },
+    project::CrateKind,
     sys::rt,
     toolchain::Mode,
 };
@@ -95,6 +96,8 @@ const COMPILED: &str = "!kind:doctest !kind:ui";
 const FIXED: [&str; 5] = ["fixture", "failed", "since", "bless", "no-run"];
 /// The words of the command of the obligation `fuzz`, `sr test kind:fuzz`, which replays each corpus.
 const FUZZ: &str = "kind:fuzz";
+/// Why `targets` has nothing to check.
+const NO_TARGET: &str = "`[toolchain] targets` names no target";
 /// Why `msrv` has nothing to check.
 const NO_MINIMUM: &str = "no member states `rust-version`, so no minimum compiler is known";
 /// Why `fuzz` has nothing to replay: no fuzz crate.
@@ -351,29 +354,24 @@ pub(super) async fn ci(
         ..inputs.request()
     };
     let trial = only.is_none() && !sharded(parsed);
-    let native = rt::boxed(|| ci::native_project(runtime, &request, trial)).await.result;
-    let project = native.and_then(|native| {
-        let declared = match (&native, only) {
-            (Some(project), None) => crate::plan::contexts(project, None)?,
+    let declared = rt::boxed(|| ci::declared(runtime, &request, trial)).await.result;
+    let declared = declared.and_then(|declared| {
+        let contexts = match (declared.native, only) {
+            (true, None) => crate::plan::contexts(&declared.project, None)?,
             _ => Vec::new(),
         };
-        Ok((native, declared))
+        Ok((declared, contexts))
     });
     let mut ended = Vec::new();
     let only = only.map(|name| [name]);
-    let ran = match &project {
-        Ok((native, declared)) => {
-            let named = native
-                .as_ref()
-                .map_or(&[][..], |project| project.settings.required.as_slice());
-            let required = match (&only, named) {
+    let ran = match &declared {
+        Ok((declared, contexts)) => {
+            let project = &declared.project;
+            let required = match (&only, project.settings.required.as_slice()) {
                 (Some(only), _) => only.as_slice(),
                 (None, []) => DEFAULT,
                 (None, required) => required,
             };
-            let unbounded = native
-                .as_ref()
-                .is_some_and(|project| crate::plan::minimums(project, None).is_ok_and(|contexts| contexts.is_empty()));
             let mut wanted = Vec::new();
             for &obligation in crate::project::REQUIRED {
                 let stated = required.contains(&obligation);
@@ -381,7 +379,7 @@ pub(super) async fn ci(
                 if obligation == "test" {
                     // The check `test` covers each context that turns on what the default features turn on.
                     let others =
-                        (declared.iter()).filter(|context| !context.request.isolated && !(stated && context.default));
+                        (contexts.iter()).filter(|context| !context.request.isolated && !(stated && context.default));
                     let (tested, untested): (Vec<_>, Vec<_>) = others.cloned().partition(|context| context.tested);
                     let tests = stated || !tested.is_empty();
                     warned.extend(self::untested(&untested).filter(|_| tests && ci.shard.is_none()));
@@ -394,28 +392,35 @@ pub(super) async fn ci(
                     }));
                 }
             }
-            // `fuzz` with nothing to replay is missing, as `msrv` with no minimum compiler. A corpus that does not read
-            // keeps it, so that its replay reports the error.
-            let unfuzzed = match required.contains(&"fuzz") {
-                true => match rt::boxed(|| query::fuzzed(runtime, &request)).await.result {
-                    Ok((0, _)) => Some(NO_FUZZ_CRATE),
-                    Ok((_, 0)) => Some(NO_INPUT),
+            // A required check with nothing to do is missing. A corpus that does not read keeps `fuzz`, so that its replay
+            // reports the error.
+            let mut missing: Vec<Missing> = Vec::new();
+            if required.contains(&"fuzz") {
+                missing.extend(match rt::boxed(|| query::fuzzed(runtime, &request)).await.result {
+                    Ok((0, _)) => Some(("fuzz", NO_FUZZ_CRATE)),
+                    Ok((_, 0)) => Some(("fuzz", NO_INPUT)),
                     _ => None,
-                },
-                false => None,
-            };
+                });
+            }
+            if declared.targets.is_empty() {
+                missing.push(("targets", NO_TARGET));
+            }
+            if required.contains(&"msrv") && crate::plan::minimums(project, None).is_ok_and(|all| all.is_empty()) {
+                missing.push(("msrv", NO_MINIMUM));
+            }
             // A native project checks its tracked exports. A Cargo trial reads those files as inputs.
-            if only.is_none() && native.is_some() {
+            if only.is_none() && declared.native {
                 wanted.push(Check::of("export"));
+                warned.extend(uncovered(declared, required).filter(|_| ci.shard.is_none()));
             }
             let contexts = wanted.iter().filter(|check| check.context.is_some());
             let policy: Vec<String> = (required.iter().map(|&name| name.to_owned()))
                 .chain(contexts.map(Check::name))
                 .collect();
             super::reports(&warned, format, environment, (stdout, stderr));
+            let wanted = (&wanted[..], &missing[..], !declared.fuzz.is_empty());
             if planning {
                 let weighed = (policy.as_slice(), shards, &recorded);
-                let wanted = (&wanted[..], (unbounded, unfuzzed));
                 let what = (parsed, &request, bundle.is_some());
                 match rt::boxed(|| planned(runtime, what, wanted, weighed)).await {
                     Ok(((plan, unchecked), statuses)) => {
@@ -456,7 +461,6 @@ pub(super) async fn ci(
                 if checked.is_ok() {
                     let io = (&mut *stdout, &mut *stderr);
                     let modes = (format, environment, command.as_str());
-                    let wanted = (&wanted[..], (unbounded, unfuzzed));
                     ended = rt::boxed(|| run(runtime, parsed, &ci, wanted, modes, io)).await;
                 }
                 checked.map(|()| None)
@@ -559,14 +563,37 @@ pub(super) async fn ci(
     Err((errors, EXIT_FAILED))
 }
 
-/// Runs the command of each obligation of `wanted`, each in the session of `ci`, and gives how each one ended. `msrv`
-/// is missing when `unbounded`: no member states `rust-version`. `fuzz` is missing for the reason `unfuzzed`. `export`
-/// gives nothing when git tracks no path of the export. With a shard, each obligation with no item on it does not run.
+/// A required check that has nothing to do, and why.
+type Missing = (&'static str, &'static str);
+
+/// The requests of the obligation `check`: each crate of each member, and with `fuzzed` each fuzz crate, in the profile
+/// that gives it `cfg(fuzzing)`.
+fn each_crate(parsed: &Parsed, fuzzed: bool) -> Result<Vec<crate::plan::Request>, Failed> {
+    let request = plan::request(parsed, Mode::Check)?;
+    let fuzz = fuzzed.then(|| crate::plan::Request {
+        kinds: vec![CrateKind::Fuzz],
+        profile: "fuzz".to_owned(),
+        ..request.clone()
+    });
+    let kinds = crate::plan::KINDS.to_vec();
+    Ok(std::iter::once(crate::plan::Request { kinds, ..request })
+        .chain(fuzz)
+        .collect())
+}
+
+/// The request of the obligation `doc`: the page of each member, as `sr doc --workspace --no-deps` builds it.
+fn docs(parsed: &Parsed) -> Result<crate::plan::Request, Failed> {
+    Ok(plan::request(parsed, Mode::Check)?.documented(false, false))
+}
+
+/// Runs the command of each obligation of `wanted`, each in the session of `ci`, and gives how each one ended. Each one
+/// of `missing` has nothing to do. `fuzzed` tells whether a member has a fuzz crate. `export` gives nothing when git
+/// tracks no path of the export. With a shard, each obligation with no item on it does not run.
 async fn run(
     runtime: &rt::Context,
     parsed: &Parsed,
     ci: &Ci,
-    (wanted, (unbounded, unfuzzed)): (&[Check], (bool, Option<&'static str>)),
+    (wanted, missing, fuzzed): (&[Check], &[Missing], bool),
     (format, environment, command): (Format, Environment, &str),
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Vec<(Check, Status)> {
@@ -577,11 +604,8 @@ async fn run(
             .as_ref()
             .is_none_or(|shard| shard.items().any(|(_, item)| check.holds(item)))
     };
-    let executes = |name: &str| match name {
-        "fuzz" => unfuzzed.is_none(),
-        "msrv" => !unbounded,
-        _ => matches!(name, "check" | "test" | "features"),
-    };
+    let missing = |name: &str| missing.iter().find(|(check, _)| *check == name).map(|(_, why)| *why);
+    let executes = |name: &str| !matches!(name, "fmt" | "supply-chain" | "export") && missing(name).is_none();
     let mut checks: Vec<&Check> = wanted.iter().filter(assigned).collect();
     let first = checks.iter().any(|check| executes(check.obligation))
         && checks.iter().any(|check| check.obligation == "supply-chain");
@@ -605,8 +629,19 @@ async fn run(
             ..environment
         };
         let ran = match name {
-            "check" => {
-                Ok(rt::boxed(|| plan::plan(runtime, (parsed, shared), Mode::Check, format, environment, io)).await)
+            _ if let Some(why) = missing(name) => Err(why.to_owned()),
+            "check" | "doc" => {
+                let requests = match name {
+                    "check" => each_crate(parsed, fuzzed),
+                    _ => docs(parsed).map(|docs| vec![docs]),
+                };
+                let required = async |requests| {
+                    rt::boxed(|| plan::required(runtime, (parsed, ci), requests, format, environment, io)).await
+                };
+                Ok(match requests {
+                    Ok(requests) => required(requests).await,
+                    Err(failed) => Err(failed),
+                })
             }
             "test" => Ok(match &ci.bundle {
                 Some(bundled) => {
@@ -618,19 +653,17 @@ async fn run(
                     rt::boxed(|| plan::test(runtime, tests, Class::Shared, format, environment, io)).await
                 }
             }),
-            "fuzz" => match unfuzzed {
-                Some(reason) => Err(reason.to_owned()),
-                None => {
-                    let fuzz = (&worded(parsed, FUZZ), Some((ci, None)));
-                    Ok(rt::boxed(|| plan::test(runtime, fuzz, Class::Shared, format, environment, io)).await)
-                }
-            },
-            "features" => {
-                Ok(rt::boxed(|| plan::contexts(runtime, (parsed, shared), Set::Policy, format, environment, io)).await)
+            "fuzz" => {
+                let fuzz = (&worded(parsed, FUZZ), Some((ci, None)));
+                Ok(rt::boxed(|| plan::test(runtime, fuzz, Class::Shared, format, environment, io)).await)
             }
-            "msrv" if unbounded => Err(NO_MINIMUM.to_owned()),
-            "msrv" => {
-                Ok(rt::boxed(|| plan::contexts(runtime, (parsed, shared), Set::Msrv, format, environment, io)).await)
+            "features" | "targets" | "msrv" => {
+                let set = match name {
+                    "features" => Set::Policy,
+                    "targets" => Set::Targets,
+                    _ => Set::Msrv,
+                };
+                Ok(rt::boxed(|| plan::contexts(runtime, (parsed, shared), set, format, environment, io)).await)
             }
             "fmt" => Ok(rt::boxed(|| fmt::fmt(runtime, (parsed, shared), true, format, environment, io)).await),
             "export" => match rt::boxed(|| export::check(runtime, (parsed, shared), format, environment, io)).await {
@@ -982,18 +1015,22 @@ fn worded(parsed: &Parsed, words: &str) -> Parsed {
     }
 }
 
-/// `parsed` with the package and the features of `context`, as the command line of `sr test` gives them.
-fn within(parsed: &Parsed, context: Option<&crate::plan::Context>) -> Parsed {
+/// `parsed` with the package, the target and the features of `context`, as the command line of `sr test` or `sr check`
+/// gives them.
+pub(super) fn within(parsed: &Parsed, context: Option<&crate::plan::Context>) -> Parsed {
     let mut parsed = parsed.clone();
     if let Some(context) = context {
-        let [package, features, all, bare] = &super::surface::CONTEXT;
-        let request = &context.request;
-        parsed.options.push((package, Some(request.packages[0].clone())));
-        let set = if request.all_features { all } else { bare };
-        parsed.options.push((set, None));
-        if !context.features().is_empty() {
-            parsed.options.push((features, Some(context.features().join(","))));
-        }
+        let [package, target, features, all, bare] = &super::surface::CONTEXT;
+        let (request, named) = (&context.request, context.features());
+        let options = [
+            (package, true, Some(request.packages[0].clone())),
+            (target, request.target.is_some(), request.target.clone()),
+            (all, request.all_features, None),
+            (bare, !request.all_features && !request.default_features, None),
+            (features, !named.is_empty(), Some(named.join(","))),
+        ];
+        let given = options.into_iter().filter(|(_, given, _)| *given);
+        parsed.options.extend(given.map(|(option, _, value)| (option, value)));
     }
     parsed
 }
@@ -1009,6 +1046,38 @@ fn untested(contexts: &[crate::plan::Context]) -> Option<Diagnostic> {
             .note(labels.join(", "))
             .help("name each context whose tests must run in `test-features` of the `[policy]` of its package")
     })
+}
+
+/// SR4038 for what the project declares and no check of `required` covers: its targets, but for the target of each check
+/// that names none, then its fuzz crates.
+fn uncovered(declared: &ci::Declared, required: &[&str]) -> impl Iterator<Item = Diagnostic> {
+    let runs = |checks: &[&str]| checks.iter().any(|check| required.contains(check));
+    let here = declared.here.as_ref().filter(|_| runs(&["check", "test", "features"]));
+    let targets = (declared.targets.iter()).filter(|target| !runs(&["targets"]) && here != Some(target));
+    let fuzz = (declared.fuzz.iter()).filter(|_| !runs(&["check", "fuzz"]));
+    let warning = |names: Vec<String>, noun, help| {
+        (!names.is_empty()).then(|| {
+            let count = super::term::count(names.len(), noun);
+            Diagnostic::warning("SR4038", format!("no required check covers {count}"))
+                .note(names.join(", "))
+                .help(help)
+        })
+    };
+    let quoted = |name: &String| format!("`{name}`");
+    [
+        warning(
+            targets.map(quoted).collect(),
+            "target",
+            "add `targets` to `[policy] required`, or remove the target from `[toolchain] targets`",
+        ),
+        warning(
+            fuzz.map(quoted).collect(),
+            "fuzz crate",
+            "add `check` or `fuzz` to `[policy] required`",
+        ),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// `parsed` with `--locked`, which `--plan` and `--partition` imply, and `sr export --check`.
@@ -1060,23 +1129,25 @@ fn command(only: Option<&str>) -> String {
 /// The plan of the obligations `wanted` of the policy `policy` on at most `shards` shards. With
 /// `bundling`, the items of `test` hold no test that compiles when it runs. Each item that
 /// `recorded` weighs takes that weight. With the plan comes the SR4022 warning of each root that it gives no item. Then
-/// how each obligation ended in it: `Missing` with the reason when subrosa cannot check it or `unfuzzed` names one for
-/// `fuzz`, else `Passed`. A `Passed`
-/// obligation has no item when the check of each of its contexts leaves out each root. `export` is in the plan only
+/// how each obligation ended in it: `Missing` with the reason when it is one of `missing` or subrosa cannot check it,
+/// else `Passed`. A `Passed` obligation has no item when the check of each of its contexts leaves out each root. `export` is in the plan only
 /// when git tracks a path of the export, as one item.
 async fn planned(
     runtime: &rt::Context,
     (parsed, request, bundling): (&Parsed, &Request<'_>, bool),
-    (wanted, (unbounded, unfuzzed)): (&[Check], (bool, Option<&'static str>)),
+    (wanted, missing, fuzzed): (&[Check], &[Missing], bool),
     (policy, shards, recorded): (&[String], u32, &FastMap<B3, u64>),
 ) -> Result<((Plan, Vec<Diagnostic>), Vec<(Check, Status)>), Failed> {
     let (mut requests, mut single, mut ended) = (Vec::new(), Vec::new(), Vec::new());
     for check in wanted {
         let name = check.obligation;
         let status = match name {
+            _ if let Some((_, why)) = missing.iter().find(|(check, _)| *check == name) => {
+                Status::Missing((*why).to_owned())
+            }
             "check" => {
-                let request = plan::request(parsed, Mode::Check)?;
-                requests.push(wanted_of("check", None, request, Mode::Check));
+                let checks = each_crate(parsed, fuzzed)?.into_iter();
+                requests.extend(checks.map(|request| wanted_of("check", None, request, Mode::Check)));
                 Status::Passed
             }
             "test" => {
@@ -1092,36 +1163,32 @@ async fn planned(
                 });
                 Status::Passed
             }
-            "fuzz" => match unfuzzed {
-                Some(reason) => Status::Missing(reason.to_owned()),
-                // The items of `fuzz` are the roots that the words of its command take.
-                None => {
-                    let words = worded(parsed, FUZZ);
-                    let request = plan::tests(&words, Class::Shared)?;
-                    requests.push(Wanted {
-                        selector: plan::selector(&words)?,
-                        ..wanted_of("fuzz", None, request, Mode::Build)
-                    });
-                    Status::Passed
-                }
-            },
-            "msrv" if unbounded => Status::Missing(NO_MINIMUM.to_owned()),
-            "features" | "msrv" => {
-                let minimum = name == "msrv";
-                let derive: query::Derive = if minimum {
-                    crate::plan::minimums
-                } else {
-                    crate::plan::contexts
+            // The items of `fuzz` are the roots that the words of its command take.
+            "fuzz" => {
+                let words = worded(parsed, FUZZ);
+                let request = plan::tests(&words, Class::Shared)?;
+                requests.push(Wanted {
+                    selector: plan::selector(&words)?,
+                    ..wanted_of("fuzz", None, request, Mode::Build)
+                });
+                Status::Passed
+            }
+            "features" | "targets" | "msrv" => {
+                let derive: query::Derive = match name {
+                    "features" => crate::plan::contexts,
+                    "targets" => crate::plan::targets,
+                    _ => crate::plan::minimums,
                 };
                 for context in contexts(runtime, (parsed, request), derive).await? {
                     let mut wanted = wanted_of(name, None, context.request.clone(), Mode::Check);
-                    wanted.whole = !minimum;
+                    wanted.whole = name == "features";
                     wanted.context = Some(context);
                     requests.push(wanted);
                 }
                 Status::Passed
             }
-            "fmt" | "supply-chain" => {
+            // The pages of the crates link one another, so one shard builds them all.
+            "doc" | "fmt" | "supply-chain" => {
                 single.push(name);
                 Status::Passed
             }

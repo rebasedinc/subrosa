@@ -555,7 +555,7 @@ async fn based(
     let origins = engine.reclaim::<source::Origins>();
     let resolves = engine.reclaim::<resolve::Report>();
     engine.lend(resolve::Report {
-        locked: true,
+        locked: Some("--locked"),
         now: resolves.as_ref().map_or_else(resolve::instant, |resolves| resolves.now),
         jobs: resolves.as_ref().and_then(|resolves| resolves.jobs),
         update: None,

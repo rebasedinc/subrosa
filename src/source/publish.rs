@@ -2,15 +2,23 @@
 //! transaction with the registry: subrosa reads the index first, sends the archive once, proves an uncertain end from the
 //! index, and waits for the index to list the version.
 
-use std::{fs::File, time::Duration};
+use std::{fs::File, path::PathBuf, time::Duration};
 
-use super::{Location, Origins, sparse};
+use super::{
+    Archive, Location, Origins,
+    archive::{self, Bound, Failed, Feeds, Reading, Refused},
+    package::COMMIT,
+    sparse,
+};
 use crate::{
     diagnostic::Diagnostic,
+    digest::{B3, B3Stream, Sha256},
     format::{
         credential::Operation,
         index,
         json::{Event, Reader},
+        semver::Version,
+        tar,
     },
     sys::{
         net::client::{Class, Error, Method, Net, Request},
@@ -33,7 +41,9 @@ pub(crate) struct Home {
 #[derive(Debug)]
 pub(crate) struct Api {
     pub(crate) home: Home,
-    /// The root of its web API: the `api` of the `config.json` of its index.
+    /// The `config.json` of its index, which gives the URL of each archive.
+    config: index::Config,
+    /// The root of its web API: the `api` of that file.
     api: String,
 }
 
@@ -121,6 +131,65 @@ impl Home {
     }
 }
 
+/// The read of the files of an archive.
+struct Files {
+    reading: Reading,
+    checksum: Sha256,
+    /// The digest of the path, the mode, the size, and the bytes of each file so far.
+    digest: B3Stream,
+    /// Whether the file in progress is [`COMMIT`].
+    commit: bool,
+    /// The bytes that the entries declared, and their bound.
+    declared: u64,
+    bound: u64,
+}
+
+/// The digest of the files of the archive at `source`, which must have the SHA-256 `checksum`, without [`COMMIT`].
+async fn files(
+    runtime: &rt::Context,
+    net: &Net,
+    (source, token): (&archive::Source, Option<&str>),
+    checksum: Sha256,
+) -> Result<B3, Failed> {
+    let mut body = archive::Body::open(net, source, token).await?;
+    let state = Files {
+        reading: Reading::new(false),
+        checksum,
+        digest: B3Stream::default(),
+        commit: false,
+        declared: 0,
+        bound: archive::bound(body.length()),
+    };
+    let feeds: Feeds<Files, B3> = (
+        |files, batch| {
+            let mut take = |event: tar::Event<'_>| {
+                match event {
+                    tar::Event::Entry(entry) => {
+                        files.declared = files.declared.saturating_add(entry.size);
+                        if files.declared > files.bound {
+                            return Err(Refused::Bomb { bound: files.bound });
+                        }
+                        files.commit = entry.path.splitn(2, |&byte| byte == b'/').nth(1) == Some(COMMIT.as_bytes());
+                        if !files.commit {
+                            files.digest.update(&(entry.path.len() as u64).to_le_bytes());
+                            files.digest.update(entry.path);
+                            files.digest.update(&entry.mode.to_le_bytes());
+                            files.digest.update(&entry.size.to_le_bytes());
+                        }
+                    }
+                    tar::Event::Data(bytes) if !files.commit => files.digest.update(bytes),
+                    tar::Event::Data(_) | tar::Event::End => {}
+                }
+                Ok(())
+            };
+            batch.consume(|bytes| files.reading.feed(bytes, &mut take))
+        },
+        |files| files.reading.finish(files.checksum).map(|()| files.digest.digest()),
+    );
+    let (digest, _) = archive::stream(runtime, &mut body, state, feeds, Bound::Cpu).await?;
+    Ok(digest)
+}
+
 impl Api {
     /// The API of `registry`, from the index that it serves itself ([`Origins::home`]). `registries` is the root
     /// `[registries]`.
@@ -154,7 +223,7 @@ impl Api {
             }
         };
         let (home, config) = Home::of(runtime, origins, (registry, url)).await?;
-        let Some(api) = config.api else {
+        let Some(api) = &config.api else {
             return Err(Diagnostic::error(
                 "SR7008",
                 format!(
@@ -164,10 +233,42 @@ impl Api {
             )
             .help("a registry that takes a publish names the root of its web API in the `api` of its `config.json`"));
         };
-        Ok(Self {
-            home,
-            api: api.trim_end_matches('/').to_owned(),
-        })
+        let api = api.trim_end_matches('/').to_owned();
+        Ok(Self { home, config, api })
+    }
+
+    /// Whether the archive that the index lists with the checksum `listed` for the version of `archive` holds the files of
+    /// `archive`, whose bytes are in the file `blob`. [`COMMIT`] does not count: a later commit that changes no file of a
+    /// package gives the version that the registry holds.
+    ///
+    /// # Errors
+    ///
+    /// SR4008 or a failure of the network: the registry does not give an archive with that checksum.
+    pub(crate) async fn holds(
+        &self,
+        (runtime, net): (&rt::Context, &Net),
+        (archive, blob): (&Archive, PathBuf),
+        listed: &str,
+    ) -> Result<bool, Diagnostic> {
+        let checksum = crate::digest::unhex(listed).map(Sha256::from_bytes);
+        let Some((version, checksum)) = Version::parse(&archive.version).ok().zip(checksum) else {
+            return Err(Diagnostic::error(
+                "SR4008",
+                format!("`{listed}` of its index is no SHA-256"),
+            ));
+        };
+        let url = self.config.download(&archive.name, &version, listed);
+        let refused = |failed: Failed| {
+            failed.diagnostic(&url, |why| {
+                Diagnostic::error("SR4008", format!("the archive at `{url}` is refused: {why}"))
+            })
+        };
+        let (own, other) = (archive::Source::File(blob), archive::Source::Url(url.clone()));
+        let own = files(runtime, net, (&own, None), archive.sha256)
+            .await
+            .map_err(refused)?;
+        let other = files(runtime, net, (&other, self.home.read.as_deref()), checksum).await;
+        Ok(own == other.map_err(refused)?)
     }
 
     /// Sends the archive once: `PUT <api>/api/v1/crates/new` with the frame of the web API of Cargo, and the token of

@@ -6,9 +6,15 @@
 //! - the environment variable of the key
 //! - `--set <key>=<value>`
 //!
+//! `--set` also takes each key of the root `subrosa.toml`, with a value of TOML ([`Overrides`]). It changes the project of
+//! one run, and no file.
+//!
 //! Nothing walks directories to find more files.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::{
     cli::surface::SURFACE,
@@ -17,7 +23,7 @@ use crate::{
     engine::{Cx, Failure, Query, inputs::Env},
     format::{
         state::{Decoder, Persist, Writer, persist},
-        toml::Value,
+        toml::{self, TableKind, Value},
     },
     model::hash::FastMap,
 };
@@ -46,6 +52,17 @@ pub struct Setting {
     pub value: String,
     /// Where the value came from.
     pub origin: Origin,
+}
+
+impl Setting {
+    /// The value as TOML. That of a key of the root manifest is TOML already.
+    #[must_use]
+    pub fn toml(&self) -> String {
+        match known(&self.key) {
+            Some(_) => format!("{:?}", self.value),
+            None => self.value.clone(),
+        }
+    }
 }
 
 /// Each variable that configuration reads: that of each key, and those of the user directories.
@@ -167,7 +184,10 @@ pub fn settings(
                     set_value(&mut settings, &key, value.to_string(), Origin::File(path.to_path_buf()));
                 }
                 (Some(_), _) => errors.push(error(format!("`{key}` takes a string"), "not a string")),
-                (None, _) => errors.push(error(format!("unknown key `{key}`"), "unknown").help(suggest(&key))),
+                (None, _) => {
+                    let machine = SURFACE.keys.iter().map(|key| key.name);
+                    errors.push(error(format!("unknown key `{key}`"), "unknown").help(suggest(&key, machine)));
+                }
             }
         }
     }
@@ -182,21 +202,93 @@ pub fn settings(
     if errors.is_empty() { Ok(settings) } else { Err(errors) }
 }
 
-/// Applies `--set` overrides to `settings`.
+/// Applies `--set` overrides to `settings`. A key of the root manifest keeps the TOML text of its value.
 ///
 /// # Errors
 ///
-/// SR1016 for each unknown key.
+/// SR1016 for each unknown key, and for a key of the manifest whose value is no value of TOML.
 pub fn apply(settings: &mut Vec<Setting>, set: &[(String, String)]) -> Result<(), Vec<Diagnostic>> {
     let mut errors = Vec::new();
     for (name, value) in set {
         match known(name) {
             Some(_) => set_value(settings, name, value.clone(), Origin::Set),
-            None => {
-                errors.push(Diagnostic::error("SR1016", format!("`--set {name}`: no such key")).help(suggest(name)))
-            }
+            None => match declared(name, value) {
+                Ok((path, value)) => {
+                    let path: Vec<String> = path.iter().map(|name| toml::key(name)).collect();
+                    set_value(settings, &path.join("."), value, Origin::Set);
+                }
+                Err(error) => errors.push(error),
+            },
         }
     }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// The key of the root manifest that `--set <name>=<value>` gives: each name on its path, and the TOML text of its
+/// value.
+///
+/// # Errors
+///
+/// SR1016 for a key that no root manifest has, and for a text that is no key and value of TOML.
+fn declared(name: &str, value: &str) -> Result<(Vec<String>, String), Diagnostic> {
+    // The option splits at its first `=`, which can be in a quoted name, such as `target."cfg(target_os=\"linux\")"`.
+    let text = format!("{name}={value}");
+    let invalid = || {
+        let error = Diagnostic::error("SR1016", format!("`--set {text}` is not one key and one value of TOML"));
+        match value.chars().all(|c| c.is_alphanumeric() || "-_./+".contains(c)) {
+            true => error.help(format!(
+                "write a text in quotes: `--set '{name}={}'`",
+                toml::quote(value)
+            )),
+            false => error,
+        }
+    };
+    let document = toml::parse(text.as_bytes()).map_err(|_| invalid())?;
+    let (mut path, mut table) = (Vec::new(), document.root());
+    let value = loop {
+        let mut entries = document.entries(table);
+        let (Some((key, node)), None) = (entries.next(), entries.next()) else {
+            return Err(invalid());
+        };
+        path.push(key.name.to_string());
+        match &node.value {
+            Value::Table(held) if held.kind == TableKind::Dotted => table = held,
+            Value::Table(held) if held.kind != TableKind::Inline => return Err(invalid()),
+            _ => break text.get(node.span.range()).unwrap_or_default().to_owned(),
+        }
+    };
+    let top = super::manifest::TOP.iter().map(|key| key.name);
+    if !top.clone().any(|top| top == path[0]) {
+        let names = SURFACE.keys.iter().map(|key| key.name).chain(top);
+        return Err(Diagnostic::error("SR1016", format!("`--set {name}`: no such key")).help(suggest(name, names)));
+    }
+    Ok((path, value))
+}
+
+/// The options of `set` that give a key of the machine.
+pub(crate) fn machine_keys(set: &[(String, String)]) -> Vec<(String, String)> {
+    (set.iter())
+        .filter(|(name, _)| known(name).is_some())
+        .cloned()
+        .collect()
+}
+
+/// The name of each option of `set` that gives a key of the root manifest.
+pub(crate) fn manifest_keys(set: &[(String, String)]) -> impl Iterator<Item = &str> {
+    (set.iter())
+        .filter(|(name, _)| known(name).is_none())
+        .map(|(name, _)| name.as_str())
+}
+
+/// Refuses each key of the root manifest among `set`, for the reason `why`.
+///
+/// # Errors
+///
+/// SR1016 for each such key.
+pub(crate) fn no_manifest_keys(set: &[(String, String)], why: &str) -> Result<(), Vec<Diagnostic>> {
+    let errors: Vec<Diagnostic> = manifest_keys(set)
+        .map(|name| Diagnostic::error("SR1016", format!("`--set {name}`: {why}")))
+        .collect();
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
@@ -244,18 +336,14 @@ pub fn registries(settings: &[Setting]) -> Vec<&str> {
     names
 }
 
-fn suggest(name: &str) -> String {
-    let names = SURFACE.keys.iter().map(|key| key.name);
-    match closest(name, names) {
+fn suggest(name: &str, names: impl Iterator<Item = &'static str> + Clone) -> String {
+    match closest(name, names.clone()) {
         Some(close) => format!("did you mean `{close}`?"),
-        None => format!(
-            "the keys are: {}",
-            SURFACE.keys.iter().map(|key| key.name).collect::<Vec<_>>().join(", ")
-        ),
+        None => format!("the keys are: {}", names.collect::<Vec<_>>().join(", ")),
     }
 }
 
-/// Sets the key `name` to `value`, in the order of the surface.
+/// Sets the key `name` to `value`, in the order of the surface. The keys of the root manifest come last.
 pub(crate) fn set_value(settings: &mut Vec<Setting>, name: &str, value: String, origin: Origin) {
     settings.retain(|setting| setting.key != name);
     settings.push(Setting {
@@ -263,7 +351,7 @@ pub(crate) fn set_value(settings: &mut Vec<Setting>, name: &str, value: String, 
         value,
         origin,
     });
-    settings.sort_by_cached_key(|setting| (known(&setting.key), setting.key.clone()));
+    settings.sort_by_cached_key(|setting| (known(&setting.key).unwrap_or(usize::MAX), setting.key.clone()));
 }
 
 /// The effective value of each machine key in one operation, which the operation lends to the engine for [`Machine`].
@@ -286,6 +374,53 @@ impl Query for Machine {
         let settings = cx.lent::<Settings>();
         Ok(settings.and_then(|settings| value(&settings.0, key)).map(str::to_owned))
     }
+}
+
+/// Each key that `--set` gives to the manifest of a workspace root in the [`Settings`] that the operation lent, in their
+/// order: the names on its path, and the TOML text of its value. It has no stamp, as [`Machine`] has none.
+#[derive(Debug)]
+pub struct Overrides;
+
+impl Query for Overrides {
+    const NAME: &'static str = "Overrides";
+    const INPUT: bool = true;
+    type Key = Arc<Path>;
+    type Value = Vec<(Vec<String>, String)>;
+
+    async fn compute(cx: &mut Cx<'_>, _root: &Arc<Path>) -> Result<Self::Value, Failure> {
+        let settings = cx.lent::<Settings>();
+        Ok((settings.iter().flat_map(|settings| &settings.0))
+            .filter(|setting| known(&setting.key).is_none())
+            .filter_map(|setting| declared(&setting.key, &setting.value).ok())
+            .collect())
+    }
+}
+
+/// The text of the root manifest `text` with each key of `overrides`. A text that does not parse comes back as it is,
+/// because its parse gives the error.
+///
+/// # Errors
+///
+/// SR1016 for a key that holds tables, which one value cannot replace.
+pub(super) fn overridden(text: &str, overrides: &[(Vec<String>, String)]) -> Result<String, Vec<Diagnostic>> {
+    let mut text = text.to_owned();
+    for (path, value) in overrides {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let Some((name, table)) = path.split_last() else {
+            continue;
+        };
+        match toml::edit::set(&text, table, name, value) {
+            Ok(edited) => text = edited,
+            Err(toml::edit::Refused::Invalid) => return Ok(text),
+            Err(_) => {
+                let message = format!("`--set {}`: the manifest gives it as a table", path.join("."));
+                return Err(vec![
+                    Diagnostic::error("SR1016", message).help("set each key of the table"),
+                ]);
+            }
+        }
+    }
+    Ok(text)
 }
 
 /// The machine configuration as the engine sees it: the config file at the

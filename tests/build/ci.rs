@@ -38,7 +38,8 @@ use std::process::Stdio;
 /// writes none: with no lock, it is SR6008. Catches an item lost or given twice, a shard with no item, a prerequisite
 /// counted as an item, a plan that depends on the path of its checkout, a shard that runs another source, and a plan
 /// that writes the lock after it binds the worktree. Oracle: the roots of the fixture, by hand: the check of `app` and
-/// `util`, the tests of both, the doctests of `util`, the test `greet`, and the MSRV context of `util`.
+/// `util`, of the unit tests of both and of the test `greet`, a run of these tests and of the doctests of `util`, and the
+/// MSRV context of `util`.
 #[test]
 fn sr_ci_plans_each_item_on_one_shard_and_binds_its_source() {
     let (release, sysroot) = old_rustc();
@@ -69,7 +70,10 @@ fn sr_ci_plans_each_item_on_one_shard_and_binds_its_source() {
         work,
         [
             "check app bin",
+            "check app bin test",
+            "check greet test test",
             "check util lib",
+            "check util lib test",
             "features",
             "fmt",
             "msrv util lib msrv 1.78.0",
@@ -81,12 +85,12 @@ fn sr_ci_plans_each_item_on_one_shard_and_binds_its_source() {
     );
     let items: Vec<(String, u64, String)> = assignments(&first);
     assert!(items.iter().all(|(_, shard, _)| (1..=3).contains(shard)), "{items:?}");
-    // Each shard holds at least one item, so 20 shards of 9 items are 9.
+    // Each shard holds at least one item, so 20 shards of 12 items are 12.
     let capped = sr(&scratch.0, &["ci", "--plan", "--shards", "20", "--format", "json"]);
     let capped = String::from_utf8(capped.stdout).unwrap();
     assert_eq!(
         Json::parse(records(&capped, "ci-plan")[0]).get("shards"),
-        &Json::Number(9)
+        &Json::Number(12)
     );
     assert_eq!(
         obligations(&first),
@@ -247,17 +251,15 @@ fn sr_ci_shards_cover_the_plan_and_give_the_outcome_of_one_run() {
     );
     git::run(&scratch.0, &["commit", "-q", "-a", "-m", "fail"]);
     let (statuses, codes, whole) = round();
-    // Each test runs in each run, and each feature context checks the changed test `greet` again. The check and the MSRV
-    // context reuse each result.
+    // Each test runs in each run. The check and each feature context check the changed test `greet` again. The check and
+    // the MSRV context reuse each other result.
     let failed: Vec<&String> = statuses.iter().filter(|status| status.ends_with(" failed")).collect();
     assert_eq!(failed, ["test greet test test failed"]);
     let compiles = statuses
         .iter()
         .filter(|status| ["check ", "msrv "].iter().any(|of| status.starts_with(of)));
-    assert!(
-        compiles.clone().all(|status| status.ends_with(" reused")),
-        "{statuses:?}"
-    );
+    let ran: Vec<&String> = compiles.filter(|status| !status.ends_with(" reused")).collect();
+    assert_eq!(ran, ["check greet test test ran"], "{statuses:?}");
     assert_eq!((codes.iter()).filter(|code| **code == Some(1)).count(), 1, "{codes:?}");
     assert_eq!(
         whole,
@@ -812,16 +814,21 @@ fn a_bundle_refuses_each_test_that_needs_its_build_host() {
 /// Contract: a shard of any size runs, and gives the outcome of one `sr ci`. Each query key of a shard holds the
 /// digest of the roots of its items, so its size does not follow their count. Catches a key that holds the ID of each
 /// root: past about 1,000 roots it passes the bound of a query key, and the shard fails with a false SR0013. Oracle:
-/// `sr ci` of the same commit in a second store, and the fixture by hand. The library of `util` and 1,099 `bin` crates
-/// of `app` are 1,100 roots. The library has a type error, so its item fails, and no `bin` item starts. The
-/// diagnostics and the item statuses carry the test: the exit code and the obligation are equal with a false SR0013.
+/// `sr ci` of the same commit in a second store, and the fixture by hand. The library of `util`, its unit tests, and
+/// 1,098 `bin` crates of `app` with no tests are 1,100 roots. The library has a type error, so its two items fail, and no
+/// `bin` item starts. The diagnostics and the item statuses carry the test: the exit code and the obligation are equal
+/// with a false SR0013.
 #[test]
 fn sr_ci_shard_of_1100_roots_gives_the_outcome_of_one_run() {
     let scratch = required("ci-roots", r#"["check"]"#);
     scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str {\n    1\n}\n");
     let mut app = "[package]\nname = \"app\"\n\n[deps]\nutil = true\n".to_owned();
-    for bin in 1..=1099 {
-        writeln!(app, "\n[crates.bin{bin}]\nkind = \"bin\"\npath = \"src/main.rs\"").unwrap();
+    for bin in 1..=1098 {
+        writeln!(
+            app,
+            "\n[crates.bin{bin}]\nkind = \"bin\"\npath = \"src/main.rs\"\ntest = false"
+        )
+        .unwrap();
     }
     scratch.write("app/subrosa.toml", &app);
     scratch.write(".gitignore", "/store/\n/target/\n");
@@ -841,8 +848,8 @@ fn sr_ci_shard_of_1100_roots_gives_the_outcome_of_one_run() {
         })
         .collect();
     statuses.sort();
-    let mut expected: Vec<String> = (1..=1099).map(|bin| format!("check bin{bin} bin cancelled")).collect();
-    expected.push("check util lib failed".to_owned());
+    let mut expected: Vec<String> = (1..=1098).map(|bin| format!("check bin{bin} bin cancelled")).collect();
+    expected.extend(["check util lib failed", "check util lib test failed"].map(str::to_owned));
     expected.sort();
     assert_eq!(statuses, expected);
 }
@@ -2072,7 +2079,8 @@ fn cargo_ci_refuses_a_build_input_that_changes_between_reads() {
 /// adds `test` runs the tests. Catches a session for each check, which reads a second capture of the inputs, an
 /// obligation that an empty change set waives, a stale result that counts as passed, an obligation of an old policy, a
 /// test run that no policy asks for, and a line for each feature context. Oracle: the fixture of `util` and `app`,
-/// whose check compiles two actions, the `rust-version` of `util`, and the policies that the test writes.
+/// whose check compiles two crates and the unit tests of each, the `rust-version` of `util`, and the policies that the
+/// test writes.
 #[test]
 fn sr_ci_runs_each_required_check_and_reuses_each_validated_result() {
     let (release, sysroot) = old_rustc();
@@ -2108,11 +2116,13 @@ fn sr_ci_runs_each_required_check_and_reuses_each_validated_result() {
     scratch.write(".gitignore", "/store/\n/target/\n");
     git::run(&scratch.0, &["add", "-A"]);
     git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
-    let since = scratch.sr(&["check", "--since", "HEAD", "--format", "json"]);
+    let since = scratch.sr(&["--set", &local, "ci", "--since", "HEAD", "--format", "json"]);
     let since = String::from_utf8(since.stdout).unwrap();
-    assert_eq!(
-        selections(&since),
-        ["app bin omitted unchanged -", "util lib omitted unchanged -"]
+    assert_eq!(obligations(&since), each);
+    let choices = selections(&since);
+    assert!(
+        !choices.is_empty() && choices.iter().all(|choice| choice.ends_with(" omitted unchanged -")),
+        "{choices:?}"
     );
     let warm = ci(0);
     assert_eq!(obligations(&warm), each);
@@ -2125,7 +2135,7 @@ fn sr_ci_runs_each_required_check_and_reuses_each_validated_result() {
     let stderr = String::from_utf8(github.stderr).unwrap();
     assert_eq!(github.status.code(), Some(0), "{stderr}");
     let lines = github_results(&stderr, ["check", "features", "msrv", "fmt", "ci"]);
-    assert!(lines[0].ends_with("2 units reused"), "{stderr}");
+    assert!(lines[0].ends_with("4 units reused"), "{stderr}");
     assert!(lines[4].ends_with("4 checks"), "{stderr}");
     let loads = fs::read_to_string(&trace).unwrap().matches("\"state read\"").count();
     assert_eq!(loads, 1, "each check runs in the session of the first");
@@ -2326,6 +2336,246 @@ fn sr_ci_runs_the_tests_of_a_package_in_each_context_that_it_names() {
     let untested = told(&stdout, "SR4032");
     let named = "`app: default`, `util: none`, `util: feature:std`\n";
     assert!(untested.starts_with(named), "{untested}");
+
+    // With no check `test`, a context of the default features runs the tests with those features.
+    policy("test-features = [\"mode:default\"]\n");
+    let library = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\n#[test]\nfn has_std() {\n    \
+                   assert!(cfg!(feature = \"std\"));\n}\n";
+    scratch.write("util/src/lib.rs", library);
+    let (code, stdout) = ci("whole", &[]);
+    let passed = ["check passed", "test in util: default passed"].map(str::to_owned);
+    assert_eq!((code, obligations(&stdout)), (Some(0), passed.to_vec()), "{stdout}");
+}
+
+/// Contract: the check `check` of `sr ci` takes each crate of each member, also a fuzz crate, which gets
+/// `cfg(fuzzing)`. SR4038 names each fuzz crate that no required check covers.
+/// Catches a test, a bench, an example or a fuzz crate that does not compile and passes CI, and a fuzz crate that fails
+/// because the library lacks what it gives to fuzzers.
+/// Oracle: the one crate that each case breaks. `cargo check --workspace --all-targets` fails for each one but the fuzz
+/// crate, and `cargo fuzz check`, which sets `cfg(fuzzing)`, fails for that one.
+#[test]
+fn sr_ci_checks_each_crate_of_each_member() {
+    let scratch = required("ci-crates", r#"["check"]"#);
+    let util = "[package]\nname = \"util\"\n\n[crates.parse]\nkind = \"fuzz\"\npath = \"fuzz/parse.rs\"\n";
+    scratch.write("util/subrosa.toml", util);
+    let library = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\n#[cfg(fuzzing)]\npub fn seed() {}\n";
+    scratch.write("util/src/lib.rs", library);
+    let crates = [
+        ("util/tests/main.rs", "util", "fn main() {}\n"),
+        ("util/benches/speed.rs", "speed", "fn main() {}\n"),
+        ("util/examples/show.rs", "show", "fn main() {}\n"),
+        ("util/fuzz/parse.rs", "parse", "fn main() {\n    util::seed();\n}\n"),
+        (
+            "app/src/main.rs",
+            "app",
+            "fn main() {\n    println!(\"{}\", util::greet());\n}\n",
+        ),
+    ];
+    for (path, _, text) in crates {
+        scratch.write(path, text);
+    }
+    // The exit code, and each crate that a build of the check names as failed. A program and its unit tests have one name.
+    let ci = || {
+        let (code, stdout) = scratch.sr_in("store", &["ci", "--format", "json"]);
+        let builds = records(&stdout, "build").into_iter().map(Json::parse);
+        let mut failed: Vec<String> = builds
+            .flat_map(|build| {
+                let failed = build.get("failed").texts();
+                failed.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            })
+            .collect();
+        failed.dedup();
+        (code, failed)
+    };
+    assert_eq!(ci(), (Some(0), Vec::new()));
+    for (path, krate, text) in crates {
+        scratch.write(path, "fn main() {\n    missing();\n}\n");
+        assert_eq!(ci(), (Some(1), vec![krate.to_owned()]), "{path}");
+        scratch.write(path, text);
+    }
+    let root = manifest(&["util", "app"], "\n[policy]\nrequired = [\"fmt\"]\n");
+    scratch.write("subrosa.toml", &root);
+    let (_, stdout) = scratch.sr_in("store", &["ci", "--format", "json"]);
+    let told = diagnostics_of(&stdout);
+    let warning = told.iter().find(|one| one.get("code").text() == "SR4038").unwrap();
+    assert_eq!(warning.get("message").text(), "no required check covers 1 fuzz crate");
+    assert_eq!(warning.get("notes").texts(), ["`util/parse`"]);
+}
+
+/// Contract: on a toolchain that is not nightly, the check `check` leaves out a crate that only a nightly compiler reads,
+/// and SR4022 names it. The shards of a plan do the same.
+/// Catches a project that passed CI and now fails for its bench with `#![feature(test)]`, a crate that stays out in
+/// silence, and an item of a plan that no shard can run.
+/// Oracle: rustc 1.78.0 refuses the attribute (E0554), so the check cannot compile the bench, and it compiles the two
+/// other crates.
+#[test]
+fn sr_ci_check_leaves_out_a_crate_for_a_nightly_compiler() {
+    let (release, sysroot) = old_rustc();
+    let local = format!("toolchains.{release}={sysroot}");
+    let scratch = required("ci-crates-nightly", r#"["check"]"#);
+    let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    scratch.write("subrosa.toml", &root.replace(pinned::channel(), release));
+    for member in ["util", "app"] {
+        let package = format!("[package]\nname = \"{member}\"\nedition = \"2021\"\n");
+        let deps = if member == "app" {
+            "\n[deps]\nutil = { path = \"../util\" }\n"
+        } else {
+            ""
+        };
+        scratch.write(&format!("{member}/subrosa.toml"), &format!("{package}{deps}"));
+    }
+    scratch.write("util/benches/speed.rs", "#![feature(test)]\nfn main() {}\n");
+    scratch.write(".gitignore", "/store/\n/target/\n");
+    assert_eq!(scratch.sr(&["--set", &local, "check"]).status.code(), Some(0));
+    git::run(&scratch.0, &["init", "-q"]);
+    git::run(&scratch.0, &["add", "-A"]);
+    git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
+    let ([planned, shard, whole], code) = partitioned(&scratch, &["--set", &local]);
+    assert_eq!((code, obligations(&whole)), (Some(0), vec!["check passed".to_owned()]));
+    assert_eq!(obligations(&shard), obligations(&whole));
+    let warned: Vec<String> = (diagnostics_of(&whole).iter())
+        .map(|one| format!("{} {}", one.get("code").text(), one.get("message").text()))
+        .collect();
+    let message = "crate `speed` (bench) of package `util` needs a nightly compiler, so no required context checks it";
+    assert_eq!(warned, [format!("SR4022 {message}")]);
+    let work: Vec<String> = assignments(&planned).into_iter().map(|(_, _, work)| work).collect();
+    let each = [
+        "check app bin",
+        "check app bin test",
+        "check util lib",
+        "check util lib test",
+    ];
+    assert_eq!(work, each);
+}
+
+/// Contract: the check `targets` of `sr ci` checks the crates that users build on each target of `[toolchain] targets`,
+/// with the default features, or with the feature sets of `[policy.targets]` of the package. Its error gives the command
+/// that checks the package again. SR4038 names each target that no required check covers, but not the target of the
+/// other checks. SR1003 refuses an entry for a target that the project does not have.
+/// Catches an error on another target that passes CI, a package that the project does not build there and that fails, and
+/// an entry with a wrong name that checks nothing.
+/// Oracle: the fixture by hand. The library of `util` has no `core` on WebAssembly, and it uses a crate that does not
+/// exist when its feature `std` is on there. So it compiles there only with no feature, and `app` never does.
+#[test]
+fn sr_ci_checks_each_target_of_the_project() {
+    let scratch = Scratch::new("ci-targets");
+    let guest = "wasm32-unknown-unknown";
+    let linked = scratch.0.parent().unwrap().join("linked");
+    let host = super::support::linked(&linked, pinned::sysroot(), &[guest]);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let root = |required: &str| {
+        let more = format!("targets = [\"{host}\", \"{guest}\"]\n\n[policy]\nrequired = [\"{required}\"]\n");
+        scratch.write("subrosa.toml", &manifest(&["util", "app"], &more));
+    };
+    let wasm = "target_family = \"wasm\"";
+    let library = format!(
+        "#![cfg_attr({wasm}, feature(no_core), no_core)]\n#[cfg(all({wasm}, feature = \"std\"))]\nuse missing as _;\n\
+         #[cfg(not({wasm}))]\npub fn greet() -> &'static str {{\n    \"hi\"\n}}\n"
+    );
+    scratch.write("util/src/lib.rs", &library);
+    let policies = |util: &str, app: &str| {
+        let features = "[features]\ndefault = [\"std\"]\nstd = []\n";
+        let table = |entry: &str| match entry {
+            "" => String::new(),
+            entry => format!("\n[policy.targets]\n{entry}\n"),
+        };
+        let package = format!("[package]\nname = \"util\"\n\n{features}{}", table(util));
+        scratch.write("util/subrosa.toml", &package);
+        let package = "[package]\nname = \"app\"\n\n[deps]\nutil = { path = \"../util\" }\n";
+        scratch.write("app/subrosa.toml", &format!("{package}{}", table(app)));
+    };
+    // The exit code, the outcome of each check, and each diagnostic of subrosa with its notes and its help.
+    let ci = || {
+        let (code, stdout) = scratch.sr_in("store", &["--set", &key, "ci", "--format", "json"]);
+        let told: Vec<String> = (diagnostics_of(&stdout).iter())
+            .filter(|one| one.get("code").text().starts_with("SR"))
+            .map(|one| {
+                let lines = [one.get("notes").texts(), one.get("help").texts()].concat().join(" / ");
+                format!("{} {} / {lines}", one.get("code").text(), one.get("message").text())
+            })
+            .collect();
+        let contexts: Vec<String> = (records(&stdout, "context").into_iter().map(Json::parse))
+            .map(|context| {
+                ["package", "policy", "target"]
+                    .map(|key| context.get(key).text().to_owned())
+                    .join(" ")
+            })
+            .collect();
+        (code, obligations(&stdout), told, contexts)
+    };
+    policies("", "");
+    root("check");
+    let (code, ended, told, _) = ci();
+    assert_eq!((code, ended), (Some(0), vec!["check passed".to_owned()]));
+    let help = "add `targets` to `[policy] required`, or remove the target from `[toolchain] targets`";
+    assert_eq!(
+        told,
+        [format!("SR4038 no required check covers 1 target / `{guest}` / {help}")]
+    );
+    root("targets");
+    let (code, ended, told, _) = ci();
+    assert_eq!((code, ended), (Some(1), vec!["targets failed".to_owned()]));
+    let failed = format!(
+        "SR5003 build failed · 1 crate had errors (util) / in context `util: default on {guest}` / compile it again with \
+         `sr check -p util --target {guest}`"
+    );
+    assert!(told.contains(&failed), "{told:?}");
+    policies(&format!("{guest} = \"none\""), &format!("{guest} = []"));
+    let (code, ended, told, contexts) = ci();
+    assert_eq!((code, ended), (Some(0), vec!["targets passed".to_owned()]), "{told:?}");
+    assert_eq!(told, Vec::<String>::new());
+    let each = [
+        format!("app default {host}"),
+        format!("util default {host}"),
+        format!("util none {guest}"),
+    ];
+    assert_eq!(contexts, each);
+    policies("wasm32-wasip1 = \"none\"", "\"*\" = []");
+    let (code, _, told, _) = ci();
+    assert_eq!(code, Some(1), "{told:?}");
+    let message = "`[policy.targets]` of package `util` names `wasm32-wasip1`, which is no target of the project";
+    assert!(told[0].starts_with(&format!("SR1003 {message}")), "{told:?}");
+}
+
+/// Contract: the check `doc` of `sr ci` builds the page of each member with the lints of the project and the features of
+/// its page on docs.rs. Its error names the table that selects those features.
+/// Catches a broken link that passes CI, also one that only the public page shows.
+/// Oracle: rustdoc warns of a link to no item, and the root `[lints]` denies each warning.
+#[test]
+fn sr_ci_checks_the_page_of_each_member() {
+    let scratch = Scratch::new("ci-doc");
+    scratch.root(
+        &["util", "app"],
+        "\n[policy]\nrequired = [\"doc\"]\n\n[lints]\nwarnings = \"deny\"\n",
+    );
+    let util =
+        "[package]\nname = \"util\"\n\n[features]\npage = []\n\n[package.metadata.docs.rs]\nall-features = true\n";
+    scratch.write("util/subrosa.toml", util);
+    for (link, code, ended) in [("greet", 0, "doc passed"), ("missing", 1, "doc failed")] {
+        let library = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n";
+        let paged = format!("/// As [`{link}`].\n#[cfg(feature = \"page\")]\npub fn paged() {{}}\n");
+        scratch.write("util/src/lib.rs", &format!("{library}{paged}"));
+        let (found, stdout) = scratch.sr_in("store", &["ci", "--format", "json"]);
+        assert_eq!(
+            (found, obligations(&stdout)),
+            (Some(code), vec![ended.to_owned()]),
+            "{stdout}"
+        );
+        let notes: Vec<String> = (diagnostics_of(&stdout).iter())
+            .filter(|one| one.get("code").text() == "SR5003")
+            .flat_map(|one| {
+                one.get("notes")
+                    .texts()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let named = notes
+            .iter()
+            .any(|note| note.starts_with("`[package.metadata.docs.rs]` gives the features"));
+        assert_eq!(named, code == 1, "{notes:?}");
+    }
 }
 
 /// A missing RustSec snapshot, minimum compiler, or fuzz crate cannot pass CI.
@@ -2435,7 +2685,8 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
     git::run(&scratch.0, &["init", "-q"]);
     git::run(&scratch.0, &["add", "-A"]);
     git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
-    let (code, plan) = scratch.sr_in("plan", &["ci", "--plan", "--shards", "2", "--format", "json"]);
+    // With as many shards as items, each item runs alone. With fewer, the digests of the items decide who shares one.
+    let (code, plan) = scratch.sr_in("plan", &["ci", "--plan", "--shards", "9", "--format", "json"]);
     assert_eq!(code, Some(0), "{plan}");
     let items = assignments(&plan);
     let shard = |name| items.iter().find(|(_, _, work)| work == name).unwrap().1;
@@ -2448,7 +2699,7 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
         &[
             "ci",
             "--partition",
-            &format!("{build}/2"),
+            &format!("{build}/{}", items.len()),
             "--plan-file",
             path.to_str().unwrap(),
         ],
@@ -2460,7 +2711,7 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
     );
     let (code, allowed) = scratch.sr_in("warm", &["ci", "--locked", "--format", "json"]);
     assert_eq!(code, Some(0), "{allowed}");
-    assert_eq!(checks(&allowed), [3]);
+    assert_eq!(checks(&allowed), [4]);
     policy("'check','supply-chain'", "affected", affected);
     refuse("warm", &["ci", "--locked"]);
     refuse("warm", &["check", "--locked"]);
@@ -3434,7 +3685,7 @@ fn own_machine_a_slow_ci_check_prints_a_plain_checkpoint() {
     let rows: Vec<_> = stderr.lines().collect();
     assert_eq!(rows.len(), 3, "{stderr}");
     assert!(
-        rows[0].starts_with("check        running ") && rows[0].ends_with("1 of 4 actions completed"),
+        rows[0].starts_with("check        running ") && rows[0].ends_with("1 of 6 actions completed"),
         "{stderr}"
     );
     assert!(rows[1].starts_with("check        passed "), "{stderr}");
@@ -3508,7 +3759,8 @@ fn sr_ci_in_github_actions_shows_each_failure_once() {
         seed == Some("") || seeded.is_some_and(|seed| seed.len() == 16 && seed.chars().all(|c| c.is_ascii_hexdigit())),
         "{log}"
     );
-    for command in ["sr check --workspace", "sr test --workspace --no-run"] {
+    let kinds = "--kind lib --kind bin --kind test --kind bench --kind example --kind cdylib --kind staticlib";
+    for command in [&format!("sr check --workspace {kinds}"), "sr test --workspace --no-run"] {
         let help = format!("= help: compile it again with `{command}`\n");
         assert_eq!(log.matches(&help).count(), 1, "{log}");
     }
@@ -3532,14 +3784,17 @@ fn sr_ci_in_github_actions_shows_each_failure_once() {
 /// `selection` records do. JSON output in GitHub Actions writes no annotation and no summary. Catches a renderer that
 /// reads a second source, a span off by a line or a column, a relative file in an annotation, a reused warning with no
 /// annotation, a note of rustc as an annotation, a missing check that passes or leaves the summary, and GitHub output in
-/// JSON. Oracle: the fixture, read by hand: `idle` is at line 5, column 4 of `util/src/lib.rs`, and `"no"` at line 11,
-/// column 22. The check of `util` and `app` reuses two results, no member states `rust-version`, and an edit of
-/// `util` selects `util` for its change and `app` for its dependency.
+/// JSON. Oracle: the fixture, read by hand: `idle` is at line 5, column 4 of `util/src/lib.rs`, and `"no"` at line 8,
+/// column 20, which only the feature `typed` compiles. The check of `util`, `app` and the unit tests of both reuses four
+/// results, no member states `rust-version`, and an edit of `util` selects `util` for its change and `app` for its
+/// dependency.
 #[test]
 fn sr_ci_gives_one_outcome_and_one_span_in_each_renderer() {
-    let scratch = required("ci-output", r#"["check", "test", "msrv"]"#);
-    let lib = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\nfn idle() {}\n\n#[cfg(test)]\nmod tests {\n    \
-               #[test]\n    fn typed() {\n        let _: u32 = \"no\";\n    }\n}\n";
+    let scratch = required("ci-output", r#"["check", "features", "msrv"]"#);
+    let util = "[package]\nname = \"util\"\n\n[features]\ntyped = []\n\n[policy]\nfeatures = [\"typed\"]\n";
+    scratch.write("util/subrosa.toml", util);
+    let lib = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\nfn idle() {}\n\n\
+               #[cfg(feature = \"typed\")]\nconst COUNT: u32 = \"no\";\n";
     scratch.write("util/src/lib.rs", lib);
     let summary = scratch.0.parent().unwrap().join("ci-output-summary.md");
     fs::remove_file(&summary).unwrap_or_default();
@@ -3569,13 +3824,13 @@ fn sr_ci_gives_one_outcome_and_one_span_in_each_renderer() {
         spans.dedup();
         spans
     };
-    let wanted = ["error util/src/lib.rs:11:22", "warning util/src/lib.rs:5:4"];
+    let wanted = ["error util/src/lib.rs:8:20", "warning util/src/lib.rs:5:4"];
 
     let (code, json, stderr) = github(&["ci", "--format", "json"]);
     assert_eq!((code, summary.exists()), (Some(1), false), "{json}");
     let commands = json.lines().chain(stderr.lines()).filter(|line| line.starts_with("::"));
     assert_eq!(commands.count(), 0, "{json}{stderr}");
-    assert_eq!(obligations(&json), ["check passed", "test failed", "msrv missing"]);
+    assert_eq!(obligations(&json), ["check passed", "features failed", "msrv missing"]);
     let spans = (records(&json, "diagnostic").into_iter().map(Json::parse)).filter_map(|record| {
         let message = record.get("message");
         let primary = |span: &&Json| matches!(span.get("is_primary"), Json::Bool(true));
@@ -3602,7 +3857,7 @@ fn sr_ci_gives_one_outcome_and_one_span_in_each_renderer() {
     assert!(
         stderr
             .lines()
-            .any(|line| line.starts_with("check        passed ") && line.ends_with("2 units reused")),
+            .any(|line| line.starts_with("check        passed ") && line.ends_with("4 units reused")),
         "{stderr}"
     );
     // Where human output or the log of GitHub says that a diagnostic of rustc is: the `-->` line below its heading.
@@ -3668,7 +3923,7 @@ fn sr_ci_gives_one_outcome_and_one_span_in_each_renderer() {
     let rows = table(&section);
     let row = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect::<Vec<String>>();
     let missing = "missing: no member states `rust-version`, so no minimum compiler is known";
-    for wanted in [["check", "passed"], ["test", "failed"], ["msrv", missing]] {
+    for wanted in [["check", "passed"], ["features", "failed"], ["msrv", missing]] {
         assert!(rows.contains(&row(&wanted)), "{section}");
     }
     let builds: Vec<Vec<String>> = (records(&json, "build").into_iter().map(Json::parse))
@@ -3684,7 +3939,7 @@ fn sr_ci_gives_one_outcome_and_one_span_in_each_renderer() {
             ]
         })
         .collect();
-    assert_eq!(builds[0], row(&["dev", "0", "2"]), "{json}");
+    assert_eq!(builds[0], row(&["dev", "0", "4"]), "{json}");
     for build in &builds {
         assert!(rows.iter().any(|row| row.starts_with(build)), "{build:?} {section}");
     }
@@ -3697,6 +3952,8 @@ fn sr_ci_gives_one_outcome_and_one_span_in_each_renderer() {
     scratch.write(".gitignore", "/store/\n/target/\n");
     git::run(&scratch.0, &["add", "-A"]);
     git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
+    // The selection reads the recorded build of its own request.
+    assert_eq!(scratch.sr(&["check"]).status.code(), Some(0));
     scratch.write("util/src/lib.rs", &lib.replace("\"hi\"", "\"hey\""));
     fs::remove_file(&summary).unwrap();
     let since = scratch.sr(&["check", "--since", "HEAD", "--format", "json"]);

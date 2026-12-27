@@ -470,9 +470,9 @@ impl Persist for FeaturePolicy {
                 e.tag(0);
                 e.str(mode);
             }
-            Self::List(names) => {
+            Self::List(sets) => {
                 e.tag(1);
-                names.encode(e);
+                sets.encode(e);
             }
         }
     }
@@ -516,6 +516,7 @@ persist!(Package {
     apart,
     feature_policy,
     test_policy,
+    target_policy,
     replaced,
     skipped
 });
@@ -555,6 +556,7 @@ impl Persist for ProfileSettings {
 persist!(Profile {
     name,
     inherits,
+    cfg,
     own,
     deps,
     host,
@@ -922,6 +924,7 @@ persist!(PackageDraft {
     apart,
     feature_policy,
     test_policy,
+    target_policy,
     refs
 });
 

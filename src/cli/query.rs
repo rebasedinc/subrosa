@@ -28,7 +28,7 @@ use crate::{
     ops::query::{self, Answer, Declared, Request, Run, State},
     project::{
         Dep, DepClass, Package, Project, Source, Target,
-        config::{Origin, Setting},
+        config::{self, Origin, Setting},
     },
     sys::{fs::slashed, rt},
     toolchain::Basis,
@@ -95,6 +95,23 @@ pub(super) fn inputs(parsed: &Parsed) -> Result<Inputs, Failed> {
         set,
         counts: Arc::default(),
     })
+}
+
+/// Writes a `config` record for each key of the root manifest that `--set` gives, because no file of the project names it.
+pub(super) fn overrides(parsed: &Parsed, stdout: &mut impl Write) -> Result<(), Failed> {
+    let mut set = inputs(parsed)?.set;
+    let machine = config::machine_keys(&set);
+    set.retain(|key| !machine.contains(key));
+    let mut settings = Vec::new();
+    config::apply(&mut settings, &set).map_err(|errors| (errors, EXIT_FAILED))?;
+    let mut line = Writer::new();
+    for setting in &settings {
+        // A closed output ends the results. It is not a failure.
+        if records::line(stdout, &mut line, |w| setting_members(w, setting)).is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The value of `--target`: the name of a built-in target. subrosa reads no target specification file yet.
@@ -326,12 +343,12 @@ pub(super) async fn config(
         let written = match format {
             Format::Human if explain => writeln!(
                 stdout,
-                "{} = {:?}  # {}",
+                "{} = {}  # {}",
                 setting.key,
-                setting.value,
+                setting.toml(),
                 origin(&setting.origin)
             ),
-            Format::Human => writeln!(stdout, "{} = {:?}", setting.key, setting.value),
+            Format::Human => writeln!(stdout, "{} = {}", setting.key, setting.toml()),
             Format::Json => records::line(stdout, &mut line, |w| setting_members(w, setting)),
         };
         // A closed output ends the results. It is not a failure.

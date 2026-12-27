@@ -640,6 +640,10 @@ pub struct Observation {
     pub(crate) settings: Vec<(OsString, OsString)>,
 }
 
+/// Reads a line of the standard output of a child that runs tests in rounds: the count of the tests that start there, 0
+/// where the last ones ended, else `None`.
+pub type Round = fn(&[u8]) -> Option<u32>;
+
 /// One child process to run.
 #[derive(Clone, Debug)]
 pub struct ProcessSpec {
@@ -655,6 +659,9 @@ pub struct ProcessSpec {
     pub dir: PathBuf,
     /// The time after which the child stops with [`Status::Deadline`].
     pub deadline: Option<Duration>,
+    /// For a child that runs tests in rounds, `deadline` is the time of one test. From a count of this reader on, the
+    /// child has that many times `deadline`. It has no end outside a round, where rustdoc compiles.
+    pub rounds: Option<Round>,
     /// Whether the caller reads the standard output. Else it goes to the null device, and the result holds none.
     pub stdout: bool,
     /// The bytes of the standard input, of any length, which the supervisor writes as the pipe takes them, beside the
@@ -727,6 +734,7 @@ impl ProcessSpec {
             env,
             dir,
             deadline: None,
+            rounds: None,
             stdout: true,
             stdin: None,
             terminal: true,
@@ -1564,16 +1572,30 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         }
     }
     let input = input.zip(spec.stdin.as_deref());
+    let lines = || -> io::Result<Lines> {
+        Ok(Lines {
+            partial: context.capture_buffers().vec(0)?,
+            long: false,
+        })
+    };
+    let rounds = match spec.rounds.zip(spec.deadline) {
+        Some((read, limit)) => Some(Rounds {
+            lines: lines()?,
+            read,
+            limit,
+            started: None,
+        }),
+        None => None,
+    };
+    let deadline = spec.deadline.filter(|_| rounds.is_none());
     let streams = Streams {
         captures: [
             Capture::new(context.capture_buffers())?,
             Capture::new(context.capture_buffers())?,
         ],
-        lines: Lines {
-            partial: context.capture_buffers().vec(0)?,
-            long: false,
-        },
+        lines: lines()?,
         line,
+        rounds,
         disk: context.spool(),
     };
     let exit_wake = Arc::new(ExitWake {
@@ -1602,12 +1624,12 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         stop: Box::pin(stop),
         admission: Box::pin(token.lost(context)),
         admission_failed: false,
-        timer: Box::pin(sleep(spec.deadline.unwrap_or(NEVER))),
+        timer: Box::pin(sleep(deadline.unwrap_or(NEVER))),
         workload,
         id,
         sampling: Box::pin(sleep(Duration::ZERO)),
         input,
-        deadline: spec.deadline.is_some(),
+        deadline: deadline.is_some(),
         ending: None,
         exited: None,
         wait: Backoff::new(LINGER),
@@ -1791,22 +1813,37 @@ type Input = OverlappedPipe<tokio::process::ChildStdin>;
 
 type Pipe = Pin<Box<dyn AsyncRead + Send>>;
 
-/// Where the output of a child goes: a capture for each stream, and each line of standard error to the caller.
+/// Where the output of a child goes: a capture for each stream, each line of standard error to the caller, and each line
+/// of standard output to the rounds of its tests.
 struct Streams<'d, L> {
     captures: [Capture; 2],
     lines: Lines,
     line: L,
+    rounds: Option<Rounds>,
     disk: &'d Budget,
+}
+
+/// The rounds of the tests of a child ([`ProcessSpec::rounds`]).
+struct Rounds {
+    lines: Lines,
+    read: Round,
+    limit: Duration,
+    /// The tests of the round that started or ended since the supervisor set its timer.
+    started: Option<u32>,
 }
 
 impl<L: FnMut(&[u8])> Streams<'_, L> {
     /// Keeps `chunk` of stream `index`: 0 is standard output, and 1 is standard error.
     fn keep(&mut self, index: usize, chunk: &[u8]) -> io::Result<()> {
         self.captures[index].append(chunk, self.disk)?;
-        if index == 1 {
-            self.lines.feed(chunk, &mut self.line)?;
+        match (index, &mut self.rounds) {
+            (0, Some(rounds)) => {
+                let (read, started) = (rounds.read, &mut rounds.started);
+                rounds.lines.feed(chunk, &mut |line| *started = read(line).or(*started))
+            }
+            (0, None) => Ok(()),
+            _ => self.lines.feed(chunk, &mut self.line),
         }
-        Ok(())
     }
 }
 
@@ -1906,6 +1943,19 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
                 *pipe = None;
                 self.end(tree, Status::CaptureFailed);
             }
+        }
+        if self.exited.is_none()
+            && self.ending.is_none()
+            && let Some(rounds) = &mut streams.rounds
+            && let Some(tests) = rounds.started.take()
+        {
+            self.deadline = tests > 0;
+            let time = if self.deadline {
+                rounds.limit.saturating_mul(tests).min(NEVER)
+            } else {
+                NEVER
+            };
+            self.timer.as_mut().reset(Instant::now() + time);
         }
         if self.exited.is_none()
             && self.exit_woke(cx)

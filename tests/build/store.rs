@@ -816,9 +816,9 @@ fn a_revision_entry_keys_only_the_compiles_that_read_it() {
 /// newer build of its request. The shards of one plan share no root, so the state keeps the builds of its last run,
 /// which a plan of `sr ci` weighs. Catches a state that keeps each selection for 256 revisions, so that the state of the
 /// store of one CI shard grows with each run, and a state that keeps only the newest selection. Oracle: the
-/// rule. With no recorded build, a plan gives each shard that `--shards` allows, so each shard of 2 holds one root. A
-/// selection whose records the state keeps builds again with no `Built` query in its trace. One whose records went
-/// computes `Built` again, and finds each action in the store.
+/// rule. With no recorded build, a plan gives each shard that `--shards` allows, so each shard of 4 holds one root: a
+/// crate, or its unit tests. A selection whose records the state keeps builds again with no `Built` query in its trace.
+/// One whose records went computes `Built` again, and finds each action in the store.
 #[test]
 fn a_selection_that_a_newer_build_overlaps_leaves_the_state() {
     let scratch = required("overlap", r#"["check"]"#);
@@ -827,7 +827,7 @@ fn a_selection_that_a_newer_build_overlaps_leaves_the_state() {
     git::run(&scratch.0, &["init", "-q"]);
     git::run(&scratch.0, &["add", "-A"]);
     git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
-    assert_eq!(scratch.sr(&["check"]).status.code(), Some(0));
+    assert_eq!(scratch.sr(&["ci"]).status.code(), Some(0));
     let outside = scratch.0.parent().unwrap();
     // Runs the shard of `shards` that checks `unit`. Returns its compiled and reused counts and whether it computed
     // its build.
@@ -871,16 +871,16 @@ fn a_selection_that_a_newer_build_overlaps_leaves_the_state() {
         (counts, built)
     };
     let reused = [0, 2];
-    assert_eq!(shard("2", "app"), (reused, true));
-    assert!(shard("2", "util").1);
+    assert_eq!(shard("4", "app"), (reused, true));
+    assert!(shard("4", "util").1);
     assert_eq!(
-        shard("2", "app"),
+        shard("4", "app"),
         (reused, false),
         "a newer shard of the plan holds no root of it"
     );
     assert!(shard("1", "app").1);
     assert_eq!(
-        shard("2", "app"),
+        shard("4", "app"),
         (reused, true),
         "the shard of each root holds `app` too"
     );

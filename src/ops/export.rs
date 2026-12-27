@@ -29,6 +29,9 @@ use std::path::Path;
 /// file and removes none.
 pub const LEGACY: &str = "rust-toolchain";
 
+/// Why the export takes no key of the root manifest from `--set`.
+const OVERRIDDEN: &str = "an export holds only the keys of the manifest";
+
 /// What `sr export` did.
 #[derive(Debug)]
 pub struct Exported {
@@ -43,6 +46,9 @@ pub struct Exported {
 /// for such a file that is a link or below a link, SR5032 for an input that changed, and SR5045 for a file that the
 /// command cannot write.
 pub async fn export(runtime: &rt::Context, request: &Request<'_>) -> Answer<Exported> {
+    if let Err(errors) = project::config::no_manifest_keys(request.set, OVERRIDDEN) {
+        return Answer::failed(errors);
+    }
     Session::found(runtime, request, async |session, root| {
         session.lend_resolves(request.locked);
         written(session, runtime, root).await
@@ -355,6 +361,24 @@ async fn inner(cx: &mut Cx<'_>, root: &Root, path: &str) -> Result<bool, Failure
 /// command runs alone. SR5001 when no store is configured, and the errors of the export when git tracks a path of it and
 /// it does not render, such as SR3014.
 pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Checked, u64, Vec<Diagnostic>)> {
+    // The checks of `sr ci` take each key of `--set`, and the export takes none, so its check has a session of its own.
+    let set = project::config::machine_keys(request.set);
+    let alone = Request {
+        set: &set,
+        held: None,
+        ..*request
+    };
+    let request = match (set.len() == request.set.len(), request.held) {
+        (true, _) => request,
+        (false, Some(_)) => &alone,
+        (false, None) => {
+            return Answer::failed(
+                project::config::no_manifest_keys(request.set, OVERRIDDEN)
+                    .err()
+                    .unwrap_or_default(),
+            );
+        }
+    };
     // Git keeps its notes in the store, and runs no hook of it.
     Session::stored(runtime, request, "check the export", async |session, root, _| {
         session.lend_resolves(request.locked);

@@ -19,6 +19,7 @@ pub mod depinfo;
 pub mod directives;
 pub mod edits;
 pub mod events;
+pub mod gitignore;
 pub mod gzip;
 pub mod index;
 pub mod json;

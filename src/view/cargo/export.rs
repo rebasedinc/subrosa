@@ -24,7 +24,7 @@ use crate::{
         self, BUILTIN_PROFILES, CrateKind, GitRef, Lint, Outline, ProfileSettings, Settings, Source, THIRD_PARTY,
         TestSettings, between,
     },
-    sys::fs::normal,
+    sys::fs::{normal, slashed},
     view::read::{Bind, Dep, Package, Target, View, cargo_fuzz},
 };
 
@@ -238,7 +238,7 @@ fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
         return Cow::Borrowed(view);
     }
     let mut built = view.clone();
-    let mut apart = Vec::new();
+    let (mut apart, mut unwritten) = (Vec::new(), Vec::new());
     let declared = built.packages.iter_mut().zip(&view.packages);
     for (package, native) in declared.filter(|(package, _)| package.member) {
         let second = renamed((view, &lookup), inputs, native);
@@ -266,6 +266,7 @@ fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
             .collect();
         if !fuzz.is_empty() && fuzz.len() == package.crates.len() {
             apart.push((package.dir.clone(), package.name.clone()));
+            unwritten.push(package.dir.clone());
         }
         package.crates.retain(|krate| krate.kind != "fuzz");
         package
@@ -286,6 +287,16 @@ fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
         built.members_form.retain(|entry| entry != dir);
         if !built.exclude.contains(dir) {
             built.exclude.push(dir.clone());
+        }
+    }
+    // Cargo takes a directory with no `Cargo.toml` as a part of the package around it.
+    for dir in unwritten.iter().map(Path::new) {
+        let around = (built.packages.iter_mut())
+            .filter_map(|package| Some((slashed(dir.strip_prefix(&package.dir).ok()?), package)))
+            .filter(|(_, package)| package.member)
+            .min_by_key(|(path, _)| path.len());
+        if let Some((path, package)) = around {
+            package.exclude.push(format!("/{path}"));
         }
     }
     let names: FastMap<&str, &str> = (view.records.iter())
@@ -628,7 +639,8 @@ pub(crate) fn manifest_of(dir: &str) -> String {
 ///
 /// # Errors
 ///
-/// SR3014 for two entries of one dependency of one table that differ: the `deps` of two crates of the package.
+/// SR3014 for two entries of one dependency of one table that differ: the `deps` of two crates of the package. SR3014
+/// too for an `exclude` that gives a file back beside `include`.
 fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Result<String, Diagnostic> {
     let mut kept = package.clone();
     kept.version.get_or_insert_with(|| "0.0.0".to_owned());
@@ -660,7 +672,20 @@ fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Resu
     };
     let mut first = first.into_iter();
     kept.deps.retain(|_| first.next().unwrap_or(false));
-    let mut text = manifest(&kept, |dep| entry(members, package, dep));
+    // A package that no registry takes keeps the two keys that it has.
+    let private = package.publish.as_deref() == Some(&[]) && package.include.is_empty() && package.exclude.is_empty();
+    let lists = match private {
+        true => Some(Default::default()),
+        false => crate::source::cargo_lists(&package.include, &package.exclude),
+    };
+    let Some((include, exclude)) = lists else {
+        let message = format!(
+            "`{}`: `exclude` gives a file back with `!`, and Cargo reads no `exclude` beside `include`",
+            manifest_of(&package.dir)
+        );
+        return Err(no_cargo_form(message).help("write each pattern of the files in `include`"));
+    };
+    let mut text = manifest(&kept, (&include, &exclude), |dep| entry(members, package, dep));
     text.push_str(&member_lints(package, &settings.lints));
     Ok(text)
 }
@@ -1067,6 +1092,47 @@ fn class_tables(
     text
 }
 
+/// The `[profile.release]` that a published program needs, because `cargo install` reads no other profile: the settings of
+/// `release` in the project that differ from those of Cargo, then its tables. `locked` names each package of the
+/// `Cargo.lock` of the program, itself first. Each other member there is a dependency for Cargo, so its table keeps the
+/// settings of the project where those of a dependency differ.
+///
+/// # Errors
+///
+/// The names cannot take a flag.
+pub(crate) fn program_profile(
+    (view, names, settings): (&View, &Names, &Settings),
+    locked: &[&str],
+) -> io::Result<String> {
+    let release = |profiles| resolve(names, profiles, "release");
+    let (Some((base, classes, packages)), Some((_, [cargo, ..], _))) = (release(&settings.profiles)?, release(&[])?)
+    else {
+        return Ok(String::new());
+    };
+    let resolved = ("release".to_owned(), base, classes, packages);
+    let names = &names.read();
+    let mut tables = own_tables(names, &resolved);
+    tables.retain(|(table, _)| !matches!(table, Table::Package(package) if !locked.contains(package)));
+    let dependency = tables[0].1.clone();
+    for member in (locked.iter().skip(1)).filter(|name| view.member(name).is_some()) {
+        match (tables.iter_mut()).find(|(table, _)| *table == Table::Package(member)) {
+            Some((_, keys)) => keys.extend(&dependency),
+            None => tables.push((Table::Package(member), dependency.clone())),
+        }
+    }
+    let cargo = keys(names, &cargo);
+    let own: Vec<String> = (keys(names, &resolved.2[0]).into_iter())
+        .filter(|key| !cargo.contains(key))
+        .map(|(key, value)| format!("{key} = {value}\n"))
+        .collect();
+    let header = if own.is_empty() { "" } else { "\n[profile.release]\n" };
+    Ok(format!(
+        "{header}{}{}",
+        own.concat(),
+        class_tables(view, names, &resolved, &tables)
+    ))
+}
+
 /// The `[profile.<name>]` tables of each profile: the effective first-party settings, then each class and package table.
 /// Cargo merges the class and package tables of a profile into each profile that inherits it ([`parent`]). So a table
 /// also writes each key that a table of a parent writes, with the value of its own profile.
@@ -1182,6 +1248,10 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
                 &format!("the coverage instrumentation of {profile}"),
                 "Cargo has no key for coverage instrumentation.",
             ));
+        }
+        if declared.iter().any(|table| !table.cfg.is_empty()) {
+            let cargo = "Cargo has no key for the cfgs of a profile: pass each one with `--cfg` in `RUSTFLAGS`.";
+            lines.push(left_out(root, &format!("`cfg` of {profile}"), cargo));
         }
         // cargo-fuzz gives the flags of the profile `fuzz` through `RUSTFLAGS`.
         if *base == "fuzz" {

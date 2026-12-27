@@ -111,7 +111,7 @@ fn query_prints_the_declared_facts() {
     let a = concat!(
         r#"{"type":"package","name":"a","dir":"crates/a","domain":"default","version":"0.1.0","publish":[],"#,
         r#""edition":"2024","rust-version":null,"license":null,"description":null,"repository":null,"homepage":null,"#,
-        r#""documentation":null,"keywords":[],"categories":[],"readme":null,"license-file":null,"metadata":null,"#,
+        r#""documentation":null,"keywords":[],"categories":[],"readme":null,"license-file":null,"include":[],"exclude":[],"metadata":null,"#,
         r#""links":null,"default-run":null,"#,
         r#""crates":[{"name":"a","kind":"lib","path":"src/lib.rs","edition":"2024","discovered":true,"harness":false,"requires":[],"#,
         r#""test":true,"doctest":true,"doc":true,"set":null}],"#,
@@ -121,7 +121,7 @@ fn query_prints_the_declared_facts() {
         r#""target":{"external":{"name":"serde","version":"^1","source":{"registry":"crates-io"}}},"#,
         r#""features":[],"default-features":true,"optional":false,"public":false,"when":null,"cfg":[]}],"#,
         r#""features":[{"name":"default","enables":["x"]},{"name":"x","enables":[]}],"feature-groups":[],"cfgs":[],"lints":[],"#,
-        r#""workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"replaced":[]}"#,
+        r#""workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"target-feature-policy":{},"replaced":[]}"#,
     );
     let b_crates = concat!(
         r#"[{"name":"b","kind":"lib","path":"src/lib.rs","edition":"2024","discovered":true,"harness":false,"requires":[],"#,
@@ -133,14 +133,14 @@ fn query_prints_the_declared_facts() {
         concat!(
             r#"{{"type":"package","name":"b","dir":"crates/b","domain":"default","version":null,"publish":[],"#,
             r#""edition":"2024","rust-version":null,"license":null,"description":null,"repository":null,"homepage":null,"#,
-            r#""documentation":null,"keywords":[],"categories":[],"readme":null,"license-file":null,"metadata":null,"#,
+            r#""documentation":null,"keywords":[],"categories":[],"readme":null,"license-file":null,"include":[],"exclude":[],"metadata":null,"#,
             r#""links":null,"default-run":null,"#,
             r#""crates":{},"deps":[{{"name":"log","class":"normal","crate":null,"#,
             r#""target":{{"external":{{"name":"log","version":null,"#,
             r#""source":{{"git":"https://example.com/log","tag":"v1"}}}}}},"features":[],"default-features":true,"#,
             r#""optional":false,"public":false,"when":null,"cfg":[]}}],"features":[{{"name":"fast","enables":[]}}],"#,
             r#""feature-groups":[],"cfgs":[{{"name":"loom","values":[]}}],"lints":[],"workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"#,
-            r#""replaced":[]}}"#,
+            r#""target-feature-policy":{{}},"replaced":[]}}"#,
         ),
         b_crates
     );
@@ -152,13 +152,18 @@ fn query_prints_the_declared_facts() {
     let full = format!("{view}\n{a}\n{b}\n{domain}\n");
     assert_eq!(scratch.query(&["query", "--format", "json"]), full, "cold");
     assert_eq!(scratch.query(&["query", "--format", "json"]), full, "warm");
-    // A warm run loads the state, computes nothing again, and stats each of the nine inputs with no read.
+    // A warm run loads the state, computes nothing again, and stats each of the nine inputs with no read. The keys of
+    // `--set` have no stamp, so each run reads them again. JSON escapes the text of their root once more.
     let state = state_file(&scratch.0.join("store"))
         .display()
         .to_string()
         .replace('\\', "\\\\");
+    let set = format!("Overrides({:?})", fixture())
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(&fixture().display().to_string(), "<root>");
     let run = format!(
-        r#"{{"type":"run","state":"loaded {state}","recomputed":[],"reread":[],"statted":9,"read":0,"parsed":0}}"#
+        r#"{{"type":"run","state":"loaded {state}","recomputed":[],"reread":["{set}"],"statted":9,"read":0,"parsed":0}}"#
     );
     assert_eq!(
         scratch.query(&["query", "--format", "json", "--explain"]),
@@ -293,6 +298,11 @@ fn query_config_shows_each_value_and_its_origin() {
     assert_eq!(
         explain(&["--set", &set], &[("SUBROSA_STORE", &from_env)]),
         line(&scratch.0.join("from-set"), "--set")
+    );
+    // A key of the root manifest follows the machine keys, with its value as TOML.
+    assert_eq!(
+        explain(&["--set", "lints.warnings = \"deny\""], &[]),
+        line(&from_file, &format!("file {}", file.display())) + "lints.warnings = \"deny\"  # --set\n"
     );
     // A table of a registry holds its keys, as `registries.<name>.<key>`.
     fs::write(

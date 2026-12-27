@@ -154,9 +154,33 @@ async fn build_selected(
         Some(tests) if tests.affected => Work::Cases,
         Some(_) => Work::TestBinaries,
     };
-    let chosen =
-        async |session: &mut Session, root: &Root| session.affected(runtime, root, (plan, mode), (since, work)).await;
-    built(runtime, request, (chosen, mode, plan.deps), options).await
+    // What the scope of the project adds to the request: the warnings of a required check, and the features of docs.rs.
+    let (mut left_out, mut paged) = (Vec::new(), false);
+    let chosen = async |session: &mut Session, root: &Root| {
+        // The check of `sr ci` takes each crate kind, so it leaves out each crate that only a nightly compiler reads.
+        if request.held.is_some() && mode == crate::toolchain::Mode::Check && plan.docs.is_none() {
+            let plan = session.scoped(runtime, root, plan.clone()).await?;
+            let store = session.store("check")?;
+            let (plan, selection, warnings) = (session)
+                .required(runtime, root, plan, (since, &mut None, &store))
+                .await?;
+            left_out = warnings;
+            return Ok((plan, selection));
+        }
+        let chosen = session.affected(runtime, root, (plan, mode), (since, work)).await?;
+        paged = plan.docs.is_some() && chosen.0.features != plan.features;
+        Ok(chosen)
+    };
+    let mut answer = built(runtime, request, (chosen, mode, plan.deps), options).await;
+    if let Ok(build) = &mut answer.result {
+        build.warnings.extend(left_out);
+        if paged {
+            let note = "`[package.metadata.docs.rs]` gives the features of each page. `--features` and \
+                        `--no-default-features` name others";
+            build.report.unsaid.push(note.to_owned());
+        }
+    }
+    answer
 }
 
 /// Validated compiler evidence of `kinds` for a request. Missing producers remain work, and no action runs.

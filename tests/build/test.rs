@@ -103,6 +103,72 @@ fn programs() {
     assert!(case_outcomes(&text).is_empty());
 }
 
+/// Contract: a profile with `cfg = ["loom"]` compiles each crate of the target with the cfg, as `RUSTFLAGS="--cfg loom"`
+/// does in Cargo. `sr test --profile loom` runs the test file below `cfg(loom)`, with the dependency below that condition.
+/// A profile that inherits it keeps the cfg, and so does a lock domain that names it. `sr test` runs neither, and one lock
+/// serves both. Without the profile, the variable of the shell stops the run, and the error gives the profile. Catches a
+/// loom test that no run of the project starts, a dependency that the lock leaves out, and a cfg that stays for the next
+/// run. Oracle: the tests of each file, by hand, and the Cargo reference for `RUSTFLAGS`.
+#[test]
+fn a_profile_with_a_cfg_runs_the_tests_below_it() {
+    let scratch = Scratch::new("profile-cfg");
+    let profiles = "\n[profile.loom]\ninherits = \"dev\"\ncfg = [\"loom\"]\n\n[profile.deep]\ninherits = \"loom\"\ncfg = ['depth=\"9\"']\n";
+    scratch.root(&["util", "app"], profiles);
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[cfg]\nloom = []\ndepth = [\"9\"]\n\n[test-deps]\nmodel = { path = \"../model\", when = \"cfg(loom)\" }\n\n\
+         [crates.loom]\nkind = \"test\"\npath = \"tests/loom.rs\"\n\n[crates.plain]\nkind = \"test\"\npath = \"tests/plain.rs\"\n",
+    );
+    scratch.write(
+        "model/Cargo.toml",
+        "[package]\nname = \"model\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write("model/src/lib.rs", "pub fn explore() -> bool {\n    cfg!(loom)\n}\n");
+    let test = "#![cfg(loom)]\n\n#[test]\nfn explores() {\n    assert!(model::explore());\n}\n\n#[cfg(depth = \"9\")]\n#[test]\nfn explores_deep() {}\n";
+    scratch.write("util/tests/loom.rs", test);
+    scratch.write("util/tests/plain.rs", "#[test]\nfn plain() {}\n");
+    scratch.lock();
+    let lock = fs::read_to_string(scratch.0.join("subrosa.lock")).unwrap();
+    let below = "{ key = \"test-deps.model\", path = \"model\", when = \"cfg(loom)\" }";
+    assert!(lock.contains(below), "{lock}");
+    let run = |args: &[&str], flags: Option<&str>| {
+        let mut command = scratch.command(&[&["test", "--locked", "--format", "json"], args].concat());
+        command.envs(flags.map(|flags| ("RUSTFLAGS", flags)));
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), case_outcomes(&stdout), stdout)
+    };
+    let passed = |names: &[&str]| names.iter().map(|name| format!("{name} passed")).collect::<Vec<_>>();
+    let cases = |args: &[&str]| {
+        let (code, cases, stdout) = run(args, None);
+        assert_eq!(code, Some(0), "{stdout}");
+        cases
+    };
+    assert_eq!(cases(&[]), passed(&["plain plain"]));
+    assert_eq!(cases(&["--profile", "loom"]), passed(&["loom explores", "plain plain"]));
+    assert_eq!(
+        cases(&["--profile", "deep"]),
+        passed(&["loom explores", "loom explores_deep", "plain plain"])
+    );
+    assert_eq!(cases(&[]), passed(&["plain plain"]));
+    let (code, cases, stdout) = run(&[], Some("--cfg loom"));
+    let error = r#""code":"SR4037","message":"`RUSTFLAGS` asks for `--cfg loom`, which this run does not take""#;
+    let help = "for this run, pass `--profile loom`";
+    assert_eq!((code, cases.len()), (Some(1), 0), "{stdout}");
+    assert!(stdout.contains(error) && stdout.contains(help), "{stdout}");
+    // The run of the profile makes the check, so the variable of an old CI file stays.
+    assert_eq!(run(&["--profile", "loom"], Some("--cfg loom")).0, Some(0));
+    let domain = format!("{profiles}\n[domains.model]\nmembers = [\"util\"]\nprofile = \"loom\"\n");
+    scratch.root(&["util", "app"], &domain);
+    scratch.lock();
+    let (code, cases, stdout) = run(&[], None);
+    assert_eq!(
+        (code, cases),
+        (Some(0), passed(&["loom explores", "plain plain"])),
+        "{stdout}"
+    );
+}
+
 /// A fixture takes the features of each third-party package from a test of the default members. So that test compiles
 /// one variant of each library for its fixtures and its tests. A run of one package reuses the fixture.
 /// Catches a second compile of `dep` and of each crate that links it, and a fixture that follows the selection of its
@@ -3448,6 +3514,65 @@ fn a_case_takes_each_setting_from_its_first_group() {
         ),
         "{stderr}"
     );
+}
+
+/// Contract (`timeout` and `slow` of `[test]`): a limit is the time of one test, so one process of N tests gets N times
+/// the limit. The doctests of a library run in one process, and so do the tests of a group with `process = "shared"`.
+/// The compile of rustdoc takes nothing from the limit. A test that hangs still ends its process. A pass that took longer
+/// than the limit of one test stands for its next run. Catches a crate whose doctests pass with Cargo and stop here, a
+/// slow warning for them, a hang with no end, and a pass that each `sr test` runs again. Oracle: the rule, by hand. With
+/// one token, 8 tests of 0.3 s take 2.4 s, past the limit of 1 s and far below 8 s.
+#[test]
+fn a_process_of_many_tests_gets_the_limit_of_each_one() {
+    let scratch = Scratch::new("limit-of-each");
+    let root = |members: &str| {
+        let root = format!(
+            "[workspace]\nmembers = [{members}]\n\n[toolchain]\nchannel = \"{}\"\n\n[test]\ntimeout = 1\nslow = 1\n\n\
+             [test.groups.one]\ntests = [\"kind:test\"]\nprocess = \"shared\"\n",
+            pinned::channel()
+        );
+        scratch.write("subrosa.toml", &root);
+    };
+    root("\"util\", \"hangs\"");
+    let nap = "std::thread::sleep(std::time::Duration::from_millis(300));";
+    let (mut library, mut tests) = (String::new(), String::new());
+    for at in 0..8 {
+        writeln!(library, "/// ```\n/// {nap}\n/// ```\npub fn f{at}() {{}}\n").unwrap();
+        writeln!(tests, "#[test]\nfn t{at}() {{\n    {nap}\n}}\n").unwrap();
+    }
+    scratch.write("util/subrosa.toml", "[package]\nname = \"util\"\n");
+    scratch.write("util/src/lib.rs", &library);
+    scratch.write("util/tests/main.rs", &tests);
+    scratch.write("hangs/subrosa.toml", "[package]\nname = \"hangs\"\n");
+    scratch.write(
+        "hangs/src/lib.rs",
+        "/// ```\n/// std::thread::sleep(std::time::Duration::from_secs(600));\n/// ```\npub fn f() {}\n",
+    );
+    age(&scratch.0);
+    // The exit code, each coded message, and the outcome of each case of `util`.
+    let run = || {
+        let output = scratch.sr(&["test", "-j", "1", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let told: Vec<String> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
+            .map(|record| format!("{} {}", record.get("code").text(), record.get("message").text()))
+            .collect();
+        let cases: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))
+            .filter(|case| case.get("package").text() == "util")
+            .map(|case| format!("{} {}", case.get("outcome").text(), *case.get("reused") != Json::Null))
+            .collect();
+        (output.status.code(), told, cases)
+    };
+    let hung = [
+        "SR5025 a run of the doctests of `hangs` took longer than 1 s",
+        "SR5024 a run of the doctests of `hangs` took longer than its timeout of 1 s for each test",
+        "SR5077 `hangs/src/lib.rs - f (line 1)` of the doctests of `hangs` failed: SR5024",
+        "SR5017 test failed · 1 of 17 tests failed",
+    ];
+    let passed = vec!["passed false".to_owned(); 16];
+    let hung = hung.map(|said| said.replace('/', std::path::MAIN_SEPARATOR_STR));
+    assert_eq!(run(), (Some(1), hung.to_vec(), passed));
+    root("\"util\"");
+    assert_eq!(run(), (Some(0), Vec::new(), vec!["passed true".to_owned(); 16]));
 }
 
 /// Contract (SR5077): a failed crate with `harness = false` shows the line of the last panic in its output, and the

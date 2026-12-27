@@ -124,7 +124,8 @@ pub(super) const ENV: &[EnvVar] = &[
     },
     EnvVar {
         name: "RUSTFLAGS",
-        summary: "subrosa reads no flag of it. A build warns when it is set (SR4004), and names the home of each flag",
+        summary: "subrosa reads no flag of it, as it reads no variable of Cargo. A build stops when a flag asks for a check \
+                  that the build does not make (SR4037), and it names each other flag in a warning (SR4004)",
     },
     EnvVar {
         name: "SUBROSA_ADMISSION",

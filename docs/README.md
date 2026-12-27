@@ -34,6 +34,7 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 
 - [Migrate a Cargo workspace](people/migrate-cargo.md)
 - [Import a workspace by hand](people/import-cargo.md)
+- [Replace a shell variable](people/replace-a-shell-variable.md)
 - [Check the Cargo export](people/check-cargo-export.md)
 
 ## Dependencies

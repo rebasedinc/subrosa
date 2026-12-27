@@ -164,23 +164,22 @@ async fn planned(
 /// --all-contexts` takes each feature context instead, and `sr check --msrv` each MSRV context (see [`contexts`]).
 pub(super) async fn plan(
     runtime: &rt::Context,
-    (parsed, ci): (&Parsed, Option<&Ci>),
+    parsed: &Parsed,
     mode: Mode,
     format: Format,
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
-    candidate(parsed, ci.is_some())?;
+    candidate(parsed, false)?;
     let planning = parsed.flag("plan");
     if (parsed.options.iter()).any(|(opt, _)| matches!(opt.long, "all-contexts" | "msrv")) {
         let set = match parsed.flag("msrv") {
             true => Set::Msrv,
             false => Set::Policy,
         };
-        return contexts(runtime, (parsed, ci), set, format, environment, (stdout, stderr)).await;
+        return contexts(runtime, (parsed, None), set, format, environment, (stdout, stderr)).await;
     }
     let mut wanted = self::request(parsed, mode)?;
-    wanted.selected = ci.and_then(|ci| ci.selected("check", None)).map(plan::Kept::new);
     let universal = wanted.target.as_deref() == Some(crate::exec::UNIVERSAL);
     if universal && parsed.flag("edits") {
         return Err(fail(
@@ -201,8 +200,7 @@ pub(super) async fn plan(
         } else {
             let slice = std::cell::Cell::new(Vec::new());
             let what = (mode, wanted.clone(), After::Nothing(universal.then_some(&slice)));
-            let ci = ci.map(|ci| (ci, None));
-            build(runtime, (parsed, ci), what, format, environment, (stdout, stderr)).await?;
+            build(runtime, (parsed, None), what, format, environment, (stdout, stderr)).await?;
             if universal {
                 slices.push(slice.into_inner());
             }
@@ -229,6 +227,37 @@ pub(super) async fn plan(
     Ok(())
 }
 
+/// The checks of the obligation `check` or `doc` of `sr ci`: each of `requests`, also after one that failed. Gives the
+/// errors of them all.
+pub(super) async fn required(
+    runtime: &rt::Context,
+    (parsed, ci): (&Parsed, &Ci),
+    requests: Vec<plan::Request>,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let (mut failed, mut errors) = (false, Vec::new());
+    for mut wanted in requests {
+        wanted.selected = (ci.selected(obligation(&wanted, false), None)).map(plan::Kept::new);
+        let what = (Mode::Check, wanted, After::Nothing(None));
+        let ci = Some((ci, None));
+        if let Err((found, _)) = build(runtime, (parsed, ci), what, format, environment, (stdout, stderr)).await {
+            failed = true;
+            // An error of the project stops each request, and it reports once.
+            for error in found {
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
+    }
+    match failed {
+        true => Err((errors, EXIT_FAILED)),
+        false => Ok(()),
+    }
+}
+
 /// Writes the units and actions of `planned`, for people or as JSON Lines.
 fn print(stdout: &mut impl Write, planned: &Planned, explain: bool, format: Format) -> std::io::Result<()> {
     let names = planned.names.read();
@@ -246,7 +275,8 @@ fn print(stdout: &mut impl Write, planned: &Planned, explain: bool, format: Form
 /// unused-dependency invariant: SR4017 and SR4016, and the rows of cfgs and visibility: SR4023 and SR4024.
 /// Each unused private feature is SR4019.
 /// `sr check --msrv` takes the MSRV context of each feature context of each package that states `rust-version`
-/// instead, with no invariant. With `--since`, one comparison selects the units of each context.
+/// instead, and the check `targets` of `sr ci` the contexts of each target, both with no invariant. With `--since`, one
+/// comparison selects the units of each context.
 /// `sr fix` writes the fixes of the policy contexts first, and the check is then the repeated required check.
 /// SR0004 for an option that selects features or crate kinds. SR0005 for both sets of contexts.
 /// For people, each context gives its line and the summary line of its check. In `sr ci`, the contexts give one summary
@@ -292,7 +322,11 @@ pub(super) async fn contexts(
         ..inputs.request()
     };
     let (planning, fail_fast) = (parsed.flag("plan"), parsed.flag("fail-fast"));
-    let derive: query::Derive = if minimum { plan::minimums } else { plan::contexts };
+    let (derive, obligation): (query::Derive, _) = match set {
+        Set::Policy | Set::Fix => (plan::contexts, "features"),
+        Set::Targets => (plan::targets, "targets"),
+        Set::Msrv => (plan::minimums, "msrv"),
+    };
     let mut contexts = match query::contexts(runtime, &request, (&wanted, derive), !planning).await {
         Ok(contexts) => contexts,
         Err(answer) => {
@@ -315,7 +349,6 @@ pub(super) async fn contexts(
     // Each diagnostic of rustc that an earlier context gave: each context compiles or reuses the crates of the project
     // again, and each gives their diagnostics again.
     let mut given: FastSet<B3> = FastSet::default();
-    let obligation = if minimum { "msrv" } else { "features" };
     let (started, mut counted) = (std::time::Instant::now(), 0);
     for at in 0..contexts.contexts.len() {
         // A shard of `sr ci` checks only the roots of its items, in the contexts that hold them.
@@ -325,9 +358,15 @@ pub(super) async fn contexts(
             }
             contexts.contexts[at].request.selected = Some(plan::Kept::new(selected));
         }
-        let label = contexts.contexts[at].label();
+        let context = &contexts.contexts[at];
+        let label = context.label();
+        // Each target of `sr ci` has a command of its own, which names the package, its features, and the target.
+        let again = ci.map(|_| {
+            let named = super::ci::within(parsed, (set == Set::Targets).then_some(context));
+            rebuild(obligation, &context.request, &named)
+        });
         match format {
-            Format::Json => super::emit(stdout, records::context(&contexts.contexts[at]).as_bytes()),
+            Format::Json => super::emit(stdout, records::context(context).as_bytes()),
             Format::Human if planning => super::emit_line(stdout, format_args!("{label}")),
             Format::Human if ci.is_some() => {}
             Format::Human => writeln!(stderr, "Context {label}").unwrap_or_default(),
@@ -378,11 +417,7 @@ pub(super) async fn contexts(
                     let shown = (elapsed, streamed, ci.is_none().then_some("check"));
                     finished(
                         run,
-                        (
-                            &wanted.profile,
-                            &Default::default(),
-                            ci.map(|_| rebuild(obligation, parsed)).as_deref(),
-                        ),
+                        (&wanted.profile, &Default::default(), again.as_deref()),
                         shown,
                         format,
                         environment,
@@ -413,7 +448,7 @@ pub(super) async fn contexts(
             }
         }
     }
-    if !planning && !minimum {
+    if !planning && obligation == "features" {
         let mut invariants: Vec<Diagnostic> = match contexts.invariants(runtime).await {
             // One compile that left no result gives one SR4016 for each package that it leaves unverified.
             Ok(answers) => (answers.iter())
@@ -451,11 +486,12 @@ pub(super) async fn contexts(
     }
 }
 
-/// The contexts of a required check: the policy contexts of `sr check --all-contexts`, the MSRV contexts
-/// of `sr check --msrv`, or the policy contexts after the fixes of `sr fix`.
+/// The contexts of a required check: the policy contexts of `sr check --all-contexts`, the contexts of each target of
+/// the project in `sr ci`, the MSRV contexts of `sr check --msrv`, or the policy contexts after the fixes of `sr fix`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Set {
     Policy,
+    Targets,
     Msrv,
     Fix,
 }
@@ -903,16 +939,23 @@ pub(super) fn selector(parsed: &Parsed) -> Result<Option<Selector>, Failed> {
     })
 }
 
-/// The command that compiles again what the build of the obligation `obligation` of `sr ci` compiled: the command of the
-/// obligation for each package of `parsed`, or for each member, with `--no-run` for a run of tests, and the options of
-/// `parsed` that change its build. The help of SR5003 gives it.
-fn rebuild(obligation: &str, parsed: &Parsed) -> String {
+/// The command that compiles again what the build `wanted` of the obligation `obligation` of `sr ci` compiled: the
+/// command of the obligation for each package of `parsed`, or for each member, with `--no-run` for a run of tests, and the
+/// options of `parsed` that change its build. The help of SR5003 gives it.
+fn rebuild(obligation: &str, wanted: &plan::Request, parsed: &Parsed) -> String {
+    let kinds = || {
+        let kinds = wanted.kinds.iter().map(|kind| format!("--kind {}", kind.as_str()));
+        kinds.collect::<Vec<_>>().join(" ")
+    };
     let (command, option) = match obligation {
-        "test" => ("test", "--no-run"),
-        "fuzz" => ("test", "--no-run kind:fuzz"),
-        "features" => ("check", "--all-contexts"),
-        "msrv" => ("check", "--msrv"),
-        _ => ("check", ""),
+        "test" => ("test", "--no-run".to_owned()),
+        "fuzz" => ("test", "--no-run kind:fuzz".to_owned()),
+        "features" => ("check", "--all-contexts".to_owned()),
+        "msrv" => ("check", "--msrv".to_owned()),
+        "targets" => ("check", String::new()),
+        "doc" => ("doc", "--no-deps".to_owned()),
+        _ if wanted.profile == "dev" => ("check", kinds()),
+        _ => ("check", format!("{} --profile {}", kinds(), wanted.profile)),
     };
     let packages = parsed.values("package").map(crate::format::response::quote_shell);
     let mut scope: Vec<String> = packages.map(|package| format!("-p {package}")).collect();
@@ -920,18 +963,19 @@ fn rebuild(obligation: &str, parsed: &Parsed) -> String {
         scope.push("--workspace".to_owned());
     }
     let [options, _] = rebuilt(parsed);
-    let line = [crate::PROGRAM, command, &scope.join(" "), option].map(str::to_owned);
+    let line = [crate::PROGRAM, command, &scope.join(" "), &option].map(str::to_owned);
     let mut words: Vec<String> = line.into_iter().chain(options).collect();
     words.retain(|word| !word.is_empty());
     words.join(" ")
 }
 
 /// The obligation of `sr ci` whose items the build of `wanted` covers: `fuzz` for a replay of the fuzz
-/// crates, `test` for another run of `tests`, else `check`.
+/// crates, `test` for another run of `tests`, `doc` for docs, else `check`.
 fn obligation(wanted: &plan::Request, tests: bool) -> &'static str {
     match (tests, wanted.kinds.contains(&CrateKind::Fuzz)) {
         (true, true) => "fuzz",
         (true, false) => "test",
+        (false, _) if wanted.docs.is_some() => "doc",
         (false, _) => "check",
     }
 }
@@ -1237,13 +1281,17 @@ async fn build(
             .check
             .unwrap_or_else(|| parsed.commands.first().map_or("build", |command| command.name)),
     };
-    let name = super::ci::named(name, ci.and_then(|(_, context)| context));
+    let mut name = super::ci::named(name, ci.and_then(|(_, context)| context));
+    // The check `check` of `sr ci` builds the fuzz crates apart, in their own profile.
+    if ci.is_some() && obligation == "check" && wanted.kinds == [CrateKind::Fuzz] {
+        name.push_str(" (fuzz)");
+    }
     let reported = finished(
         run,
         (
             &wanted.profile,
             &rebuilt(parsed),
-            ci.map(|_| rebuild(obligation, parsed)).as_deref(),
+            ci.map(|_| rebuild(obligation, &wanted, parsed)).as_deref(),
         ),
         (elapsed, streamed, Some(&name)),
         format,

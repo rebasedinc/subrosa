@@ -1,5 +1,5 @@
-//! The archive of a package: the files that its crates and its build read, its published `Cargo.toml`
-//! and `Cargo.lock`, the tar of them, and the gzip member, as a blob of the store.
+//! The archive of a package: the files of its commit (`files.rs`), its published `Cargo.toml` and `Cargo.lock`, the tar of
+//! them, and the gzip member, as a blob of the store.
 
 use std::{
     fs::File,
@@ -8,40 +8,54 @@ use std::{
     sync::Arc,
 };
 
+mod files;
+
 use super::Listed;
 use crate::{
     diagnostic::Diagnostic,
     digest::{self, B3, B3Stream, Sha256, Sha256Stream},
     engine::{
-        Cx, Failure, Query,
-        inputs::{DirEntries, Executable, PathKind, RealPath, followed},
+        Cx, Failure, Query, Value,
+        inputs::{Executable, PathKind},
     },
     exec::{Built, Report, Shared},
     format::{
-        gzip,
+        gzip, json,
+        lock::name_of,
         state::{Decoder, Persist, Writer, persist},
         tar,
     },
     plan::{Lowered, Plan, Request},
-    project::{self, CrateKind, Load, Resolve, Root, glob},
+    project::{self, CrateKind, Load, Resolve, Root},
     store::{Backend as _, Look, Store},
-    sys::fs::{EntryKind, normal, slashed},
+    sys::fs::{normal, slashed},
     toolchain::Mode,
-    view::{self, cargo::Published},
+    view::{
+        self,
+        cargo::{Published, Raised},
+    },
 };
+pub(crate) use files::{Files, cargo_lists, hidden};
 
 /// The format of an archive of subrosa. A changed rule of its tar, its gzip member or its deflate stream raises it.
 pub(crate) const FORMAT: u8 = 2;
 
+/// The file at the top of an archive that names its commit, as Cargo writes it.
+pub(super) const COMMIT: &str = ".cargo_vcs_info.json";
+
 /// The archive of a member, keyed by the root, its name with the registry that the command names and the [`Listings`] of
-/// the command, the check plan of the command (step 1), the store, and whether the store keeps its blob. `--list` keeps
-/// none.
+/// the command, the check plan of the command (step 1), the store, whether the store keeps its blob, and the [`Unraised`]
+/// requirements. `--list` keeps no blob.
 #[derive(Debug)]
 pub(crate) struct Packaged;
 
 /// What the index of a registry lists now for each member of a published `Cargo.lock`: the registry, the
 /// name of the member, and its versions in the index. `sr package` reads them past each cache.
 pub(crate) type Listings = Vec<(String, String, Listed)>;
+
+/// Each member with the packages whose requirement its published form takes as its manifest writes it. Every other
+/// requirement rises to the version that the lock tested.
+pub(crate) type Unraised = Vec<(String, Vec<String>)>;
 
 /// The archive of one package, with each entry. The store holds its bytes as a blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +80,8 @@ pub struct Archive {
     pub line: String,
     /// The metadata of its publish, as the web API of Cargo takes it.
     pub metadata: String,
+    /// Each requirement that its `Cargo.toml` raises to a version of the lock.
+    pub raised: Vec<Raised>,
 }
 
 /// One file of an archive.
@@ -86,74 +102,41 @@ pub struct Entry {
 }
 
 /// Why an archive holds a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reason {
-    /// The top entry of the root file of a crate.
-    Crate,
-    /// The top entry of a file that an action of the check read.
-    Read,
+    /// A file of the commit, for a package with no `include`.
+    Default,
+    /// A file that `include` takes.
+    Include,
     /// The readme of the package.
     Readme,
-    /// The file of `license-file`, or a license text at the top of the package directory.
+    /// The file of `license-file`.
     License,
-    /// An entry that `include` matches.
-    Include,
-    /// A file that subrosa generates: `Cargo.toml` and `Cargo.lock`.
+    /// A file that subrosa generates: `Cargo.toml`, `Cargo.lock`, and `.cargo_vcs_info.json`.
     Generated,
 }
 
 impl Reason {
+    /// The rules, in the order of the declaration.
+    const ALL: [Self; 5] = [
+        Self::Default,
+        Self::Include,
+        Self::Readme,
+        Self::License,
+        Self::Generated,
+    ];
+
     /// The name of the rule, as the `file` record gives it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Crate => "crate",
-            Self::Read => "read",
+            Self::Default => "default",
+            Self::Include => "include",
             Self::Readme => "readme",
             Self::License => "license",
-            Self::Include => "include",
             Self::Generated => "generated",
         }
     }
-}
-
-/// Whether `text` is a pattern of `include` or `exclude`: a path from the package
-/// directory with `/`, which can start with `/`, where `*` matches any run of the characters of one name. No `**`, `!`,
-/// `?`, `[`, `]`, `\`, `.`, `..`, or empty name.
-pub(crate) fn pattern(text: &str) -> bool {
-    let names = text.strip_prefix('/').unwrap_or(text);
-    !text.contains(['!', '?', '[', ']', '\\'])
-        && names
-            .split('/')
-            .all(|name| !matches!(name, "" | "." | "..") && !name.contains("**"))
-}
-
-/// Whether the pattern `pattern` takes the entry `path`, relative to the package directory with `/`, or a directory
-/// above it. A pattern with a `/` matches from the package directory, and one with none matches a name at any depth.
-fn takes(pattern: &str, path: &str) -> bool {
-    let mut names = path.split('/');
-    match pattern
-        .strip_prefix('/')
-        .or_else(|| pattern.contains('/').then_some(pattern))
-    {
-        Some(anchored) => anchored
-            .split('/')
-            .all(|part| names.next().is_some_and(|name| glob(part, name))),
-        None => names.any(|name| glob(pattern, name)),
-    }
-}
-
-/// Whether `name`, an entry at the top of the directory of a package, is a license text: its name starts with
-/// `LICENSE`, `LICENCE`, `COPYING`, `COPYRIGHT`, `NOTICE`, or `UNLICENSE`, in any case. A license such as MIT or
-/// Apache-2.0 asks each copy of the code to carry its text, so the archive holds it, as `cargo package` packs it.
-fn license_text(name: &str) -> bool {
-    ["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE"]
-        .into_iter()
-        .any(|start| {
-            name.as_bytes()
-                .get(..start.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(start.as_bytes()))
-        })
 }
 
 /// The registry that the publishable package `package` publishes to: `named`, the registry that the command names,
@@ -195,30 +178,15 @@ impl Query for Packaged {
     type Key = (
         Root,
         (String, Option<String>, Listings),
-        (Request, PathBuf, (bool, u32)),
+        (Request, PathBuf, (bool, u32, Unraised)),
     );
     type Value = Archive;
 
     async fn compute(
         cx: &mut Cx<'_>,
-        (root, (name, named, listings), (request, store, (kept, _format))): &Self::Key,
+        (root, (name, named, listings), (request, store, (kept, _format, written))): &Self::Key,
     ) -> Result<Archive, Failure> {
-        let outline = cx.get::<Load>(root).await?;
-        let mut found = None;
-        let mut dirs = Vec::with_capacity(outline.packages.len());
-        for (at, dir) in outline.packages.iter().enumerate() {
-            let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
-            if cx.names().read().text(package.name) == name {
-                found = Some((package, outline.package_domains.get(at).copied().unwrap_or(0)));
-            }
-            dirs.push(slashed(dir));
-        }
-        let Some((package, domain)) = found else {
-            return Err(vec![Diagnostic::error(
-                "SR4003",
-                format!("no member is named `{name}`"),
-            )]);
-        };
+        let (package, domain) = member(cx, root, name).await?;
         let version = package.version.as_deref().map(ToString::to_string).unwrap_or_default();
         let publish = package.publish.as_deref();
         let registry = registry(name, publish, named.as_deref()).map_err(|error| vec![error])?;
@@ -231,109 +199,39 @@ impl Query for Packaged {
                 "internal error: the resolved view does not read",
             )]
         })?;
-        // Each other member and each path package of the view, relative to the package, is no part of it.
-        let others: Vec<String> = (dirs.iter().filter(|other| **other != dir).cloned())
-            .chain(
-                (view.packages.iter())
-                    .filter(|other| !other.member && !other.tree)
-                    .map(|other| other.dir.clone()),
-            )
+        // Each other package below the directory is no part of it. A fuzz domain also names the package itself by its path.
+        let outline = cx.get::<Load>(root).await?;
+        let paths = (view.packages.iter())
+            .filter(|other| !other.member && !other.tree)
+            .map(|other| other.dir.clone());
+        let others: Vec<String> = (outline.packages.iter().map(slashed).chain(paths))
+            .filter(|other| *other != dir)
             .filter_map(|other| below(&dir, &other).map(str::to_owned))
             .collect();
-        let reads = reads(cx, (root, name, request, store)).await?;
-        let mut tops: Vec<(String, Reason)> = Vec::new();
-        let mut add = |top: &str, reason| {
-            if !top.is_empty() && !tops.iter().any(|(known, _)| known == top) {
-                tops.push((top.to_owned(), reason));
-            }
-        };
-        let mut errors = Vec::new();
-        {
-            let names = cx.names().read();
-            for krate in &package.crates {
-                add(first(names.text(krate.path)), Reason::Crate);
-            }
-        }
-        for (path, action) in &reads {
-            match below(&dir, path) {
-                Some(inside) if !others.iter().any(|other| below(other, inside).is_some()) => {
-                    add(first(inside), Reason::Read)
-                }
-                _ => errors.push(outside(name, path, action)),
-            }
-        }
-        // The readme and the license file, relative to the root. One outside the package goes to the top of the archive
-        // under its file name.
-        let mut lifted = Vec::new();
-        let docs = [
-            (&package.readme, Reason::Readme),
-            (&package.license_file, Reason::License),
-        ];
-        let docs = docs.map(|(path, reason)| {
-            (
-                path.as_deref().map(|path| slashed(&normal(&package.dir.join(path)))),
-                reason,
-            )
-        });
-        for (path, reason) in &docs {
-            let Some(path) = path else {
-                continue;
-            };
-            match below(&dir, path) {
-                _ if Path::new(path).is_absolute() || path.starts_with("..") => {
-                    errors.push(unholdable(name, path, "is outside the root of the workspace"));
-                }
-                Some(inside) => add(first(inside), *reason),
-                None if path.split('/').any(|part| part.starts_with('.')) => {
-                    errors.push(unholdable(name, path, "is a hidden file of the workspace"));
-                }
-                None => lifted.push((
-                    path.rsplit('/').next().unwrap_or(path).to_owned(),
-                    path.clone(),
-                    *reason,
-                )),
-            }
-        }
+        let errors: Vec<Diagnostic> = (reads(cx, (root, name, request, store)).await?.iter())
+            .filter(|(path, _)| {
+                let inside = below(&dir, path);
+                inside.is_none_or(|inside| others.iter().any(|other| below(other, inside).is_some()))
+            })
+            .map(|(path, action)| outside(name, path, action))
+            .collect();
         if !errors.is_empty() {
             return Err(errors);
         }
-        let base = real.join(&package.dir);
-        let selection = (&package.include[..], &package.exclude[..]);
-        let declared = docs.each_ref().map(|(path, reason)| {
-            path.as_deref()
-                .and_then(|path| below(&dir, path))
-                .map(|inside| (inside, *reason))
-        });
-        let walked = walk(cx, (&base, selection), &tops, &others, &declared).await?;
-        let mut files: Vec<(String, String, Reason)> = (walked.into_iter())
-            .map(|(path, reason)| {
-                let source = joined(&dir, &path);
-                (path, source, reason)
-            })
-            .collect();
-        for (path, source, reason) in lifted {
-            if files.iter().any(|(known, ..)| *known == path) {
-                let rule = format!(
-                    "is a file of the package, and its {} `{source}` takes that name",
-                    reason.as_str()
-                );
-                return Err(vec![unholdable(name, &path, &rule)]);
-            }
-            files.push((path, source, reason));
-        }
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        linked(cx, (name, &real), &files).await?;
+        let selection = cx.get::<Files>(&(root.clone(), name.clone())).await?;
+        let files = &selection.files;
         let contains = |path: &str| files.binary_search_by(|(known, ..)| known.as_str().cmp(path)).is_ok();
-        let places = docs.each_ref().map(|(source, _)| {
-            let source = source.as_deref()?;
-            files
-                .iter()
-                .find(|(_, known, _)| known == source)
-                .map(|(path, ..)| path.clone())
-        });
-        let [readme, license] = places.each_ref().map(Option::as_deref);
-        let (lock, Published { manifest, lock: locked }) = match async {
-            let lock = cx.get::<crate::resolve::Replayed>(&(root.clone(), domain)).await?;
+        let (readme, license) = (selection.readme.as_deref(), selection.license.as_deref());
+        let (replayed, raising, Published { manifest, lock: locked }) = match async {
+            let replayed = cx.get::<crate::resolve::Replayed>(&(root.clone(), domain)).await?;
+            // A requirement rises to a version of the lock. So one that stays as written takes a lock with no version of
+            // its package.
+            let raising = (written.iter().find(|(member, _)| member == name)).map(|(_, written)| {
+                let mut lock = (*replayed).clone();
+                (lock.packages).retain(|held| !written.iter().any(|name| name == name_of(&held.identity)));
+                lock
+            });
+            let lock = raising.as_ref().unwrap_or(&replayed);
             // The record of each member of `Cargo.lock` has the checksum that the index of its registry lists for its
             // version, which a consumer downloads, else the checksum of the staged archive of the member.
             let mut checksums = Vec::new();
@@ -344,7 +242,7 @@ impl Query for Packaged {
                     let key = (
                         root.clone(),
                         (member, named.clone(), listings.clone()),
-                        (request.clone(), store.clone(), (*kept, *_format)),
+                        (request.clone(), store.clone(), (*kept, *_format, written.clone())),
                     );
                     let archive = cx.get::<Self>(&key).await?;
                     let checksum = listed(listings, (&registry, &archive.name, &archive.version))
@@ -356,33 +254,39 @@ impl Query for Packaged {
             let text = cx.read(&real.join(&file)).await?;
             let text = text.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
             let form = (name.as_str(), registry.as_str(), (file.as_str(), text.as_str()));
-            let published = view::cargo::published(&view, &lock, form, (contains, readme, license), &checksums)?;
-            Ok((lock, published))
+            let profile =
+                |locked: &[&str]| view::cargo::export::program_profile((&view, cx.names(), &outline.settings), locked);
+            let files = (contains, readme, license);
+            let published = view::cargo::published(&view, lock, form, files, (&checksums, profile))?;
+            Ok((replayed, raising, published))
         }
         .await
         {
             Ok(published) => published,
             Err(error) => {
                 // An unreadable file precedes an error of the published manifest or its dependencies.
-                for (path, source, _) in &files {
+                for (path, source, _) in files {
                     source_file(cx, (name, &real), path, source).await?;
                 }
                 return Err(error);
             }
         };
+        let lock = raising.as_ref().unwrap_or(&replayed);
         enum Body {
             File(String, Reason),
             Generated(String),
         }
-        let mut entries = Vec::with_capacity(files.len() + 1 + usize::from(locked.is_some()));
-        let mut files = files
-            .into_iter()
+        let mut generated = [
+            (COMMIT, vcs_info(&selection)),
+            ("Cargo.lock", locked),
+            ("Cargo.toml", Some(manifest)),
+        ]
+        .into_iter()
+        .filter_map(|(path, text)| Some((path.to_owned(), Body::Generated(text?))))
+        .peekable();
+        let mut entries = Vec::with_capacity(files.len() + 3);
+        let mut files = (files.iter().cloned())
             .map(|(path, source, reason)| (path, Body::File(source, reason)))
-            .peekable();
-        let mut generated = locked
-            .map(|text| ("Cargo.lock".to_owned(), Body::Generated(text)))
-            .into_iter()
-            .chain([("Cargo.toml".to_owned(), Body::Generated(manifest))])
             .peekable();
         let inputs = std::iter::from_fn(|| {
             generated
@@ -414,7 +318,7 @@ impl Query for Packaged {
             };
             let mut writer = tar::Writer::to(&format!("{name}-{version}"), gzip::Writer::new(output));
             let metadata = |text: Option<(&str, &str)>| {
-                view::cargo::publish_metadata(&view, &lock, (name, &registry), (text, license))
+                view::cargo::publish_metadata(&view, lock, (name, &registry), (text, license))
             };
             let mut published = None;
             let mut refused = None;
@@ -476,7 +380,8 @@ impl Query for Packaged {
             let declared: u64 = entries.iter().map(|entry| entry.size).sum();
             unpacks(name, declared, length).map_err(|error| vec![error])?;
             let (blob, sha256) = (hash.digest(), sha256.digest());
-            let line = view::cargo::line(&view, &lock, (name, &registry), sha256.hex().digits(64));
+            let line = view::cargo::line(&view, lock, (name, &registry), sha256.hex().digits(64));
+            let raised = view::cargo::raised(&view, lock, (name, &registry));
             let metadata = published.unwrap_or_else(|| metadata(None));
             if let Some(temporary) = temporary {
                 let published = store
@@ -498,6 +403,7 @@ impl Query for Packaged {
                 entries,
                 line,
                 metadata,
+                raised,
             })
         }
         .await;
@@ -528,6 +434,35 @@ fn unpacks(name: &str, declared: u64, length: u64) -> Result<(), Diagnostic> {
         ))),
         false => Ok(()),
     }
+}
+
+/// The member of `root` with the name `name`, and its domain. SR4003 when no member has it.
+async fn member(cx: &mut Cx<'_>, root: &Root, name: &str) -> Result<(Value<project::Package>, usize), Failure> {
+    let outline = cx.get::<Load>(root).await?;
+    for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
+        let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+        if cx.names().read().text(package.name) == name {
+            return Ok((package, domain));
+        }
+    }
+    let message = format!("no member is named `{name}`");
+    Err(vec![Diagnostic::error("SR4003", message)])
+}
+
+/// The text of [`COMMIT`]: the commit, whether a file of the archive differs from it, and the directory of the package
+/// from the top of its repository. `None` when no commit names the archive.
+fn vcs_info(selection: &files::Selection) -> Option<String> {
+    let (commit, path) = selection.commit.as_ref()?;
+    let dirty = match selection.uncommitted.is_empty() {
+        true => "",
+        false => ",\n    \"dirty\": true",
+    };
+    let mut text = json::Writer::new();
+    text.string(path);
+    let path = text.finish();
+    Some(format!(
+        "{{\n  \"git\": {{\n    \"sha1\": \"{commit}\"{dirty}\n  }},\n  \"path_in_vcs\": {path}\n}}"
+    ))
 }
 
 /// The contents and recorded identity of one selected file. The input cache releases these bytes to their last reader.
@@ -609,140 +544,6 @@ async fn reads(
     Ok(cx.runtime().blocking(0, read).await)
 }
 
-/// Select the files of a package. With `include`, take its matches and the declared readme and license file.
-/// Otherwise take the top entries that the build needs and the license texts. Skip nested packages and cache directories.
-/// Match paths as UTF-8 text. A selected path must be valid UTF-8.
-///
-/// # Errors
-///
-/// SR4012 for a selected link to a directory. SR5067 for a selected file whose path is not UTF-8, as Cargo refuses it.
-/// The errors of a listing.
-async fn walk(
-    cx: &mut Cx<'_>,
-    (base, (include, exclude)): (&Path, (&[String], &[String])),
-    tops: &[(String, Reason)],
-    others: &[String],
-    declared: &[Option<(&str, Reason)>],
-) -> Result<Vec<(String, Reason)>, Failure> {
-    let real = cx.get::<RealPath>(&base.to_path_buf()).await?;
-    let real = real.as_deref().unwrap_or(base);
-    let implicit = include.is_empty();
-    let mut files = Vec::new();
-    let mut pending = vec![(PathBuf::new(), None)];
-    while let Some((dir, inherited)) = pending.pop() {
-        let root = dir.as_os_str().is_empty();
-        let path = base.join(&dir);
-        if !root
-            && cx
-                .get::<RealPath>(&path)
-                .await?
-                .as_deref()
-                .is_some_and(|at| at != real.join(&dir))
-        {
-            if inherited.is_none() {
-                continue;
-            }
-            return Err(vec![
-                Diagnostic::error("SR4012", format!("`{}` is a link to a directory", slashed(&dir)))
-                    .help("a package holds no link to a directory: copy the directory, or leave it out"),
-            ]);
-        }
-        let entries = cx.get::<DirEntries>(&path).await?;
-        if !root
-            && entries.iter().flatten().any(|entry| {
-                entry.kind != EntryKind::Dir
-                    && ["CACHEDIR.TAG", "Cargo.toml", crate::MANIFEST]
-                        .iter()
-                        .any(|name| entry.name == *name)
-            })
-        {
-            continue;
-        }
-        for entry in entries.iter().flatten() {
-            let child = dir.join(entry.name);
-            let text = slashed(&child);
-            if entry.name.to_string_lossy().starts_with('.')
-                || matches!(
-                    text.as_str(),
-                    crate::MANIFEST | crate::LOCK | "Cargo.toml" | "Cargo.lock"
-                )
-                || others.contains(&text)
-                || exclude.iter().any(|pattern| takes(pattern, &text))
-            {
-                continue;
-            }
-            let reason = inherited.or_else(|| {
-                if implicit {
-                    return tops
-                        .iter()
-                        .find(|(top, _)| root && *top == text)
-                        .map(|(_, reason)| *reason)
-                        .or_else(|| (root && license_text(&text)).then_some(Reason::License));
-                }
-                declared
-                    .iter()
-                    .flatten()
-                    .find(|(path, _)| *path == text)
-                    .map(|(_, reason)| *reason)
-                    .or_else(|| {
-                        include
-                            .iter()
-                            .any(|pattern| takes(pattern, &text))
-                            .then_some(Reason::Include)
-                    })
-            });
-            match (followed(cx, &path, entry).await?, reason) {
-                (EntryKind::File, Some(reason)) => {
-                    if child.to_str().is_none() {
-                        let error =
-                            crate::project::not_utf8(&child, "a registry archive holds each path as UTF-8 text");
-                        return Err(vec![error.help("or leave it out with `exclude`")]);
-                    }
-                    files.push((text, reason));
-                }
-                (EntryKind::Dir, _) if reason.is_some() || !implicit => pending.push((child, reason)),
-                _ => {}
-            }
-        }
-    }
-    Ok(files)
-}
-
-/// Checks each link of `files` of the package `name`: each with its path in the archive and its file, relative to the
-/// root at the real path `root`. A link counts as the file that it names, below the root.
-///
-/// # Errors
-///
-/// SR4012 for a link to a file outside the root, or to a hidden file of the root.
-async fn linked(
-    cx: &mut Cx<'_>,
-    (name, root): (&str, &Path),
-    files: &[(String, String, Reason)],
-) -> Result<(), Failure> {
-    for (path, source, _) in files {
-        let target = cx.get::<RealPath>(&root.join(source)).await?;
-        let Some(target) = target.as_deref() else {
-            continue;
-        };
-        // The archive holds the bytes of the target as a file of its own. A target outside the root, or a hidden one in
-        // it, such as an `.env` file, holds bytes that no rule of the selection takes.
-        let hidden = |below: &Path| below.iter().any(|part| part.as_encoded_bytes().starts_with(b"."));
-        let why = match target.strip_prefix(root) {
-            Err(_) => "which is outside the root of the workspace",
-            Ok(below) if hidden(below) => "which is a hidden file of the workspace",
-            Ok(_) => continue,
-        };
-        return Err(vec![
-            Diagnostic::error(
-                "SR4012",
-                format!("`{path}` of `{name}` is a link to `{}`, {why}", target.display()),
-            )
-            .help("copy the file into the package, or remove the link"),
-        ]);
-    }
-    Ok(())
-}
-
 /// Input bytes that the compression worker owns until it finishes the file.
 enum Contents {
     File(Arc<crate::sys::rt::Bytes>),
@@ -804,10 +605,6 @@ fn joined(dir: &str, path: &str) -> String {
     }
 }
 
-fn first(path: &str) -> &str {
-    path.split('/').next().unwrap_or(path)
-}
-
 /// SR4012: an action of the package `name` read `path`, a file of the root outside the package.
 fn outside(name: &str, path: &str, action: &str) -> Diagnostic {
     Diagnostic::error(
@@ -836,36 +633,33 @@ persist!(Archive {
     tar,
     entries,
     line,
-    metadata
+    metadata,
+    raised
 });
 
-impl Persist for Entry {
+persist!(Raised {
+    registry,
+    package,
+    written,
+    tested
+});
+
+persist!(Entry {
+    path,
+    source,
+    reason,
+    digest,
+    size,
+    executable
+});
+
+impl Persist for Reason {
     fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
-        self.path.encode(e);
-        self.source.encode(e);
-        e.u8(self.reason as u8);
-        self.digest.encode(e);
-        self.size.encode(e);
-        self.executable.encode(e);
+        e.u8(*self as u8);
     }
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
-        Some(Self {
-            path: Persist::decode(d)?,
-            source: Persist::decode(d)?,
-            reason: match d.u8()? {
-                0 => Reason::Crate,
-                1 => Reason::Read,
-                2 => Reason::Readme,
-                3 => Reason::License,
-                4 => Reason::Include,
-                5 => Reason::Generated,
-                _ => return None,
-            },
-            digest: Persist::decode(d)?,
-            size: Persist::decode(d)?,
-            executable: Persist::decode(d)?,
-        })
+        Self::ALL.get(usize::from(d.u8()?)).copied()
     }
 }
 

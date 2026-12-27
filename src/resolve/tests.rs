@@ -930,6 +930,43 @@ fn an_edge_keeps_the_bucket_that_the_lock_binds() {
     assert_eq!(solved(wide, lines, &member(">=1.5.0")), ["p 2.0.0", "q 1.0.0"]);
 }
 
+/// Contract: a resolve that proves the requirements of a package takes the lowest version of each package that it names
+/// which each requirement permits, and the lowest of two buckets. Every other package keeps the version of the lock.
+/// Catches a lowest version decided before a locked package that needs a higher one, which then moves, a version of the
+/// lock that stays for a named package, and a bucket that another package holds. Oracle: the rule, by hand.
+#[test]
+fn a_proof_takes_the_lowest_version_that_the_other_packages_permit() {
+    let crates_io = Source::Registry("crates-io".into());
+    let solved = |deps: &str, lines: &[&str], lowest: &[&str]| {
+        let (request, names) = ask(deps, "");
+        let fixture = Fixture::new(&mut names.write(), lines);
+        let mut prefer = super::Prefer::default();
+        for (name, version) in [("p", Version::new(1, 4, 0)), ("q", Version::new(1, 1, 0))] {
+            prefer.insert(crates_io.clone(), names.intern(name).unwrap(), version);
+        }
+        for name in lowest {
+            prefer.lowest(crates_io.clone(), names.intern(name).unwrap());
+        }
+        let resolution = super::resolve(&request, &names, fixture, 1_792_195_200, &prefer).unwrap();
+        rendered(&names, &resolution.outcome)
+    };
+    let lines = [
+        "p 1.4.0",
+        "p 1.2.0",
+        "p 1.0.0",
+        "q 1.2.0 | p ^1.0.0",
+        "q 1.1.0 | p ^1.2.0",
+    ];
+    let both = "p = \"1\"\nq = \"1\"\n";
+    assert_eq!(solved(both, &lines, &[]), ["p 1.4.0", "q 1.1.0"]);
+    // The locked `q` needs 1.2.0.
+    assert_eq!(solved(both, &lines, &["p"]), ["p 1.2.0", "q 1.1.0"]);
+    assert_eq!(solved("p = \"1\"\n", &lines, &["p"]), ["p 1.0.0"]);
+    let lines = ["p 2.0.0", "p 1.4.0", "p 1.0.0", "q 1.1.0 | p ^2.0.0"];
+    let wide = "p = \">=1, <3\"\nq = \"1\"\n";
+    assert_eq!(solved(wide, &lines, &["p"]), ["p 1.0.0", "p 2.0.0", "q 1.1.0"]);
+}
+
 /// Contract (rule 9): in one package, an entry binds the newest version that the package binds and that the entry
 /// matches. The lock records no choice, and the plan derives each one by this rule, so the solver must hold it. Thus
 /// the edge of `q` that matches two buckets leaves the bucket that the read lock binds for it, when another edge of `q`

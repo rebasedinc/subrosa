@@ -515,6 +515,51 @@ fn a_no_deps_restore_keeps_the_pages_of_each_crate_of_the_group() {
     assert_eq!(doc_tree(&one), doc_tree(&two));
 }
 
+/// Contract: with no feature on the command line, `sr doc` builds each page with the features that the
+/// `[package.metadata.docs.rs]` of its package selects, and with the default features when it selects none. A feature on
+/// the command line replaces them. Of an exclusive group, `all-features` takes the first feature.
+/// Catches a local page without the items of the public page, and a table for another purpose that changes the features.
+/// Oracle: the keys of docs.rs (<https://docs.rs/about/metadata>), applied by hand. Each feature gives one function.
+#[test]
+fn a_page_has_the_features_of_the_page_on_docs_rs() {
+    let scratch = Scratch::new("doc-features");
+    scratch.root(&["util"], "");
+    let function = |name: &str| format!("#[cfg(feature = \"{name}\")]\npub fn {name}() {{}}\n");
+    let names = ["base", "one", "two"];
+    scratch.write("util/src/lib.rs", &names.map(function).concat());
+    let pages = |table: &str, args: &[&str]| {
+        let features = "[features]\ndefault = [\"base\"]\nbase = []\none = []\ntwo = []\n";
+        scratch.write(
+            "util/subrosa.toml",
+            &format!("[package]\nname = \"util\"\n\n{features}\n{table}"),
+        );
+        let output = scratch.sr(&[&["doc"], args].concat());
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let page = |name: &&str| scratch.0.join(format!("target/doc/util/fn.{name}.html")).exists();
+        names.into_iter().filter(page).collect::<Vec<_>>().join(" ")
+    };
+    let table = |keys: &str| format!("[package.metadata.docs.rs]\n{keys}\n");
+    let args = "rustdoc-args = [\"--cfg\", \"docsrs\"]";
+    for (keys, expected) in [
+        (table(args), "base"),
+        (table("features = [\"one\"]"), "base one"),
+        (table("no-default-features = true\nfeatures = [\"two\"]"), "two"),
+        (table(&format!("all-features = true\n{args}")), "base one two"),
+        (
+            table("all-features = true") + "\n[feature-groups]\nback = [\"two\", \"one\"]\n",
+            "base two",
+        ),
+    ] {
+        assert_eq!(pages(&keys, &[]), expected, "{keys}");
+    }
+    assert_eq!(pages(&table("all-features = true"), &["--features", "default"]), "base");
+}
+
 /// A denied rustdoc lint fails a fresh build, a warm hit and a restore after deletion of the site.
 /// A restore used to report the cached warning and the new warning for the same broken link.
 #[test]

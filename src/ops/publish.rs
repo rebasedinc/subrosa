@@ -49,8 +49,7 @@ pub struct Published {
     pub version: String,
     /// The registry.
     pub registry: String,
-    /// The SHA-256 of the archive in hex, or of the version that the registry lists for a member that the request
-    /// depends on.
+    /// The SHA-256 of the archive in hex. When the registry listed the version before the send, that of its archive.
     pub sha256: String,
     /// The outcome.
     pub outcome: Outcome,
@@ -184,8 +183,9 @@ async fn sends(
 
 /// The publish of `archive` to its registry, whose API is `api`, through the store `held`, with the four steps of
 /// a publish. `asked` says whether a package of the request has the archive: a member that the request depends on,
-/// and that the registry lists at its version, stays as the registry holds it. On an error, gives the publish of the
-/// archive when its outcome is known, and the error.
+/// and that the registry lists at its version, stays as the registry holds it. So does a package whose files the archive
+/// of the registry holds, from an earlier commit ([`Api::holds`]). On an error, gives the publish of the archive when its
+/// outcome is known, and the error.
 async fn one(
     runtime: &rt::Context,
     origins: &Origins,
@@ -210,18 +210,28 @@ async fn one(
     let lists =
         |listed: &Listed| (listed.iter()).any(|(version, sum, _)| *version == archive.version && *sum == sha256);
     if let Some((_, sum, _)) = (listed.iter()).find(|(version, ..)| *version == archive.version) {
-        if *sum != sha256 && asked {
-            return Err(failed(
-                Diagnostic::error(
-                    "SR7009",
-                    format!(
-                        "the registry `{}` holds `{} {}` with other bytes",
-                        archive.registry, archive.name, archive.version
-                    ),
-                )
-                .note(format!("it lists the checksum {sum}, and this archive has {sha256}"))
-                .help("a version number holds one archive forever: raise the version, then publish again"),
-            ));
+        let same = match *sum == sha256 || !asked {
+            true => Ok(true),
+            false => {
+                let blob = held.blob_path(&archive.blob);
+                api.holds((runtime, &origins.net), (archive, blob), sum).await
+            }
+        };
+        if !matches!(same, Ok(true)) {
+            let mut error = Diagnostic::error(
+                "SR7009",
+                format!(
+                    "the registry `{}` holds `{} {}` with other bytes",
+                    archive.registry, archive.name, archive.version
+                ),
+            )
+            .note(format!("it lists the checksum {sum}, and this archive has {sha256}"));
+            if let Err(cause) = same {
+                error = error.note(format!("subrosa cannot compare the files: {}", cause.message));
+            }
+            return Err(failed(error.help(
+                "a version number holds one archive forever: raise the version, then publish again",
+            )));
         }
         published.sha256.clone_from(sum);
         step(runtime, held, archive, (Step::Present, None))

@@ -26,15 +26,58 @@ The action can restore the store between jobs. The test summary shows which pass
 
 [Split a slow job](split-ci.md) or [share library builds](share-builds.md).
 
-## Test optional features
+## Choose the checks
 
-The `test` check uses the default features of each package. Name other feature sets to test in the `subrosa.toml` of that package:
+Name each check that a change must pass in the root `subrosa.toml`:
 
 ```toml
 [policy]
-features = ["mode:none", "mode:all"]
+required = ["check", "test", "features", "targets", "doc"]
+```
+
+| Check | It fails on |
+| --- | --- |
+| `check` | An error or a denied lint in any crate, also a bench, an example or a fuzz crate |
+| `test` | A failed test |
+| `fuzz` | A failed input of a corpus |
+| `features` | An error in a feature set that the package declares |
+| `targets` | An error on a target of `[toolchain] targets` |
+| `msrv` | An error with the `rust-version` of a package |
+| `doc` | A broken link or another denied lint in the documentation |
+| `fmt` | A file that `sr fmt` would change |
+| `supply-chain` | A dependency that [your policy refuses](require-an-audit.md) |
+
+The warning `SR4038` names each target and each fuzz crate that no check of the list covers.
+
+## Check and test optional features
+
+The checks `check` and `test` use the default features of each package. Name other sets in the `subrosa.toml` of that package:
+
+```toml
+[policy]
+features = ["mode:none", "mode:each", ["json", "http"]]
 test-features = ["mode:all"]
 ```
 
+| Entry | Features |
+| --- | --- |
+| `"mode:none"`, `"mode:default"`, `"mode:all"` | No feature, the default ones, or all |
+| `"mode:each"` | One check for each feature |
+| `"json"` | This feature |
+| `["json", "http"]` | Both features together |
+
 For a package named `store`, `sr ci` adds the check `test in store: all`.
 The warning `SR4032` names each set in `features` where no test runs.
+
+## Check other targets
+
+The check `targets` takes the libraries and programs of each package on each target of `[toolchain] targets`. It links no program.
+If a package supports a target only with some features, or not at all, say so in its `subrosa.toml`:
+
+```toml
+[policy.targets]
+wasm32v1-none = "none"
+"*" = []
+```
+
+This package is checked on `wasm32v1-none` with no feature, and on no other target.

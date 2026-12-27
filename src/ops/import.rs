@@ -16,7 +16,7 @@ use crate::{
     digest::B3,
     engine::{
         At, Engine,
-        inputs::{FileDigest, PathKind, Variables},
+        inputs::{FileDigest, PathKind, RealPath, Variables},
     },
     format::{json, lock, rustc, semver::Bucket, toml},
     ops::{export::LEGACY, query},
@@ -1369,6 +1369,7 @@ async fn write(
         &mut report,
     )
     .await;
+    report.extend(hidden(runtime, (&mut engine, &native), &root, &packages_native).await);
     let mut locks = Vec::new();
     let mut resolved = Vec::new();
     let mut exported = Vec::new();
@@ -1488,6 +1489,48 @@ async fn write(
         fixed,
     };
     Ok((imported, report))
+}
+
+/// The line of the hidden files of the workspace at `root` that `cargo package` takes for the packages of `loaded`, and
+/// that `sr package` leaves out. `None` with no such file. A package whose files cannot be listed gives none, because
+/// `sr package` stops with that error.
+async fn hidden(
+    runtime: &rt::Context,
+    (engine, native): (&mut Engine, &Engine),
+    root: &Path,
+    loaded: &[crate::engine::Value<project::Package>],
+) -> Option<Line> {
+    /// The count of the paths that the line names.
+    const NAMED: usize = 10;
+    let manifest = engine.get::<RealPath>(runtime, &root.join("Cargo.toml")).await.ok()?;
+    let root = manifest.as_deref()?.parent()?;
+    let mut paths = Vec::new();
+    for package in loaded.iter().filter(|package| package.include.is_empty()) {
+        if package.publish.as_ref().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        let name = native.names().read().text(package.name).to_owned();
+        let place = (name.as_str(), root, package.dir.as_path());
+        let found = crate::source::hidden(&mut At { runtime, engine }, place, &package.exclude).await;
+        paths.extend((found.into_iter().flatten()).map(|path| format!("`{}`", project::display(&package.dir, &path))));
+    }
+    let rest = paths.len().saturating_sub(NAMED);
+    paths.truncate(NAMED);
+    if rest > 0 {
+        paths.push(format!("and {rest} more"));
+    }
+    (!paths.is_empty()).then(|| Line {
+        file: "Cargo.toml".to_owned(),
+        key: "hidden files".to_owned(),
+        diagnostic: Diagnostic::warning(
+            "SR3004",
+            format!(
+                "`sr package` leaves out hidden files that `cargo package` packs: {}",
+                paths.join(", ")
+            ),
+        )
+        .help("name each one that the package needs in `include`, or in `readme` or `license-file`"),
+    })
 }
 
 /// SR3001 when a file of `cargo`, the Cargo files of the workspace at `root` that the import read, is the export of a

@@ -329,9 +329,9 @@ impl VersionReq {
 
     /// The requirement `text`, which takes `version`, raised to the lower bound `version`.
     /// One caret or tilde comparator becomes `version` with its operator where that keeps its upper bound: `1` and
-    /// 1.2.3 give `1.2.3`, and `~1.2` and 1.2.5 give `~1.2.5`. An exact requirement stays. Each other requirement keeps
-    /// its comparators and gains `>=` and `version`: `~1` and 1.4.0 give `~1, >=1.4.0`. A text that does not parse
-    /// stays.
+    /// 1.2.3 give `1.2.3`, and `~1.2` and 1.2.5 give `~1.2.5`. An exact requirement stays, and so does one whose lower
+    /// bound is `version`: `1` and 1.0.0 give `1`. Each other requirement keeps its comparators and gains `>=` and
+    /// `version`: `~1` and 1.4.0 give `~1, >=1.4.0`. A text that does not parse stays.
     #[must_use]
     pub fn raise(text: &str, version: &Version) -> String {
         let (Ok(requirement), text) = (Self::parse(text), text.trim()) else {
@@ -344,8 +344,14 @@ impl VersionReq {
         if let [comparator] = requirement.comparators() {
             let full = (bound.major, Some(bound.minor), Some(bound.patch));
             let given = (comparator.major, comparator.minor(), comparator.patch());
+            let lowest = (given.0, given.1.unwrap_or(0), given.2.unwrap_or(0), comparator.pre());
             match comparator.op {
                 Op::Exact => return text.to_owned(),
+                Op::Caret | Op::Tilde | Op::GreaterEq | Op::Wildcard
+                    if lowest == (bound.major, bound.minor, bound.patch, &bound.pre) =>
+                {
+                    return text.to_owned();
+                }
                 Op::Caret if prefix(Op::Caret, given) == prefix(Op::Caret, full) => {
                     let caret = if text.starts_with('^') { "^" } else { "" };
                     return format!("{caret}{bound}");

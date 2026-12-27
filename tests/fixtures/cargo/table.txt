@@ -116,7 +116,7 @@ config build.rustdocflags SR3003 build.rustdocflags = ["--cfg", "docsrs"]
 config build.rustflags - build.rustflags = ["-C", "symbol-mangling-version=v0"] => [target."cfg(all())"]\nrustflags = ["-C", "symbol-mangling-version=v0"]
 config build.target - build.target = "wasm32-unknown-unknown" => default-target = "wasm32-unknown-unknown"
 config build.target-dir SR3008 build.target-dir = "out"
-config build.warnings SR3003 build.warnings = "deny"
+config build.warnings - build.warnings = "deny" => [lints]\nwarnings = "deny"
 config cache.auto-clean-frequency SR3008 cache.auto-clean-frequency = "1 day"
 config cargo-new.email SR3002 cargo-new.email = "a@example.com"
 config cargo-new.name SR3002 cargo-new.name = "a"

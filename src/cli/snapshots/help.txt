@@ -62,7 +62,8 @@ Options
   -V, --version          Show version
       --format <format>  human or json
       --color <when>     auto, always, or never
-      --set <key=value>  Override a configuration key for this run
+      --set <key=value>  Override a key of the machine or of the root manifest
+                         for this run
       --offline          Use no network, and name what the store lacks
   -j, --jobs <n>         Run at most this many actions and tool threads at once
                          (the machine key `jobs`)

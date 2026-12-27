@@ -8,7 +8,7 @@ use crate::{
     engine::{Cx, Failure, resource},
     format::cfg::Condition,
     model::{Interner, Names, Sym},
-    project::{BUILTIN_PROFILES, Profile, ProfileSettings, Settings, TargetFlags},
+    project::{BUILTIN_PROFILES, Profile, ProfileSettings, TargetFlags},
     toolchain::Facts,
 };
 
@@ -215,6 +215,18 @@ pub(crate) fn resolve(
     Ok(Some((base, [first, dependency, host], packages)))
 }
 
+/// The cfgs of the profile `name`, which each crate of the target compiles with: those of each profile that it inherits,
+/// then its own. Each one comes once.
+pub(crate) fn cfgs<'p>(profiles: &'p [Profile], name: &str) -> impl Iterator<Item = &'p str> {
+    let chain = chain(profiles, name).map_or_else(Vec::new, |(_, _, chain)| chain);
+    let mut seen = Vec::new();
+    (chain.into_iter().flat_map(|profile| &profile.cfg).map(String::as_str)).filter(move |cfg| {
+        let new = !seen.contains(cfg);
+        seen.push(*cfg);
+        new
+    })
+}
+
 /// The built-in profile that `name` starts from, whether its first-party class is instrumented, and the declared table
 /// of `name` and of each profile that it inherits, from the built-in profile down. `None` when no profile has the name.
 /// The chain of the built-in `coverage` goes on with `test`.
@@ -264,9 +276,9 @@ pub(super) struct OnTarget {
     pub(super) deferred: bool,
 }
 
-/// The profile `name` of `settings` on the target of `facts`. A target takes the flags of each entry of `[target]` whose
-/// condition holds on it, in the order of the manifest, after the flags of the profile. A condition names platform facts
-/// alone. Then the first-party and dependency classes take the flags of subrosa, and the host class takes none. In a
+/// The profile `name` of `profiles` on the target of `facts`. A target takes the flags of each of `entries` (`[target]`)
+/// whose condition holds on it, in the order of the manifest, after the flags of the profile. A condition names platform
+/// facts alone. Then the first-party and dependency classes take the flags of subrosa, and the host class takes none. In a
 /// profile based on `fuzz`, they take [`FUZZ`]. On a target with a sanitizer, they take `-Zsanitizer=<kind>`. A `fuzz`
 /// profile on a triple that holds `-linux-` then takes [`STACK_DEPTH`], as cargo-fuzz adds it.
 ///
@@ -275,11 +287,10 @@ pub(super) struct OnTarget {
 /// [`unknown`], two linkers for the target, and a full table of names.
 pub(super) fn on(
     cx: &Cx<'_>,
-    settings: &Settings,
+    (entries, profiles): (&[TargetFlags], &[Profile]),
     name: &str,
     (facts, unique_dwo): (&Facts, bool),
 ) -> Result<OnTarget, Failure> {
-    let (entries, profiles) = (&settings.targets, &settings.profiles);
     let resolved = resolve(cx.names(), profiles, name).map_err(resource)?;
     let (base, mut classes, packages) = resolved.ok_or_else(|| unknown(name))?;
     let fuzz = base == "fuzz";

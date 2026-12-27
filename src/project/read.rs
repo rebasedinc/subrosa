@@ -7,6 +7,7 @@ use std::fmt;
 use crate::{
     diagnostic::Diagnostic,
     format::{
+        gitignore::Pattern,
         json::{self, Event, Writer},
         semver::{Version, VersionReq},
         toml::{Document, Key, Node, Span, Table, Value},
@@ -244,14 +245,17 @@ impl<'d, 'a> Reader<'d, 'a> {
         Some(super::manifest::texts(items))
     }
 
-    /// `include` or `exclude`: patterns of the file selection of `sr package`.
+    /// `include` or `exclude`: patterns of a `.gitignore`, which select the files of `sr package`. A line that Git takes
+    /// for no pattern is an error, because a file that it should keep out reaches the registry.
     pub(super) fn patterns(&mut self, node: &'d Node<'a>, what: &str) -> Option<Vec<String>> {
         let items = self.strings(node, what)?;
-        for (text, span) in items.iter().filter(|(text, _)| !crate::source::pattern(text)) {
-            let message = format!(
-                "`{text}` in `{what}` is no pattern: a path from the package with `/`, where `*` matches the characters \
-                 of one name, with no `**`, `!`, `?`, `[`, `.`, or `..`"
-            );
+        for (text, span) in &items {
+            let why = match Pattern::parse(text) {
+                Ok(Some(_)) => continue,
+                Ok(None) => "it is blank or a comment, or has an empty name, `.`, or `..`, so it matches no path",
+                Err(why) => why,
+            };
+            let message = format!("`{text}` in `{what}` is no pattern of a `.gitignore`: {why}");
             self.push(self.error("SR1003", *span, message, "invalid pattern"));
         }
         Some(super::manifest::texts(items))

@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeSet, hash_map::Entry},
     ffi::OsString,
     fmt::Write as _,
-    io::Write,
+    io::{self, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -301,7 +301,7 @@ pub fn serve(args: &[OsString]) -> Option<u8> {
                 ask
             };
             let text = answer(&view, &ask, &view.root)?;
-            let printed = std::io::stdout().lock().write_all(text.as_bytes());
+            let printed = io::stdout().lock().write_all(text.as_bytes());
             printed.map_err(|error| format!("cannot write the answer: {error}"))?;
             Ok(ask)
         });
@@ -310,7 +310,7 @@ pub fn serve(args: &[OsString]) -> Option<u8> {
         Err(cause) => {
             let asked = args.as_deref().map_or_else(String::new, |args| args.join(" "));
             writeln!(
-                std::io::stderr(),
+                io::stderr(),
                 "error: subrosa as `$CARGO` does not answer `cargo {asked}`: {cause}"
             )
             .unwrap_or_default();
@@ -1330,13 +1330,13 @@ impl View {
 
 /// The `Cargo.toml` that subrosa serves for the member `package`: each dependency with its source in the workspace.
 fn member(members: &Members<'_>, package: &Package) -> String {
-    manifest(package, |dep| entry(members, package, dep))
+    manifest(package, (&[], &[]), |dep| entry(members, package, dep))
 }
 
-/// The `Cargo.toml` of `package`: its package data with its `[package.metadata]`, its crates as explicit targets with no
-/// discovery, its features, and each dependency under the table of its class and condition, as the inline table that
-/// `entry` gives.
-fn manifest(package: &Package, entry: impl Fn(&Dep) -> String) -> String {
+/// The `Cargo.toml` of `package`: its package data with the lists `include` and `exclude` and its `[package.metadata]`,
+/// its crates as explicit targets with no discovery, its features, and each dependency under the table of its class and
+/// condition, as the inline table that `entry` gives.
+fn manifest(package: &Package, (include, exclude): (&[String], &[String]), entry: impl Fn(&Dep) -> String) -> String {
     let mut text = String::from("[package]\n");
     let mut field = |key: &str, value: Option<&str>| {
         if let Some(value) = value {
@@ -1374,7 +1374,12 @@ fn manifest(package: &Package, entry: impl Fn(&Dep) -> String) -> String {
     for key in ["autolib", "autobins", "autoexamples", "autotests", "autobenches"] {
         writeln!(text, "{key} = false").unwrap_or_default();
     }
-    for (key, items) in [("keywords", &package.keywords), ("categories", &package.categories)] {
+    for (key, items) in [
+        ("keywords", &package.keywords[..]),
+        ("categories", &package.categories),
+        ("include", include),
+        ("exclude", exclude),
+    ] {
         if !items.is_empty() {
             writeln!(text, "{key} = {}", toml::string_array(items)).unwrap_or_default();
         }
@@ -1476,17 +1481,18 @@ pub(crate) struct Published {
 /// `lock` holds the lock of its domain. The form holds each crate whose root file `contains` selects.
 /// `native` is the file name and the text of its native manifest, which each error names.
 /// `readme` and `license` name their files in the archive. `checksums` gives the
-/// name, the version, and the checksum of each member that it depends on, for its `Cargo.lock`.
+/// name, the version, and the checksum of each member that it depends on, for its `Cargo.lock`. `profile` gives the
+/// profile of a program from the names of the packages of its `Cargo.lock` ([`export::program_profile`]).
 ///
 /// # Errors
 ///
-/// SR4011 for each edge of a normal or a build table that a registry cannot hold.
+/// SR4011 for each edge of a normal or a build table that a registry cannot hold. The error of `profile`.
 pub(crate) fn published(
     view: &View,
     lock: &Lock,
     (name, registry, native): (&str, &str, (&str, &str)),
     (contains, readme, license): (impl Fn(&str) -> bool, Option<&str>, Option<&str>),
-    checksums: &[(String, String, String)],
+    (checksums, profile): (&[(String, String, String)], impl Fn(&[&str]) -> io::Result<String>),
 ) -> Result<Published, Vec<Diagnostic>> {
     let Some(package) = view.member(name) else {
         return Err(vec![Diagnostic::error(
@@ -1510,7 +1516,7 @@ pub(crate) fn published(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let manifest = manifest(&kept, |dep| {
+    let mut manifest = manifest(&kept, (&[], &[]), |dep| {
         let parts = publishing((view, &lookup), lock, (package, registry), dep)
             .ok()
             .flatten();
@@ -1519,14 +1525,14 @@ pub(crate) fn published(
     // Cargo before 1.78 reads no `Cargo.lock` of format 4.
     let old = (kept.rust_version.as_deref().and_then(crate::resolve::release))
         .is_some_and(|bound| bound < Version::new(1, 78, 0));
-    let binary = kept.crates.iter().any(|krate| krate.kind == "bin");
-    let lock = binary.then(|| {
-        text(
-            &shipped((view, &lookup), &kept, registry, checksums),
-            if old { 3 } else { 4 },
-            crate::NAME,
-        )
-    });
+    let mut lock = None;
+    if kept.crates.iter().any(|krate| krate.kind == "bin") {
+        let packages = shipped((view, &lookup), &kept, registry, checksums);
+        // `cargo install` reads the profile in the manifest of the program.
+        let names: Vec<&str> = packages.iter().map(|package| package.name).collect();
+        manifest.push_str(&profile(&names).map_err(crate::engine::resource)?);
+        lock = Some(text(&packages, if old { 3 } else { 4 }, crate::NAME));
+    }
     Ok(Published { manifest, lock })
 }
 
@@ -1744,6 +1750,43 @@ fn edges<'v>(
         });
     }
     edges
+}
+
+/// A requirement that the published form of a package raises to the version that its lock tested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raised {
+    /// The registry of the edge.
+    pub registry: String,
+    /// The package of the edge.
+    pub package: String,
+    /// The requirement in the manifest.
+    pub written: String,
+    /// The requirement in the published form.
+    pub tested: String,
+}
+
+/// Each requirement of the member `name` of `view` that its published form for `registry` raises. `lock` is that of
+/// [`published`].
+pub(crate) fn raised(view: &View, lock: &Lock, (name, registry): (&str, &str)) -> Vec<Raised> {
+    let Some(package) = view.member(name) else {
+        return Vec::new();
+    };
+    let lookup = Lookup::of(view);
+    // With no lock, each edge keeps the requirement of its manifest.
+    let empty = Lock::default();
+    let [written, tested] = [&empty, lock].map(|lock| edges((view, &lookup), lock, (package, registry)));
+    (written.into_iter().zip(tested))
+        .filter(|(written, tested)| written.requirement != tested.requirement)
+        .filter_map(|(written, tested)| match &written.dep.target {
+            Target::External(_, _, Source::Registry(source)) => Some(Raised {
+                registry: source.to_string(),
+                package: written.package.to_owned(),
+                written: written.requirement,
+                tested: tested.requirement,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The members that the published form of the member `name` of `view` for `registry` names: through each edge of a

@@ -35,6 +35,7 @@ pub(super) async fn publish(
         package: Wanted {
             packages: parsed.values("package").map(str::to_owned).collect(),
             list: false,
+            dirty: parsed.flag("allow-dirty"),
             verify: !parsed.flag("no-verify"),
             registry: parsed.value("registry").map(str::to_owned),
             rooted: environment.github.is_some(),

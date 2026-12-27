@@ -33,7 +33,7 @@ pub use credential::Credentials;
 pub(crate) use git::{Sources, base_tree};
 pub use log::Log;
 pub use package::{Archive, Entry, Reason};
-pub(crate) use package::{FORMAT, Listings, Packaged, pattern, registry};
+pub(crate) use package::{FORMAT, Files, Listings, Packaged, Unraised, cargo_lists, hidden, registry};
 pub(crate) use publish::{Api, Home, Listed, Sent};
 pub(crate) use sparse::{answered, send};
 pub(crate) use tree::{Acquired, CargoHome, Tree, Trees};
@@ -86,6 +86,9 @@ pub struct Origins {
     pub logs: Vec<(String, Arc<Log>)>,
     /// Each version that the operation stages, which a resolve and a plan take as its registry gives it.
     pub staged: Vec<Staged>,
+    /// The registry and the name of each package that a resolve takes at its lowest permitted version, after it chose
+    /// every other package: the proof of the requirements of a staged version.
+    pub lowest: Vec<(String, String)>,
 }
 
 impl Origins {

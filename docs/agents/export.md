@@ -13,6 +13,9 @@ Regenerate Cargo files from the native project. Use `--check` first to detect dr
 6. Run `cargo metadata --locked --format-version 1` and the original Cargo build and tests.
    Compare sources, dependency edges, artifacts and named outcomes with the baseline. Report any difference.
 
+Each `Cargo.toml` has the `include` and `exclude` that make `cargo package` take the files of [sr package](package.md).
+An `exclude` pattern with `!` beside `include` has no Cargo form (`SR3014`).
+
 A dependency with `artifact` needs a nightly Cargo.
 
 | Toolchain of the project | Export of the dependency |

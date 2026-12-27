@@ -24,7 +24,10 @@ use crate::{
     diagnostic::Diagnostic,
     engine::exceeded,
     format::semver::{Bucket, Version, VersionReq},
-    model::{Id, Names, Sym, hash::FastMap},
+    model::{
+        Id, Names, Sym,
+        hash::{FastMap, FastSet},
+    },
     project::{Dep, DepClass, Entry, Patch, Source},
 };
 
@@ -188,6 +191,8 @@ pub(super) struct Encoding<'a, I> {
     linked: FastMap<Sym, Vec<u32>>,
     /// The preferred candidates of each package variable that has one.
     preferred: FastMap<u32, Set>,
+    /// Each package variable that takes its lowest version ([`Prefer::lowest`]).
+    lowest: FastSet<u32>,
     /// The place in `Prefer::place` of each variable that goes first: each package variable of a package that
     /// `sr update` names, and each of its choices where `Prefer::chooses_first` holds.
     first: FastMap<u32, u32>,
@@ -227,6 +232,7 @@ impl<'a, I: Index> Encoding<'a, I> {
             named: request.denies_duplicates(None).then(FastMap::default),
             linked: FastMap::default(),
             preferred: FastMap::default(),
+            lowest: FastSet::default(),
             first: FastMap::default(),
             rules: Vec::new(),
             siblings: BTreeMap::new(),
@@ -283,6 +289,9 @@ impl<'a, I: Index> Encoding<'a, I> {
         let package = &self.packages[package as usize];
         if let Some(place) = self.prefer.place(package.name) {
             self.first.insert(var, place);
+        }
+        if self.prefer.lowest.contains(&(package.source.clone(), package.name)) {
+            self.lowest.insert(var);
         }
         let locked = self.prefer.versions(&package.source, package.name);
         if locked.is_empty() {
@@ -1107,6 +1116,8 @@ impl<I: Index> Problem for Encoding<'_, I> {
             (true, ..) => 0,
             (_, true, ..) => 1,
             (.., 1, _, _) => 2,
+            // Each other package first bounds one that takes its lowest version.
+            _ if self.lowest.contains(&self.of(var)) => 7,
             (.., true, _) => 5 + u8::from(held),
             (.., true) => 3,
             _ => 4,
@@ -1118,7 +1129,7 @@ impl<I: Index> Problem for Encoding<'_, I> {
         let newest = left.last().expect("a variable to decide has a value left").index();
         let fallback = |package: u32| {
             let entry = &self.packages[package as usize];
-            if self.prefer.repair(&entry.source, entry.name).is_some() {
+            if self.prefer.takes_lowest(&entry.source, entry.name) {
                 left.iter()
                     .next()
                     .expect("a variable to decide has a value left")
@@ -1132,7 +1143,10 @@ impl<I: Index> Problem for Encoding<'_, I> {
             Key::Feature(package, _) | Key::Default(package) | Key::Dep(package, _) => (decided[package as usize])
                 .map(|held| held as usize)
                 .filter(|&held| Id::from_index(held).is_some_and(|held| left.contains(held)))
-                .unwrap_or(newest),
+                .unwrap_or_else(|| match self.lowest.contains(&package) {
+                    true => fallback(self.bucket(package).0),
+                    false => newest,
+                }),
             // A choice keeps the bucket that the read lock binds for its edge. Else it prefers a bucket that the solution
             // holds, then one with a preferred version, then the newest. Cargo refuses packages that form a cycle, so it
             // prefers no bucket that closes one.
@@ -1149,6 +1163,9 @@ impl<I: Index> Problem for Encoding<'_, I> {
                     .last();
                 if let Some(kept) = kept {
                     return kept.index();
+                }
+                if self.prefer.lowest.contains(&(entry.source.clone(), entry.name)) {
+                    return fallback(package);
                 }
                 let held = (left.iter())
                     .filter(|bucket| {

@@ -18,7 +18,7 @@ use crate::{
         inputs::{Candidate, DirEntries, EnvOs, FileDigest, Home, PathKind, RealPath, followed, has_entry},
         resource,
     },
-    format::toml,
+    format::{gitignore, toml},
     model::Names,
     sys::{
         fs::{EntryKind, Paths, slashed},
@@ -1085,10 +1085,22 @@ pub(crate) async fn format_settings<'d>(
                 toml::Value::String(text) => Some(text.to_string()),
                 _ => None,
             };
+            let report = |reason: &str| {
+                Diagnostic::error("SR8202", format!("`{}` in `{file}` {reason}", key.name))
+                    .with_source(&file, source)
+                    .label(node.span.range(), reason)
+            };
             if key.name == "ignore"
                 && let toml::Value::Array(list) = &node.value
-                && let Some(patterns) = doc.items(list).map(text).collect()
+                && let Some(lines) = doc.items(list).map(text).collect::<Option<Vec<_>>>()
             {
+                let mut patterns = Vec::with_capacity(lines.len());
+                for line in &lines {
+                    match gitignore::expanded(line) {
+                        Ok(read) => patterns.extend(read.into_iter().map(|(_, pattern)| pattern)),
+                        Err(why) => refused.push(report(&format!("holds the malformed pattern `{line}`: {why}"))),
+                    }
+                }
                 let dir = dir.to_owned();
                 ignored = Ignored { dir, patterns };
                 continue;
@@ -1099,11 +1111,6 @@ pub(crate) async fn format_settings<'d>(
                 toml::Value::String(value) => rsc_fmt::Value::Text(value),
                 toml::Value::Array(value) => rsc_fmt::Value::List(doc.items(value).len()),
                 _ => rsc_fmt::Value::Other,
-            };
-            let report = |reason: &str| {
-                Diagnostic::error("SR8202", format!("`{}` in `{file}` {reason}", key.name))
-                    .with_source(&file, source)
-                    .label(node.span.range(), reason)
             };
             match settings.set(&key.name, value) {
                 // rustfmt prints a line for each key and each crate root. One warning names all keys of the file.

@@ -2,10 +2,26 @@
 
 Run `sr --format json ci --locked` at the trusted workspace root. Require current locks.
 
-- A [Cargo trial](cargo-trial.md) checks and tests all members. Native `[policy] required` accepts `check`, `test`, `fuzz`, `features`, `msrv`, `fmt` and `supply-chain`.
+- A [Cargo trial](cargo-trial.md) checks and tests all members. Native `[policy] required` accepts the checks below.
   Absent or empty selects `check` and `test`. Native CI also checks [tracked Cargo exports](export.md).
-- `test` uses default features. To also test a package in other feature contexts, set `[policy] test-features` in its manifest.
-  Use `none`, `default`, `each`, `all` or a list such as `["mode:all", "NAME"]`. `features` and `msrv` check these contexts too.
+
+  | Check | Scope |
+  | --- | --- |
+  | `check` | Each crate of each member with its default features: library, program, test, bench, example and fuzz crate |
+  | `test` | The tests of each member with its default features |
+  | `fuzz` | A replay of each tracked corpus |
+  | `features` | Each crate of a package other than a fuzz crate, in each set of its `[policy] features` |
+  | `targets` | The libraries and programs of each package, on each target of `[toolchain] targets` |
+  | `msrv` | Each package with a `rust-version`, on that compiler |
+  | `doc` | The page of each member with the denied lints and the features of its page on docs.rs |
+  | `fmt` | The format of `sr fmt` |
+  | `supply-chain` | The [audit](audit.md) of the locks |
+
+- An entry of `features` is a feature, a mode such as `mode:each`, or an array of features that build together: `["mode:each", ["one", "two"]]`.
+- `targets` takes the default features. `[policy.targets]` of a package gives a target other sets, `"*"` each other target, and `[]` no check.
+- `SR4038` names each declared target and each fuzz crate that no required check covers. Exit 0 does not cover them.
+- To also test a package in other feature contexts, set `[policy] test-features` in its manifest. It takes the forms of `features`.
+  `features` and `msrv` check these contexts too.
   Each one adds the required check `test in PACKAGE: CONTEXT`, even if `required` omits `test`. With `test`, the default set adds none.
   `SR4032` names every other declared context where no test runs.
 - `--since REV` selects affected work. `REV...` uses the merge base. Keep full scope for release checks.

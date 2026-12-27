@@ -17,7 +17,7 @@ use crate::{
         inputs::{FileDigest, RealPath},
     },
     exec::{Format, Report},
-    format::state::persist,
+    format::{gitignore, state::persist},
     model::{Names, Sym, hash::FastMap},
     project::{
         self, Crate, Edition, FormatSettings, Manifest, Root, RustSources,
@@ -412,56 +412,14 @@ pub(crate) fn for_member(
 #[derive(Debug, Default)]
 pub(crate) struct Ignored {
     pub(crate) dir: PathBuf,
-    pub(crate) patterns: Vec<String>,
+    pub(crate) patterns: Vec<gitignore::Pattern>,
 }
 
 impl Ignored {
-    /// Whether the file `path` keeps its text. As in rustfmt, the last pattern that matches the file decides, or else the
-    /// last one that matches the nearest directory above it.
+    /// Whether the file `path` keeps its text.
     pub(crate) fn takes(&self, path: &Path) -> bool {
-        let Ok(path) = path.strip_prefix(&self.dir) else {
-            return false;
-        };
-        let verdict = |place: &Path| {
-            let names = slashed(place);
-            self.patterns.iter().rev().find_map(|pattern| {
-                let (pattern, ignores) =
-                    (pattern.strip_prefix('!')).map_or((&**pattern, true), |pattern| (pattern, false));
-                let (pattern, dir) = (pattern.strip_suffix('/')).map_or((pattern, false), |pattern| (pattern, true));
-                ((!dir || place != path) && spans(pattern, &names)).then_some(ignores)
-            })
-        };
-        path.ancestors().find_map(verdict).unwrap_or(false)
-    }
-}
-
-/// Whether `pattern` matches the whole of `path`, both with `/`. The name `**` stands for any number of names, and at the
-/// end for at least one. A pattern with no `/` matches the last name of the path.
-fn spans(pattern: &str, path: &str) -> bool {
-    let end = pattern.ends_with("/**").then_some("*");
-    let mut names = pattern.strip_prefix('/').unwrap_or(pattern).split('/').chain(end);
-    let mut path = path.split('/');
-    // The names behind the last `**`, and the part of the path that they have to match. Each mismatch makes it shorter.
-    let mut resume = (!pattern.contains('/')).then(|| (names.clone(), path.clone()));
-    loop {
-        let rest = path.clone();
-        match (names.next(), path.next()) {
-            (None, None) => return true,
-            (Some("**"), _) => {
-                resume = Some((names.clone(), rest.clone()));
-                path = rest;
-            }
-            (Some(name), Some(at)) if project::import::glob(name, at) => {}
-            _ => {
-                let Some((after, rest)) = &mut resume else {
-                    return false;
-                };
-                if rest.next().is_none() {
-                    return false;
-                }
-                (names, path) = (after.clone(), rest.clone());
-            }
-        }
+        path.strip_prefix(&self.dir)
+            .is_ok_and(|path| gitignore::takes(&self.patterns, &slashed(path), false) == Some(true))
     }
 }
 

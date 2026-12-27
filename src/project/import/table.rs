@@ -18,6 +18,10 @@ pub(crate) struct Row {
     /// `Machine` row gives the step of the machine, and the row of `alias.<name>` the step of the team, with `<value>` for
     /// the value of the item. A `Lowered` row gives the note of a form of the item that subrosa does not take.
     pub(crate) sr: &'static str,
+    /// Whether a variable of the shell that sets the item adds no check to a run of Cargo: it changes the speed or the
+    /// output. A run names each such variable in one warning (SR4004). `plan::shell` reads the variables of a flag, a
+    /// profile, and a target.
+    pub(crate) speed: bool,
 }
 
 /// The keys of the Cargo configuration that a variable of another name sets, each with its variables from the highest
@@ -282,7 +286,22 @@ fn fits(item: &str, separator: char, key: &[&str], whole: bool) -> bool {
 }
 
 const fn row(item: Item, disposition: Disposition, sr: &'static str) -> Row {
-    Row { item, disposition, sr }
+    Row {
+        item,
+        disposition,
+        sr,
+        speed: false,
+    }
+}
+
+/// The row of an item whose variable adds no check to a run of Cargo.
+const fn speed(item: Item, disposition: Disposition, sr: &'static str) -> Row {
+    Row {
+        item,
+        disposition,
+        sr,
+        speed: true,
+    }
 }
 
 const NO_VALUE: &str = "subrosa takes no such value";
@@ -467,18 +486,18 @@ pub(crate) const CARGO: &[Row] = &[
     row(Flag("test", "--tests"), Unsupported, TESTS),
     // The configuration of Cargo: `.cargo/config.toml`.
     row(Config("alias.<name>"), Invocation, "run `<value>` in its place"),
-    row(Config("build.build-dir"), Facility, STORE),
-    row(
+    speed(Config("build.build-dir"), Facility, STORE),
+    speed(
         Config("build.dep-info-basedir"),
         Unsupported,
         "subrosa writes no dep-info file into `target/`",
     ),
-    row(
+    speed(
         Config("build.incremental"),
         Facility,
         "subrosa compiles each first-party crate in an incremental slot where that wins",
     ),
-    row(
+    speed(
         Config("build.jobs"),
         Machine,
         "add `jobs = <value>` to the machine config file",
@@ -490,8 +509,8 @@ pub(crate) const CARGO: &[Row] = &[
         "each command builds with its own profile, or with the profile of `--profile <name>`",
     ),
     row(Config("build.rustc"), Unsupported, TOOLCHAIN),
-    row(Config("build.rustc-wrapper"), Facility, WRAPPER),
-    row(Config("build.rustc-workspace-wrapper"), Facility, WRAPPER),
+    speed(Config("build.rustc-wrapper"), Facility, WRAPPER),
+    speed(Config("build.rustc-workspace-wrapper"), Facility, WRAPPER),
     row(Config("build.rustdoc"), Unsupported, TOOLCHAIN),
     row(Config("build.rustdocflags"), FOR_DOCS, DOCS),
     row(Config("build.rustflags"), Lowered, FLAGS),
@@ -500,13 +519,13 @@ pub(crate) const CARGO: &[Row] = &[
         Lowered,
         "the root `default-target` supplies the target when a command omits `--target`",
     ),
-    row(Config("build.target-dir"), Facility, STORE),
+    speed(Config("build.target-dir"), Facility, STORE),
     row(
         Config("build.warnings"),
-        Later("set `warnings` in the root `[lints]` by hand"),
-        "the import does not write the level of warnings into the root `[lints]`",
+        Lowered,
+        "subrosa takes the level of warnings only from the root `[lints]`",
     ),
-    row(
+    speed(
         Config("cache.auto-clean-frequency"),
         Facility,
         "subrosa sweeps its store in the bounds of the machine keys `store-size` and `store-free`",
@@ -521,53 +540,53 @@ pub(crate) const CARGO: &[Row] = &[
     row(Config("credential-alias.<name>"), ONE_PROVIDER, PROVIDERS),
     row(Config("doc.browser"), FOR_DOCS, "`sr doc --open` reads only `BROWSER`"),
     row(Config("env.<name>"), Lowered, "the root `[env]`"),
-    row(
+    speed(
         Config("future-incompat-report.frequency"),
         Unsupported,
         "subrosa takes no key for the report of future incompatibilities",
     ),
-    row(
+    speed(
         Config("http.cainfo"),
         Machine,
         "add `tls-roots = <value>` to the machine config file",
     ),
-    row(
+    speed(
         Config("http.check-revoke"),
         Facility,
         "the verifier of the host checks revocation, with no fetch",
     ),
-    row(
+    speed(
         Config("http.debug"),
         Unsupported,
         "subrosa takes no key for the debug output of HTTP",
     ),
-    row(
+    speed(
         Config("http.low-speed-limit"),
         Facility,
         "subrosa ends a transfer that stalls",
     ),
-    row(
+    speed(
         Config("http.multiplexing"),
         Facility,
         "subrosa takes HTTP/2 where an origin offers it",
     ),
-    row(
+    speed(
         Config("http.proxy"),
         Machine,
         "set `https_proxy=<value>` in the environment of subrosa",
     ),
-    row(
+    speed(
         Config("http.proxy-cainfo"),
         Later("use a proxy of plain HTTP or of SOCKS5"),
         "subrosa speaks plain HTTP or SOCKS5 to a proxy, and TLS only with the origin",
     ),
-    row(Config("http.ssl-version"), Unsupported, "subrosa takes TLS 1.3 alone"),
-    row(
+    speed(Config("http.ssl-version"), Unsupported, "subrosa takes TLS 1.3 alone"),
+    speed(
         Config("http.timeout"),
         Facility,
         "subrosa bounds a connect and its handshake at 30 s, and ends a transfer that stalls",
     ),
-    row(
+    speed(
         Config("http.user-agent"),
         Unsupported,
         "subrosa sends its own `user-agent`",
@@ -579,22 +598,22 @@ pub(crate) const CARGO: &[Row] = &[
     ),
     row(Config("install.profile"), FOR_INSTALL, INSTALL),
     row(Config("install.root"), FOR_INSTALL, INSTALL),
-    row(
+    speed(
         Config("net.git-fetch-with-cli"),
         Facility,
         "subrosa fetches each git source with the `git` of the system",
     ),
-    row(
+    speed(
         Config("net.offline"),
         Machine,
         "add `offline = <value>` to the machine config file",
     ),
-    row(
+    speed(
         Config("net.retry"),
         Facility,
         "subrosa tries a failed request two more times",
     ),
-    row(
+    speed(
         Config("net.ssh.known-hosts"),
         Facility,
         "subrosa fetches each git source with the ssh settings of the user",
@@ -642,22 +661,22 @@ pub(crate) const CARGO: &[Row] = &[
     row(Config("registry.global-min-publish-age"), Lowered, PUBLISH_AGE),
     row(Config("registry.index"), Unsupported, "Cargo rejects it"),
     row(Config("registry.token"), Unsupported, TOKEN),
-    row(
+    speed(
         Config("resolver.feature-unification"),
         Lowered,
         "the root `[policy] unify-exempt` selects the dependency features of the build",
     ),
-    row(
+    speed(
         Config("resolver.incompatible-publish-age"),
         Facility,
         "a resolve keeps each locked version, and `[[policy.allow.publish-age]]` exempts a registry",
     ),
-    row(
+    speed(
         Config("resolver.incompatible-rust-versions"),
         Facility,
         "`subrosa.lock` holds a `default` solution for the build toolchain and an `msrv` solution for each `rust-version`",
     ),
-    row(
+    speed(
         Config("resolver.lockfile-path"),
         Unsupported,
         "subrosa keeps `subrosa.lock` at the root",
@@ -705,35 +724,35 @@ pub(crate) const CARGO: &[Row] = &[
     ),
     row(Config("target.<platform>.rustdocflags"), FOR_DOCS, DOCS),
     row(Config("target.<platform>.rustflags"), Lowered, FLAGS),
-    row(
+    speed(
         Config("term.color"),
         Invocation,
         "subrosa takes the color of each run from `--color <when>`",
     ),
-    row(Config("term.hyperlinks"), Facility, TERMINAL),
-    row(Config("term.progress.term-integration"), Facility, TERMINAL),
-    row(Config("term.progress.when"), Facility, TERMINAL),
-    row(Config("term.progress.width"), Facility, TERMINAL),
-    row(Config("term.quiet"), Facility, TERMINAL),
-    row(Config("term.unicode"), Facility, TERMINAL),
-    row(Config("term.verbose"), Facility, TERMINAL),
-    row(
+    speed(Config("term.hyperlinks"), Facility, TERMINAL),
+    speed(Config("term.progress.term-integration"), Facility, TERMINAL),
+    speed(Config("term.progress.when"), Facility, TERMINAL),
+    speed(Config("term.progress.width"), Facility, TERMINAL),
+    speed(Config("term.quiet"), Facility, TERMINAL),
+    speed(Config("term.unicode"), Facility, TERMINAL),
+    speed(Config("term.verbose"), Facility, TERMINAL),
+    speed(
         Config("unstable.<name>"),
         Unsupported,
         "subrosa takes no flag of a nightly Cargo",
     ),
-    row(Config("unstable.bindeps"), Facility, "artifact needs are native"),
-    row(
+    speed(Config("unstable.bindeps"), Facility, "artifact needs are native"),
+    speed(
         Config("unstable.build-std"),
         Later("keep Cargo for the builds that need it"),
         "subrosa builds no `std` from source",
     ),
-    row(
+    speed(
         Config("unstable.feature-unification"),
         Lowered,
         "the root policy takes the active feature scope",
     ),
-    row(
+    speed(
         Config("unstable.gc"),
         Facility,
         "subrosa sweeps its store in the bounds of the machine keys `store-size` and `store-free`",
@@ -745,7 +764,7 @@ pub(crate) const CARGO: &[Row] = &[
         Facility,
         "subrosa gives each action itself as `CARGO`",
     ),
-    row(
+    speed(
         Variable("CARGO_CACHE_RUSTC_INFO"),
         Facility,
         "subrosa keys each toolchain by its identity",
@@ -755,12 +774,12 @@ pub(crate) const CARGO: &[Row] = &[
         Facility,
         "subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store",
     ),
-    row(
+    speed(
         Variable("CARGO_INCREMENTAL"),
         Facility,
         "subrosa compiles each first-party crate in an incremental slot where that wins",
     ),
-    row(
+    speed(
         Variable("CARGO_LOG"),
         Unsupported,
         "subrosa logs each run with `--trace` and in its event log",
@@ -770,7 +789,7 @@ pub(crate) const CARGO: &[Row] = &[
         Contract,
         "subrosa reads it, as curl reads it for Cargo",
     ),
-    row(
+    speed(
         Variable("HTTP_TIMEOUT"),
         Facility,
         "subrosa bounds a connect and its handshake at 30 s, and ends a transfer that stalls",
@@ -778,7 +797,8 @@ pub(crate) const CARGO: &[Row] = &[
     row(
         Variable("RUSTFLAGS"),
         Unsupported,
-        "subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile",
+        "subrosa does not read it, and a build stops when it asks for a check (SR4037): put each flag in the `rustflags` \
+         of a profile",
     ),
     row(
         Variable("RUSTFMT"),

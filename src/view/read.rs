@@ -86,6 +86,9 @@ pub(crate) struct Package {
     /// Its readme and its license file, relative to its directory.
     pub(crate) readme: Option<String>,
     pub(crate) license_file: Option<String>,
+    /// The patterns of the files of its archive.
+    pub(crate) include: Vec<String>,
+    pub(crate) exclude: Vec<String>,
     pub(crate) links: Option<String>,
     pub(crate) default_run: Option<String>,
     pub(crate) crates: Vec<Crate>,
@@ -400,6 +403,8 @@ fn package(reader: &mut Reader<'_>, deep: bool) -> Option<Package> {
             "categories" => package.categories = reader.next_strings()?,
             "readme" => package.readme = reader.next_nullable()?,
             "license-file" => package.license_file = reader.next_nullable()?,
+            "include" => package.include = reader.next_strings()?,
+            "exclude" => package.exclude = reader.next_strings()?,
             "links" => package.links = reader.next_nullable()?,
             "default-run" => package.default_run = reader.next_nullable()?,
             "tree" => package.tree = reader.next_event().ok()?? == Event::Bool(true),
@@ -449,20 +454,14 @@ fn package(reader: &mut Reader<'_>, deep: bool) -> Option<Package> {
             }
             "lints" => package.lints = objects(reader, lint)?,
             "workspace-lints" => package.apart = !boolean(reader)?,
-            // `null`, a mode, or a list of feature names.
-            "feature-policy" | "test-feature-policy" => {
-                let stated = match reader.next_event().ok()?? {
-                    Event::Null => false,
-                    Event::Str(_) => true,
-                    Event::ArrayStart => {
-                        reader.array(|_, name| matches!(name, Event::Str(_)).then_some(()))?;
-                        true
-                    }
-                    _ => return None,
-                };
-                if stated {
-                    let test = key == "test-feature-policy";
-                    package.policy.push(if test { "test-features" } else { "features" });
+            // `null`, or `{}` for the targets, when the manifest does not state the key.
+            "feature-policy" | "test-feature-policy" | "target-feature-policy" => {
+                if !matches!(reader.next_raw()?, "null" | "{}") {
+                    package.policy.push(match key {
+                        "feature-policy" => "features",
+                        "test-feature-policy" => "test-features",
+                        _ => "targets",
+                    });
                 }
             }
             "replaced" => package.replaced = reader.next_strings()?,

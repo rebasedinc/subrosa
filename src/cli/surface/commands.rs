@@ -59,7 +59,7 @@ pub(crate) const SET: Opt = Opt {
     value: Some("key=value"),
     values: &[],
     repeatable: true,
-    summary: "Override a configuration key for this run",
+    summary: "Override a key of the machine or of the root manifest for this run",
 };
 
 /// `--offline`: the machine key `offline` for this run.
@@ -96,6 +96,16 @@ pub(crate) const TRACE: Opt = Opt {
 const TRIAL: &str = "In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the Cargo files as \
                      `sr import` does. It writes its outputs below its own output directory. Build scripts and tests can write other files. With `--locked`, `Cargo.lock` \
                      must exist and must not change, as with Cargo.";
+
+/// `--allow-dirty`.
+const ALLOW_DIRTY: Opt = Opt {
+    long: "allow-dirty",
+    short: None,
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Let an archive take a file that differs from the commit, and print each one",
+};
 
 /// `--explain`.
 const EXPLAIN: Opt = Opt {
@@ -725,8 +735,9 @@ const PACKAGE_OF_PROJECT: Opt = Opt {
 /// The invariants read the policy contexts of the selected packages, which select their own features and crate kinds.
 const INVARIANTS: [Opt; 5] = [PACKAGE_OF_PROJECT, WORKSPACE, PLAN[3], PLAN[4], PLAN[5]];
 
-/// The options that select a package and its features: its name, a list, each feature, and no default feature.
-pub(in crate::cli) const CONTEXT: [Opt; 4] = [PLAN[0], PLAN[6], PLAN[7], PLAN[8]];
+/// The options that select a context: the name of the package, the target, a list of features, each feature, and no
+/// default feature.
+pub(in crate::cli) const CONTEXT: [Opt; 5] = [PLAN[0], PLAN[3], PLAN[6], PLAN[7], PLAN[8]];
 
 /// `sr fix` takes the options of the required check, and `--baseline`.
 const FIX: [Opt; 6] = [
@@ -2130,8 +2141,9 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "package",
         summary: "Write the archive of each package",
-        detail: "Each archive is for the registry of its package. It holds the files that the crates and the build of \
-                 the package read. With `include`, it holds the selected files and the declared readme and license file.",
+        detail: "Each archive is for the registry of its package. It holds the files of the commit, without the hidden \
+                 ones. The command stops when one of them differs from the commit. `include` and `exclude` of \
+                 `[package]` select other files with the patterns of a `.gitignore`.",
         group: Group::Publish,
         hidden: false,
         options: &[
@@ -2152,6 +2164,7 @@ pub(super) const COMMANDS: &[Command] = &[
                 repeatable: false,
                 summary: "Print the files of each archive, and write no archive",
             },
+            ALLOW_DIRTY,
             Opt {
                 long: "no-verify",
                 short: None,
@@ -2182,6 +2195,7 @@ pub(super) const COMMANDS: &[Command] = &[
             },
             REGISTRY,
             TOKEN,
+            ALLOW_DIRTY,
             Opt {
                 long: "no-verify",
                 short: None,

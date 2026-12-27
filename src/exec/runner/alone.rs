@@ -750,7 +750,7 @@ async fn attempts_alone(
             _ if result.memory.oom => Err(out_of_memory(&unit, result.memory.peak)),
             (Status::Deadline, Some((timeout, group))) => {
                 let stopped = "subrosa stopped it, and each test that had not ended failed";
-                Err(timed_out(&unit, timeout, &lone.settings.table(group), stopped))
+                Err(timed_out(&unit, (timeout, ""), &lone.settings.table(group), stopped))
             }
             (status, _) => Ok(status),
         };

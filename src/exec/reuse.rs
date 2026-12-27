@@ -202,7 +202,7 @@ pub(super) struct Check {
     pub(super) first: B3,
     pub(super) history: Result<Key, Reason>,
     pub(super) explain: bool,
-    pub(super) timeout: Option<u32>,
+    pub(super) timeout: Option<std::time::Duration>,
 }
 
 /// The work remaining after checking history and the observed inputs.
@@ -259,7 +259,7 @@ fn saved(
     workspace: &str,
     key: B3,
     first: B3,
-    timeout: Option<u32>,
+    timeout: Option<std::time::Duration>,
 ) -> Result<(Origin, Observed, Reason), Decision> {
     let record = store.result_record(&key).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Reason::Missing,
@@ -279,7 +279,8 @@ fn saved(
     if owner != invocation(first, reason) {
         return Err(Decision::miss(Reason::Context, Some(reason), None));
     }
-    if reason == Reason::Pass && timeout.is_some_and(|seconds| record.duration >= u64::from(seconds) * 1_000_000) {
+    if reason == Reason::Pass && timeout.is_some_and(|limit| std::time::Duration::from_micros(record.duration) >= limit)
+    {
         return Err(Decision::miss(Reason::Timeout, Some(reason), None));
     }
     let time = store::began(&record.operation)

@@ -421,10 +421,15 @@ fn rule_violations_are_coded() {
             "unknown key `edtion` in [package]",
         ),
         (
-            "[package]\nname = \"m\"\ninclude = [\"src/**/*.rs\"]\n",
+            "[package]\nname = \"m\"\ninclude = [\"./src\"]\n",
             "SR1003",
-            "`src/**/*.rs` in `include` is no pattern: a path from the package with `/`, where `*` matches the \
-             characters of one name, with no `**`, `!`, `?`, `[`, `.`, or `..`",
+            "`./src` in `include` is no pattern of a `.gitignore`: it is blank or a comment, or has an empty name, `.`, \
+             or `..`, so it matches no path",
+        ),
+        (
+            "[package]\nname = \"m\"\nexclude = [\"src/[ab\"]\n",
+            "SR1003",
+            "`src/[ab` in `exclude` is no pattern of a `.gitignore`: a `[` has no `]`, or names no class of characters",
         ),
         (
             "[package]\nname = \"m\"\nreadme = true\n",
@@ -837,7 +842,7 @@ fn rule_violations_are_coded() {
             "[target.\"cfg(unix)\"]\nrustflags = [\"--cfg\", \"tokio_unstable\", \"--cfg\", \"backend=\\\"wasm\\\"\", \
              \"--cfg=unix\"]\n",
             "SR1015",
-            "`--cfg` has a typed home: a dependency's `cfg` list",
+            "`--cfg` has a typed home: the `cfg` of a profile or of a dependency",
         ),
     ];
     for (root, code, messages) in roots {
@@ -949,7 +954,10 @@ fn rustflags_options_with_another_home_are_rejected() {
         (
             r#""--cfg", "tokio_unstable", "--check-cfg=cfg(x)", "--edition=2021""#,
             &[
-                ("SR1015", "`--cfg` has a typed home: a dependency's `cfg` list"),
+                (
+                    "SR1015",
+                    "`--cfg` has a typed home: the `cfg` of a profile or of a dependency",
+                ),
                 ("SR1015", "`--check-cfg` has a typed home: `[cfg]`"),
                 ("SR1015", "`--edition` has a typed home: `edition`"),
             ],
@@ -1193,7 +1201,8 @@ fn a_bang_entry_of_members_holds_no_member() {
 /// - `dep:x` names an optional dependency, and some `dep:` enables each
 ///   optional dependency.
 /// - `x/f` can forward a feature to a test dependency. `dep:x` cannot activate a test dependency.
-/// - Plain entries and the policy list name features of this package.
+/// - Plain entries and the lists of the policy name features of this package. An entry of a list is a feature, a mode,
+///   or a set of features, and `[policy.targets]` gives one list to each target.
 /// - A feature can reach itself, as in Cargo: a feature that is on stays on.
 /// - `feature` is a reserved cfg, and a bare cfg of rustc needs no declaration (SR1014).
 /// - A platform condition parses (SR1003). It names platform facts of rustc and the cfgs that the package
@@ -1260,6 +1269,38 @@ fn feature_and_cfg_declarations_are_checked() {
                 "SR1013",
                 "`[policy] test-features` names `b`, which is not a feature of this package",
             )],
+        ),
+        (
+            "[features]\na = []\nb = []\n\n[policy]\nfeatures = [\"mode:each\", [\"a\", \"b\"], \"a\"]\n\n\
+             [policy.targets]\nwasm32v1-none = \"none\"\naarch64-apple-ios = [\"a\"]\n\"*\" = []\n",
+            &[],
+        ),
+        (
+            "[features]\na = []\n\n[policy]\nfeatures = [[\"a\", \"b\"], [], [\"mode:all\"], 1, \"mode:x\", \"a\", \"a\"]\n\n\
+             [policy.targets]\n\"wasm 32\" = [[\"a\", \"c\"]]\nwasm32v1-none = \"every\"\n",
+            &[
+                ("SR1003", "a set of `features` names no feature"),
+                ("SR1005", "invalid name `mode:all` in `features`"),
+                (
+                    "SR1003",
+                    "`features` must be a feature, a mode, or an array of features, found an integer",
+                ),
+                ("SR1005", "invalid name `mode:x` in `features`"),
+                ("SR1003", "`a` is listed twice in `features`"),
+                ("SR1003", "`wasm 32` is not the name of a target"),
+                (
+                    "SR1003",
+                    "`targets` must be one of `none`, `default`, `each`, `all`, found `every`",
+                ),
+                (
+                    "SR1013",
+                    "`[policy] features` names `b`, which is not a feature of this package",
+                ),
+                (
+                    "SR1013",
+                    "`[policy] targets` names `c`, which is not a feature of this package",
+                ),
+            ],
         ),
         (
             "[cfg]\nfeature = []\nbackend = [\"gl\", \"gl\"]\n\
@@ -2007,10 +2048,10 @@ fn help_names_the_fix() {
     assert_eq!(
         help(&lone),
         [
-            "pass it to the crate that reads it, `<dependency> = { cfg = [\"tokio_unstable\"] }`, and declare \
-             `tokio_unstable = []` in that package's `[cfg]`",
-            "pass it to the crate that reads it, `<dependency> = { cfg = [\"simd=\\\"avx2\\\"\"] }`, and declare \
-             `simd = [\"avx2\"]` in that package's `[cfg]`",
+            "write `cfg = [\"tokio_unstable\"]` in the profile for each crate, or pass it to the crate that reads it, \
+             `<dependency> = { cfg = [\"tokio_unstable\"] }`, and declare `tokio_unstable = []` in that package's `[cfg]`",
+            "write `cfg = [\"simd=\\\"avx2\\\"\"]` in the profile for each crate, or pass it to the crate that reads it, \
+             `<dependency> = { cfg = [\"simd=\\\"avx2\\\"\"] }`, and declare `simd = [\"avx2\"]` in that package's `[cfg]`",
             "write `all = \"deny\"` in `[lints.clippy]`",
             "write `dead_code = \"allow\"` in `[lints]`",
             "set `panic` in the profile table, because it applies to each unit of a target",

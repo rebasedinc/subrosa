@@ -20,7 +20,7 @@ use crate::{
     store::{Look, Observed, Purity},
     sys::{
         fs::{self, At, EntryKind, normal},
-        process::{Capture, ProcessResult},
+        process::{self, Capture, ProcessResult},
     },
     toolchain::{Found, Part, Symbol},
     view::{
@@ -378,6 +378,13 @@ impl Exec<'_> {
         // The run is a program of the project, so it keys each variable that it gets, read by name or not.
         let supplied = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
         env.extend(self.variables(index, &supplied, &env));
+        if let Some(trace) = &trace {
+            self.withhold(
+                cx,
+                index,
+                trace.asked_by_code.iter().filter(|name| !got(miss, &env, name)),
+            );
+        }
         let (purity, drifted) = match trace {
             None => (bound(Purity::Tracked), (None, super::trace::Opens::default())),
             Some(mut trace) => {
@@ -584,6 +591,13 @@ fn part(mut text: String, places: &[(Option<&str>, Symbol)]) -> Part {
         Some((u32::try_from(at).ok()?, symbol))
     });
     Part { text, at }
+}
+
+/// Whether the process of `miss` got the variable `name`: its invocation sets it, or `env`, each variable that its record
+/// keys, holds a value of it.
+pub(super) fn got(miss: &Miss, env: &[(String, Value)], name: &str) -> bool {
+    let holds = |(known, value): &(String, Value)| value.is_some() && process::same_variable(known, name);
+    sets(&miss.lines, name) || env.iter().any(holds)
 }
 
 /// Whether the invocation, as the text `lines`, sets the variable `name`.

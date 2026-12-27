@@ -691,12 +691,12 @@ fn an_unreadable_cargo_lock_leaves_no_manifest() {
 /// Contract: `sr import` writes each publication key of a `Cargo.toml`. A key that
 /// the `[workspace]` of subrosa defaults (`homepage`, `keywords`, `categories`) stays a default of the workspace. An
 /// inherited `readme` or `license-file` becomes a path from the directory of the member, because native has no default
-/// of a path. A pattern of `include` or `exclude` takes its native form: `**/` first is a name at any depth, `/**` last
-/// is a directory from the package directory, and a `/` last goes. A pattern with `**` inside, or with `!`, is SR3002,
-/// and so are `authors`, which crates.io shows no more (RFC 3052). `[package.metadata]` stays as TOML. Catches metadata
-/// that the import drops, an inherited path that keeps its start at the root, and a pattern of one name that the import
-/// anchors at the package directory. Oracle: the packaging rules and the `InheritableFields` of Cargo 3960fa69b,
-/// which read an inherited path from the root of the workspace, applied by hand to the fixture.
+/// of a path. Each pattern of `include` or `exclude` stays as it is, because both tools read the patterns of
+/// `.gitignore`. An `exclude` beside `include`, which Cargo does not read, is SR3004. `authors` is SR3002: crates.io
+/// shows it no more (RFC 3052). `[package.metadata]` stays as TOML. Catches metadata that the import drops, an inherited
+/// path that keeps its start at the root, and a pattern that the import drops or writes in another form. Oracle:
+/// the packaging rules and the `InheritableFields` of Cargo 3960fa69b, which read an inherited path from the root of the
+/// workspace, applied by hand to the fixture.
 #[test]
 fn the_publication_keys_import() {
     let root = crate::scratch::Scratch::new("import-publication").unwrap();
@@ -737,8 +737,6 @@ fn the_publication_keys_import() {
         (
             vec![
                 line("SR3002", "`package.authors`"),
-                line("SR3002", "the pattern `!keep.rs` of `package.include`"),
-                line("SR3002", "the pattern `src/**/gen.rs` of `package.include`"),
                 (
                     "SR3004",
                     "Cargo.toml: `workspace.resolver` is not imported as written".to_owned()
@@ -750,12 +748,49 @@ fn the_publication_keys_import() {
                  categories = [\"command-line-utilities\"]\n{DEPS}{POLICY}"
             ),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\ndocumentation = \"https://docs.rs/app\"\n\
-             include = [\"/src\", \"*.png\", \"/build.rs\", \"assets\"]\n\
+             include = [\"src/**\", \"**/*.png\", \"/build.rs\", \"assets/\", \"src/**/gen.rs\", \"!keep.rs\"]\n\
              readme = \"../README.md\"\nlicense-file = \"../LICENSE\"\npublish = []\n\n\
              [package.metadata.docs.rs]\nall-features = true\nrustdoc-args = [\"--cfg\", \"docsrs\"]\n"
                 .to_owned()
         )
     );
+}
+
+/// Contract: an import stops with SR3002 and writes no manifest when it cannot keep the files of an archive: for a
+/// malformed pattern, and for an `include` whose patterns match no path. A native package with no `include` publishes
+/// each file of the commit. A pattern of `exclude` that matches no path is one SR3002 line. Catches an import that passes
+/// with a shorter list, so a private file goes to crates.io. Oracle: by hand. `cargo package` refuses the first
+/// one, and packs no source for the second one.
+#[test]
+fn an_import_stops_for_a_file_list_that_it_cannot_keep() {
+    let import = |key: &str| {
+        let root = crate::scratch::Scratch::new("import-list").unwrap();
+        let manifest = format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{key}\n");
+        write_files(&root, &[("Cargo.toml", &*manifest), ("src/lib.rs", "")]);
+        let lines = match import_at(&root) {
+            Ok(imported) => report_lines(&imported, &root),
+            Err(errors) => (errors.iter())
+                .map(|error| (error.code, error.message.clone()))
+                .collect(),
+        };
+        let lines: Vec<String> = (lines.into_iter())
+            .filter(|(code, _)| *code == "SR3002")
+            .map(|(_, message)| message)
+            .collect();
+        (lines, root.join("subrosa.toml").exists())
+    };
+    let malformed = "Cargo.toml: the pattern `/data/[ab` of `package.include` is malformed: a `[` has no `]`, or names no \
+                     class of characters";
+    assert_eq!(
+        import("include = [\"/src\", \"/data/[ab\"]"),
+        (vec![malformed.to_owned()], false)
+    );
+    let unmatched = "Cargo.toml: the pattern `./src` of `package.include` is not imported as written";
+    let empty = "Cargo.toml: no pattern of `package.include` matches a path";
+    let stopped = import("include = [\"./src\"]");
+    assert_eq!(stopped, (vec![empty.to_owned(), unmatched.to_owned()], false));
+    let kept = unmatched.replace("include", "exclude").replace("./src", "./big");
+    assert_eq!(import("exclude = [\"./big\", \"/data\"]"), (vec![kept], true));
 }
 
 /// Contract: each entry of one registry dependency keeps its own requirement, as Cargo holds one requirement for each
@@ -1021,7 +1056,7 @@ fn the_import_reads_each_configuration_file_as_its_tool_reads_it() {
 /// `[registries]` reports. Their credential providers receive machine-config reports (SR3006). A key of a file takes
 /// the line of its variable: `build.rustc-wrapper` that of `RUSTC_WRAPPER`. The file of a member, and a `rustup
 /// override` of a member, apply only when Cargo runs inside that member. With no toolchain file at the root, rustup
-/// takes the first one above it. `RUSTFLAGS` gets the typed home of each flag (SR4004). Cargo files above the scratch
+/// takes the first one above it. `RUSTFLAGS` gets the typed home of each flag. Cargo files above the scratch
 /// root represent host configuration, such as `%USERPROFILE%/.cargo` above `%TEMP%`. Tests exclude those external
 /// lines through [`inherited::foreign`]. Each key outside the root takes the line of its row: a token, `rustc`, a
 /// publish age, a vendored source, and a replacement that ends at a registry over git are SR3002. A registry outside
@@ -1264,9 +1299,10 @@ fn the_import_reports_each_setting_that_a_build_of_cargo_inherits() {
                 "SR3002",
                 "RUSTFLAGS",
                 &[
-                    "subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile"
+                    "subrosa does not read it, and a build stops when it asks for a check (SR4037): put each flag in the \
+                     `rustflags` of a profile"
                         .to_owned(),
-                    "the home of `--cfg` is a dependency's `cfg` list".to_owned(),
+                    "the home of `--cfg` is the `cfg` of a profile or of a dependency".to_owned(),
                     "the home of `-C opt-level` is the profile key `opt-level`".to_owned(),
                 ],
             ),
@@ -1368,7 +1404,7 @@ fn the_import_keeps_rustfmt_for_a_refused_setting() {
 /// class of dependency, a `pyproject.toml` named with no check of its backend, a SR3003 line with no help, and the
 /// SR3002 line for the `clippy.toml` or the `rustfmt.toml` of a member, which `sr check` and `sr fmt` read. Oracle:
 /// the tables of classes, keys, and tools of the import report, and the Cargo table for `build.jobs` (SR3006) and
-/// `build.warnings` (SR3003), applied by hand to the fixture.
+/// `build.rustdocflags` (SR3003), applied by hand to the fixture.
 #[test]
 fn the_import_report_gives_each_line_its_class() {
     let dir = crate::scratch::Scratch::new("import-classes").unwrap();
@@ -1390,7 +1426,8 @@ fn the_import_report_gives_each_line_its_class() {
         ("app/clippy.toml", "disallowed-names = [\"bar\"]\n"),
         (
             ".cargo/config.toml",
-            "[build]\nrustc-wrapper = \"sccache\"\ntarget-dir = \"out\"\njobs = 2\nwarnings = \"deny\"\n\n[net]\noffline = true\n",
+            "[build]\nrustc-wrapper = \"sccache\"\ntarget-dir = \"out\"\njobs = 2\nrustdocflags = \"--cfg docsrs\"\n\n\
+             [net]\noffline = true\n",
         ),
         ("Trunk.toml", "[build]\ntarget = \"index.html\"\n"),
         (
@@ -1424,7 +1461,7 @@ fn the_import_report_gives_each_line_its_class() {
         [
             (
                 "SR3003",
-                ".cargo/config.toml: `build.warnings` is not imported as written"
+                ".cargo/config.toml: `build.rustdocflags` is not imported as written"
             ),
             ("SR1020", above.as_str()),
             ("SR3006", ".cargo/config.toml: `build.jobs` is not imported as written"),
@@ -1480,8 +1517,8 @@ fn the_import_report_gives_each_line_its_class() {
         [said(0), said(4), said(5), said(7)],
         [
             (
-                &text("the import does not write the level of warnings into the root `[lints]`")[..],
-                &text("set `warnings` in the root `[lints]` by hand")[..]
+                &text("`sr doc` passes no flag of a project to rustdoc")[..],
+                &text("keep it for `cargo doc`")[..]
             ),
             (
                 &text("subrosa has no native home for it")[..],
@@ -1514,9 +1551,13 @@ fn the_import_report_gives_each_line_its_class() {
 /// first in `cfg(all())`, with a SR3004 line, because Cargo takes it only where no flag of a target holds.
 /// A GNU linker option stays with its target. A `target.<platform>.runner` becomes the `runner` of its entry, by its path
 /// or by its name in `PATH`. `build-std` of `core` and `alloc` is SR3008, because subrosa builds both.
+/// `build.warnings` becomes the level of `warnings` in the root `[lints]`. A lint of `build.rustdocflags` goes there too,
+/// with a SR3004 line, because each compile obeys it. When the flags of rustc give the lint another level, the line of the
+/// key names it (SR3003).
 /// Preserve a cap and a forced warning after ordinary workspace levels. They affect later source directives.
 /// The load of each import passes. Catches the `crt-static` entries lost, `-D warnings` kept in `rustflags` (SR1015 at
-/// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, and a runner lost.
+/// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, a runner lost, and a
+/// denied warning of Cargo or rustdoc that passes after the import.
 /// Oracle: by hand from the Cargo table, with the `[target]` tables of ripgrep at e89fff89 and of zed at 76659a55, the
 /// corpus revisions.
 #[test]
@@ -1692,6 +1733,68 @@ fn committed_rustflags_take_their_typed_homes() {
         "{}",
         written[0]
     );
+    // The levels of `build.warnings` and the flags of `build.rustdocflags`, with the native lints of each.
+    let both = "it goes to the root `[lints]`, which hold for each compile and for each page";
+    let gone = "`sr doc` passes no flag of a project to rustdoc";
+    let denied = line("SR3004", "-D warnings` of `build.rustdocflags", &[both], &[]);
+    let kept = line("SR3003", "build.rustdocflags", &[gone], &["keep it for `cargo doc`"]);
+    let deny = "[lints]\nwarnings = \"deny\"\n";
+    let urls = "[lints]\nwarnings = \"deny\"\n\n[lints.rustdoc]\nbare_urls = { level = \"deny\", priority = 1 }\n";
+    for (name, keys, expected, lints) in [
+        ("deny", "warnings = 'deny'", vec![], Some(deny)),
+        (
+            "allow",
+            "warnings = 'allow'",
+            vec![],
+            Some("[lints]\nwarnings = \"allow\"\n"),
+        ),
+        ("warn", "warnings = 'warn'", vec![], None),
+        (
+            "wrong",
+            "warnings = true",
+            vec![line("SR3002", "build.warnings", &["Cargo reads no such value"], &[])],
+            None,
+        ),
+        (
+            "same",
+            "rustflags = '-Dwarnings'\nrustdocflags = '-Dwarnings'",
+            vec![],
+            Some(deny),
+        ),
+        (
+            "docs",
+            "rustdocflags = '-D warnings --html-in-header head.html -Drustdoc::bare-urls'",
+            vec![
+                kept.clone(),
+                denied,
+                line("SR3004", "-Drustdoc::bare-urls` of `build.rustdocflags", &[both], &[]),
+            ],
+            Some(urls),
+        ),
+        (
+            "other",
+            "warnings = 'allow'\nrustdocflags = '-D warnings'",
+            vec![kept],
+            Some("[lints]\nwarnings = \"allow\"\n"),
+        ),
+    ] {
+        let config = format!("[build]\n{keys}\n");
+        let manifest = package(name);
+        let (lines, written) = import(
+            name,
+            &[
+                ("Cargo.toml", &*manifest),
+                ("src/lib.rs", ""),
+                (".cargo/config.toml", &*config),
+            ],
+            &["subrosa.toml"],
+        );
+        assert_eq!(lines, expected, "{keys}");
+        match lints {
+            Some(lints) => assert!(written[0].contains(lints), "{keys}: {}", written[0]),
+            None => assert!(!written[0].contains("[lints"), "{keys}: {}", written[0]),
+        }
+    }
     // (b) The `[target]` tables of ripgrep and zed in a lone package, with `build.rustflags`.
     let tables = "[target.x86_64-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n\
                   [target.i686-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n\n\

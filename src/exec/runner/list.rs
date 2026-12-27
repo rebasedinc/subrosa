@@ -56,6 +56,17 @@ pub(super) fn list_note(cases: &[(String, Case)], observation: Option<B3>) -> Ve
     bytes
 }
 
+/// The count of the tests that libtest starts at the line `line` of its standard output, `running <n> tests`, or 0 at
+/// their end. rustdoc starts libtest one time for each group of doctests that it compiles.
+pub(super) fn round(line: &[u8]) -> Option<u32> {
+    let line = std::str::from_utf8(line).ok()?;
+    if line.starts_with("test result: ") {
+        return Some(0);
+    }
+    let (count, tests) = line.strip_prefix("running ")?.split_once(' ')?;
+    matches!(tests, "test" | "tests").then(|| count.parse().ok())?
+}
+
 /// The cases of the list of a libtest binary (`--list --format terse`): each line `<name>: test` or `<name>:
 /// benchmark`. `None` for another line, but for the doctests of a library, whose list rustdoc follows with its times.
 pub(super) fn listed_cases(stdout: &Capture, doctests: bool) -> Option<Vec<(String, Case)>> {

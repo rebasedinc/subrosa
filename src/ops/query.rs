@@ -410,7 +410,7 @@ pub struct Planned {
     pub names: Arc<crate::model::Names>,
     /// The environment that the workspace declares for each action.
     pub env: Vec<(String, project::EnvValue)>,
-    /// SR4004 when `RUSTFLAGS` is set: subrosa ignores it.
+    /// SR4004 for the variables of the shell that Cargo reads and subrosa ignores.
     pub ignored: Option<Diagnostic>,
     /// SR4027 for each crate that the docs of a doc request leave out for another crate of its name.
     pub warnings: Vec<Diagnostic>,

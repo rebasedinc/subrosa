@@ -258,8 +258,8 @@ pub(super) fn registries_text(document: &Document<'_>, used: &[String], text: &m
                     lines.alias(&path, row, words(document, value));
                 }
                 (["registries", name], Value::Table(registry)) => registry_keys(document, (name, registry), lines),
-                // The translation takes the flags of rustc of the root.
-                (["build", "rustflags" | "target"], _) if lines.project => {}
+                // The translation takes the flags of rustc and the lints of the root.
+                (["build", "rustdocflags" | "rustflags" | "target" | "warnings"], _) if lines.project => {}
                 (["build", "target"], _) => lines.machine(&path, "pass `--target <name>` to the command"),
                 (["target", platform], Value::Table(keys)) if lines.project => {
                     for (key, node) in document.entries(keys) {

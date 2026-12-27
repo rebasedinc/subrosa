@@ -526,7 +526,7 @@ impl Facts {
         machine.settings.retain(|setting| setting.key != "dist");
         machine.lend(&mut engine, request.env);
         engine.lend(crate::resolve::Report {
-            locked: true,
+            locked: Some("--locked"),
             now: crate::resolve::instant(),
             ..crate::resolve::Report::default()
         });

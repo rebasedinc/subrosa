@@ -40,6 +40,7 @@ use fuzz::{bounded, exit_of, grouped_cases, grouped_root, owned};
 use host::UNTRACKED;
 use jobs::Gate;
 use output::editor_scratch;
+use publish::listing_of_cargo;
 use since::{compiled, invariants, old_rustc, records, selections, unused, unused_externs, unused_findings};
 use sources::{CFG_IF, CFG_IF_ARCHIVE, TABLE, archived, packaged, publishable};
 use store::live;

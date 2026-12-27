@@ -633,6 +633,9 @@ pub(super) struct Trace {
     pub(super) linked: Vec<OsString>,
     /// Each variable that a process read.
     pub(super) variables: FastSet<String>,
+    /// Each one that code of the build read: code that an image loaded after its start, such as a proc macro, and in the
+    /// tree of a script each program but rustc. The other reads are those of a compiler for itself.
+    pub(super) asked_by_code: FastSet<String>,
     pub(super) purity: Purity,
     /// Whether a process wrote below the private copy of the package of the run.
     pub(super) source: bool,
@@ -929,6 +932,7 @@ pub(super) fn read(
         let program = (native::name(record.program).as_deref().map(Path::new))
             .and_then(|program| Some(program.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
+        let compiler = scope.compiles() || Path::new(&program).file_stem().is_some_and(|stem| stem == "rustc");
         // A later library can call through code of the start. Bind its environment and metadata reads
         // unless the compiler loaded its own backend. A direct read keeps its mark in either case.
         let compile = scope.compiles()
@@ -1127,15 +1131,18 @@ pub(super) fn read(
                 Event::Variable(b"", _) if linker => {}
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
                 // each run. The test launch decides which variables the jobserver supplies.
-                Event::Variable(name, _)
+                Event::Variable(name, late)
                     if matches!(scope, Scope::Test)
                         || (name != trace::JOBSERVER_VARIABLE.as_bytes()
                             && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
                 {
-                    if let Ok(name) = std::str::from_utf8(name)
-                        && !seen.variables.contains(name)
-                    {
-                        seen.variables.insert(name.to_owned());
+                    if let Ok(name) = std::str::from_utf8(name) {
+                        if !seen.variables.contains(name) {
+                            seen.variables.insert(name.to_owned());
+                        }
+                        if (late || !compiler) && !seen.asked_by_code.contains(name) {
+                            seen.asked_by_code.insert(name.to_owned());
+                        }
                     }
                 }
                 Event::Variable(..) => {}
@@ -1450,6 +1457,7 @@ struct Seen {
     /// Each path that a process linked: an input whose change time the run moved.
     linked: FastSet<PathBuf>,
     variables: FastSet<String>,
+    asked_by_code: FastSet<String>,
     /// Each program that ran with no record: its directory, its path, and the bytes of its arguments.
     untraced: Vec<(PathBuf, PathBuf, Vec<Vec<u8>>)>,
     /// What the key of a build script holds in the place of their records.
@@ -2272,6 +2280,7 @@ impl Seen {
             written,
             linked,
             variables: self.variables,
+            asked_by_code: self.asked_by_code,
             purity,
             source: self.source,
             clock: self.clock,

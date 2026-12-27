@@ -46,7 +46,7 @@ pub(super) struct Committed {
     pub(super) entries: Vec<Target>,
     /// The profile keys of `build.rustflags`.
     pub(super) keys: Vec<(&'static str, String, bool)>,
-    /// The lints of `build.rustflags`, which the root `[lints]` take.
+    /// The lints of `build.warnings`, `build.rustflags` and `build.rustdocflags`, which the root `[lints]` take.
     pub(super) lints: Vec<CargoLint>,
     /// A trial cannot compare the original project if import omits a lint option.
     pub(super) omitted_lint: Option<String>,
@@ -55,8 +55,8 @@ pub(super) struct Committed {
 }
 
 /// The flags of rustc of the configuration file `file` of the root: `build.rustflags`, and each
-/// `target.<platform>.rustflags` and `target.<platform>.linker`. Also each
-/// `target.<platform>.runner`. Each flag that has no native home, or another meaning there,
+/// `target.<platform>.rustflags` and `target.<platform>.linker`. Also `build.warnings`, the lints of
+/// `build.rustdocflags`, and each `target.<platform>.runner`. Each flag that has no native home, or another meaning there,
 /// gets a line. Cargo takes the flags of a target name first, then those of
 /// each `cfg(…)` in the order of its text, so the entries keep that order. `build.rustflags` joins `cfg(all())`.
 pub(super) fn committed(file: &str, document: &Document<'_>, report: &mut Vec<Line>) -> Committed {
@@ -73,13 +73,24 @@ pub(super) fn committed(file: &str, document: &Document<'_>, report: &mut Vec<Li
         (true, true) => a.cmp(b),
         (a, b) => a.cmp(&b),
     });
+    let unread = |key: &str| line("SR3002", file, format!("`{key}`"), "Cargo reads no such value");
     let mut build = Vec::new();
-    let rustflags = (document.table(root, "build").ok().flatten()).and_then(|table| document.get(table, "rustflags"));
-    if let Some(node) = rustflags {
+    let table = document.table(root, "build").ok().flatten();
+    let of_build = |key: &str| table.and_then(|table| document.get(table, key));
+    match of_build("warnings").map(|node| &node.value) {
+        // Cargo takes `warn` with no key too.
+        None => {}
+        Some(Value::String(level)) if level == "warn" => {}
+        Some(Value::String(level)) if matches!(&**level, "allow" | "deny") => {
+            committed.lints.extend(lint_of(level, Some("warnings")));
+        }
+        Some(_) => report.push(unread("build.warnings")),
+    }
+    if let Some(node) = of_build("rustflags") {
         let key = "build.rustflags";
         match words(document, &node.value) {
             Some(args) => build = classified(&args, (file, key, None), (&mut committed, report)),
-            None => report.push(line("SR3002", file, format!("`{key}`"), "Cargo reads no such value")),
+            None => report.push(unread(key)),
         }
         if platforms
             .iter()
@@ -90,6 +101,12 @@ pub(super) fn committed(file: &str, document: &Document<'_>, report: &mut Vec<Li
             report.push(line("SR3004", file, format!("`{key}`"), why));
         }
     }
+    if let Some(node) = of_build("rustdocflags") {
+        match words(document, &node.value) {
+            Some(args) => documented(&args, file, (&mut committed, report)),
+            None => report.push(unread("build.rustdocflags")),
+        }
+    }
     for (platform, table) in platforms {
         let Some(native) = platform_of(platform, file, report) else {
             continue;
@@ -98,12 +115,7 @@ pub(super) fn committed(file: &str, document: &Document<'_>, report: &mut Vec<Li
         let linker = document.get(table, "linker").and_then(|node| match &node.value {
             Value::String(program) => Some(program.to_string()),
             _ => {
-                report.push(line(
-                    "SR3002",
-                    file,
-                    format!("`target.{platform}.linker`"),
-                    "Cargo reads no such value",
-                ));
+                report.push(unread(&format!("target.{platform}.linker")));
                 None
             }
         });
@@ -111,7 +123,7 @@ pub(super) fn committed(file: &str, document: &Document<'_>, report: &mut Vec<Li
             let key = format!("target.{platform}.rustflags");
             match words(document, &node.value) {
                 Some(args) => kept.extend(classified(&args, (file, &key, Some(&native)), (&mut committed, report))),
-                None => report.push(line("SR3002", file, format!("`{key}`"), "Cargo reads no such value")),
+                None => report.push(unread(&key)),
             }
         }
         let runner = document
@@ -221,6 +233,30 @@ fn classified(
         .filter(|(_, kept)| *kept)
         .map(|(arg, _)| arg.clone())
         .collect()
+}
+
+/// The flags `args` of rustdoc of the key `build.rustdocflags` of `file`. A lint goes to the root `[lints]`, unless a flag
+/// of rustc gives it another level. The line of the key names the way of each other flag.
+fn documented(args: &[String], file: &str, (committed, report): (&mut Committed, &mut Vec<Line>)) {
+    let mut stays = false;
+    for placed in crate::project::rustflags::placed(args.iter().map(String::as_str)) {
+        let lint = lint_of(placed.name, placed.value);
+        let held = (committed.lints.iter())
+            .find(|held| (lint.as_ref()).is_some_and(|lint| held.tool == lint.tool && held.name == lint.name));
+        match (lint, held) {
+            (Some(lint), None) => {
+                let what = format!("`{}` of `build.rustdocflags`", args[placed.args].join(" "));
+                let why = "it goes to the root `[lints]`, which hold for each compile and for each page";
+                report.push(line("SR3004", file, what, why));
+                committed.lints.push(lint);
+            }
+            (Some(lint), Some(held)) if held.level == lint.level => {}
+            _ => stays = true,
+        }
+    }
+    if stays && let Some(row) = table::config(&["build", "rustdocflags"]) {
+        report.push(row_line(row, file, "`build.rustdocflags`".to_owned()));
+    }
 }
 
 /// Whether the flag `placed` of rustc, `what` of `file`, stays in the `[target]` entry of `platform`, and its line. A

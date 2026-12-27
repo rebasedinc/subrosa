@@ -546,7 +546,7 @@ pub(super) async fn replayed(
                 let mut alone = ended_with(runtime, replay, tested, (at, result), begun.elapsed()).await;
                 if let Some((seconds, table)) = replay.timeout.as_ref().filter(|_| lingered) {
                     let stopped = "subrosa stopped the process, which did not end after its last input";
-                    alone.status = Err(timed_out(&tested.named(), *seconds, table, stopped));
+                    alone.status = Err(timed_out(&tested.named(), (*seconds, ""), table, stopped));
                 }
                 tested.alone.push(alone);
             }
@@ -589,7 +589,7 @@ async fn ended_with(
 ) -> Alone {
     let timed = |stopped: &str| {
         let (seconds, table) = replay.timeout.as_ref()?;
-        Some(timed_out(&tested.case(at), *seconds, table, stopped))
+        Some(timed_out(&tested.case(at), (*seconds, ""), table, stopped))
     };
     let timed = match result.status {
         Status::Exited(TIMED_OUT) => timed("libFuzzer stopped the process, and the input failed"),

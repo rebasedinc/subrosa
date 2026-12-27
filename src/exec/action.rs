@@ -168,6 +168,9 @@ pub(super) struct Exec<'p> {
     pub(super) writable: std::cell::OnceCell<(Vec<PathBuf>, Vec<PathBuf>)>,
     /// Whether an action that takes a write rule started on a host whose kernel keeps none (SR5078).
     pub(super) unruled: Cell<bool>,
+    /// Each variable of the shell that the code of a passed action read and did not get, with the first such action
+    /// (SR5086).
+    pub(super) withheld: RefCell<std::collections::BTreeMap<String, usize>>,
     pub(super) tracer: trace::Tracing,
     /// Why the earlier result of each unit was not tracked, by whether the action runs its build script.
     pub(super) impure: FastMap<(B3, bool), String>,
@@ -3409,6 +3412,15 @@ impl Exec<'_> {
         let inside = skipped.extract_if(.., |dir| self.root.starts_with(dir)).count() > 0;
         // A variable that the invocation keys stays out of the set.
         let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
+        if !failed {
+            self.withhold(
+                cx,
+                index,
+                (info.env.iter())
+                    .filter(|(_, value)| value.is_none())
+                    .map(|(name, _)| name),
+            );
+        }
         for (name, _) in info.env {
             if let Some(value) = self.current(cx, index, &name, &mut unkeyed).await? {
                 env.push((name, value));
@@ -3457,6 +3469,10 @@ impl Exec<'_> {
         let (mut names, purity) = match &mut trace {
             Some(trace) => {
                 env.extend(self.variables(index, &self.supplied(index, Some(&trace.variables)), &env));
+                if !failed {
+                    let read = trace.asked_by_code.iter();
+                    self.withhold(cx, index, read.filter(|name| !super::run::got(miss, &env, name)));
+                }
                 let mut names = std::mem::take(&mut trace.paths);
                 if inside {
                     names.extend(files.into_iter().map(|name| (name, Look::Content)));
@@ -3797,6 +3813,45 @@ impl Exec<'_> {
             .collect();
         read.sort();
         read
+    }
+
+    /// Keeps each name of `read` that is a variable of the shell and not of its session, for the warning of the build. The
+    /// passed action `index` read each one and did not get it.
+    pub(super) fn withhold<'n>(&self, cx: &Cx<'_>, index: usize, read: impl Iterator<Item = &'n String>) {
+        let mut withheld = self.withheld.borrow_mut();
+        for name in read.filter(|name| trace::keyed(name) && !super::session(name) && cx.has_variable(name)) {
+            withheld.entry(name.clone()).or_insert(index);
+        }
+    }
+
+    /// SR5086 for the variable `name` of the shell, which the action `index` read and did not get. It never holds the
+    /// value, which can be a secret.
+    pub(super) fn withheld(&self, name: &str, index: usize) -> Diagnostic {
+        let (unit, run) = self.lowering.unit(index);
+        let unit = &self.units.units[unit];
+        let names = self.names.read();
+        let reader = if run { "the build script" } else { "the compile" };
+        let message = format!(
+            "subrosa withholds the shell variable `{name}` that {reader} of `{}` read",
+            names.text(unit.package)
+        );
+        let file = if self.project.trial.is_some() {
+            ".cargo/config.toml"
+        } else {
+            crate::MANIFEST
+        };
+        let warning = Diagnostic::warning("SR5086", message)
+            .note("Cargo gives a build each variable of the shell, so this build can differ from that of Cargo")
+            .help(format!(
+                "in `{file}` of the root, write `{name} = \"<value>\"` in `[env]`"
+            ))
+            .help(format!("for one run, pass `--set 'env.{name}=\"<value>\"'`"));
+        match run && unit.member() {
+            true => warning.help(format!(
+                "or write `println!(\"cargo::rerun-if-env-changed={name}\");` in the build script"
+            )),
+            false => warning,
+        }
     }
 
     /// The first input of `observed` that changed while the run of `miss` ran, or that cannot show that it did not,

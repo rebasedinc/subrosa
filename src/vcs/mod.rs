@@ -32,6 +32,7 @@ pub use git::{Failed, Submodule, Tree, expand, fetch, resolve, tree};
 pub(crate) use github::head as github_head;
 pub(crate) use worktree::case_files;
 pub use worktree::{Base, Change, Comparison, GitDir, Head, Tally, Tracked, Unavailable, compare, overlay};
+pub(crate) use worktree::{Checkout, CheckoutState};
 
 /// The oldest git that subrosa runs: SHA-256 repositories came in 2.29.0, and 2.30.6 runs each command of `vcs`.
 const MINIMUM: (u32, u32, u32) = (2, 30, 0);

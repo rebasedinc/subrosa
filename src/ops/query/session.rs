@@ -9,8 +9,10 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Engine, Value, Work, inputs},
     format::events,
+    plan::shell,
     project::{self, CrateKind, Root},
     sys::{fs::Edit, rt},
+    toolchain::Find,
 };
 use std::{
     fs, io,
@@ -53,6 +55,11 @@ pub(in crate::ops) struct Session {
     set: Vec<(String, String)>,
     /// Whether the close starts a sweep that is due.
     pub(in crate::ops) collect: bool,
+    /// Whether a build judges the variables of the shell ([`shell::Run`]). The check of a package judges them for its scratch
+    /// root.
+    pub(in crate::ops) judges: bool,
+    /// The last warning of that judgement, which a later build of a held session does not give again.
+    ignored: Option<Diagnostic>,
     /// The holder that takes the session at its close, for the next command of `sr ci`.
     held: Option<Held>,
     /// The root whose required contexts passed the supply-chain check in this CI capture.
@@ -179,6 +186,8 @@ impl Session {
             budget,
             set,
             collect: true,
+            judges: true,
+            ignored: None,
             held: request.held.cloned(),
             admitted: None,
             seen: crate::model::hash::FastSet::default(),
@@ -280,6 +289,9 @@ impl Session {
         (plan, mode, store): (&crate::plan::Request, crate::toolchain::Mode, PathBuf),
         (fail_fast, feed, mut tests): RunOptions,
     ) -> Result<Build, Vec<Diagnostic>> {
+        if plan.tool.is_some() {
+            project::config::no_manifest_keys(request.set, "a tool builds with the keys of its own package")?;
+        }
         let mut with_fixtures = None;
         // The root `[test]` configures each run of `sr test`. A campaign of `sr fuzz` takes
         // none of it, because its budget bounds it.
@@ -405,33 +417,40 @@ impl Session {
             .await
     }
 
-    /// Resolves the command's default before a plan or a recorded build takes the request as its key: the member that
-    /// holds the start directory, else the default members of the root.
+    /// Resolves the command's defaults before a plan or a recorded build takes the request as its key: the member that
+    /// holds the start directory, else the default members of the root, and for docs with no named feature, those of
+    /// docs.rs.
     pub(super) async fn scoped(
         &mut self,
         runtime: &rt::Context,
         root: &Root,
         mut plan: crate::plan::Request,
     ) -> Result<crate::plan::Request, Vec<Diagnostic>> {
-        if plan.tool.is_some() || (!plan.project_defaults && plan.target.is_some()) {
+        if plan.tool.is_some() {
             return Ok(plan);
         }
-        let defaults = self.engine.get::<project::CommandDefaults>(runtime, root).await?;
-        if plan.target.is_none() {
-            plan.target.clone_from(&defaults.1);
+        if plan.project_defaults || plan.target.is_none() {
+            let defaults = self.engine.get::<project::CommandDefaults>(runtime, root).await?;
+            if plan.target.is_none() {
+                plan.target.clone_from(&defaults.1);
+            }
+            if plan.project_defaults {
+                let here = self.here(root).to_path_buf();
+                // At the root, the default members need no load of the member manifests.
+                let member = match here.as_os_str().is_empty() {
+                    true => None,
+                    false => project::load_in(runtime, &mut self.engine, root)
+                        .await?
+                        .0
+                        .member_at(&here)?,
+                };
+                plan.packages = plan.root_packages(member, defaults.0.as_deref())?;
+                plan.project_defaults = false;
+            }
         }
-        if plan.project_defaults {
-            let here = self.here(root).to_path_buf();
-            // At the root, the default members need no load of the member manifests.
-            let member = match here.as_os_str().is_empty() {
-                true => None,
-                false => project::load_in(runtime, &mut self.engine, root)
-                    .await?
-                    .0
-                    .member_at(&here)?,
-            };
-            plan.packages = plan.root_packages(member, defaults.0.as_deref())?;
-            plan.project_defaults = false;
+        if plan.docs.is_some() && !plan.selects_features() {
+            let (project, _) = project::load_in(runtime, &mut self.engine, root).await?;
+            plan = crate::plan::paged(&project, plan)?;
         }
         Ok(plan)
     }
@@ -553,6 +572,7 @@ impl Session {
         let units = (self.engine)
             .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, &plan, mode))
             .await?;
+        let ignored = self.judged(runtime, request, root, (&plan, false)).await?;
         let actions = (self.engine)
             .get::<crate::plan::Lowered>(runtime, &(root.clone(), plan, mode))
             .await?;
@@ -564,12 +584,51 @@ impl Session {
             units,
             actions,
             names: Arc::clone(self.engine.names()),
-            ignored: request
-                .env
-                .vars
-                .get("RUSTFLAGS")
-                .and_then(|flags| project::ignored(flags)),
+            ignored,
             warnings,
+        })
+    }
+
+    /// Judges the variables of the shell that Cargo reads and the build of `plan` does not
+    /// ([`shell::Run`]). `tests` says whether the build starts tests or benches. Gives the warning of those that it
+    /// ignores. An editor makes no check of a project, so its build judges none.
+    ///
+    /// # Errors
+    ///
+    /// SR4037 for each value that asks for a check that the build does not make.
+    async fn judged(
+        &mut self,
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        root: &Root,
+        (plan, tests): (&crate::plan::Request, bool),
+    ) -> Result<Option<Diagnostic>, Vec<Diagnostic>> {
+        if !self.judges || self.engine.candidate.is_some() {
+            return Ok(None);
+        }
+        let outline = self.engine.get::<project::Load>(runtime, root).await?;
+        let selection = self.engine.get::<project::Selected>(runtime, root).await?;
+        let target = match plan.triple()? {
+            Some(target) => target.to_owned(),
+            None => self.engine.get::<Find>(runtime, &selection).await?.host.clone(),
+        };
+        let facts = (self.engine)
+            .get::<crate::toolchain::Target>(runtime, &((*selection).clone(), target, None))
+            .await?;
+        let names = Arc::clone(self.engine.names());
+        let about = ((&outline.settings, plan), (&*facts, &*selection));
+        let run = shell::Run::new(&names, about.0, about.1, (tests, root.trial.is_some()));
+        let run = run.map_err(crate::engine::resource)?;
+        let ignored = match run {
+            Some(run) => run.judge(&request.env.vars)?,
+            None => None,
+        };
+        Ok(match ignored == self.ignored {
+            true => None,
+            false => {
+                self.ignored.clone_from(&ignored);
+                ignored
+            }
         })
     }
 
@@ -881,6 +940,7 @@ impl Session {
         let lowered = (root.clone(), plan.clone(), mode);
         // The plan gives its errors here. A warm no-op does not decode it.
         self.engine.encoded::<crate::plan::Plan>(runtime, &key).await?;
+        let ignored = self.judged(runtime, request, root, (plan, tests.is_some())).await?;
         let severity = self.engine.get::<crate::exec::Severity>(runtime, &lowered).await?;
         let testing = tests.as_ref().is_some_and(|tests| !tests.no_run);
         self.hold_target(
@@ -1008,10 +1068,7 @@ impl Session {
                 Err(errors) => outcome = Err(errors),
             }
         }
-        let mut warnings: Vec<Diagnostic> = (request.env.vars.get("RUSTFLAGS"))
-            .and_then(|flags| project::ignored(flags))
-            .into_iter()
-            .collect();
+        let mut warnings: Vec<Diagnostic> = ignored.into_iter().collect();
         // A stale build verified its inputs again, so the facts of the project can differ from those of its plan.
         if stale.is_none() {
             let outline = self.engine.get::<project::Load>(runtime, root).await?;
@@ -1346,10 +1403,11 @@ impl Session {
     }
 
     /// Lends the settings of each resolve of this run: `--locked` when `locked` holds, and the resolution
-    /// instant.
+    /// instant. A key of the root manifest in `--set` changes no lock.
     pub(in crate::ops) fn lend_resolves(&mut self, locked: bool) {
+        let set = project::config::manifest_keys(&self.set).next().map(|_| "--set");
         self.engine.lend(crate::resolve::Report {
-            locked,
+            locked: locked.then_some("--locked").or(set),
             now: crate::resolve::instant(),
             jobs: self.jobs,
             update: None,
@@ -1467,7 +1525,7 @@ impl Session {
             if advisory.is_some()
                 && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>()
             {
-                report.locked = false;
+                report.locked = None;
                 self.engine.lend(report);
             }
             if locks.len() > 1 {

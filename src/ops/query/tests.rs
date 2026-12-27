@@ -2129,10 +2129,15 @@ fn unit_ids_hold_no_path_and_a_warm_plan_does_nothing() {
             .collect()
     };
     let machine = "Machine(toolchains.stable)";
+    let set = "Overrides(R)";
     let lock = "Written(R/subrosa.lock)";
     for (mut scratch, request, unstamped) in [
-        (first, one, vec![machine, lock]),
-        (roles_fixture(), full, vec!["Machine(generated-paths)", machine, lock]),
+        (first, one, vec![machine, set, lock]),
+        (
+            roles_fixture(),
+            full,
+            vec!["Machine(generated-paths)", machine, set, lock],
+        ),
     ] {
         settle(&scratch);
         // The lock write leaves the listing of the root racy for one run, so its time moves back, as for `subrosa.toml`.
@@ -2180,7 +2185,7 @@ fn unit_ids_hold_no_path_and_a_warm_plan_does_nothing() {
                 .run(async |runtime| super::plan(runtime, &scratch.request(), &request, Mode::Build).await);
             scratch.normalize(answer.run.reread)
         };
-        // The toolchain, the generated source policy, and the lock stat have no stamp.
+        // The toolchain, the generated source policy, the keys of `--set`, and the lock stat have no stamp.
         let mut changed = vec!["FileDigest(R/subrosa.toml)"];
         changed.extend_from_slice(&unstamped);
         assert_eq!(reread(&scratch), changed);
@@ -4129,31 +4134,195 @@ mod build_abi {
         );
     }
 
-    /// Ambient flags produce SR4004 and leave the plan intact. Empty flags produce no warning.
-    /// The environment fixture supplies the unsupported flags and an empty setting. Forwarding any flag changes
-    /// the invocation.
+    /// The judgement of `vars` for the plan of all crates of `scratch`.
+    fn judged(scratch: &mut Scratch, vars: &[(&str, &str)]) -> Result<Option<Diagnostic>, Vec<Diagnostic>> {
+        scratch.env.vars.clear();
+        (scratch.env.vars).extend(
+            vars.iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
+        let answer = rt::Runtime::new()
+            .unwrap()
+            .run(async |runtime| super::super::plan(runtime, &scratch.request(), &all(), Mode::Build).await);
+        answer.result.map(|planned| planned.ignored)
+    }
+
+    /// Contract: a variable of Cargo that asks for a check which the run does not make stops the run with SR4037. The
+    /// check is a denied lint, a cfg, a target, a target feature, the panic strategy, an overflow check, a sanitizer, or
+    /// another toolchain. The error gives the form for this run and the form for the root manifest, and a form of a list
+    /// keeps the items of the profile. Of two variables that set one key, the one that Cargo takes counts. Catches a run
+    /// that passes without the check, and a form that drops a flag of the project. Oracle: the Cargo
+    /// reference for each variable, and the keys of the manifest, by hand.
+    #[test]
+    fn a_shell_value_that_asks_for_a_check_stops_the_run() {
+        let mut scratch = lowering_fixture();
+        let manifest = fs::read_to_string(scratch.root.join("subrosa.toml")).unwrap();
+        let flags = "\n[profile.dev]\nrustflags = [\"-Zthreads=2\"]\n";
+        scratch.write("subrosa.toml", &format!("{manifest}{flags}"));
+        let pinned = "`inherits = \"dev\"` and `cfg = [\"loom\"]` in `[profile.loom]`, and pass `--profile loom`";
+        let deny = ("--set 'lints.warnings=\"deny\"'", "`warnings = \"deny\"` in `[lints]`");
+        let feature = "\"-Zthreads=2\", \"-C\", \"target-feature=+avx2\"";
+        let feature = (
+            &*format!("--set 'profile.dev.rustflags=[{feature}]'"),
+            &*format!("`rustflags = [{feature}]` in `[profile.dev]`"),
+        );
+        for (vars, variable, what, run, root) in [
+            (
+                &[("RUSTFLAGS", "-D warnings")][..],
+                "RUSTFLAGS",
+                "`-D warnings`",
+                deny.0,
+                deny.1,
+            ),
+            (
+                &[("CARGO_BUILD_WARNINGS", "deny")],
+                "CARGO_BUILD_WARNINGS",
+                "`warnings = \"deny\"`",
+                deny.0,
+                deny.1,
+            ),
+            (
+                &[("CARGO_BUILD_RUSTFLAGS", "-Dclippy::dbg-macro")],
+                "CARGO_BUILD_RUSTFLAGS",
+                "`-Dclippy::dbg-macro`",
+                "--set 'lints.clippy.dbg_macro=\"deny\"'",
+                "`dbg_macro = \"deny\"` in `[lints.clippy]`",
+            ),
+            (
+                &[
+                    ("RUSTFLAGS", "-D warnings"),
+                    ("CARGO_ENCODED_RUSTFLAGS", "--cfg\u{1f}loom"),
+                ],
+                "CARGO_ENCODED_RUSTFLAGS",
+                "`--cfg loom`",
+                "--set 'profile.dev.cfg=[\"loom\"]'",
+                pinned,
+            ),
+            (
+                &[("CARGO_BUILD_TARGET", "wasm32-unknown-unknown")],
+                "CARGO_BUILD_TARGET",
+                "the target `wasm32-unknown-unknown`",
+                "--target wasm32-unknown-unknown",
+                "`default-target = \"wasm32-unknown-unknown\"`",
+            ),
+            (
+                &[("CARGO_PROFILE_DEV_PANIC", "abort")],
+                "CARGO_PROFILE_DEV_PANIC",
+                "`panic = \"abort\"`",
+                "--set 'profile.dev.panic=\"abort\"'",
+                "`panic = \"abort\"` in `[profile.dev]`",
+            ),
+            (
+                &[("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false")],
+                "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
+                "`overflow-checks = false`",
+                "--set 'profile.dev.overflow-checks=false'",
+                "`overflow-checks = false` in `[profile.dev]`",
+            ),
+            (
+                &[("CARGO_TARGET_X86_64_UNKNOWN_TEST_RUSTFLAGS", "-C target-feature=+avx2")],
+                "CARGO_TARGET_X86_64_UNKNOWN_TEST_RUSTFLAGS",
+                "`-C target-feature=+avx2`",
+                feature.0,
+                feature.1,
+            ),
+            (
+                &[("RUSTFLAGS", "-Zsanitizer=address")],
+                "RUSTFLAGS",
+                "`-Zsanitizer=address`",
+                "--sanitize address",
+                "",
+            ),
+            (
+                &[("RUSTUP_TOOLCHAIN", "beta")],
+                "RUSTUP_TOOLCHAIN",
+                "the toolchain `beta`",
+                "",
+                "`channel = \"beta\"` in `[toolchain]`",
+            ),
+        ] {
+            let message = format!("`{variable}` asks for {what}, which this run does not take");
+            let mut error = Diagnostic::error("SR4037", message).note(
+                "a run of Cargo takes it and subrosa does not read the variable, so this run could pass where Cargo fails",
+            );
+            if !run.is_empty() {
+                error = error.help(format!("for this run, pass `{run}`"));
+            }
+            if !root.is_empty() {
+                error = error.help(format!("in the root `subrosa.toml`, write {root}"));
+            }
+            if variable == "RUSTUP_TOOLCHAIN" {
+                error = error.help("to compile with the toolchain of the project, unset the variable");
+            }
+            assert_eq!(judged(&mut scratch, vars), Err(vec![error]), "{vars:?}");
+        }
+    }
+
+    /// Contract: a value that the run makes already gives no message, so one CI file serves Cargo and subrosa. A variable
+    /// that Cargo or a proxy of rustup sets for its child gives none either. Catches a migrated project that its own CI
+    /// file stops, a build script of Cargo that cannot run subrosa, and an editor whose rust-analyzer comes from rustup.
+    /// Oracle: the manifest of the fixture, the Cargo reference for the variables of a build script, and
+    /// `rustup run nightly env` of rustup 1.29.4, which prints `RUST_RECURSION_COUNT` and `RUSTUP_TOOLCHAIN`.
+    #[test]
+    fn a_shell_value_that_the_run_makes_gives_no_message() {
+        let mut scratch = lowering_fixture();
+        let manifest = fs::read_to_string(scratch.root.join("subrosa.toml")).unwrap();
+        let more = "\n[profile.dev]\ncfg = [\"loom\"]\nrustflags = [\"-Ctarget-feature=+avx2\"]\n";
+        scratch.write("subrosa.toml", &format!("{manifest}{more}"));
+        for vars in [
+            &[("RUSTFLAGS", " \t")][..],
+            &[(
+                "RUSTFLAGS",
+                "-D unsafe-code --cfg loom -C target_feature=+avx2 -C panic=unwind",
+            )],
+            &[
+                ("CARGO_BUILD_TARGET", "x86_64-unknown-test"),
+                ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"),
+            ],
+            &[
+                ("CARGO", "/bin/cargo"),
+                ("CARGO_ENCODED_RUSTFLAGS", "-Dwarnings"),
+                ("RUSTC", "/bin/rustc"),
+                ("RUSTUP_TOOLCHAIN", "beta"),
+            ],
+            &[("RUST_RECURSION_COUNT", "1"), ("RUSTUP_TOOLCHAIN", "beta")],
+        ] {
+            assert_eq!(judged(&mut scratch, vars), Ok(None), "{vars:?}");
+        }
+    }
+
+    /// Contract: all variables that change only the speed or the output of a build share one warning, SR4004, and the plan
+    /// stays intact. The warning gives the home of each flag. Catches a flag that reaches the invocation, one warning for
+    /// each variable, and an optimization that stops a run. Oracle: the plan with no variable, and the Cargo reference
+    /// for each one.
     #[test]
     fn ambient_rustflags_preserve_the_build_plan() {
         let scratch = lowering_fixture();
         let (built, _, _) = lowered(&scratch, &all(), Mode::Build);
         let mut flags = lowering_fixture();
-        let set = "-C opt-level=3 --cfg tokio_unstable -Zshare-generics";
-        flags.env.vars.insert("RUSTFLAGS".to_owned(), set.to_owned());
+        for (name, value) in [
+            ("RUSTFLAGS", "-C opt-level=3 -C link-arg=-s"),
+            ("CARGO_INCREMENTAL", "0"),
+            ("CARGO_PROFILE_DEV_DEBUG", "0"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_TEST_LINKER", "clang"),
+            ("CARGO_TERM_COLOR", "always"),
+            ("RUSTC_WRAPPER", "sccache"),
+        ] {
+            flags.env.vars.insert(name.to_owned(), value.to_owned());
+        }
         let (unchanged, ignored, _) = lowered(&flags, &all(), Mode::Build);
         assert_eq!(unchanged, built);
+        let message = "this run ignores `RUSTFLAGS`, `CARGO_PROFILE_DEV_DEBUG`, \
+                       `CARGO_TARGET_X86_64_UNKNOWN_TEST_LINKER`, `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR`, `RUSTC_WRAPPER`";
         assert_eq!(
             ignored,
             Some(
-                Diagnostic::warning("SR4004", "`RUSTFLAGS` is set, and subrosa ignores it")
+                Diagnostic::warning("SR4004", message)
+                    .note("none of them adds a check to a run of Cargo")
                     .note("the home of `-C opt-level` is the profile key `opt-level`")
-                    .note("the home of `--cfg` is a dependency's `cfg` list")
-                    .help("put each other flag in the `rustflags` of a profile")
+                    .note("the home of `-C link-arg=-s` is the `rustflags` of a profile")
             )
         );
-        for empty in ["", " \t"] {
-            flags.env.vars.insert("RUSTFLAGS".to_owned(), empty.to_owned());
-            assert_eq!(lowered(&flags, &all(), Mode::Build).1, None, "{empty:?}");
-        }
     }
 
     /// Apple host tools avoid a separate strip process while the target library strips its debug information.

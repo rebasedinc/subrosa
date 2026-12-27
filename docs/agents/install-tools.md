@@ -9,7 +9,7 @@ Name a package for a personal install. Omit the name to prepare a native checkou
 2. Check `tool-plan` for `scope=user`, `package` and `requirement`.
    For `effect=install`, inspect `acquisition`. Expect `version=resolve` and, without `--bin`, `bin=default`.
    For `effect=unchanged`, match the verified [receipt](tool-list.md).
-3. With approval, omit `--plan`. Require exit 0 and `installed-tool.effect=install` or `unchanged`.
+3. With approval, omit `--plan`. The build takes the release profile of the package, as `cargo install` does. Require exit 0 and `installed-tool.effect=install` or `unchanged`.
    Check the receipt. The executable survives cache removal. Shell profiles stay unchanged.
 
 ## Checkout

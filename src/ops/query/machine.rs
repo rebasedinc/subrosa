@@ -58,6 +58,7 @@ impl Machine {
                 env.tokens.clone(),
             )),
             staged: Vec::new(),
+            lowest: Vec::new(),
         });
         engine.lend(config::Settings(std::mem::take(&mut self.settings)));
         client

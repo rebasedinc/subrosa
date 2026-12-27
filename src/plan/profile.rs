@@ -5,10 +5,10 @@ use std::io;
 
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Cx, Failure},
+    engine::{Cx, Failure, resource},
     format::cfg::Condition,
     model::{Interner, Names, Sym},
-    project::{BUILTIN_PROFILES, Profile, ProfileSettings, TargetFlags},
+    project::{BUILTIN_PROFILES, Profile, ProfileSettings, Settings, TargetFlags},
     toolchain::Facts,
 };
 
@@ -73,7 +73,7 @@ impl Codegen {
     }
 }
 
-/// The classes of units, in the order of the settings that [`resolve`] and [`targets`] give.
+/// The classes of units, in the order of the settings that [`resolve`] and [`on`] give.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Class {
     /// A target unit of a member.
@@ -215,13 +215,6 @@ pub(crate) fn resolve(
     Ok(Some((base, [first, dependency, host], packages)))
 }
 
-/// Whether the host class of the profile `name` defers its `debug`: no host table of its
-/// chain sets `debug`. A host library then takes the `debug` of a target library of its crate whose other settings but
-/// `lto` are equal.
-pub(super) fn deferred(profiles: &[Profile], name: &str) -> bool {
-    chain(profiles, name).is_some_and(|(_, _, chain)| chain.iter().all(|profile| profile.host.debug.is_none()))
-}
-
 /// The built-in profile that `name` starts from, whether its first-party class is instrumented, and the declared table
 /// of `name` and of each profile that it inherits, from the built-in profile down. `None` when no profile has the name.
 /// The chain of the built-in `coverage` goes on with `test`.
@@ -260,55 +253,80 @@ const FUZZ: [&str; 8] = [
 /// The flag that cargo-fuzz 0.13.2 adds after the sanitizer for a target whose triple holds `-linux-`.
 const STACK_DEPTH: &str = "-Cllvm-args=-sanitizer-coverage-stack-depth";
 
-/// The settings of each class on each target of a build, in the order of `targets`. A target takes the
-/// flags of each entry of `[target]` whose condition holds on it, in the order of the manifest, after the flags of the
-/// profile. A condition names platform facts alone, so each one evaluates once for each target. Then the first-party
-/// and dependency classes take the flags of subrosa, and the host class takes none. In a profile based on `fuzz`, they
-/// take [`FUZZ`]. On a target with a sanitizer, they take `-Zsanitizer=<kind>`. A `fuzz`
+/// A profile on one target of a build.
+pub(super) struct OnTarget {
+    /// The settings of each [`Class`].
+    pub(super) classes: [Codegen; 3],
+    /// The [`Packages`] of the profile, by their symbols.
+    pub(super) packages: Vec<(Sym, Vec<ProfileSettings>)>,
+    /// Whether no host table of its chain sets `debug`. A host library then takes the `debug` of a target library of its
+    /// crate whose other settings but `lto` are equal.
+    pub(super) deferred: bool,
+}
+
+/// The profile `name` of `settings` on the target of `facts`. A target takes the flags of each entry of `[target]` whose
+/// condition holds on it, in the order of the manifest, after the flags of the profile. A condition names platform facts
+/// alone. Then the first-party and dependency classes take the flags of subrosa, and the host class takes none. In a
+/// profile based on `fuzz`, they take [`FUZZ`]. On a target with a sanitizer, they take `-Zsanitizer=<kind>`. A `fuzz`
 /// profile on a triple that holds `-linux-` then takes [`STACK_DEPTH`], as cargo-fuzz adds it.
-pub(super) fn targets<'a>(
+///
+/// # Errors
+///
+/// [`unknown`], two linkers for the target, and a full table of names.
+pub(super) fn on(
     cx: &Cx<'_>,
-    (classes, fuzz): (&[Codegen; 3], bool),
-    entries: &[TargetFlags],
-    targets: impl Iterator<Item = (&'a Facts, bool)>,
-) -> Result<Vec<[Codegen; 3]>, Failure> {
-    targets
-        .map(|(facts, unique_dwo)| {
-            let linker = target_linker(entries, facts)?.map(|name| cx.intern(name)).transpose()?;
-            let flags: Vec<Sym> = (entries.iter())
-                .filter(|entry| facts.holds(&entry.condition, &|_, _| false))
-                .flat_map(|entry| entry.rustflags.iter().map(|flag| cx.intern(flag)))
-                .collect::<Result<_, _>>()?;
-            let sanitized = facts.sanitizer.map(|kind| format!("-Zsanitizer={}", kind.as_str()));
-            let deep = (fuzz && facts.target.contains("-linux-")).then_some(STACK_DEPTH);
-            let ours: Vec<Sym> = (FUZZ.iter().filter(|_| fuzz).copied())
-                .chain(sanitized.as_deref())
-                .chain(deep)
-                .map(|flag| cx.intern(flag))
-                .collect::<Result<_, _>>()?;
-            let aborts = facts.has("panic", Some("abort"));
-            // Older Linux compilers reuse split debug names across edits. Keep their default debug data in each object.
-            let embedded = (!unique_dwo && facts.has("target_os", Some("linux")))
-                .then(|| facts.split_debuginfo(Some("off")))
-                .flatten();
-            let mut classes = classes.clone().map(|mut codegen| {
-                // `unwind` is the default of the target, as in Cargo. The libraries of a target that aborts cannot unwind.
-                codegen.panic = if aborts {
-                    Some("abort")
-                } else {
-                    codegen.panic.or(Some("unwind"))
-                };
-                codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo).or(embedded);
-                codegen.linker = linker;
-                codegen.rustflags.extend_from_slice(&flags);
-                codegen
-            });
-            for codegen in &mut classes[..2] {
-                codegen.rustflags.extend_from_slice(&ours);
-            }
-            Ok(classes)
-        })
-        .collect()
+    settings: &Settings,
+    name: &str,
+    (facts, unique_dwo): (&Facts, bool),
+) -> Result<OnTarget, Failure> {
+    let (entries, profiles) = (&settings.targets, &settings.profiles);
+    let resolved = resolve(cx.names(), profiles, name).map_err(resource)?;
+    let (base, mut classes, packages) = resolved.ok_or_else(|| unknown(name))?;
+    let fuzz = base == "fuzz";
+    let linker = target_linker(entries, facts)?.map(|name| cx.intern(name)).transpose()?;
+    let flags: Vec<Sym> = (entries.iter())
+        .filter(|entry| facts.holds(&entry.condition, &|_, _| false))
+        .flat_map(|entry| entry.rustflags.iter().map(|flag| cx.intern(flag)))
+        .collect::<Result<_, _>>()?;
+    let sanitized = facts.sanitizer.map(|kind| format!("-Zsanitizer={}", kind.as_str()));
+    let deep = (fuzz && facts.target.contains("-linux-")).then_some(STACK_DEPTH);
+    let ours: Vec<Sym> = (FUZZ.iter().filter(|_| fuzz).copied())
+        .chain(sanitized.as_deref())
+        .chain(deep)
+        .map(|flag| cx.intern(flag))
+        .collect::<Result<_, _>>()?;
+    let aborts = facts.has("panic", Some("abort"));
+    // Older Linux compilers reuse split debug names across edits. Keep their default debug data in each object.
+    let embedded = (!unique_dwo && facts.has("target_os", Some("linux")))
+        .then(|| facts.split_debuginfo(Some("off")))
+        .flatten();
+    for codegen in &mut classes {
+        // `unwind` is the default of the target, as in Cargo. The libraries of a target that aborts cannot unwind.
+        codegen.panic = if aborts {
+            Some("abort")
+        } else {
+            codegen.panic.or(Some("unwind"))
+        };
+        codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo).or(embedded);
+        codegen.linker = linker;
+        codegen.rustflags.extend_from_slice(&flags);
+    }
+    for codegen in &mut classes[..2] {
+        codegen.rustflags.extend_from_slice(&ours);
+    }
+    Ok(OnTarget {
+        classes,
+        packages: (packages.into_iter())
+            .map(|(package, layers)| Ok((cx.intern(&package)?, layers)))
+            .collect::<Result<_, Failure>>()?,
+        deferred: chain(profiles, name)
+            .is_some_and(|(_, _, chain)| chain.iter().all(|profile| profile.host.debug.is_none())),
+    })
+}
+
+/// SR4003 for the name of no profile.
+pub(super) fn unknown(name: &str) -> Failure {
+    vec![Diagnostic::error("SR4003", format!("no profile is named `{name}`"))]
 }
 
 /// An exact target selects its linker first. Otherwise only one matching platform can select a linker.

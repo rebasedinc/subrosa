@@ -44,8 +44,6 @@ impl Query for Lowered {
     async fn compute(cx: &mut Cx<'_>, (root, request, mode): &(Root, Request, Mode)) -> Result<Lowering, Failure> {
         let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let outline = cx.get::<Load>(root).await?;
-        let release = profile::chain(&outline.settings.profiles, &request.profile)
-            .is_some_and(|(base, ..)| matches!(base, "release" | "bench" | "dist" | "profiling" | "fuzz"));
         // The compiler of the request comes first.
         let mut used: Vec<usize> = units.units.iter().map(|unit| unit.compiler).chain([0]).collect();
         used.sort_unstable();
@@ -81,6 +79,8 @@ impl Query for Lowered {
                 builtin_llvm: toolchain.identity.field("LLVM version").is_some(),
                 backends: toolchain::selected_backends(cx, toolchain, &units, &root.dir).await?,
                 nightly: toolchain.nightly(),
+                release: profile::chain(&outline.settings.profiles, &request.profile)
+                    .is_some_and(|(base, ..)| matches!(base, "release" | "bench" | "dist" | "profiling" | "fuzz")),
                 clippy: None,
                 // The editor and agent queries read the facts.
                 collector: match *mode == Mode::Check && request.docs.is_none() {
@@ -199,7 +199,6 @@ impl Query for Lowered {
             compilers,
             unused_externs,
             msvc_entry: cfg!(windows) && *cx.get::<crate::exec::LinkerEntry>(&0).await?,
-            release,
             once: request.once || old_unpacked,
             generated: Vec::new(),
             tests: request.tests,
@@ -447,7 +446,7 @@ impl Lowering {
     /// A compiler that reads a dependency's spans needs the same source map as that dependency.
     /// Units follow their inputs, so each linked library already knows whether it needs the map.
     async fn generated_sources(&mut self, cx: &mut Cx<'_>, units: &Units) -> Result<(), Failure> {
-        if self.release || self.once || self.runs.is_empty() {
+        if self.once || self.runs.is_empty() || self.compilers.iter().all(|compiler| compiler.release) {
             return Ok(());
         }
         let eligible: Vec<_> = {

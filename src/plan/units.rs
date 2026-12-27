@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use super::profile::{self, Class, Codegen};
+use super::profile::{self, Class, Codegen, OnTarget};
 use crate::{
     diagnostic::Diagnostic,
     digest::{self, B3, Hashing},
@@ -1035,15 +1035,11 @@ impl Query for Plan {
         };
         let outline = cx.get::<Load>(root).await?;
         let root_packages = request.root_packages(None, outline.settings.default_members.as_deref())?;
-        let (base, classes, packages) = profile::resolve(cx.names(), &outline.settings.profiles, &request.profile)
-            .map_err(resource)?
-            .ok_or_else(|| {
-                let message = format!("no profile is named `{}`", request.profile);
-                vec![Diagnostic::error("SR4003", message)]
-            })?;
+        let (base, coverage, _) = profile::chain(&outline.settings.profiles, &request.profile)
+            .ok_or_else(|| profile::unknown(&request.profile))?;
         // A profile that instruments its first-party class runs no doctest, as `cargo llvm-cov` runs none.
         // rustdoc keeps no doctest binary, so no merge reads its counters.
-        let runs_doctests = request.tests && !classes[0].coverage;
+        let runs_doctests = request.tests && !coverage;
         // During toolchain installation beside planning, an initial walk without toolchain facts downloads
         // unconditional edge trees. A walk with the facts follows it.
         // An MSRV context takes no first walk: the install beside the plan is that of the build toolchain.
@@ -1125,36 +1121,26 @@ impl Query for Plan {
             }
             let errors = match walk.finish() {
                 Ok(()) => {
-                    let facts = walk.facts.iter().map(|(compiler, facts)| {
-                        let compiler = &walk.compilers[compiler];
-                        let unique_dwo = toolchain::unique_dwo(&compiler.release, compiler.date.as_deref());
-                        (&**facts, unique_dwo)
-                    });
-                    let classes = (&classes, base == "fuzz");
-                    let mut targets = profile::targets(cx, classes, &outline.settings.targets, facts)?;
                     // One run of `llvm-profdata` and `llvm-cov` reads the counters of one LLVM.
                     let of = |&(node, _): &(usize, _)| walk.facts[walk.nodes[node].target.facts].0;
                     let covered = roots.0.iter().map(of).min().unwrap_or_default();
                     let requested = &walk.facts[Target::REQUESTED.facts].1.target;
+                    let mut targets = Vec::with_capacity(walk.facts.len());
                     for (at, (name, facts)) in walk.facts.iter().enumerate() {
                         let compiler = &walk.compilers[name];
+                        let unique_dwo = toolchain::unique_dwo(&compiler.release, compiler.date.as_deref());
+                        let mut profile = profile::on(cx, &outline.settings, &request.profile, (facts, unique_dwo))?;
                         if *name != covered {
-                            targets[at].iter_mut().for_each(|class| class.coverage = false);
+                            profile.classes.iter_mut().for_each(|class| class.coverage = false);
                         }
                         let requested = at != compiler.host && facts.target == *requested;
                         if let Some(target) = request.target.as_deref().filter(|_| requested) {
                             let toolchain = cx.get::<toolchain::Find>(&compiler.selection).await?;
-                            toolchain::portable::configure(cx, &toolchain, target, &mut targets[at]).await?;
+                            toolchain::portable::configure(cx, &toolchain, target, &mut profile.classes).await?;
                         }
+                        targets.push(profile);
                     }
-                    let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
-                    let units = walk.units(
-                        cx,
-                        (&request.profile, &packages, deferred),
-                        targets,
-                        &roots,
-                        initial.as_deref(),
-                    )?;
+                    let units = walk.units(cx, &request.profile, &targets, &roots, initial.as_deref())?;
                     return Ok(match mode {
                         _ if request.deps => units.third_party(),
                         Mode::Check => walk.lints(units, outline.settings.clippy),
@@ -3214,20 +3200,16 @@ impl Walk {
     }
 
     /// The settings of each variant of `slots`: those of its class on its target in `settings`, then those of the table
-    /// of each third-party package of `packages` for such a package, then those of its own package. Each flag of a
+    /// of each third-party package of its profile for such a package, then those of its own package. Each flag of a
     /// package interns before the names of the build are read.
     fn settings_of(
         &self,
         cx: &Cx<'_>,
-        (packages, settings): (&profile::Packages, &[Id<Codegen>]),
+        (targets, settings): (&[OnTarget], &[Id<Codegen>]),
         (slots, variants): (&[Slot], &[Variant]),
         codegen: &mut Vec<Codegen>,
     ) -> Result<Vec<Id<Codegen>>, Failure> {
-        let tuned: Vec<Sym> = packages
-            .iter()
-            .map(|(name, _)| cx.intern(name))
-            .collect::<Result<_, _>>()?;
-        let third_party = packages.iter().position(|(name, _)| name == THIRD_PARTY);
+        let third_party = cx.intern(THIRD_PARTY)?;
         let mut setting_of = Vec::with_capacity(variants.len());
         for &(slot, unwind) in variants {
             let (node, krate, harness) = slots[slot];
@@ -3242,9 +3224,12 @@ impl Walk {
                 (_, None) => Class::Dependency,
             };
             let mut setting = settings[6 * target.facts + class as usize + 3 * usize::from(unwind)];
-            let own = tuned.iter().position(|name| *name == pkg.package.name);
-            let tables = third_party.filter(|_| pkg.domain.is_none()).into_iter().chain(own);
-            let mut layers = tables.flat_map(|at| &packages[at].1).peekable();
+            let packages = &targets[target.facts].packages;
+            let of = |name: Sym| packages.iter().filter(move |(held, _)| *held == name);
+            let tables = of(third_party)
+                .filter(|_| pkg.domain.is_none())
+                .chain(of(pkg.package.name));
+            let mut layers = tables.flat_map(|(_, layers)| layers).peekable();
             if layers.peek().is_some() {
                 let mut settings = codegen[setting.index()].clone();
                 for layer in layers {
@@ -3259,14 +3244,16 @@ impl Walk {
     }
 
     /// Gives a host library the `debug` and the `lto` of a target library of its crate whose other settings, features,
-    /// and cfg are equal, also when their inputs differ, as Cargo resolves a deferred debuginfo. Cargo rejects `lto` in
-    /// `build-override` and in a package table, so a host unit of Cargo keeps the `lto` of its profile. Each host unit
-    /// compiles with no LTO in both tools ([`Lto::Object`]). The two libraries then share the run of their build
-    /// script. The two have one triple, so a request that names the triple of the host defers too: Cargo with
-    /// `--target` gives each host library the `debug` of its profile, which is the `debug` of that target library.
+    /// and cfg are equal, also when their inputs differ, as Cargo resolves a deferred debuginfo
+    /// ([`OnTarget::deferred`]). Cargo rejects `lto` in `build-override` and in a package table, so a host unit of Cargo
+    /// keeps the `lto` of its profile. Each host unit compiles with no LTO in both tools ([`Lto::Object`]). The two
+    /// libraries then share the run of their build script. The two have one triple, so a request that names the triple of
+    /// the host defers too: Cargo with `--target` gives each host library the `debug` of its profile, which is the `debug`
+    /// of that target library.
     fn defer_debug(
         &self,
         (slots, variants, triples): (&[Slot], &[Variant], &[Sym]),
+        targets: &[OnTarget],
         codegen: &mut Vec<Codegen>,
         setting_of: &mut [Id<Codegen>],
     ) {
@@ -3277,7 +3264,8 @@ impl Walk {
             let state = &self.nodes[node];
             let kind = self.pkgs[state.package].package.crates[krate].kind;
             let target = state.target.for_crate(kind);
-            (kind == CrateKind::Lib && !harness && target.role == role).then(|| {
+            let deferred = targets[target.facts].deferred;
+            (deferred && kind == CrateKind::Lib && !harness && target.role == role).then(|| {
                 let mut features: Vec<Sym> = state.features.iter().map(|&(feature, _)| feature).collect();
                 features.sort_unstable();
                 let mut cfg = self.cfgs(state, target);
@@ -3286,10 +3274,10 @@ impl Walk {
                 (state.package, krate, place, features, cfg)
             })
         };
-        let mut targets: FastMap<_, Vec<Id<Codegen>>> = FastMap::default();
+        let mut libraries: FastMap<_, Vec<Id<Codegen>>> = FastMap::default();
         for (index, &setting) in setting_of.iter().enumerate() {
             if let Some(key) = library(index, Role::Target) {
-                targets.entry(key).or_default().push(setting);
+                libraries.entry(key).or_default().push(setting);
             }
         }
         for (index, setting) in setting_of.iter_mut().enumerate() {
@@ -3297,7 +3285,7 @@ impl Walk {
                 continue;
             };
             let host = codegen[setting.index()].clone();
-            let shared = (targets.get(&key).into_iter().flatten())
+            let shared = (libraries.get(&key).into_iter().flatten())
                 .map(|target| &codegen[target.index()])
                 .find(|target| {
                     host == Codegen {
@@ -3366,13 +3354,13 @@ impl Walk {
     }
 
     /// The unit graph: each crate of each node, each after its inputs, with the settings of its class on its target, then
-    /// those of its package in the profile. `targets` holds the settings of each class on each target, in the order of
-    /// the facts of the walk. The graph also holds the doctests of `roots`.
+    /// those of its package in the profile. `targets` holds the profile on each target, in the order of the facts of the
+    /// walk. The graph also holds the doctests of `roots`.
     fn units(
         &self,
         cx: &Cx<'_>,
-        (profile, packages, deferred): (&str, &profile::Packages, bool),
-        targets: Vec<[Codegen; 3]>,
+        profile: &str,
+        targets: &[OnTarget],
         (roots, doctests): &Roots,
         initial: Option<&Units>,
     ) -> Result<Units, Failure> {
@@ -3382,8 +3370,9 @@ impl Walk {
         // crates keep the panic of the profile, as in Cargo. A crate can then build both ways. Each target thus has
         // six sets: its classes, then its classes unwound. A target that aborts by default aborts in each set.
         let mut codegen = initial.map(|plan| plan.codegen.clone()).unwrap_or_default();
-        let settings: Vec<Id<Codegen>> = (targets.into_iter().zip(&self.facts))
-            .flat_map(|(classes, (_, facts))| {
+        let settings: Vec<Id<Codegen>> = (targets.iter().zip(&self.facts))
+            .flat_map(|(profile, (_, facts))| {
+                let classes = profile.classes.clone();
                 let aborts = facts.has("panic", Some("abort"));
                 let unwound = classes.clone().map(|codegen| Codegen {
                     panic: Some(if aborts { "abort" } else { "unwind" }),
@@ -3471,10 +3460,8 @@ impl Walk {
                     .collect()
             })
             .collect();
-        let mut setting_of = self.settings_of(cx, (packages, &settings), (&slots, &variants), &mut codegen)?;
-        if deferred {
-            self.defer_debug((&slots, &variants, &triples), &mut codegen, &mut setting_of);
-        }
+        let mut setting_of = self.settings_of(cx, (targets, &settings), (&slots, &variants), &mut codegen)?;
+        self.defer_debug((&slots, &variants, &triples), targets, &mut codegen, &mut setting_of);
         let names = cx.names().read();
         let conflicts = self.conflicts(&names, &slots, &variants);
         if !conflicts.is_empty() {

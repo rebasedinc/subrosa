@@ -476,8 +476,6 @@ pub struct Lowering {
     pub(crate) unused_externs: Vec<bool>,
     /// Whether the host program handles private MSVC links.
     pub(crate) msvc_entry: bool,
-    /// Whether the built-in profile of the request is `release`, `bench`, `dist`, `profiling`, or `fuzz`.
-    pub(crate) release: bool,
     /// Whether the request builds once (`Request::once`), so no unit is incremental.
     pub(crate) once: bool,
     /// Per unit, whether its script uses versioned names and whether its compile reads such names.
@@ -536,6 +534,8 @@ pub(crate) struct Compiler {
     pub(crate) backends: Vec<(u32, super::Backend)>,
     /// Whether it is a nightly, so an instrumented compile also takes `--cfg coverage_nightly`.
     pub(crate) nightly: bool,
+    /// Whether the built-in profile of its units is `release`, `bench`, `dist`, `profiling`, or `fuzz`.
+    pub(crate) release: bool,
     /// The identity of its `clippy-driver`, in check mode where a member runs Clippy: the SHA-256 of the gzip archive
     /// of its component, else the BLAKE3 of the binary.
     pub(crate) clippy: Option<B3>,
@@ -620,6 +620,7 @@ impl Lowering {
             builtin_llvm: false,
             backends: Vec::new(),
             nightly: false,
+            release: false,
             clippy: None,
             collector: None,
         };
@@ -635,7 +636,6 @@ impl Lowering {
             builds: Vec::new(),
             unused_externs: Vec::new(),
             msvc_entry: false,
-            release: false,
             once: false,
             generated: Vec::new(),
             tests: false,
@@ -1100,13 +1100,13 @@ impl Lowering {
         self.artifact_env(units, names, unit, &mut out);
         out.var_at("RUSTFMT", Symbol::Rustfmt, &[]);
         out.var_at("RUSTUP_TOOLCHAIN", Symbol::Sysroot, &[]);
-        // Cargo gives a program each search path at or below `target/<profile>` (`filter_dynamic_search_path`).
-        let profile = ["/", self.profile()].concat();
         for run in (self.package.len()..self.package.len() + self.runs.len()).filter_map(|run| u32::try_from(run).ok())
         {
             let Some(found) = out.sink.found(run) else {
                 continue;
             };
+            // Cargo gives a program each search path at or below `target/<profile>` (`filter_dynamic_search_path`).
+            let profile = ["/", self.profile(units, run as usize - self.package.len())].concat();
             for part in found.search.iter().filter(|part| below(part, &profile)) {
                 let after = part
                     .at
@@ -1627,7 +1627,7 @@ impl Lowering {
         out.var("OPT_LEVEL", &[codegen.opt_level]);
         let action = u32::try_from(self.package.len() + run).unwrap_or(u32::MAX);
         self.out_dir(units, names, action, |below| out.var_at("OUT_DIR", Symbol::Out, below));
-        out.var("PROFILE", &[self.profile()]);
+        out.var("PROFILE", &[self.profile(units, run)]);
         out.var_at("RUSTC", Symbol::Rustc, &[]);
         if let Some(program) = codegen.linker {
             out.sink
@@ -1639,9 +1639,13 @@ impl Lowering {
         out.var("TARGET", &[names.text(u.triple)]);
     }
 
-    /// `PROFILE` of each run: `release` or `debug`, as Cargo gives it for a built-in profile.
-    fn profile(&self) -> &'static str {
-        if self.release { "release" } else { "debug" }
+    /// `PROFILE` of the run `run`: `release` or `debug`, as Cargo gives it for a built-in profile.
+    fn profile(&self, units: &Units, run: usize) -> &'static str {
+        let consumer = &units.units[self.runs[run].1.index()];
+        match self.compiler(consumer).release {
+            true => "release",
+            false => "debug",
+        }
     }
 
     /// `OUT_DIR` of the run of action `run`, below the output directory of that run. `write` gets
@@ -1649,13 +1653,13 @@ impl Lowering {
     /// So a build script that walks up from `OUT_DIR` stays in the output directory of its run. `<profile>` is the value
     /// of `PROFILE`. `<hash>` is the `-C metadata` of the compile of the build script.
     pub(crate) fn out_dir(&self, units: &Units, names: &Interner, run: u32, write: impl FnOnce(&[&str])) {
-        let (build, _) = self.runs[run as usize - self.package.len()];
-        let b = &units.units[build.index()];
+        let run = run as usize - self.package.len();
+        let b = &units.units[self.runs[run].0.index()];
         let id = b.id.hex();
         let package = names.text(b.package);
         write(&[
             "/",
-            self.profile(),
+            self.profile(units, run),
             "/build/",
             package,
             "-",
@@ -1795,7 +1799,7 @@ impl Lowering {
     /// (`Request::once`).
     pub(crate) fn incremental(&self, units: &Units, names: &Interner, unit: usize) -> bool {
         let u = &units.units[self.twin(unit)];
-        !self.release
+        !self.compiler(u).release
             && !self.once
             && u.member()
             && (u.role == Role::Target || u.kind == CrateKind::Lib)
@@ -2728,7 +2732,6 @@ impl Persist for Lowering {
         self.compilers.encode(e);
         self.unused_externs.encode(e);
         self.msvc_entry.encode(e);
-        self.release.encode(e);
         self.once.encode(e);
         self.generated.encode(e);
         self.tests.encode(e);
@@ -2762,7 +2765,6 @@ impl Persist for Lowering {
             compilers: Persist::decode(d)?,
             unused_externs: Persist::decode(d)?,
             msvc_entry: Persist::decode(d)?,
-            release: Persist::decode(d)?,
             once: Persist::decode(d)?,
             generated: Persist::decode(d)?,
             tests: Persist::decode(d)?,
@@ -2816,6 +2818,7 @@ persist!(Compiler {
     builtin_llvm,
     backends,
     nightly,
+    release,
     clippy,
     collector
 });

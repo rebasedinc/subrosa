@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
 
-from format import difference, layout, lost, spread
+from format import difference, layout, lost, reasons, spread, switch
 from migration import changed_files, policy_changes, same_errors
 from project_report import assigned, collect, label, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
@@ -371,7 +371,8 @@ error: 1 target failed:
         """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, a hidden
         difference, or a time in another unit makes a number wrong. So does the lost project or count of a second machine, or a
         number for a tool that did not run. The owner must read each slowdown before the publication. A release with the same input
-        must not give `cargo fmt` more texts of `sr fmt` to change than the last one."""
+        must not give `cargo fmt` more texts of `sr fmt` to change than the last one. One project with many differences must not hide
+        those of the others."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
             return {"tool": tool, "result": result, "tests": tests, "reason": reason}
@@ -483,8 +484,8 @@ error: 1 target failed:
             "rows": [{"machine": f"pull-request-{project}", "project": project, "workflow": "no change", "metric": "time", "sr": one,
                       "sccache": sccache} for project, sccache in (("ripgrep", None), ("tokio", five))]})
         rows = found["format"].pop("differences")
-        self.assertEqual([(row["project"], row["file"]) for row in rows[29:31] + rows[49:]],
-                         [("part 1", "29.rs"), ("part 2", "0.rs"), ("part 2", "19.rs")])
+        self.assertEqual([(row["project"], row["file"]) for row in rows[:3] + rows[49:]],
+                         [("part 1", "0.rs"), ("part 2", "0.rs"), ("part 1", "1.rs"), ("part 2", "24.rs")])
         self.assertEqual(found["format"], {
             "revision": "0b", "date": "2026-12-28", "machine": "format", "revisions": {}, "files": 300, "same": 180, "rows": [],
             "options": [{"name": "hard_tabs", "fails": {"sr": 0, "cargo": 8}}, {"name": "ignore", "fails": {"sr": 0, "cargo": 3}}],
@@ -503,7 +504,7 @@ error: 1 target failed:
         """The website says how many files `sr fmt` and `cargo fmt` damage. A lost or doubled word, code that becomes a comment, or
         a changed string that the judge misses makes this wrong, and a normal form that it reads as a loss stops a correct release. Code that
         a tool copies must show, also when it is one row or moves as one block, but the spaces in a string are data. A wrong line leads the
-        reader to other code."""
+        reader to other code, and a part of a change without a mark looks like the complete one."""
         text = b'''#[derive(Clone)]
 #[derive(Copy)]
 struct A;
@@ -532,10 +533,26 @@ const B: (char, &str) = ('b', "a
                                 (b" */\n    one()", b" one() */", (6, row, "    sum one() */ + one()")),
                                 (b"'b'", b"", (8, string, None)), (b"\n  b", b"\nb", (8, string, string))]:
             self.assertEqual(lost(text, normal.replace(old, new)), found)
-        self.assertEqual(difference(text, normal, normal.replace(b"one() +", b"one()\n        +")), (6, "    one() + one()", "    one()"))
+        self.assertEqual(difference(text, normal, normal.replace(b"one() +", b"one()\n        +")),
+                         (6, "    one() + one()", "    one()\n        + one()"))
+        self.assertEqual(difference(b"a\n\n\nb\n", b"a\n\nb\n", b"a\nb\n"), (4, "\nb", "b"))
+        self.assertEqual(difference(b"a(1, 2, 3, 4, 5)", b"a(1, 2, 3, 4, 5)", b"a(\n1,\n2,\n3,\n4,\n5,\n)"),
+                         (1, "a(1, 2, 3, 4, 5)", "a(\n1,\n2,\n3,\n4,\n5,\n…"))
         self.assertEqual(spread(b'/* a\n b */\n\nlet c = "\nd"; /* e\n f */\nm!(\n  g\n);'),
                          b'/* a\n b */\n\n   let     c      =    "\nd";     /* e\n     f */\n     m!(\n     g\n    );')
         self.assertEqual(layout(b'f(\n  "a\n    b",\n  c)'), b'f(\n  "a\nb",\n  c)')
+
+    def test_format_switch(self):
+        """The website says how many rows the first run of `sr fmt` changes, and in how many files `cargo fmt` gave up on such a row. A wrong
+        count hides a part of the change, or blames `cargo fmt` for code that it lays out. The website also says why files have no format. An
+        error in the code must not count as a module that the package misses."""
+        text = b"x(a,\n  b);\ny(c);\n"
+        ours = {"left.rs": b"x(a, b);\ny(c);\n", "laid-out.rs": b"x(a,\n  b);\ny(\n  c,\n);\n", "same.rs": text}
+        self.assertEqual(switch({"cargo": dict.fromkeys(ours, text)}, {"sr": ours}, {"cargo": dict.fromkeys(ours, b"x(a,\n     b);\ny(c);\n")}),
+                         {"lines": {"all": 9, "changed": 5}, "differs": {"read": 2, "leftAlone": 1}})
+        errors = ["error: couldn't find file `/a/src/b.rs`", "Error writing files: failed to resolve mod `c`: /a/c does not exist",
+                  "error: cargo exceeded 120 seconds", "no error", "error: expected item, found `x`"]
+        self.assertEqual(reasons(errors), {"missing": 2, "endless": 1, "silent": 1, "refused": 1})
 
     def test_repeated_slowdown(self):
         """A release stops for a slowdown above 10% that a second of at most three runs repeats. One noisy run or the end of the time

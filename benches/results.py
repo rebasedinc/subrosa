@@ -11,6 +11,7 @@ import shutil
 import sys
 import tarfile
 import zipfile
+from collections import Counter
 from functools import reduce
 from hashlib import sha256
 from itertools import groupby
@@ -88,16 +89,19 @@ def joined(one, other):
 
 
 def formats(section, out):
-    """Write each difference to `format.csv.gz`. A page shows the first 50 of each tool and group, and the option that fails most first."""
-    groups = {}
+    """Write each difference to `format.csv.gz`. A page shows 50 of each tool and group, and the option that fails most first."""
+    groups, turns = {}, Counter()
     for row in section["differences"]:
-        groups.setdefault((row["tool"], row["group"]), []).append(row)
+        group = row["tool"], row["group"]
+        turns[*group, row["project"]] += 1
+        groups.setdefault(group, []).append((turns[*group, row["project"]], row))
     with gzip.open(out / "format.csv.gz", "wt", encoding="utf-8", newline="") as stream:
         table = csv.DictWriter(stream, ("project", "file", "line", "tool", "group", "before", "after"))
         table.writeheader()
         table.writerows(section["differences"])
     options = sorted(section["options"].items(), key=lambda option: (-max(option[1].values()), option[0]))
-    return section | {"differences": [row for group in groups.values() for row in group[:50]],
+    # The second difference of a project comes after the first one of each other project.
+    return section | {"differences": [row for group in groups.values() for _, row in sorted(group, key=lambda item: item[0])[:50]],
                       "options": [{"name": name, "fails": fails} for name, fails in options]}
 
 

@@ -18,6 +18,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from functools import cache, reduce
 from itertools import cycle
 from pathlib import Path
@@ -32,6 +33,8 @@ native = importlib.import_module("benchmark-host")
 
 TOOLS = {"sr": ["env", "RUSTUP_TOOLCHAIN=stable", str(SR), "fmt"], "cargo": ["cargo", "fmt", "--all"]}
 GROUPS = ("changes", "fails", "loses", "leavesAlone", "changesAgain")
+# Why a tool gives a file no format, by the text of its error. It refuses each other file.
+REASONS = {"couldn't find file": "missing", "failed to resolve mod": "missing", " exceeded ": "endless", "no error": "silent", "": "refused"}
 # The repositories that also show what a run needs, and the edition of their code.
 EDITIONS = {"tokio": "2021", "uv": "2024", "zed": "2024"}
 # The options of rustfmt that select a report or a check, and the edition, which Cargo gives. They change no text.
@@ -118,17 +121,48 @@ def layout(text):
     return TOKEN.sub(lambda token: re.sub(rb"\n[ \t]+", b"\n", token[0]) if token["text"] else token[0], text)
 
 
+def edits(old, new):
+    """Each place where the rows of two texts differ: its start and its end in the old rows, and in the new ones."""
+    return [rows for tag, *rows in SequenceMatcher(None, old, new).get_opcodes() if tag != "equal"]
+
+
 def difference(text, old, new):
-    """The first row that differs in two texts of a formatter, and its line in the published text."""
-    rows = [[*side.split(b"\n"), b""] for side in (old, new)]
-    row = next((row for row, pair in enumerate(zip(*rows)) if pair[0] != pair[1]), min(map(len, rows)) - 1)
+    """The first place that differs in two texts of a formatter: its line in the published text, and its first six rows in each of the two."""
+    rows = [side.split(b"\n") for side in (old, new)]
+    row = next((row for row, pair in enumerate(zip(*rows)) if pair[0] != pair[1]), min(map(len, rows)))
+    (_, end, _, stop), *_ = edits(*(side[row:row + 100] for side in rows))
+    # A place without a row in one of the texts shows the next row too.
+    more = not end or not stop
+    shown = ("\n".join([line.decode(errors="replace")[:120] for line in side[row:row + size + more][:6]] + ["…"] * (size + more > 6))
+             for side, size in zip(rows, (end, stop)))
     # The next words of the row show its place. The same words can occur twice, so the place with the same number of words before it counts.
     known, below = [(word[0], word.start()) for word in re.finditer(rb"\w+", text)], b"\n".join(rows[0][row:])
     names, wanted = [name for name, _ in known], re.findall(rb"\w+", below[:4096])[:8]
     before = len(re.findall(rb"\w+", old)) - len(re.findall(rb"\w+", below))
     places = [at for at in range(len(names)) if wanted and names[at:at + len(wanted)] == wanted]
     place = min(places, key=lambda at: abs(at - before), default=None)
-    return None if place is None else text.count(b"\n", 0, known[place][1]) + 1, *(side[row].decode(errors="replace")[:120] for side in rows)
+    return None if place is None else text.count(b"\n", 0, known[place][1]) + 1, *shown
+
+
+def switch(first, crossed, widened):
+    """What the first run of `sr fmt` changes in the texts of `cargo fmt`: the rows, and the files in which `cargo fmt` left such a row alone."""
+    lines, differs = {"all": 0, "changed": 0}, {"read": 0, "leftAlone": 0}
+
+    def rows(places):
+        """The old rows of these places. A place without one is between two rows."""
+        return {row for start, end, *_ in places for row in (range(start, end) or (start - 1, start))}
+
+    for path, text in first["cargo"].items():
+        lines["all"] += text.count(b"\n")
+        mine, moved = crossed["sr"].get(path, text), widened["cargo"].get(path)
+        if mine != text:
+            changed = edits(text.split(b"\n"), mine.split(b"\n"))
+            lines["changed"] += sum(max(end - row, stop - start) for row, end, start, stop in changed)
+            if moved:
+                alone = edits(layout(text).split(b"\n"), layout(moved).split(b"\n"))
+                differs["read"] += 1
+                differs["leftAlone"] += not rows(changed).isdisjoint(rows(alone))
+    return {"lines": lines, "differs": differs}
 
 
 @cache
@@ -146,6 +180,12 @@ def configurations(tree, log):
             keys = [key for key, value in tomllib.loads(path.read_text()).items() if key in known() and str(value).lower() != known()[key][0]]
             if keys:
                 yield {"sr": [key for key in keys if f"`{key}`" in log], "cargo": [key for key in keys if known()[key][1]]}
+
+
+def reasons(errors):
+    """How many files have each reason."""
+    found = Counter(next(reason for text, reason in REASONS.items() if text in error) for error in errors)
+    return {reason: found[reason] for reason in REASONS.values()}
 
 
 def differences(name, texts, logs, first, second, crossed, widened):
@@ -204,8 +244,9 @@ def compare(project):
         files = first["sr"].keys() | first["cargo"].keys()
         return {
             "revisions": revisions, "files": len(files), "same": sum(first["sr"].get(path) == first["cargo"].get(path) for path in files),
-            "configurations": len(settings), "options": options,
+            "configurations": len(settings), "options": options, **switch(first, crossed, widened),
             "tools": {tool: {"groups": {group: sum((row["tool"], row["group"]) == (tool, group) for row in rows) for group in GROUPS},
+                             "reasons": reasons(row["before"] for row in rows if (row["tool"], row["group"]) == (tool, "fails")),
                              "configurations": sum(not fails[tool] for fails in settings)} for tool in TOOLS},
             "differences": rows, "rows": costs(name, trees, first) if revisions else []}
 

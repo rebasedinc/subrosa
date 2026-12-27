@@ -1821,6 +1821,59 @@ fn a_registry_build_script_finds_the_project_from_the_directory_of_its_program()
     }
 }
 
+/// Contract: on macOS, the script of a locked package that starts a program of the system keeps its result, as under
+/// Cargo. No such program loads the tracer. The key holds each variable of the script, so a changed one runs it again.
+/// The user of a member edits the inputs of its script, so that script needs a complete record and runs again. Catches a
+/// `configure` that runs again in each command, as that of `tikv-jemalloc-sys` for 17 to 26 s (2026-12-26), and a result
+/// that ignores the environment. Oracle: Cargo runs neither script again, and only the package of the lock is sealed.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_locked_script_that_starts_a_program_of_macos_keeps_its_result() {
+    let scratch = Scratch::new("system-program");
+    // The project is a root of its own beside the store.
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let script = "fn main() {\n    let shell = std::process::Command::new(\"/bin/sh\").args([\"-c\", \"exit 0\"]).status();\n    \
+                  assert!(shell.unwrap().success());\n}\n";
+    let leaf = registry_tree("leaf", '1');
+    let manifest = "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n";
+    let app = |flags: &str| {
+        format!(
+            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[env]\nCFLAGS = \"{flags}\"\n\n[toolchain]\nchannel = \"{}\"\n",
+            pinned::channel()
+        )
+    };
+    for (path, text) in [
+        ("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}"),
+        ("registry/le/af/leaf", &registry_line("leaf", "", '1')),
+        (&format!("{leaf}/Cargo.toml"), manifest),
+        (&format!("{leaf}/build.rs"), script),
+        (&format!("{leaf}/src/lib.rs"), ""),
+        ("one/subrosa.toml", &app("-O1")),
+        ("one/src/main.rs", "fn main() {}\n"),
+    ] {
+        scratch.write(path, text);
+    }
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let build = || {
+        let mut command = scratch.command(&["build", "--set", &index]);
+        let built = command.current_dir(scratch.0.join("one")).output().unwrap();
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        summary(&built)
+    };
+    build();
+    assert_eq!(build(), "profile=dev · 0 compiled, 4 reused\n");
+    scratch.write("one/subrosa.toml", &app("-O2"));
+    assert_eq!(build(), "profile=dev · 1 compiled, 3 reused\n");
+    scratch.write("one/build.rs", script);
+    build();
+    assert_eq!(build(), "profile=dev · 1 compiled, 5 reused\n");
+}
+
 /// The line of `cfg-if 1.0.4` in the index of crates.io, recorded 2026-10-22, and the SHA-256 of its archive in
 /// `tests/fixtures/gzip/cfg-if-1.0.4.crate`.
 pub(super) const CFG_IF: &str = concat!(

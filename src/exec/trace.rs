@@ -30,7 +30,7 @@ use crate::{
     plan::Unit,
     store::{self, Look, Observed, Operation, Purity, Recorded, Store},
     sys::fs::{self, At},
-    toolchain::{DEVELOPER_DIR, XCRUN, asks_sdk},
+    toolchain::{DEVELOPER_DIR, MACOSX, XCRUN, asks_sdk},
 };
 
 /// The rule by which Windows compares names, which the tracer follows too.
@@ -654,9 +654,8 @@ pub(super) struct Trace {
     metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
     /// What the open of each read and of each listing gave ([`Opens`]).
     pub(super) opens: Opens,
-    /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
-    /// SDK of macOS ([`Look::Sdk`]).
-    pub(super) sdk: bool,
+    /// What the key of a build script holds in the place of the records of programs of macOS ([`Seen::no_record`]).
+    pub(super) system: BTreeSet<(&'static str, Look)>,
     /// The arguments of each Cargo command that a process of the run of a build script started.
     pub(super) cargo: Vec<Vec<String>>,
 }
@@ -1453,8 +1452,8 @@ struct Seen {
     variables: FastSet<String>,
     /// Each program that ran with no record: its directory, its path, and the bytes of its arguments.
     untraced: Vec<(PathBuf, PathBuf, Vec<Vec<u8>>)>,
-    /// Whether one of them is the `xcrun` of the host, which the run of a build script asked about the SDK of macOS.
-    sdk: bool,
+    /// What the key of a build script holds in the place of their records.
+    system: BTreeSet<(&'static str, Look)>,
     cargo: Vec<Vec<String>>,
     /// The first effect that keeps the result in its workspace, and the first that keeps no result.
     local: Option<String>,
@@ -1762,6 +1761,10 @@ impl Seen {
     /// fork, and the first process of the run when subrosa started a program that the tracer could not enter, are other
     /// cases. A program of the developer directory of `tracer` must write one. The `xcrun` of the host that a build
     /// script asks about the SDK of macOS leaves no gap: the key of the run holds its answer ([`Tracer::sdk`]).
+    /// A program of macOS that the script of a locked package starts, such as the shell of a `configure`, leaves none
+    /// either. The store seals that package. The key holds the environment, the SDK, the bytes of the program, each input
+    /// that the script declares, and the state of Homebrew, whose headers and tools the shell can find. Cargo keeps the
+    /// result with less.
     fn no_record(&mut self, token: &[u8], start: Option<Started>, tracer: &Tracer, scope: &Scope<'_>) {
         self.unsampled = true;
         let Some(Started {
@@ -1785,13 +1788,26 @@ impl Seen {
         let name = program.file_name().unwrap_or_default().to_string_lossy();
         let own = token.starts_with(b"p");
         let asked = tracer.sdk && program == Path::new(XCRUN) && args.get(1..).is_some_and(asks_sdk);
+        let image = interpreter.as_deref().and_then(native::name);
+        let image = image.as_deref().map_or(&*program, Path::new);
+        let locked = tracer.sdk
+            && matches!(scope, Scope::Action((_, package)) if tracer.skips(package, &[]))
+            && ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"]
+                .iter()
+                .any(|dir| image.starts_with(dir));
         let developer = !own
             && tracer
                 .entered
                 .as_deref()
                 .is_some_and(|entered| program.starts_with(entered));
-        if !developer && !own && asked && matches!(scope, Scope::Action(_)) {
-            self.sdk = true;
+        if !developer && !own && (asked || locked) && matches!(scope, Scope::Action(_)) {
+            self.system.insert((MACOSX, Look::Sdk));
+            if !asked {
+                // Homebrew changes a link there at each installation.
+                let brew = ["/opt/homebrew/opt", "/usr/local/opt"];
+                self.system
+                    .extend(brew.map(|dir| (dir, Look::Metadata(trace::Call::Stat))));
+            }
             self.untraced.push((dir, program, args));
         } else if cfg!(target_os = "macos") && matches!(scope, Scope::Action(_)) {
             self.gap(&parent, &program, interpreter.as_deref(), developer);
@@ -2270,7 +2286,7 @@ impl Seen {
             opens: (opens.into_iter())
                 .filter_map(|(path, held)| Some((path, held?)))
                 .collect(),
-            sdk: self.sdk,
+            system: self.system,
             cargo: self.cargo,
         };
         (trace, self.delegated)

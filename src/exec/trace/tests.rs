@@ -48,7 +48,7 @@ fn the_path_of_an_observed_name_has_the_separator_of_the_host() {
 }
 
 /// The trace of the run in `scope` whose records are `records`, each by its token, as `read` gives it. With `sdk`,
-/// the tracer keys the SDK of macOS ([`Tracer::sdk`]).
+/// the tracer keys the SDK of macOS ([`Tracer::sdk`]). The packages of the lock are below `/store/`.
 fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> super::Trace {
     let dir = crate::scratch::Scratch::new("trace-sockets").unwrap();
     for (token, bytes) in records {
@@ -58,7 +58,7 @@ fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> su
     rt::Runtime::new().unwrap().run(async |context| {
         let tracer = Tracer {
             library: PathBuf::new(),
-            prefixes: String::new(),
+            prefixes: "/store/\n".to_owned(),
             embedded: Vec::new(),
             entered: None,
             sdk,
@@ -451,13 +451,15 @@ fn the_clock_read_of_gnu_ld_under_collect2_keeps_a_test_run_reusable() {
 /// gap in the trace of the run, whose key holds the answer ([`crate::store::Look::Sdk`]). The query is `--sdk macosx`
 /// with `--show-sdk-path` or `--show-sdk-version`, in each order. Each other start with no record keeps the result of
 /// the run from reuse: another query, an SDK that `SDKROOT` selects, a tool that `xcrun` runs, another program of
-/// that name, and each query when no key holds the SDK ([`Tracer::sdk`]). The run of a test takes no such key. Catches
-/// a build script of the `cc` crate that runs again in each build on macOS, and a kept result of a run whose `xcrun`
-/// read what no key holds. Oracle: the verdict of each case, by hand.
+/// that name, and each query when no key holds the SDK ([`Tracer::sdk`]). The run of a test takes no such key.
+/// The script of a locked package also keeps its result beside each other program of macOS, and its key then holds the
+/// state of Homebrew. A program of another directory, and the script of a member, still leave a gap. Catches
+/// a build script of the `cc` crate or a `configure` that runs again in each build on macOS, and a kept result of a run
+/// whose program read what no key holds. Oracle: the verdict of each case, by hand.
 #[cfg(target_os = "macos")]
 #[test]
-fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
-    use super::Scope;
+fn only_a_program_of_macos_that_the_key_covers_leaves_no_gap_in_a_build_script() {
+    use super::{BTreeSet, Look, Scope, trace::Call};
     let asked = |program: &str, args: &[&str], sdk: bool, scope: Scope<'_>| {
         let mut start = format!("P0.1\0/w\0{program}\0{}\0xcrun\0", args.len() + 1).into_bytes();
         for arg in args {
@@ -466,10 +468,10 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
         }
         let events = [b"H0\0/w/build-script-build\0".to_vec(), start, b"Z".to_vec()];
         let trace = traced(&[("0", record((7, 9), &events))], sdk, scope);
-        (trace.purity, trace.sdk)
+        (trace.purity, trace.system)
     };
     let host = crate::toolchain::XCRUN;
-    let kept = (Purity::ToolBound, true);
+    let kept = (Purity::ToolBound, BTreeSet::from([("macosx", Look::Sdk)]));
     for query in [
         ["--show-sdk-version", "--sdk", "macosx"],
         ["--show-sdk-path", "--sdk", "macosx"],
@@ -482,9 +484,10 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
             "{query:?}"
         );
     }
-    let gap = (Purity::Impure("`xcrun` wrote no record".to_owned()), false);
+    let gap = (Purity::Impure("`xcrun` wrote no record".to_owned()), BTreeSet::new());
     let version = ["--show-sdk-version", "--sdk", "macosx"];
-    let gaps: [(&str, &[&str], bool); 8] = [
+    let gaps: [(&str, &[&str], bool); 9] = [
+        ("/bin/sh", &["configure"], true),
         (host, &["--show-sdk-version"], true),
         (host, &["--show-sdk-version", "--sdk", "iphoneos"], true),
         (host, &["--find", "clang"], true),
@@ -498,15 +501,34 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
         ("/opt/tools/xcrun", &version, true),
         (host, &version, false),
     ];
-    for (program, args, sdk) in gaps {
+    let missing = |program: &str| {
         let reason = format!(
             "missing process records. `build-script-build` started `{program}`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
         );
+        (Purity::Impure(reason), BTreeSet::new())
+    };
+    for (program, args, sdk) in gaps {
         assert_eq!(
             asked(program, args, sdk, Scope::Action((&[], Path::new("/none")))),
-            (Purity::Impure(reason), false),
+            missing(program),
             "{program} {args:?}"
         );
     }
     assert_eq!(asked(host, &version, true, Scope::Test), gap);
+    let locked = |program: &str| {
+        asked(
+            program,
+            &["configure"],
+            true,
+            Scope::Action((&[], Path::new("/store/leaf"))),
+        )
+    };
+    let state = |dir| (dir, Look::Metadata(Call::Stat));
+    let keyed = [
+        ("macosx", Look::Sdk),
+        state("/opt/homebrew/opt"),
+        state("/usr/local/opt"),
+    ];
+    assert_eq!(locked("/bin/sh"), (Purity::ToolBound, BTreeSet::from(keyed)));
+    assert_eq!(locked("/opt/tools/sh"), missing("/opt/tools/sh"));
 }

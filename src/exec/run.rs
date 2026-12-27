@@ -397,12 +397,14 @@ impl Exec<'_> {
                         paths.push((name, look, digest));
                     }
                 }
-                if trace.sdk {
-                    let name = OsString::from(crate::toolchain::MACOSX);
-                    let digest = self.digest(cx, &name, Look::Sdk).await?;
-                    paths.push((name, Look::Sdk, digest));
-                }
                 let drifted = trace.drifted(&paths).map(|name| super::trace::path(&self.root, name));
+                for (name, look) in std::mem::take(&mut trace.system) {
+                    let name = OsString::from(name);
+                    if known.insert((name.clone(), separate(look))) {
+                        let digest = self.digest(cx, &name, look).await?;
+                        paths.push((name, look, digest));
+                    }
+                }
                 if cfg!(target_os = "macos")
                     && trace.missing_child
                     && let Purity::Impure(reason) = &mut trace.purity

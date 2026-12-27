@@ -248,7 +248,7 @@ fn item(relative: &Path) -> String {
 
 impl Store {
     /// Recovers each tree that a crash can have cut, once in each boot, before the first operation and before a
-    /// sweep, which removes the marks. A free mark of an earlier boot names an operation whose flush did not end. Each
+    /// sweep, which removes the marks. A mark of an earlier boot names an operation whose flush did not end. Each
     /// tree and view that changed at or after its start, less [`RACY_NS`](crate::sys::fs::RACY_NS), is checked. A tree
     /// that matches its receipt stays. Each other tree, and each such view, goes. Windows keeps no mode, so each such
     /// tree goes there.
@@ -259,7 +259,7 @@ impl Store {
         };
         let tmp = self.root.join("tmp");
         let cut = (entries(&tmp)?.into_iter())
-            .filter(|id| !super::this_boot(id) && crate::sys::fs::released(&tmp.join(id).join("operation")))
+            .filter(|id| self.cut(id))
             .filter_map(|id| began(&id))
             .min();
         let path = self.gc("recovered.lock");

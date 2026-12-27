@@ -327,7 +327,7 @@ pub(super) const TRY_EXCLUSIVE: u32 = {
 };
 
 /// Locks byte `at` of `file` with `flags`. subrosa holds byte 0, and the flush of the machine service holds byte 1
-/// (`PendingFlush::open`). [`released`] finds the lock busy while either byte is held.
+/// (`PendingFlush::open`). [`held`] finds the lock busy while either byte is held.
 #[cfg(windows)]
 pub(super) fn lock_byte(file: &fs::File, at: u32, flags: u32) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -348,13 +348,14 @@ pub(super) fn lock_byte(file: &fs::File, at: u32, flags: u32) -> io::Result<()> 
     }
 }
 
-/// Whether the crash-released lock of `path` exists and no process holds it: its holder gave it back or died. It makes
-/// no lock.
-pub(crate) fn released(path: &Path) -> bool {
-    fs::File::open(path.with_extension("lock")).is_ok_and(|file| Lock(file).try_lock().is_ok())
+/// Whether an owner holds the crash-released lock of `file`, which each owner takes alone. The question shares the lock,
+/// so two questions at one time do not take each other for the owner.
+pub(crate) fn owned(file: fs::File) -> bool {
+    matches!(Lock(file).try_lock_shared(), Err(fs::TryLockError::WouldBlock))
 }
 
-/// Whether a process holds the crash-released lock of `path`. It makes no lock.
+/// Whether a process holds the crash-released lock of `path`. It makes no lock. The holders of some locks share them, so
+/// the question asks for the lock alone, and another question at that time counts as a holder too.
 pub(crate) fn held(path: &Path) -> bool {
     fs::File::open(path.with_extension("lock"))
         .is_ok_and(|file| matches!(Lock(file).try_lock(), Err(fs::TryLockError::WouldBlock)))

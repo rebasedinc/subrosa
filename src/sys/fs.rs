@@ -40,7 +40,7 @@ pub(crate) use lock::lock_interrupts;
 pub(crate) use lock::wait_until;
 pub use lock::{Lock, lock_file};
 pub(crate) use lock::{
-    LockFile, WORKSPACE_LOCK, WORKSPACE_WAIT, held, lock, open_lock, operation_lock, released, try_lock, wait_lock,
+    LockFile, WORKSPACE_LOCK, WORKSPACE_WAIT, held, lock, open_lock, operation_lock, owned, try_lock, wait_lock,
     wait_lock_until, wait_workspace, waited, workspace_lock,
 };
 #[cfg(windows)]

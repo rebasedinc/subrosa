@@ -94,7 +94,7 @@ use crate::{
         state::{Decoder, Persist, Writer},
     },
     sys::{
-        fs::{At, Holder, Stat, boot, flush, protect, released, settle},
+        fs::{At, Holder, Stat, boot, flush, protect, settle},
         rt::{Budget, Listing, Mutex, Tokens},
     },
     toolchain::Found,
@@ -685,7 +685,7 @@ impl Store {
             return Ok(Some((owner, recorded)));
         }
         self.hold_each(std::iter::once(&recorded.dir).chain(&recorded.runs).map(Path::new));
-        let valid = self.trusted(&recorded.operation) || self.tree(&recorded.dir).ok() == Some(recorded.tree);
+        let valid = !self.cut(&recorded.operation) || self.tree(&recorded.dir).ok() == Some(recorded.tree);
         Ok(valid.then_some((owner, recorded)))
     }
 
@@ -1028,10 +1028,15 @@ impl Store {
         d.rest().is_empty().then_some((lines, sets))
     }
 
-    /// Whether a reader trusts the records of the operation `id` with no check of their trees: an operation of this
-    /// boot, one whose flush ended and removed its lock, or one whose lock is held.
-    fn trusted(&self, id: &str) -> bool {
-        this_boot(id) || !released(&self.root.join("tmp").join(id).join("operation"))
+    /// Whether a crash can have cut the operation `id`: one of an earlier boot whose mark stays, because its flush did
+    /// not end. A reader then checks each tree of it. No process of this boot owns such a mark, so a held lock of it is
+    /// the question of another command.
+    pub(crate) fn cut(&self, id: &str) -> bool {
+        !this_boot(id)
+            && !matches!(
+                self.root.join("tmp").join(id).join("operation.lock").try_exists(),
+                Ok(false)
+            )
     }
 
     /// Whether the store holds the pending mark of an operation of an earlier boot. A crash can then have lost

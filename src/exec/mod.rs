@@ -1685,7 +1685,7 @@ impl Mark {
 pub fn unended(dir: &Path) -> impl Iterator<Item = PathBuf> {
     (std::fs::read_dir(dir).into_iter().flatten().flatten())
         .filter_map(|entry| Some(dir.join(entry.file_name().to_str()?.strip_suffix(".lock")?)))
-        .filter(|mark| crate::sys::fs::released(mark))
+        .filter(|mark| std::fs::File::open(mark.with_extension("lock")).is_ok_and(|file| !crate::sys::fs::owned(file)))
 }
 
 /// SR5020: the filesystem of the `what` at `path`, the store or the workspace, has `left` free bytes, below the floor

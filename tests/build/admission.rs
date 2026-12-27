@@ -1201,6 +1201,33 @@ fn own_machine_a_command_whose_service_ends_before_its_welcome_reaches_the_next_
     assert_eq!(queried.status.code(), Some(0), "{stderr}");
 }
 
+/// Contract: a command below the process of a scope with no owner runs as any other command, also while another command
+/// asks about that scope. It removes the name of the scope, which a later process with this ID would find. Catches a
+/// question that takes the lock of the owner: two commands of one shell or CI job then fail with SR5023. Oracle: the
+/// lock and the name that a killed command leaves, which the test writes with its own process ID, and a shared lock as
+/// the question of another command takes it. nextest gives each test a process group, and Unix looks that group up.
+#[test]
+fn a_command_below_the_process_of_a_dead_scope_runs() {
+    let scratch = Scratch::new("dead-scope");
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let version = format!("-v{}", subrosa::format::admission::WIRE);
+    let namespace = (admission_namespaces().into_iter())
+        .find(|dir| dir.to_string_lossy().ends_with(&version))
+        .unwrap();
+    let process = std::process::id();
+    let name = format!("jobserver-0-0-{process:x}-0");
+    let (scope, tree) = (namespace.join(&name), namespace.join(format!("tree-{process}")));
+    fs::create_dir_all(&scope).unwrap();
+    let question = fs::File::create(scope.join("owner.lock")).unwrap();
+    question.lock_shared().unwrap();
+    fs::write(&tree, &name).unwrap();
+    let built = scratch.sr(&["build"]);
+    let left = tree.exists();
+    drop(question);
+    fs::remove_dir_all(&scope).unwrap();
+    assert_eq!((built.status.code(), left), (Some(0), false));
+}
+
 /// A stopped service, which its drop kills. It takes no connection from its queue and answers nothing.
 #[cfg(unix)]
 struct Stopped(String);

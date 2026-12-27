@@ -163,10 +163,7 @@ fn open_owner(dir: &Path) -> io::Result<File> {
 
 /// Whether a live owner still holds the scope at `dir`.
 fn owned(dir: &Path) -> bool {
-    let Ok(file) = open_owner(dir).map(fs::Lock::from) else {
-        return false;
-    };
-    matches!(fs::try_lock(&file), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    open_owner(dir).is_ok_and(fs::owned)
 }
 
 /// The live scope of the innermost action whose native process tree holds this process. So a nested subrosa whose caller
@@ -194,18 +191,20 @@ fn lookup() -> io::Result<Option<PathBuf>> {
     }
     let namespace = host::Namespace::open()?;
     for root in roots {
-        let mut name = Vec::new();
-        match File::open(namespace.dir.join(format!("tree-{root}"))) {
+        let (path, mut name) = (namespace.dir.join(format!("tree-{root}")), Vec::new());
+        match File::open(&path) {
             Ok(file) => file.take(256).read_to_end(&mut name)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
         let name = std::str::from_utf8(&name).unwrap_or_default();
         let dir = namespace.dir.join(name);
-        // A name outlives its scope only after a crash. Its scope is then gone or has no owner.
         if admission::scope_name(name) && owned(&dir) {
             return Ok(Some(dir));
         }
+        // A name outlives its scope only after a crash. A tree gets its name before its first program starts, so no live
+        // scope takes this name while this process runs. A failed removal costs the next command this lookup.
+        drop(std::fs::remove_file(path));
     }
     Ok(None)
 }

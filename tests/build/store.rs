@@ -2727,11 +2727,13 @@ fn a_sweep_removes_the_mark_of_an_operation_of_an_earlier_boot() {
 }
 
 /// Contract: the first operation of a boot recovers each tree that a crash can have cut (`Store::recover`). A mark of
-/// an earlier boot whose lock is free names an operation whose flush did not end. Each source tree and each view that
+/// an earlier boot names an operation whose flush did not end. Each source tree and each view that
 /// changed after the begin of that operation, less 2 s, is checked: a source tree that matches its receipt stays, and
 /// each other one goes, so the build acquires it again. Windows computes no tree again, so there each such tree goes.
 /// A view has no receipt, and goes, and the next run that asks for it renders it again. Catches a tree that a crash
-/// cut, which each later build reads, and a check that removes a sound tree. Oracle: the fixture, damaged by hand as a
+/// cut, which each later build reads, and a check that removes a sound tree. Catches a build that skips the recovery
+/// because another command asks about the mark at that time: the test holds the lock of the mark as such a question
+/// does. Oracle: the fixture, damaged by hand as a
 /// crash leaves a file whose bytes never reached the disk: `src/lib.rs` of the tree of `cfg-if`, from a directory
 /// index, zeroed at its size. The view is that of the build script. The mark has the boot `deadbeefdeadbeef`, which no
 /// host gives this run, and began before the first build. The oracle compares the identity of each file before and after recovery.
@@ -2777,7 +2779,8 @@ fn the_first_operation_after_a_crash_recovers_each_cut_tree() {
             fs::write(&lib, vec![0; whole.len()]).unwrap();
         }
         fs::create_dir_all(&mark).unwrap();
-        fs::write(mark.join("operation.lock"), "").unwrap();
+        let question = fs::File::create(mark.join("operation.lock")).unwrap();
+        question.lock().unwrap();
         build();
         assert_eq!(fs::read(&lib).unwrap(), whole, "{damaged}");
         assert!(!view.exists(), "{damaged}");

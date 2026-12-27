@@ -164,8 +164,7 @@ fn logs(dir: &Path, store: Option<&Path>) -> io::Result<Vec<(u64, u64)>> {
             && let Some(operation) = name.to_str().and_then(|name| name.strip_suffix(".tmp"))
         {
             // A kill before mark publication can leave only its temporary file.
-            let owner = store.join("tmp").join(operation).join("operation.lock");
-            if !owner.try_exists()? || crate::sys::fs::released(&owner) {
+            if !crate::sys::fs::held(&store.join("tmp").join(operation).join("operation")) {
                 match fs::remove_file(entry.path()) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                     _ => {}

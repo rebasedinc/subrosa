@@ -1420,9 +1420,10 @@ fn a_damaged_record_is_discarded_and_its_action_runs_again() {
 /// mark without its lock is of an operation whose flush ended, and a reader trusts its records. Catches missing or
 /// incorrect boot IDs and flushes that retain marks. Catches redundant checks of current-boot records and unjustified
 /// trust in earlier-boot records. Also catches invalid records that block replacement. Catches readers that create
-/// locks for ending operations, which retain their marks. Oracle: the host boot ID, the record's operation ID, and
-/// the tree from the store rules. Boot IDs come from `/proc/sys/kernel/random/boot_id`, `sysctl kern.bootsessionuuid`,
-/// or Windows registry `BootId`.
+/// locks for ending operations, which retain their marks. Catches a reader that takes the question of another command
+/// for the owner of the earlier-boot mark: the test holds its lock as such a question does. Oracle: the host boot ID,
+/// the record's operation ID, and the tree from the store rules. Boot IDs come from `/proc/sys/kernel/random/boot_id`,
+/// `sysctl kern.bootsessionuuid`, or Windows registry `BootId`.
 #[test]
 fn a_record_of_an_earlier_boot_must_match_its_tree() {
     let scratch = Scratch::new();
@@ -1433,7 +1434,7 @@ fn a_record_of_an_earlier_boot_must_match_its_tree() {
     let mark = |operation: &str| {
         let dead = scratch.dir.join("store/tmp").join(operation);
         fs::create_dir_all(&dead).unwrap();
-        fs::write(dead.join("operation.lock"), b"").unwrap();
+        fs::File::create(dead.join("operation.lock")).unwrap()
     };
     flushed(&scratch.dir.join("store"));
     let (rlib, _) = util.artifacts.iter().find(|(name, _)| name.ends_with(".rlib")).unwrap();
@@ -1481,7 +1482,8 @@ fn a_record_of_an_earlier_boot_must_match_its_tree() {
     scratch.plan(&one);
     assert_eq!(scratch.build(&one).1.len(), 0);
     assert!(!dead.join("operation.lock").exists());
-    mark(&earlier);
+    let question = mark(&earlier);
+    question.lock().unwrap();
     scratch.plan(&one);
     let (rebuilt, processes) = scratch.build(&one);
     assert_eq!(

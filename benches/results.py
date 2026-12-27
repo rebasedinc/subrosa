@@ -74,6 +74,12 @@ def ranges(machine, rows):
             for row in rows if row["metric"] != "work"]
 
 
+def latencies(rows):
+    """The website takes milliseconds."""
+    return [{key: value | {point: value[point] / 1e6 for point in ("p50", "p95")} if type(value) is dict else value for key, value in row.items()}
+            for row in rows]
+
+
 def joined(one, other):
     """The section of two machines. Each one takes some of the projects. So their counts add, and their lists and tables go together."""
     if type(one) is dict:
@@ -174,6 +180,8 @@ def main(results, archives, out, version, revision, last_version, last_revision,
         for part in found:
             report["machines"][part["machine"]] = machine(part.pop("host"))
             part["rows"] = ranges(part["machine"], part["rows"])
+            if name == "editor":
+                part["requests"] = latencies(part["requests"])
         report[name] = reduce(joined, found) if found else None
     if report["format"]:
         report["format"] = formats(report["format"] | {"list": chosen}, out)

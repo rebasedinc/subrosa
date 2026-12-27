@@ -415,6 +415,11 @@ error: 1 target failed:
                     "revision": "0b", "date": "2026-12-28", "machine": f"pull-request-{project}", "host": host,
                     "tools": {"sr": {"commands": ["sr ci"]}}, "defects": {project: ["a lint"]},
                     "rows": [{"project": project, "workflow": "no change", "metric": "time", "sr": [1000000], "sccache": sccache}]}))
+            (root / "results/editor").mkdir()
+            answers = {"project": "tokio", "request": "rename", "rustGlancer": None}
+            (root / "results/editor/editor.json").write_text(json.dumps({
+                "revision": "0b", "date": "2026-12-28", "machine": "editor", "host": host, "rows": [],
+                "requests": [answers | {"sr": {"p50": 5000000, "p95": 7500000, "count": 30}}]}))
             layout = {}
             for part in (1, 2):
                 layout[part] = root / f"results/format-{part}/format.json"
@@ -449,7 +454,7 @@ error: 1 target failed:
         self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
         self.assertEqual(found["machines"], dict.fromkeys(
             ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64", "speed-linux-x64", "pull-request-ripgrep",
-             "pull-request-tokio", "format"],
+             "pull-request-tokio", "format", "editor"],
             {"name": "c8a.8xlarge", "cpu": "AMD", "cores": 32, "memory": 65536, "os": "Linux 7"}))
         self.assertEqual(found["resolution"]["tools"], {"cargo": {"version": "1.101.0"} | counts})
         self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
@@ -485,7 +490,10 @@ error: 1 target failed:
             "options": [{"name": "hard_tabs", "fails": {"sr": 0, "cargo": 8}}, {"name": "ignore", "fails": {"sr": 0, "cargo": 3}}],
             "tools": {"cargo": {"version": "1.12.0", "groups": {"changes": 60}}}, "capabilities": [{"name": "offline"}],
             "list": [{"name": "The 1,000 crates with the most downloads", "date": "2026-12-24"}]})
-        self.assertEqual([found[section] for section in ("editor", "lint")], [None] * 2)
+        self.assertEqual(found["editor"], {
+            "revision": "0b", "date": "2026-12-28", "machine": "editor", "rows": [],
+            "requests": [answers | {"sr": {"p50": 5, "p95": 7.5, "count": 30}}]})
+        self.assertIsNone(found["lint"])
         self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {
             "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",
             "sha256": "3d163a3e60f0f0ebb07cc77fa9cf79bc2e602ff2ced2e86af39d13a5d2bcb7e7"})

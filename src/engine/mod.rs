@@ -1416,6 +1416,14 @@ impl Engine {
         self.compare(runtime, &inputs).await;
     }
 
+    /// Compares each input in the store ([`Engine::compare`]), which a sweep can have removed after its read.
+    pub(crate) async fn compare_stored(&mut self, runtime: &rt::Context) {
+        let mut inputs = self.inputs_read();
+        let stored = |path: PathBuf| self.ownership().0.iter().any(|dir| path.starts_with(dir));
+        inputs.retain(|&id| self.path_of(&self.records[id]).is_some_and(stored));
+        self.compare(runtime, &inputs).await;
+    }
+
     /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`
     /// for a run that wrote an input itself, such as a lock: the other process would take that write for a change of
     /// another writer.

@@ -218,6 +218,10 @@ impl Session {
                 let watched = crate::ops::store::reached(runtime, &mut session.engine).await;
                 runtime.blocking(0, move || store.hold_reached(&watched)).await;
             }
+            // No operation held the store while the worker started, so a sweep can have taken what its command found.
+            if moved.is_some() {
+                session.engine.compare_stored(runtime).await;
+            }
         }
         Ok((session, start))
     }

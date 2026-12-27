@@ -739,8 +739,9 @@ fn a_build_takes_a_worker_only_to_start_a_build_script() {
 
 /// Contract: a command and its worker build one state of the project. The worker takes the lock that its command wrote
 /// as no edit. It reports a file that changed after its command read it (SR5032), also when another command read the
-/// new text and saved its state. Catches a false SR5032 on the first build of a project, and a build that mixes one
-/// file from before an edit with another from after it. Oracle: the texts of each case, by hand.
+/// new text and saved its state. It makes again each output that a sweep takes after its command found it. Catches a
+/// false SR5032 on the first build of a project, a build that mixes one file from before an edit with another from after
+/// it, and a build that fails because its script is gone. Oracle: the texts of each case, by hand.
 #[test]
 fn a_command_and_its_worker_build_one_state_of_the_project() {
     use subrosa::{
@@ -785,11 +786,22 @@ fn a_command_and_its_worker_build_one_state_of_the_project() {
         edit();
         let moved = Box::leak(Box::new(first.run.moved.unwrap()));
         let build = check(Worker::Continues(moved)).result.unwrap();
-        (build.report.failed, build.stale.map(|stale| stale.code))
+        let codes =
+            |errors: Vec<subrosa::diagnostic::Diagnostic>| Vec::from_iter(errors.iter().map(|error| error.code));
+        (
+            build.outcome.map(drop).map_err(codes),
+            build.stale.map(|stale| stale.code),
+        )
     };
     word("\"one\"");
     // No command read `value` before the worker, so this edit moves no input.
-    assert_eq!(moved("1", &|| scratch.write("value", "one")), (Vec::new(), None));
+    assert_eq!(moved("1", &|| scratch.write("value", "one")), (Ok(()), None));
+    let sweep = || {
+        let swept = scratch.sr(&["store", "gc", "--set", "store-size=0"]);
+        assert_eq!(swept.status.code(), Some(0));
+        assert_eq!(fs::read_dir(scratch.0.join("store/out")).unwrap().count(), 0);
+    };
+    assert_eq!(moved("3", &sweep), (Ok(()), None));
     let edited = moved("2", &|| {
         word("\"two\"");
         assert_eq!(check(Worker::Never).result.unwrap().report.failed, [""; 0]);

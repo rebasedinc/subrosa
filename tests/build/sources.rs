@@ -3253,13 +3253,13 @@ fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
         "[package.\"gitdep 0.2 (git {url} branch main)\"]\nversion = \"0.2.0\"\nrevision = \"sha1:{revision}\"\ndeps = [\n \"gitinner\",\n]\n"
     );
     assert!(lock.contains(&record), "{lock}");
-    // The resolved view gives the package of each git tree, and the revision of its record.
+    // The resolved view gives the package of each git tree with the workspace above it, and the revision of its record.
     let view = scratch.sr(&["query", "--view", "resolved", "--format", "json"]);
     let view = String::from_utf8_lossy(&view.stdout);
-    let tree = format!(r#""dir":"src-v1/git-{}/crates/inner""#, revision.get(..32).unwrap());
+    let top = format!("src-v1/git-{}", revision.get(..32).unwrap());
     for part in [
-        tree.as_str(),
-        r#""tree":true"#,
+        &format!(r#""dir":"{top}/crates/inner""#),
+        &format!(r#""tree":true,"workspace":"{top}""#),
         &format!(r#""revision":"sha1:{revision}""#),
     ] {
         assert!(view.contains(part), "{part}\n{view}");

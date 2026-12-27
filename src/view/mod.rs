@@ -322,7 +322,7 @@ impl Records {
         &mut self,
         cx: &mut Cx<'_>,
         root: &Root,
-        trees: &[(String, Value<Package>)],
+        trees: &[Tree],
         sourced: bool,
     ) -> Result<bool, Failure> {
         // A root `[patch]` or a path dependency can select a workspace member. Native locks omit these links.
@@ -342,7 +342,8 @@ impl Records {
             let names = cx.names().read();
             !sourced
                 || named
-                || (trees.iter().chain(&self.paths).map(|(_, package)| package))
+                || (trees.iter().map(|(_, package, _)| package))
+                    .chain(self.paths.iter().map(|(_, package)| package))
                     .chain(self.packages.iter().map(|(_, package)| package))
                     .any(|package| crate::resolve::cargo::needs(&package.deps, &package.features, &names))
         };
@@ -369,9 +370,9 @@ impl Records {
         trees
     }
 
-    /// Reads each available registry or Git package once, with its store directory and `[package.metadata]`.
-    /// The flag reports whether the store contains every locked source tree.
-    async fn trees(&self, cx: &mut Cx<'_>) -> Result<(Vec<(String, Value<Package>)>, bool), Failure> {
+    /// Reads each available registry or Git package once, with its store directory, `[package.metadata]` and the workspace
+    /// of a Git package. The flag reports whether the store contains every locked source tree.
+    async fn trees(&self, cx: &mut Cx<'_>) -> Result<(Vec<Tree>, bool), Failure> {
         let trees = self.tree_dirs();
         let Some(root) = cx.store() else {
             return Ok((Vec::new(), trees.is_empty()));
@@ -386,7 +387,11 @@ impl Records {
             cx.finish_ahead(reads).await?;
             for dir in batch {
                 if cx.available_file(&manifest(dir)).await? {
-                    stored.push((dir.clone(), cx.get::<Acquired>(dir).await?));
+                    let workspace = match store::git_tree_of(dir) {
+                        Some(top) => project::git_workspace(cx, store.root(), dir, top).await?,
+                        None => None,
+                    };
+                    stored.push((dir.clone(), cx.get::<Acquired>(dir).await?, workspace));
                 } else {
                     sourced = false;
                 }
@@ -397,7 +402,7 @@ impl Records {
 
     /// The text of the resolved view of these records, with the packages of `trees`, and `missing` in its `view`
     /// record.
-    fn view(&self, cx: &Cx<'_>, trees: &[(String, Value<Package>)], missing: &[&str]) -> String {
+    fn view(&self, cx: &Cx<'_>, trees: &[Tree], missing: &[&str]) -> String {
         let names = cx.names().read();
         let mut form = self.form.as_deref().map(Cow::Borrowed);
         if self.domains < self.outline.domains.len()
@@ -586,6 +591,10 @@ impl Query for Answer {
     }
 }
 
+/// A tree of the store: its directory there, its package, and the directory of the workspace of a crate of git
+/// ([`project::git_workspace`]).
+type Tree = (String, Value<Package>, Option<String>);
+
 /// Resolved-view data beside domains.
 struct Resolution<'a> {
     toolchain: Option<&'a Toolchain>,
@@ -600,8 +609,8 @@ struct Resolution<'a> {
     packages: &'a [(usize, Value<Package>)],
     /// Each path package of a solution, by the directory of its record.
     paths: &'a [(String, Value<Package>)],
-    /// Each tree of the store that a record names, by its directory in the store.
-    trees: &'a [(String, Value<Package>)],
+    /// Each tree of the store that a record names.
+    trees: &'a [Tree],
     store: Option<&'a Path>,
     locks: &'a [Value<Lock>],
     /// The request of each domain, which binds each edge of a lock with it ([`Solved::bind`]).
@@ -661,11 +670,15 @@ fn resolved(n: &Interner, root: &Path, domains: &[Domain], resolution: &Resoluti
     for (_, package) in resolution.paths {
         put(&mut |w| self::package(w, n, (&[], 0), package, None, &|_| true));
     }
-    for (_, package) in resolution.trees {
+    for (_, package, workspace) in resolution.trees {
         put(&mut |w| {
             self::package(w, n, (&[], 0), package, None, &|_| true);
             w.key("tree");
             w.bool(true);
+            if let Some(workspace) = workspace {
+                w.key("workspace");
+                w.string(workspace);
+            }
         });
     }
     for domain in domains {
@@ -697,9 +710,12 @@ fn resolved(n: &Interner, root: &Path, domains: &[Domain], resolution: &Resoluti
                 continue;
             };
             let owner = match &source {
-                Source::Path(dir) => resolution.paths.iter().find(|(held, _)| held == dir),
+                Source::Path(dir) => (resolution.paths.iter())
+                    .find(|(held, _)| held == dir)
+                    .map(|(_, package)| package),
                 _ => store::locked_source(record)
-                    .and_then(|(_, dir)| resolution.trees.iter().find(|(held, _)| *held == dir)),
+                    .and_then(|(_, dir)| resolution.trees.iter().find(|(held, ..)| *held == dir))
+                    .map(|(_, package, _)| package),
             };
             put(&mut |w| {
                 w.key("type");
@@ -722,7 +738,7 @@ fn resolved(n: &Interner, root: &Path, domains: &[Domain], resolution: &Resoluti
                 }
                 w.key("deps");
                 w.strings(&record.deps);
-                if let Some((_, package)) = owner {
+                if let Some(package) = owner {
                     binds(w, n, &solved, Owner::Record(&record.identity), package);
                 }
             });

@@ -25,7 +25,6 @@ use crate::{
     },
     model::hash::FastMap,
     project::{CrateKind, DepClass, Source, between},
-    store::git_tree_of,
     sys::fs::normal,
 };
 use features::Selection;
@@ -41,8 +40,8 @@ pub(crate) enum Ask {
         selection: Selection,
     },
     /// `locate-project`: the manifest of the package at `at`, or of the root for `None`. `workspace` asks for that of the
-    /// workspace: the crate itself for one of a registry, else the root. Cargo names the root of its repository for a
-    /// crate of git, which the view does not hold. `plain` gives the path alone.
+    /// workspace: the crate itself for one of a registry, the root of its repository for one of git, else the root.
+    /// `plain` gives the path alone.
     Locate {
         workspace: bool,
         plain: bool,
@@ -171,9 +170,7 @@ impl Ask {
         };
         match &mut self {
             Self::Metadata { at, .. } | Self::Locate { at: Some(at), .. } => *at = dir,
-            Self::Locate { at, .. } if dir.strip_prefix(STORE).is_some_and(|tree| git_tree_of(tree).is_none()) => {
-                *at = Some(dir);
-            }
+            Self::Locate { at, .. } if dir.starts_with(STORE) => *at = Some(dir),
             _ => {}
         }
         Ok(self)
@@ -347,9 +344,13 @@ pub(super) fn version(release: impl std::fmt::Display) -> String {
 pub(crate) fn answer(view: &View, ask: &Ask, root: &Path) -> Result<String, String> {
     match ask {
         Ask::Version => Ok(version(&view.release)),
-        Ask::Locate { plain, at, .. } => {
-            let manifest = location(view, at.as_deref().unwrap_or_default(), root).join("Cargo.toml");
-            let manifest = normal(&manifest).display().to_string();
+        Ask::Locate { workspace, plain, at } => {
+            let at = at.as_deref().unwrap_or_default();
+            let above = (at.strip_prefix(STORE).filter(|_| *workspace))
+                .and_then(|tree| (view.packages.iter()).find(|package| package.tree && package.dir == tree))
+                .and_then(|package| package.workspace.as_deref());
+            let dir = above.map_or_else(|| location(view, at, root), |above| view.store.join(above));
+            let manifest = normal(&dir.join("Cargo.toml")).display().to_string();
             Ok(match plain {
                 true => format!("{manifest}\n"),
                 false => {

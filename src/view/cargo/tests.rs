@@ -142,12 +142,13 @@ fn the_workspace_metadata_goes_to_the_served_root_and_to_cargo_metadata() {
 /// version is not. Catches a path in the store that is no tree taken as a tree, a tree answered with dependencies, and
 /// a member taken as the tree of a record. Also catches a private copy, or the directory of the program of a build
 /// script, taken as no place of the project (SR5011), and the question of a tree that reads back as one of the root.
-/// `proc-macro-crate` asks for the workspace of the crate that it expands. Catches the root as the workspace of a registry
-/// crate: the derives of `borsh` then read another manifest than under Cargo, and each checkout compiles their crates
-/// again. Catches a crate of git as its own workspace, whose manifest lacks the names of `[workspace.dependencies]`.
-/// Oracle: the rules of `cargo::Ask::parse` and
+/// `proc-macro-crate` asks for the workspace of the crate that it expands. Catches the root as the workspace of a crate of
+/// a registry or of git: the derives of `borsh` then read another manifest than under Cargo, and each checkout compiles
+/// their crates again. Catches a crate of git as its own workspace, whose manifest lacks the names of
+/// `[workspace.dependencies]`. Oracle: the rules of `cargo::Ask::parse` and
 /// `cargo::answer`, by hand, the path of that run: `out/<directory>/source/<tree>/Cargo.toml` below the store, and
-/// `cargo locate-project --workspace` of Cargo 1.102, which names the manifest of a registry crate itself.
+/// `cargo locate-project` of Cargo 1.101. With `--workspace`, it names the manifest of a registry crate itself, and the
+/// top of the checkout for a member of a workspace of git.
 #[test]
 fn a_question_names_a_tree_or_a_member_of_its_view() {
     let view = concat!(
@@ -159,7 +160,8 @@ fn a_question_names_a_tree_or_a_member_of_its_view() {
         r#""domain":null,"version":"1.0.0","edition":"2021","tree":true,"metadata":null}"#,
         "\n",
         r#"{"type":"package","name":"beta","dir":"src-v1/git-dddddddddddddddddddddddddddddddddddddddd/beta","#,
-        r#""domain":null,"version":"1.0.0","edition":"2021","tree":true,"metadata":null}"#,
+        r#""domain":null,"version":"1.0.0","edition":"2021","tree":true,"#,
+        r#""workspace":"src-v1/git-dddddddddddddddddddddddddddddddddddddddd","metadata":null}"#,
         "\n",
     );
     let places = read(view).unwrap();
@@ -195,9 +197,9 @@ fn a_question_names_a_tree_or_a_member_of_its_view() {
     let here = |dir: &str| Ask::parse(&["metadata", "--no-deps"], Path::new(dir), &places);
     assert_eq!(here(copy), Ok(alone()));
     assert_eq!(Ask::of(&alone().text(), &places), Some(alone()));
-    // The manifest of the workspace, whether the question names the checkout, and whether its text reads back.
-    let workspace = |manifest: &[&str]| {
-        let args = [&["locate-project", "--workspace", "--message-format=plain"], manifest].concat();
+    // The located manifest, whether the question names the checkout, and whether its text reads back.
+    let locate = |flags: &[&str]| {
+        let args = [&["locate-project", "--message-format=plain"], flags].concat();
         let ask = Ask::parse(&args, Path::new("/r"), &places).unwrap();
         let located = PathBuf::from(answer(&places, &ask, Path::new("/r")).unwrap().trim_end());
         let text = ask.text();
@@ -208,13 +210,15 @@ fn a_question_names_a_tree_or_a_member_of_its_view() {
         )
     };
     let manifest = format!("/s/{tree}/Cargo.toml");
-    assert_eq!(
-        workspace(&["--manifest-path", &manifest]),
-        (manifest.into(), false, true)
-    );
     let git = "/s/src-v1/git-dddddddddddddddddddddddddddddddddddddddd/beta/Cargo.toml";
-    for asked in [&["--manifest-path", git][..], &[]] {
-        assert_eq!(workspace(asked), ("/r/Cargo.toml".into(), true, true));
+    let top = "/s/src-v1/git-dddddddddddddddddddddddddddddddddddddddd/Cargo.toml";
+    for (flags, located, names_checkout) in [
+        (&["--workspace", "--manifest-path", &manifest][..], &*manifest, false),
+        (&["--workspace", "--manifest-path", git], top, false),
+        (&["--manifest-path", git], git, false),
+        (&["--workspace"], "/r/Cargo.toml", true),
+    ] {
+        assert_eq!(locate(flags), (located.into(), names_checkout, true));
     }
     // Cargo runs a build script from `target/debug/build/<name>`, which is below the root.
     let root = Ask::Metadata {

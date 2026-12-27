@@ -9,7 +9,9 @@
 //! stops with SR1010 at a `Cargo.toml` that is nearer than each `subrosa.toml`.
 
 mod cargo;
-pub(crate) use cargo::{CargoId, Dependency, DependencyWorkspace, Unread, check_cfg, package_paths, published, stored};
+pub(crate) use cargo::{
+    CargoId, Dependency, DependencyWorkspace, Unread, check_cfg, git_workspace, package_paths, published, stored,
+};
 pub mod config;
 mod discover;
 pub(crate) mod fmt;

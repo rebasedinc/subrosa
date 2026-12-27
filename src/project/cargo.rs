@@ -2391,6 +2391,25 @@ pub(crate) async fn stored(cx: &mut Cx<'_>, store: &Path, relative: &Path) -> Re
     Ok(Some(package))
 }
 
+/// The directory of the Cargo workspace above the package at `dir` of `store`, in the tree `top` of its git revision.
+/// `None` for a package that is its own workspace. A build reads no manifest above a package that inherits nothing, so
+/// one that does not parse names no workspace.
+pub(crate) async fn git_workspace(
+    cx: &mut Cx<'_>,
+    store: &Path,
+    dir: &str,
+    top: &str,
+) -> Result<Option<String>, Failure> {
+    let dir = Path::new(dir);
+    if load(cx, store, dir).await?.workspace.is_some() {
+        return Ok(None);
+    }
+    let above = workspace_above(cx, store, dir, Some(Path::new(top))).await;
+    Ok(above
+        .unwrap_or_default()
+        .map(|(above, _)| crate::sys::fs::slashed(&above)))
+}
+
 /// Whether `manifest` inherits a field, `publish`, `readme`, a dependency, or its lints from a workspace.
 fn inherits(manifest: &CargoManifest) -> bool {
     let package = manifest.package.as_ref();

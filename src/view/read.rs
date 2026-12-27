@@ -63,8 +63,10 @@ pub(crate) struct Package {
     pub(crate) name: String,
     /// Its directory with `/`: relative to the store for a tree, else to the root.
     pub(crate) dir: String,
-    /// Whether it is the tree of a record of a registry, in the store.
+    /// Whether it is the tree of a record, in the store.
     pub(crate) tree: bool,
+    /// The directory of the Cargo workspace above a tree of git, relative to the store.
+    pub(crate) workspace: Option<String>,
     /// Its `[package.metadata]`, as JSON.
     pub(crate) metadata: Option<String>,
     /// Whether it is first-party: it has a domain.
@@ -383,7 +385,7 @@ fn package(reader: &mut Reader<'_>, deep: bool) -> Option<Package> {
     let mut package = Package::default();
     object(reader, |reader, key| {
         match key {
-            key if !deep && !matches!(key, "name" | "dir" | "domain" | "separate" | "tree") => {
+            key if !deep && !matches!(key, "name" | "dir" | "domain" | "separate" | "tree" | "workspace") => {
                 reader.skip_value().ok()?
             }
             "name" => package.name = reader.next_string()?,
@@ -408,6 +410,7 @@ fn package(reader: &mut Reader<'_>, deep: bool) -> Option<Package> {
             "links" => package.links = reader.next_nullable()?,
             "default-run" => package.default_run = reader.next_nullable()?,
             "tree" => package.tree = reader.next_event().ok()?? == Event::Bool(true),
+            "workspace" => package.workspace = Some(reader.next_string()?),
             "metadata" => package.metadata = Some(reader.next_raw()?.to_owned()),
             "crates" => package.crates = objects(reader, krate)?,
             "deps" => package.deps = objects(reader, dep)?,

@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
 
-from format import difference, layout, lost, shifted
+from format import difference, layout, lost, spread
 from migration import changed_files, policy_changes, same_errors
 from project_report import assigned, collect, label, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
@@ -493,9 +493,9 @@ error: 1 target failed:
 
     def test_format_judge(self):
         """The website says how many files `sr fmt` and `cargo fmt` damage. A lost or doubled word, code that becomes a comment, or
-        a changed string that the judge misses makes this wrong, and a normal form that it reads as a loss stops a correct release. A row
-        that stays when the block around it moves shows as code that a tool leaves alone, but the spaces in a string are data. A wrong line
-        leads the reader to other code."""
+        a changed string that the judge misses makes this wrong, and a normal form that it reads as a loss stops a correct release. Code that
+        a tool copies must show, also when it is one row or moves as one block, but the spaces in a string are data. A wrong line leads the
+        reader to other code."""
         text = b'''#[derive(Clone)]
 #[derive(Copy)]
 struct A;
@@ -525,7 +525,8 @@ const B: (char, &str) = ('b', "a
                                 (b"'b'", b"", (8, string, None)), (b"\n  b", b"\nb", (8, string, string))]:
             self.assertEqual(lost(text, normal.replace(old, new)), found)
         self.assertEqual(difference(text, normal, normal.replace(b"one() +", b"one()\n        +")), (6, "    one() + one()", "    one()"))
-        self.assertEqual(shifted(b'/* a\n b */\n\nlet c = "\nd";\nm!(\n  e\n);'), b'/* a\n    b */\n\n   let c = "\nd";\n   m!(\n     e\n   );')
+        self.assertEqual(spread(b'/* a\n b */\n\nlet c = "\nd"; /* e\n f */\nm!(\n  g\n);'),
+                         b'/* a\n b */\n\n   let     c      =    "\nd";     /* e\n     f */\n     m!(\n     g\n    );')
         self.assertEqual(layout(b'f(\n  "a\n    b",\n  c)'), b'f(\n  "a\nb",\n  c)')
 
     def test_repeated_slowdown(self):

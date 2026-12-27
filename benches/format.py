@@ -19,6 +19,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
 from functools import cache, reduce
+from itertools import cycle
 from pathlib import Path
 from statistics import median
 
@@ -96,9 +97,20 @@ def lost(text, mine):
         return line, row, richest(mine, new, after - before)[1] if after - before else None
 
 
-def shifted(text):
-    """The text with three more spaces before each row, as an editor moves a block. The rows of a string stay, because their spaces are data."""
-    return TOKEN.sub(lambda token: token[0] if token["text"] else re.sub(rb"\n(?![\r\n])", b"\n   ", token[0]), text)
+def spread(text, steps=(3, 4, 5)):
+    """The text with more spaces in each gap between two words. A tool that lays out code removes them, and one that copies code keeps them. The
+    number changes from gap to gap, so code that moves as one block shows too. The rows of a comment move with its start. The spaces in a string
+    are data."""
+    steps, more = cycle(steps), 0
+
+    def wider(token):
+        nonlocal more
+        if token[0].isspace():
+            more = next(steps)
+            return token[0] + b" " * more
+        return token[0] if token["text"] else re.sub(rb"\n(?![\r\n])", b"\n" + b" " * more, token[0])
+
+    return TOKEN.sub(wider, text)
 
 
 def layout(text):
@@ -136,14 +148,14 @@ def configurations(tree, log):
                 yield {"sr": [key for key in keys if f"`{key}`" in log], "cargo": [key for key in keys if known()[key][1]]}
 
 
-def differences(name, texts, logs, first, second, crossed, moved):
+def differences(name, texts, logs, first, second, crossed, widened):
     """A row for each place where a tool refuses a file, loses a word, changes its own text or that of the other tool, or leaves code alone."""
     for path in sorted(first["sr"].keys() | first["cargo"].keys()):
         text = texts[path].replace(b"\r\n", b"\n")
         for tool, other in (("sr", "cargo"), ("cargo", "sr")):
             groups, mine, theirs = {}, first[tool].get(path), first[other].get(path)
-            twice, changed, kept = (run[tool].get(path) for run in (second, crossed, moved))
-            # The text of `cargo fmt` gave this one. With moved rows, it must give the same.
+            twice, changed, kept = (run[tool].get(path) for run in (second, crossed, widened))
+            # The text of `cargo fmt` gave this one. With wider gaps, it must give the same.
             base = twice if tool == "cargo" else changed
             if mine is None:
                 errors = [row for row in logs[tool].splitlines() if row.lower().startswith("error")] or ["no error"]
@@ -182,9 +194,9 @@ def compare(project):
 
         second, crossed = again(first), again({"sr": first["cargo"], "cargo": first["sr"]})
         # A file that keeps its text cannot show code that a tool leaves alone.
-        apart = {path: shifted(text) for path, text in first["cargo"].items() if not re.search(rb"rustfmt(::|_)skip", text)}
-        moved = {tool: {path: run[path] for path in run.keys() & apart.keys()} for tool, run in again(dict.fromkeys(TOOLS, apart)).items()}
-        rows, options = list(differences(name, texts, logs, first, second, crossed, moved)), {}
+        apart = {path: spread(text) for path, text in first["cargo"].items() if not re.search(rb"rustfmt(::|_)skip", text)}
+        widened = {tool: {path: run[path] for path in run.keys() & apart.keys()} for tool, run in again(dict.fromkeys(TOOLS, apart)).items()}
+        rows, options = list(differences(name, texts, logs, first, second, crossed, widened)), {}
         settings = list(configurations(tree, logs["sr"]))
         for tool, key in ((tool, key) for fails in settings for tool in TOOLS for key in fails[tool]):
             options.setdefault(key, dict.fromkeys(TOOLS, 0))[tool] += 1
@@ -267,7 +279,7 @@ def examples():
 
 def issue(rows):
     """The tools that have the defect of an open issue of rustfmt in one of our examples. They give no text, lose a word, change their own text,
-    or give another one for moved rows."""
+    or give another one for wider gaps."""
     results = dict.fromkeys(TOOLS, "correct")
     for row in rows:
         with tempfile.TemporaryDirectory(dir=os.environ["WORK"]) as work:
@@ -279,7 +291,8 @@ def issue(rows):
                     return formatted(tool, tree, {"src/lib.rs": given}, seconds=10)[0].get("src/lib.rs")
 
                 mine = run(text)
-                if mine is None or lost(text, mine) or run(mine) != mine or layout(run(shifted(text)) or b"") != layout(mine):
+                # An attribute can keep the layout of its rows, so they move together.
+                if mine is None or lost(text, mine) or run(mine) != mine or layout(run(spread(text, (3,))) or b"") != layout(mine):
                     results[tool] = "defect"
     return {"number": rows[0]["number"], "defect": rows[0]["defect"], "results": results}
 

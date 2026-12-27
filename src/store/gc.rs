@@ -2091,7 +2091,7 @@ impl Store {
                 () if name.starts_with("tmp/") => 2,
                 () => 1,
             });
-            self.add_batch(u64::try_from(now).unwrap_or_default(), batch)?;
+            self.add_batch(u64::try_from(now).unwrap_or_default(), batch, |_| true)?;
             self.complete(roots, (deadline, ci), &mut swept)?;
             go_on()?;
         }
@@ -2118,17 +2118,20 @@ impl Store {
         Ok(swept)
     }
 
-    /// Adds the batch `names`, which the scan at `scanned` found, to the sweep record. It waits for each operation that runs.
-    fn add_batch(&self, scanned: u64, names: Vec<String>) -> io::Result<()> {
+    /// Adds the batch `names`, which the scan at `scanned` found, to the sweep record. It waits for each operation that runs
+    /// and that `waits` selects. An operation that begins before the batch is in the record does not read the batch. So
+    /// the list is made again after that. The first list protects the names when this process ends between the two.
+    fn add_batch(&self, scanned: u64, names: Vec<String>, waits: impl Fn(&String) -> bool) -> io::Result<()> {
+        let running = || -> io::Result<Vec<String>> { Ok(self.operations()?.into_iter().filter(&waits).collect()) };
+        let operations = running()?;
         self.change_sweep(|sweep| {
             sweep.batches.push(Batch {
                 scanned,
                 names,
-                operations: Vec::new(),
+                operations,
             });
         })?;
-        // The batch is in the record first, so each operation is in its list, or it read the batch at its begin.
-        let operations = self.operations();
+        let operations = running();
         self.change_sweep(|sweep| {
             let operations = match operations {
                 Ok(held) => held,
@@ -2223,19 +2226,12 @@ impl Store {
         }
         if !batch.is_empty() {
             let scanned = u64::try_from(now).unwrap_or_default();
-            let operations = self.operations()?.into_iter().filter(|id| !mine(id)).collect();
             let names = batch.iter().cloned().collect();
             match pins.iter_mut().find(|(root, _)| *root == self.root) {
                 Some((_, batches)) => batches.push((scanned, names)),
                 None => pins.push((self.root.clone(), vec![(scanned, names)])),
             }
-            self.change_sweep(|sweep| {
-                sweep.batches.push(Batch {
-                    scanned,
-                    names: batch,
-                    operations,
-                });
-            })?;
+            self.add_batch(scanned, batch, |id| !mine(id))?;
         }
         drop(pins);
         self.complete(roots, (None, false), &mut swept)?;

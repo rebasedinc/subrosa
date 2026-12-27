@@ -779,7 +779,7 @@ impl Cx<'_> {
             };
             execute::<Q>(self.engine, self.runtime, id, Some(key)).await?;
             if read.is_none() || self.engine.records[id].fingerprint != read {
-                self.engine.unverify_readers(id);
+                self.engine.unverify_readers(&[id]);
             }
         }
         self.engine.fetch::<Q>(self.runtime, id, key).await
@@ -864,7 +864,7 @@ impl Cx<'_> {
     ) -> Result<(), Failure> {
         self.remember::<Q>(key, value, since).await?;
         // `remember` replaces the reads at the mark with their single result.
-        self.engine.unverify_readers(self.deps[since.0]);
+        self.engine.unverify_readers(&[self.deps[since.0]]);
         Ok(())
     }
 
@@ -1306,14 +1306,19 @@ impl Engine {
         self.moved(runtime, true).await
     }
 
-    async fn moved(&mut self, runtime: &rt::Context, sources: bool) -> Result<Option<PathBuf>, Failure> {
-        let inputs: Vec<NodeId> = (self.records.iter_enumerated())
+    /// Each input that this revision read and that a change of the host can move.
+    fn inputs_read(&self) -> Vec<NodeId> {
+        (self.records.iter_enumerated())
             .filter(|(_, record)| {
                 record.verified_at == self.revision
                     && (record.stamped() || (self.kinds[usize::from(record.kind)].verify_value && record.valued()))
             })
             .map(|(id, _)| id)
-            .collect();
+            .collect()
+    }
+
+    async fn moved(&mut self, runtime: &rt::Context, sources: bool) -> Result<Option<PathBuf>, Failure> {
+        let inputs = self.inputs_read();
         // Each path needs its ownership once. A repeated check of the same inputs takes the last answer.
         let read: Vec<NodeId> = match self.drift.take() {
             Some((kind, last, read)) if kind == sources && last == inputs && self.owned.get().is_some() => read,
@@ -1326,9 +1331,7 @@ impl Engine {
                 })
                 .collect(),
         };
-        let (started, owned) = (self.started, self.owned.take());
-        self.next_revision();
-        self.stat_ahead(runtime, &read).await;
+        let before = self.look_again(runtime, &read).await;
         for &id in &read {
             self.verify(runtime, id, None).await?;
             let record = &self.records[id];
@@ -1337,12 +1340,7 @@ impl Engine {
             }
         }
         // Each input holds its value, so the reads keep their revision, and no later query of the run verifies again.
-        self.revision -= 1;
-        self.started = started;
-        self.owned = owned.map_or_else(OnceCell::new, OnceCell::from);
-        for &id in &read {
-            self.records[id].verified_at = self.revision;
-        }
+        self.go_back(before, &read);
         self.drift = Some((sources, inputs, read));
         self.held = self.work.computed.len();
         Ok(None)
@@ -1366,6 +1364,25 @@ impl Engine {
         self.taken_capacity.clear();
         self.native_same.clear();
         self.natives.clear();
+    }
+
+    /// Takes a revision of its own, in which the caller verifies each of `inputs`, which this revision read, against the
+    /// host as it is now. Gives what [`Engine::go_back`] restores.
+    async fn look_again(&mut self, runtime: &rt::Context, inputs: &[NodeId]) -> (i64, Option<Ownership>) {
+        let before = (self.started, self.owned.take());
+        self.next_revision();
+        self.stat_ahead(runtime, inputs).await;
+        before
+    }
+
+    /// Goes back to the revision before [`Engine::look_again`], in which each of `inputs` held its value.
+    fn go_back(&mut self, (started, owned): (i64, Option<Ownership>), inputs: &[NodeId]) {
+        self.revision -= 1;
+        self.started = started;
+        self.owned = owned.map_or_else(OnceCell::new, OnceCell::from);
+        for &id in inputs {
+            self.records[id].verified_at = self.revision;
+        }
     }
 
     /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`
@@ -2188,13 +2205,15 @@ impl Engine {
         kept
     }
 
-    /// Marks each record that this revision verified with `input` as a dependency, also through another such record,
-    /// as verified one revision earlier. A renew changes the input after these records read it. Their next read
+    /// Marks each record that this revision verified with one of `inputs` as a dependency, also through another such
+    /// record, as verified one revision earlier. A renew changes the input after these records read it. Their next read
     /// compares against the new value. A plan thus sees a resolved lock again in the same run.
-    fn unverify_readers(&mut self, input: NodeId) {
+    fn unverify_readers(&mut self, inputs: &[NodeId]) {
         let revision = self.revision;
         let mut stale = model::BitSet::new(self.records.len());
-        stale.insert(input);
+        for &input in inputs {
+            stale.insert(input);
+        }
         loop {
             let readers: Vec<NodeId> = (self.records.iter_enumerated())
                 .filter(|(_, record)| record.verified_at == revision)

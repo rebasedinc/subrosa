@@ -41,7 +41,7 @@ After a saved check, VS Code and Cursor show **Run test** at each test, **Run te
 ## Format Rust files
 
 The editor formats a file as `sr fmt` does, with the `rustfmt.toml` of its crate. It needs no rustfmt, also in a Cargo project.
-Many nightly settings work with a stable toolchain too, for example `imports_granularity`, `wrap_comments`, `format_code_in_doc_comments` and `ignore`.
+Each nightly setting for the layout works with a stable toolchain too, except `version`, `indent_style = "Visual"` and a name in `skip_macro_invocations`.
 `SR8202` names a setting that the formatter does not support and gives the next step.
 
 To format only a part of a file, select it and use the command of your editor:

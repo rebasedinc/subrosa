@@ -17,7 +17,8 @@ To run the rustfmt of the project toolchain, set `engine = "rustfmt"` under `[fo
 With the native formatter:
 
 - The warning `SR8203` names settings without an effect. The exit code stays the same.
-  Such a setting is unknown, or it selects a report of rustfmt, such as `error_on_line_overflow`. On a stable toolchain, it can also be a nightly setting with an unsupported value.
+  Such a setting is unknown, or it selects a report of rustfmt, such as `error_on_line_overflow`. On a stable toolchain, it can also be `version` or a nightly setting with an unsupported value.
+  For the layout, the unsupported values are `indent_style = "Visual"` and a name in `skip_macro_invocations`.
 - Each other nightly setting works with each toolchain, for example `wrap_comments` and `imports_granularity`.
 - A file that `ignore` names keeps its text, also with a syntax error. Its child modules are formatted. The patterns are those of a `.gitignore` in the directory of the configuration.
 - The warning `SR9004` names an item that keeps its text because the formatter has no correct layout for it. Report it with `sr report SR9004`.

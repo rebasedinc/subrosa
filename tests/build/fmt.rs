@@ -951,9 +951,9 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
             "remove the key to take the native layout",
         ),
         (
-            "float_literal_trailing_zero = 'Never'",
-            "`\"Preserve\"` for the native formatter",
-            "run rustfmt with this key once more",
+            "make_backup = true",
+            "`false` for the native formatter",
+            "remove the key: it does not change the layout",
         ),
     ];
     let nightly = Scratch::new("stdin-nightly");

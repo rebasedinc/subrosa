@@ -1137,9 +1137,6 @@ fn migration(refusal: rsc_fmt::Refusal, report: Diagnostic) -> Diagnostic {
     };
     report
         .help(match migration {
-            Migration::RunOnce => {
-                "run rustfmt with this key once more, then remove the key: the native formatter keeps the result"
-            }
             Migration::Reformat => "remove the key to take the native layout",
             Migration::Remove => "remove the key: it does not change the layout",
         })

@@ -1807,12 +1807,38 @@ fn a_mac_library_keeps_its_objects_in_its_archive_alone() {
         assert!(!archive || names.iter().all(|name| !name.ends_with(".o")), "{names:?}");
     }
     assert_eq!(archives, 1);
+    finds_greet(&scratch);
+}
+
+/// Contract: a debugger finds the lines of a library after an edit of a comment in it. The edit compiles the library into
+/// another directory and leaves its objects equal, so the program stays as it was linked. Its debug map then names the
+/// earlier directory, which a sweep keeps while the workspace is live. Catches a sweep that removes the directory: no
+/// later build brings the lines back, because no input of the program changed. Oracle: lldb on the final file.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_program_keeps_the_library_that_its_debug_map_names() {
+    let scratch = Scratch::new("named-library");
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let text = fs::read_to_string(scratch.0.join("util/src/lib.rs")).unwrap();
+    scratch.write("util/src/lib.rs", &format!("{text}// edited\n"));
+    let edited = scratch.sr(&["build"]);
+    assert_eq!(summary(&edited), "profile=dev · 1 compiled, 1 reused\n");
+    super::flushed::flushed(&scratch.0.join("store"));
+    let live = super::live(&scratch, &scratch.0);
+    let swept = scratch.sr(&["store", "gc", "--set", "store-size=0"]);
+    assert_eq!(swept.status.code(), Some(0));
+    drop(live);
+    finds_greet(&scratch);
+}
+
+/// Asserts that lldb finds the source of the function `greet` of `util`, which is at line 1 of its file.
+#[cfg(target_os = "macos")]
+fn finds_greet(scratch: &Scratch) {
     let lookup = Command::new("xcrun")
         .args(["lldb", "--batch", "-o", "image lookup -v -n util::greet"])
         .arg(scratch.0.join("target/debug/app"))
         .output()
         .unwrap();
-    // `greet` is at line 1 of the file of `util`.
     let found = String::from_utf8_lossy(&lookup.stdout);
     assert!(
         found.contains("file = \"util/src/lib.rs") && found.contains("decl = lib.rs:1"),

@@ -1921,6 +1921,19 @@ impl Lowering {
                 || facts.has("target_os", Some("linux")) && !self.holds_debug(units, names, unit))
     }
 
+    /// Whether the output of action `index` names the output directory of action `library`: the debug map of an Apple
+    /// link names each object with debug information in the archive of its library.
+    pub(crate) fn names_library(&self, units: &Units, index: usize, library: usize) -> bool {
+        let ((unit, run), (library, script)) = (self.unit(index), self.unit(library));
+        let (u, library) = (&units.units[unit], &units.units[library]);
+        !run && !self.checks(unit)
+            && linked(u)
+            && self.facts(u).has("target_vendor", Some("apple"))
+            && !script
+            && !linked(library)
+            && units.codegen[library.codegen.index()].debug != "none"
+    }
+
     /// Whether the compile of `unit` holds its debug data itself, so it names no file of the store: a compile with
     /// code of a request that builds once ([`Lowering::once`]). A check keeps the layout of a developer build, so `sr
     /// check --all-contexts` shares each check with `sr check`. An explicit `split-debuginfo` of the profile keeps its

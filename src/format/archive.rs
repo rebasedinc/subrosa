@@ -5,7 +5,7 @@
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
-use super::coff::{number, object, word};
+use super::coff::{self, number, object, word};
 use crate::format::state::Decoder;
 
 /// The seven-byte invocation suffix of a rustc incremental object basename.
@@ -289,8 +289,9 @@ pub(super) fn elf(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
     found
 }
 
-/// Each digest that a linker writes into the file `data` over its other bytes: the UUID and the code signature of a
-/// 64-bit little-endian Mach-O file, and the build ID of such an ELF file. None for each other file.
+/// Each digest that a tool writes into the file `data` over its other bytes: the UUID and the code signature of a 64-bit
+/// little-endian Mach-O file, the build ID of such an ELF file, and the checksum of each debug section of an x64 COFF
+/// object. None for each other file.
 pub(super) fn digests(data: &[u8]) -> Vec<Range<usize>> {
     match data {
         [0xcf, 0xfa, 0xed, 0xfe, ..] => commands(data)
@@ -311,7 +312,9 @@ pub(super) fn digests(data: &[u8]) -> Vec<Range<usize>> {
         [0x7f, b'E', b'L', b'F', 2, 1, ..] => (elf(data, b".note.gnu.build-id\0").into_iter())
             .map(|note| note.start.saturating_add(16)..note.end)
             .collect(),
-        _ => Vec::new(),
+        _ => (coff::sections(data).into_iter().flatten())
+            .map(|(_, checksum)| checksum)
+            .collect(),
     }
 }
 

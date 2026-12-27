@@ -288,29 +288,43 @@ impl Publication {
             }
         }
         self.strip(store)?;
-        let (mut names, unpaired) = self.names(saved);
-        // A compile beside another one of its unit takes a slot whose name is longer than each name here.
-        let longer: Vec<_> = names.iter().map(|(one, _)| [&one[..], b"-"].concat()).collect();
+        let (names, unpaired) = self.names(store, saved);
+        let mut causes = Causes {
+            longer: names.iter().map(|(one, _)| [&one[..], b"-"].concat()).collect(),
+            names,
+            sources: match self.miss.slot {
+                Some(_) => (saved.observed.paths.iter())
+                    .filter(|(_, look, _)| *look == Look::Content)
+                    .filter_map(|(path, ..)| path.to_str())
+                    .collect(),
+                None => Vec::new(),
+            },
+            kept: false,
+        };
         let (first, mut second) = (files(&store.path(&saved.dir))?, files(&store.path(&self.miss.dir))?);
         for (name, path) in first.iter().filter(|(name, _)| name.ends_with(".dwo")) {
             if let Some(other) = second.get(name) {
-                names.extend(repeat::split(&fs::read(path).at(path)?, &fs::read(other).at(other)?));
+                (causes.names).extend(repeat::split(&fs::read(path).at(path)?, &fs::read(other).at(other)?));
             }
         }
-        let (mut bytes, mut opaque) = (0, None);
+        // The metadata of a library comes before its archive, which holds a part of it.
+        let mut first: Vec<_> = first.into_iter().collect();
+        first.sort_by_key(|(name, _)| !name.ends_with(".rmeta"));
+        let (mut bytes, mut unproved) = (0, None);
         for (name, path) in first {
             let Some(other) = second.remove(&name) else {
                 differences.push(format!("only the saved result holds `{name}`"));
                 continue;
             };
-            let (at, read) = differs(&path, &other, (&mut names, &longer))?;
+            let (verdict, read) = causes.compare(&name, &path, &other)?;
             bytes += read;
-            match at {
-                Some(Some(at)) => differences.push(format!("`{name}` differs at {at}")),
-                Some(None) => opaque = opaque.or(Some(name)),
-                None => {}
+            match verdict {
+                Verdict::Matched => {}
+                Verdict::Differed(places) => differences.extend(places),
+                Verdict::Unverified(reason) => unproved = unproved.or(Some(reason)),
             }
         }
+        let mut names = causes.names;
         differences.extend(
             second
                 .keys()
@@ -334,30 +348,38 @@ impl Publication {
         if repeat::difference(&first, &second, &mut names).is_some() {
             differences.push("the directives of the build script differ".to_owned());
         }
-        let verdict = match (differences.is_empty(), opaque) {
+        let verdict = match (differences.is_empty(), unproved) {
             (false, _) if !unpaired => Verdict::Differed(differences),
+            (false, _) => Verdict::Unverified("the directory names of its two runs do not pair".to_owned()),
             (true, None) => Verdict::Matched,
-            (true, Some(name)) => {
-                Verdict::Unverified(format!("the names of its directories can change any byte of `{name}`"))
-            }
-            _ => Verdict::Unverified("its directories have names of two lengths".to_owned()),
+            (true, Some(reason)) => Verdict::Unverified(reason),
         };
         Ok((verdict, bytes))
     }
 
     /// The name of each directory of the saved run `saved` with that of the second run, and whether a name has no
-    /// partner of its length. A run of a build script gives an equal tree in a directory of another name.
-    fn names(&self, saved: &Recorded) -> (Names, bool) {
+    /// partner of its length. A build script or a library that ran again gives equal files in another directory, and the
+    /// names of these files tell its partner.
+    fn names(&self, store: &Store, saved: &Recorded) -> (Names, bool) {
         let name = |dir: &str| dir.rsplit('/').next().unwrap_or(dir).as_bytes().to_vec();
-        let only = |runs: &[String], others: &[String]| -> Vec<Vec<u8>> {
+        let only = |runs: &[String], others: &[String]| -> Vec<_> {
             (runs.iter().filter(|run| !others.contains(run)))
-                .map(|run| name(run))
+                .map(|run| {
+                    let files = files(&store.path(run)).map(|files| files.into_keys().collect::<Vec<_>>());
+                    (name(run), files.unwrap_or_default())
+                })
                 .collect()
         };
         let mut names = vec![(name(&saved.dir), name(&self.miss.dir))];
         let (first, second) = (only(&saved.runs, &self.miss.runs), only(&self.miss.runs, &saved.runs));
-        let mut unpaired = first.len() != second.len() || first.len() > 1;
-        names.extend(first.into_iter().zip(second));
+        let mut unpaired = first.len() != second.len();
+        for (one, files) in first {
+            let partners: Vec<_> = second.iter().filter(|(_, others)| *others == files).collect();
+            match partners[..] {
+                [(two, _)] => names.push((one, two.clone())),
+                _ => unpaired = true,
+            }
+        }
         let slot = (self.miss.slot.as_ref()).and_then(|slot| slot.dir.file_name().and_then(OsStr::to_str));
         if let Some(slot) = slot {
             // A busy slot gives the run the next one, with a longer name.
@@ -389,34 +411,62 @@ fn files(dir: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
     Ok(found)
 }
 
-/// Where the file `second` of a second run differs from `first`, past the `names` of both runs, and its bytes. The place
-/// is `None` for a difference that the names can cause: in a file of a linker, or in one with a name of `longer`.
-fn differs(
-    first: &Path,
-    second: &Path,
-    (names, longer): (&mut Names, &[Vec<u8>]),
-) -> io::Result<(Option<Option<String>>, u64)> {
-    let (one, two) = (
-        fs::symlink_metadata(first).at(first)?,
-        fs::symlink_metadata(second).at(second)?,
-    );
-    if one.file_type() != two.file_type() {
-        return Ok((Some(Some("its kind".to_owned())), 0));
-    }
-    let [first, second] = match one.is_symlink() {
-        true => [first, second].map(|link| fs::read_link(link).map(|to| to.into_os_string().into_encoded_bytes())),
-        false => {
-            let open = |path: &Path| fs::File::open(path).at(path);
-            if one.len() == two.len() && crate::sys::fs::equal_bytes(&open(first)?, &open(second)?, one.len())? {
-                return Ok((None, two.len()));
-            }
-            [first, second].map(|path| fs::read(path).at(path))
+/// What explains a difference between the files of two runs.
+struct Causes<'a> {
+    names: Names,
+    /// Each name with one more letter. A compile beside another one of its unit takes a slot with such a name.
+    longer: Vec<Vec<u8>>,
+    /// The files that an incremental compile read.
+    sources: Vec<&'a str>,
+    /// Whether the saved metadata describes an earlier text of one of them ([`repeat::kept`]).
+    kept: bool,
+}
+
+impl Causes<'_> {
+    /// Compares the file `second` of a second run with the saved file `first` of the same `name`, and gives its bytes.
+    fn compare(&mut self, name: &str, first: &Path, second: &Path) -> io::Result<(Verdict, u64)> {
+        let differed = |at: &str| Verdict::Differed(vec![format!("`{name}` differs at {at}")]);
+        let (one, two) = (
+            fs::symlink_metadata(first).at(first)?,
+            fs::symlink_metadata(second).at(second)?,
+        );
+        if one.file_type() != two.file_type() {
+            return Ok((differed("its kind"), 0));
         }
-    };
-    let (first, second) = (first?, second?);
-    let at = repeat::difference(&first, &second, names).map(|at| {
-        let explained = repeat::opaque(&first, names) || longer.iter().any(|name| repeat::holds(&first, name));
-        (!explained).then(|| format!("byte {at}"))
-    });
-    Ok((at, second.len() as u64))
+        let [first, second] = match one.is_symlink() {
+            true => [first, second].map(|link| fs::read_link(link).map(|to| to.into_os_string().into_encoded_bytes())),
+            false => {
+                let open = |path: &Path| fs::File::open(path).at(path);
+                if one.len() == two.len() && crate::sys::fs::equal_bytes(&open(first)?, &open(second)?, one.len())? {
+                    return Ok((Verdict::Matched, two.len()));
+                }
+                [first, second].map(|path| fs::read(path).at(path))
+            }
+        };
+        let (first, second) = (first?, second?);
+        let bytes = second.len() as u64;
+        if name.ends_with(".rmeta")
+            && let Some((source, digests)) = repeat::kept(&first, &second, &self.sources)
+        {
+            self.kept = true;
+            self.names.extend(digests);
+            let reason = format!("rustc kept its metadata from an earlier text of `{source}`");
+            return Ok((Verdict::Unverified(reason), bytes));
+        }
+        let at = match self.kept && name.ends_with(".rlib") {
+            true => repeat::objects(&first, &second, &mut self.names),
+            false => repeat::difference(&first, &second, &mut self.names),
+        };
+        let verdict = match at {
+            None => Verdict::Matched,
+            Some(_)
+                if repeat::opaque(&first, &self.names)
+                    || self.longer.iter().any(|name| repeat::holds(&first, name)) =>
+            {
+                Verdict::Unverified(format!("the names of its directories can change any byte of `{name}`"))
+            }
+            Some(at) => differed(&format!("byte {at}")),
+        };
+        Ok((verdict, bytes))
+    }
 }

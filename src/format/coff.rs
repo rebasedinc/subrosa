@@ -43,6 +43,23 @@ pub fn idle(names: [&str; 2]) -> Vec<u8> {
 
 /// [`stabilize`], which also gives the ranges of `bytes` that change.
 pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
+    let mut changed = Vec::new();
+    for (section, checksum) in sections(bytes)? {
+        let data = bytes.get_mut(section.clone())?;
+        let names = debug(data)?;
+        if !names.is_empty() {
+            let crc = Crc32::coff(data).to_le_bytes();
+            bytes.get_mut(checksum.clone())?.copy_from_slice(&crc);
+            changed.extend((names.into_iter()).map(|name| section.start + name.start..section.start + name.end));
+            changed.push(checksum);
+        }
+    }
+    Some(changed)
+}
+
+/// The place of each debug section of the x64 object `bytes`, with the place of its checksum, which holds. `None` for
+/// other bytes.
+pub(super) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
     let big = bytes.starts_with(b"\0\0\xff\xff");
     let (header, sections, symbols, count, width) = if big {
         if word(bytes, 4)? < 2
@@ -73,7 +90,7 @@ pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
         return None;
     }
     bytes.get(table_end..table_end.checked_add(strings)?)?;
-    let mut changed = Vec::new();
+    let mut found = Vec::new();
     let mut index = 0;
     while index < count {
         let at = symbols + index * width;
@@ -105,18 +122,11 @@ pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
             if number(bytes, checksum)? != usize::try_from(Crc32::coff(bytes.get(start..end)?)).ok()? {
                 return None;
             }
-            let data = bytes.get_mut(start..end)?;
-            let names = debug(data)?;
-            if !names.is_empty() {
-                let crc = Crc32::coff(data).to_le_bytes();
-                bytes.get_mut(checksum..checksum + 4)?.copy_from_slice(&crc);
-                changed.extend(names.into_iter().map(|name| start + name.start..start + name.end));
-                changed.push(checksum..checksum + 4);
-            }
+            found.push((start..end, checksum..checksum + 4));
         }
         index = next;
     }
-    Some(changed)
+    Some(found)
 }
 
 /// Replaces the invocation suffix of each `S_OBJNAME` record of the debug section `bytes`. Returns the range of each.

@@ -1296,8 +1296,11 @@ impl Exec<'_> {
         let lines = self.text(index);
         let consumed = self.consumed(index);
         let unit = &self.units.units[self.lowering.unit(index).0];
-        let named =
-            |producer: u32| self.lowering.unit(producer as usize).1 || unit.files().any(|file| file.raw() == producer);
+        let named = |producer: u32| {
+            self.lowering.unit(producer as usize).1
+                || unit.files().any(|file| file.raw() == producer)
+                || self.lowering.names_library(self.units, index, producer as usize)
+        };
         let mut runs: Vec<String> = (consumed.iter())
             .filter(|&&(producer, _)| named(producer))
             .filter_map(|&(producer, _)| self.dir(producer as usize).map(str::to_owned))

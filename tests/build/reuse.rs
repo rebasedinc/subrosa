@@ -1071,6 +1071,39 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
     assert_eq!(verify("", &["build"]), (built("unverified", "unverified"), reused));
 }
 
+/// Contract: an edit of a comment is no difference in a second run. rustc keeps the metadata of the text before the edit,
+/// which proves nothing about the library. The library is in another directory after the edit, with equal objects, so the
+/// program stays as it was linked and matches. Catches a correct project that fails with SR5084 after such edits. Oracle:
+/// the contract. A Windows linker writes the directory of the library into its PDB, so its program can be unverified.
+#[test]
+fn an_edit_of_a_comment_is_no_difference_in_a_second_run() {
+    let scratch = Scratch::new("verify-comment");
+    scratch.repeatable();
+    for comment in ["", "// one\n", "// two\n", "// three\n// four\n"] {
+        scratch.write(
+            "util/src/lib.rs",
+            &format!("pub fn greet() -> &'static str {{\n    \"hi\"\n}}\n{comment}"),
+        );
+        assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    }
+    let verified = scratch.sr(&["build", "--verify-reuse", "--format", "json"]);
+    let output = String::from_utf8(verified.stdout).unwrap();
+    let mut units: Vec<_> = (records(&output, "verified").into_iter().map(Json::parse))
+        .map(|unit| ["crate", "outcome"].map(|key| unit.get(key).text().to_owned()))
+        .collect();
+    units.sort();
+    let program = match cfg!(windows) && units[0][1] == "unverified" {
+        true => "unverified",
+        false => "matched",
+    };
+    assert_eq!(units, [["app", program], ["util", "unverified"]]);
+    assert!(
+        output.contains(r#""reason":"rustc kept its metadata from an earlier text of `util/src/lib.rs`""#),
+        "{output}"
+    );
+    assert_eq!(verified.status.code(), Some(0));
+}
+
 /// Contract: after an edit of a program that test crates take as a file, `sr test` compiles only the test crates whose
 /// compile read the file: `holds` has its bytes, and a proc macro gave `asks` its size. The crate `starts` names the path
 /// alone, so it keeps its compile, and its test runs again on the new program. The first text brings the first results

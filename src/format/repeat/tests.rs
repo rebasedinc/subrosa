@@ -81,3 +81,30 @@ fn the_id_of_a_split_debug_file_follows_its_name() {
     changed[323] += 1;
     assert_eq!(super::difference(left, &changed, &mut names), Some(323));
 }
+
+/// Contract: metadata that rustc kept from an earlier text of a file holds the digest of that text. A second run on an
+/// equal text shows it, and the objects beside that metadata still compare. Catches a random order of a macro that counts
+/// as kept metadata, a kept file of rustc 1.90 or of Windows that counts as a difference, and an object that no longer
+/// compares. Oracle: entries by hand in the layout that rustc 1.90 and 1.100 write, and places counted by hand.
+#[test]
+fn a_digest_of_an_earlier_text_shows_kept_metadata() {
+    let entry = |path: &str, kind: &[u8], digest: u8| [path.as_bytes(), b"\xc1", kind, b" ", &[digest; 32]].concat();
+    let sources = ["used/src/a.rs", "used/src/lib.rs"];
+    let kept = |first: &[u8], second: &[u8]| super::kept(first, second, &sources);
+    let digests = || vec![(vec![1; 32], vec![2; 32])];
+    let unix = |digest| entry("./used/src/lib.rs", b"\x3b\0", digest);
+    assert_eq!(kept(&unix(1), &unix(2)), Some((sources[1], digests())));
+    let older = |digest| entry(".\\used\\src\\a.rs", b"\x02", digest);
+    assert_eq!(kept(&older(1), &older(2)), Some((sources[0], digests())));
+    let ordered = |order: &[u8]| [&unix(1), order].concat();
+    assert_eq!(kept(&ordered(b"one two"), &ordered(b"two one")), None);
+
+    let archive = |metadata: &str, object: &str| {
+        let member = |name: &str, data: &str| format!("{name:<48}{:<10}`\n{data}", data.len());
+        let members = [member("lib.rmeta/", metadata), member("used.o/", object)];
+        ["!<arch>\n", &members.concat()].concat().into_bytes()
+    };
+    let objects = |second: &[u8]| super::objects(&archive("kept", "object"), second, &mut Vec::new());
+    assert_eq!(objects(&archive("longer", "object")), None);
+    assert_eq!(objects(&archive("longer", "objeCt")), Some(8 + 60 + 4 + 60 + 4));
+}

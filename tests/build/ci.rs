@@ -659,11 +659,12 @@ fn a_bundle_runs_its_shards_in_a_clone_with_no_toolchain() {
 }
 
 /// Contract: when this host cannot start the tests of a target, `sr test` fails with one SR5085, which names the target
-/// or the program of its `runner`. Each run unit carries that code, so none counts as run. The tests go into a bundle in
-/// the output directory. A clone with the runner runs that bundle with the statuses of a direct run, and a clone without
-/// it gives SR5085. Catches a module that a shell reads as a script, a unit that counts as run or as passed, and a
-/// bundle that only a host of its target takes, because no host is WebAssembly. Oracle: no kernel runs a WebAssembly
-/// module, and the runner of the fixture, by hand, passes each file that is one.
+/// or the program of its `runner`. The target of a lock domain gives the same error. Each run unit carries that code,
+/// so none counts as run. The tests go into a bundle in the output directory. A clone with the runner runs that bundle
+/// with the statuses of a direct run, and a clone without it gives SR5085. Catches a module that a shell reads as a
+/// script, a unit that counts as run or as passed, and a bundle that only a host of its target takes, because no host
+/// is WebAssembly. Oracle: no kernel runs a WebAssembly module, and the runner of the fixture, by hand, passes each
+/// file that is one.
 #[test]
 fn a_target_with_no_runner_fails_and_bundles_its_tests() {
     let scratch = Scratch::new("no-runner");
@@ -697,6 +698,9 @@ fn a_target_with_no_runner_fails_and_bundles_its_tests() {
     scratch.root(&["util", "app", "module"], "");
     let none = "this host has no runner for the target `wasm32-unknown-unknown`, so no test of it ran";
     assert_eq!(told(&scratch, &args), failed(none));
+    let domain = "\n[domains.web]\nmembers = [\"module\"]\ntarget = \"wasm32-unknown-unknown\"\n";
+    scratch.root(&["util", "app", "module"], domain);
+    assert_eq!(told(&scratch, &args[..2]), failed(none));
     let declared = format!("\n[target.wasm32-unknown-unknown]\nrunner = [\"{runner}\"]\n");
     scratch.root(&["util", "app", "module"], &declared);
     assert_eq!(scratch.sr(&["build", "-p", "app"]).status.code(), Some(0));

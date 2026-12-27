@@ -3903,6 +3903,38 @@ fn the_next_run_loads_the_state_of_each_command() {
     loads(&["vendor"]);
 }
 
+/// Contract: the `release` of a custom toolchain bounds the `rust-version` of each package that the lock of its domain takes.
+/// `sr lock` needs no archive and no compiler for it. A lower `release` moves each package that needs a newer one.
+/// Catches a lock that keeps a package which the compiler refuses: no byte of the lock names the release, so a store that
+/// knows the lock by its bytes alone calls it current. Oracle: the fixture, read by hand.
+#[test]
+fn the_release_of_a_custom_toolchain_bounds_the_lock_of_its_domain() {
+    let scratch = Scratch::new("custom-release", "");
+    let newest = ALPHA_1_2.replace("\"yanked\":false", "\"yanked\":false,\"rust_version\":\"1.86\"");
+    scratch.write(
+        "registry/al/ph/alpha",
+        &(scratch.read("registry/al/ph/alpha") + &newest),
+    );
+    scratch.write(
+        "project/guest/subrosa.toml",
+        "[package]\nname = \"guest\"\n\n[deps]\nalpha = \"1\"\n",
+    );
+    scratch.write("project/guest/src/main.rs", "fn main() {}\n");
+    let locks = |release: &str, version: &str| {
+        let root = format!(
+            "[workspace]\nmembers = [\"guest\"]\n\n[toolchains.vendor]\nrelease = \"{release}\"\n\n[domains.guest]\n\
+             members = [\"guest\"]\ntoolchain = \"vendor\"\n"
+        );
+        scratch.write("project/subrosa.toml", &root);
+        let output = scratch.sr("registry", &["lock"]);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let lock = scratch.read("project/subrosa.guest.lock");
+        assert!(lock.contains(&format!("version = \"{version}\"")), "{lock}");
+    };
+    locks("1.86", "1.2.0");
+    locks("1.85", "1.1.0");
+}
+
 /// Contract: with no requirement, `sr add` writes the newest version that a resolve of the
 /// domain takes with the requirement `*`, also past the version that the lock holds. The age policy holds back a newer
 /// version, the bucket of another requirement keeps it from a duplicate, and the `msrv` solution bounds it where the

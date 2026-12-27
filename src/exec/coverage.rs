@@ -12,7 +12,8 @@ use super::{Report, action::Exec, report, runner::RunUnit, store_error, target_d
 use crate::{
     diagnostic::Diagnostic,
     engine::{Cx, Failure, inputs::DirEntries},
-    plan::{Request, Units},
+    plan::{Request, Unit, Units},
+    project::Load,
     store::Operation,
     sys::{
         fs::slashed,
@@ -179,22 +180,30 @@ pub(super) async fn merge(cx: &mut Cx<'_>, request: &Request, exec: &Exec<'_>) -
     let covered = (units.units.iter()).position(|unit| units.codegen[unit.codegen.index()].coverage);
     let at = covered.map_or(0, |unit| exec.lowering.compiler_at(&units.units[unit]));
     let compiler = &exec.lowering.compilers[at];
-    let mut apart: Vec<String> = (exec.tests.iter())
+    let mut apart: Vec<&Unit> = (exec.tests.iter())
         .map(|test| &units.units[test.unit()])
         .filter(|unit| unit.compiler != compiler.name)
-        .map(|unit| exec.names.read().text(unit.package).to_owned())
         .collect();
-    apart.dedup();
-    for package in apart {
+    apart.dedup_by_key(|unit| unit.package);
+    let outline = cx.get::<Load>(&exec.project).await?;
+    for unit in apart {
+        let package = exec.names.read().text(unit.package).to_owned();
+        let domain = &outline.domains[unit.compiler];
         let warning = Diagnostic::warning(
             "SR4034",
             format!("the report holds no coverage of the tests of `{package}`"),
-        )
-        .note("another compiler builds them, and one report holds the counters of one compiler")
-        .help(format!(
-            "run `sr test -p {package} --coverage <format>` for a report of their own"
-        ));
-        merged.diagnostics.push(warning);
+        );
+        merged.diagnostics.push(match &domain.profile {
+            Some(profile) => warning.note(format!(
+                "`[domains.{}]` builds them in the profile `{profile}`",
+                domain.name
+            )),
+            None => warning
+                .note("another compiler builds them, and one report holds the counters of one compiler")
+                .help(format!(
+                    "run `sr test -p {package} --coverage <format>` for a report of their own"
+                )),
+        });
     }
     if counted.is_empty() {
         let warning = Diagnostic::warning(

@@ -171,7 +171,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR1005",
         summary: "invalid or reserved name",
         explanation: "Package, crate, dependency, and registry names use ASCII letters, digits, `-`, and `_`, start with a letter, and are at most 64 bytes. A crate name can also start with `_`, as rustc and Cargo accept. `/` is reserved for registry namespaces. \
-                      Rename the item to fit these rules and update references to its name.",
+                      Rename the item to fit these rules and update references to its name. A custom toolchain in \
+                      `[toolchains]` takes no name of a Rust channel, such as `stable`.",
     },
     Code {
         code: "SR1006",
@@ -413,7 +414,10 @@ pub(super) const CODES: &[Code] = &[
                       lack a `rustc` for this host, or no dist serves this host. With no channel, a \
                       `rust-version` above the stable release gives this error. So does a key `toolchains.<name>` \
                       that names a directory with no `lib/rustlib`, and an MSRV context with no toolchain of its \
-                      `rust-version`. Set the key `dist`, or name a sysroot with `toolchains.<channel>`.",
+                      `rust-version`. Set the key `dist`, or name a sysroot with `toolchains.<channel>`. A lock \
+                      domain with a custom toolchain needs an archive for this host. Add \
+                      `[toolchains.<name>.archives.<host>]` to the root `subrosa.toml`, or run the command on a host \
+                      that has an archive.",
     },
     Code {
         code: "SR2002",
@@ -433,7 +437,8 @@ pub(super) const CODES: &[Code] = &[
                       manifest lists no library for the target, subrosa builds `core` and `alloc` from the `rust-src` \
                       of the toolchain, and no `std`. When the key `dist` names no dist, run the `rustup` command that \
                       the error gives, or install the library or `rust-src` in the sysroot that it names. For a crate \
-                      type, select a target that supports it.",
+                      type, select a target that supports it. A custom toolchain of `[toolchains]` has only the \
+                      libraries of its archive.",
     },
     Code {
         code: "SR2004",
@@ -444,7 +449,8 @@ pub(super) const CODES: &[Code] = &[
                       refuses a channel manifest too when its SHA-256 differs from `subrosa.lock` or from its \
                       `.sha256` file. A checksum that differs means that the dist or a mirror serves other bytes than \
                       the manifest names. subrosa writes no record of the component. Check the `dist` key or the mirror, and run the \
-                      command again.",
+                      command again. The archive of a custom toolchain has the SHA-256 that `subrosa.toml` names, \
+                      and at its top `bin/rustc` of the `release` that `[toolchains.<name>]` names.",
     },
     Code {
         code: "SR2005",
@@ -454,7 +460,9 @@ pub(super) const CODES: &[Code] = &[
                       lints name Clippy. subrosa installs each with a toolchain that it installs, unless the channel \
                       manifest of the lock lacks it. A local toolchain, which a machine key names, can lack it: \
                       install its `rustfmt` or `clippy` component. So can the sysroot of rustup, whose minimal \
-                      profile installs neither: run the `rustup component add` command of the help.",
+                      profile installs neither: run the `rustup component add` command of the help. The archive of a \
+                      custom toolchain can lack each one. Name an archive that holds it, or set \
+                      `[lints] workspace = false` in each package of its domain.",
     },
     Code {
         code: "SR2006",
@@ -678,9 +686,10 @@ pub(super) const CODES: &[Code] = &[
         summary: "target not declared",
         explanation: "`[toolchain] targets` in the root `subrosa.toml` closes the target set of the project, and the \
                       lock holds the requirements of those targets alone. A build for another target, also the \
-                      target of an artifact dependency, could need a requirement that the lock lacks. Add the \
-                      target to `[toolchain] targets`, or build for a declared one. A build script and a proc \
-                      macro build for the host, whose set stays open.",
+                      target of an artifact dependency or of a lock domain, could need a requirement that the lock \
+                      lacks. Add the target to `[toolchain] targets`, or build for a declared one. A build script and \
+                      a proc macro build for the host, whose set stays open. The set bounds no lock domain with a \
+                      custom toolchain, because only its own `rustc` knows its targets.",
     },
     Code {
         code: "SR4006",
@@ -708,7 +717,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "subrosa verifies the archive's SHA-256 against the lock and checks its gzip and tar before \
                       publishing a tree. It refuses an entry outside its package directory or a name that differs \
                       between hosts. Unpacked entries may total at most the larger of 512 MiB and 20 times the \
-                      compressed size. subrosa refuses a Cargo cache archive over 512 MiB or one that grows during \
+                      compressed size. subrosa refuses a Cargo cache archive over 1 GiB or one that grows during \
                       the read. For a damaged crates.io cache archive, run the command online. For a registry or mirror, check \
                       that it serves the archive named by the lock.",
     },
@@ -893,7 +902,8 @@ pub(super) const CODES: &[Code] = &[
                       report would be empty. `sr fuzz` builds in the built-in profile `fuzz`, which gives each unit \
                       of the target the coverage of libFuzzer. Its `--profile` must name `fuzz` or a custom profile \
                       that inherits it, because libFuzzer finds no new input with no coverage. \
-                      Remove the profile override to use the default coverage or fuzz profile.",
+                      Remove the profile override to use the default coverage or fuzz profile. The `profile` of a lock \
+                      domain also replaces both, so put a package with such tests into another domain.",
     },
     Code {
         code: "SR4027",
@@ -973,7 +983,7 @@ pub(super) const CODES: &[Code] = &[
                       crates of one compiler: that of the project, or that of the first test when the project builds \
                       none of them. The tests of a lock domain with a `toolchain` of its own then run with no \
                       counters, and the warning names their packages. `sr test -p <package> --coverage <format>` \
-                      writes a report for them.",
+                      writes a report for them. The tests of a domain with a `profile` never have counters.",
     },
     Code {
         code: "SR5001",
@@ -1678,13 +1688,14 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5085",
         summary: "no runner for the tests of a target",
-        explanation: "`sr test --target` starts each test through the `runner` of `[target.<triple>]`, or on this \
-                      host itself when the project names no runner. This host did not start them. It cannot run a \
-                      program of that target, or it lacks the runner. The note gives the error of the host. None of \
-                      these tests ran, so none passed. `sr test` also bundles them into a file of the output \
-                      directory. Name or install a runner, or run the bundle with `sr test --run-bundle` on a host of \
-                      the target or a host with the runner. The checkout must be the same. A bundle holds no doctest \
-                      and no case of a `ui` crate, so run those on a host that builds and runs them.",
+        explanation: "`--target` or the lock domain of a package names the target of its tests. `sr test` starts each \
+                      one through the `runner` of `[target.<triple>]`, or on this host itself when the project names no \
+                      runner. This host did not start them. It cannot run a program of that target, or it lacks the \
+                      runner. The note gives the error of the host. None of these tests ran, so none passed. `sr test` \
+                      also bundles them into a file of the output directory. Name or install a runner, or run the \
+                      bundle with `sr test --run-bundle` on a host of the target or a host with the runner. The \
+                      checkout must be the same. A bundle holds no doctest and no case of a `ui` crate, so run those \
+                      on a host that builds and runs them.",
     },
     Code {
         code: "SR6001",

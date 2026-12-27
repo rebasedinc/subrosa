@@ -592,6 +592,7 @@ impl Persist for Settings {
         self.profiles.encode(e);
         self.targets.encode(e);
         self.toolchain.encode(e);
+        self.toolchains.encode(e);
         self.patches.encode(e);
         self.registries.encode(e);
         self.vendor.encode(e);
@@ -614,6 +615,7 @@ impl Persist for Settings {
             profiles: Persist::decode(d)?,
             targets: Persist::decode(d)?,
             toolchain: Persist::decode(d)?,
+            toolchains: Persist::decode(d)?,
             patches: Persist::decode(d)?,
             registries: Persist::decode(d)?,
             vendor: Persist::decode(d)?,
@@ -782,6 +784,8 @@ persist!(Domain {
     root,
     name,
     toolchain,
+    target,
+    profile,
     requirements
 });
 
@@ -925,6 +929,8 @@ persist!(DomainDraft {
     name,
     root,
     toolchain,
+    target,
+    profile,
     members,
     requirements
 });

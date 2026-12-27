@@ -564,7 +564,9 @@ async fn clean(
                 result.components.clone_from(&remove.components);
                 result.targets.clone_from(&remove.std);
                 {
-                    let digest = entry.manifest.ok_or_else(|| invalid("the installation is borrowed"))?;
+                    let digest = (entry.manifest).ok_or_else(|| {
+                        invalid("a custom toolchain is one archive, so remove the whole installation")
+                    })?;
                     let (components, files) = inventory::subset(&store, entry, remove).map_err(store_error)?;
                     extra = files;
                     let path = toolchain::held(&store, (None, Some(digest), &components));

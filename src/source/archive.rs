@@ -69,9 +69,9 @@ pub(crate) fn bound(length: Option<u64>) -> u64 {
 /// Why an archive did not unpack.
 #[derive(Debug)]
 pub enum Refused {
-    /// The bytes of the archive have another SHA-256 than the lock.
+    /// The bytes of the archive have another SHA-256 than the lock or the manifest that names it.
     Checksum {
-        /// The checksum of the lock.
+        /// The checksum that they must have.
         expected: Sha256,
         /// The checksum of the bytes.
         actual: Sha256,
@@ -102,10 +102,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Checksum { expected, actual } => {
-                write!(
-                    f,
-                    "the archive has the checksum {actual}, and the lock names {expected}"
-                )
+                write!(f, "the archive has the checksum {actual}, not {expected}")
             }
             Self::Gzip(error) => write!(f, "the archive is not a valid gzip member: {}", error.rule),
             Self::Xz(error) => write!(f, "the archive is not a valid xz stream: {error}"),
@@ -795,6 +792,11 @@ impl Writer {
         Ok(())
     }
 
+    /// Whether a file or a link of the tree so far has the path `path`, after the prefix.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.nodes.contains_key(path)
+    }
+
     /// Finishes the files and the links of the tree. Gives its temporary directory, which goes when the writer drops.
     ///
     /// # Errors
@@ -977,15 +979,15 @@ pub(crate) fn discard(dir: &Path) {
     drop(fs::remove_dir_all(dir));
 }
 
-/// The most bytes of one archive that a download takes: the bound of an unpack.
-const DOWNLOAD: u64 = UNPACK;
+/// The most bytes of one archive that a download takes. The archive of a custom toolchain has 300 to 600 MB.
+const DOWNLOAD: u64 = 1 << 30;
 
 /// Why an acquisition failed.
 #[derive(Debug)]
 pub enum Failed {
     /// The origin answered with this status, not 200.
     Status(u16),
-    /// The archive exceeds 512 MiB or its initial length. Records the byte count.
+    /// The archive exceeds 1 GiB or its initial length. Records the byte count.
     Length(u64),
     /// The request failed.
     Net(net::Error),
@@ -1001,7 +1003,7 @@ impl Failed {
             Self::Status(status) => super::answered(url, status),
             Self::Length(length) => Diagnostic::error(
                 "SR7004",
-                format!("cannot fetch `{url}`: the response holds {length} bytes, more than it declares or 512 MiB"),
+                format!("cannot fetch `{url}`: the response holds {length} bytes, more than it declares or 1 GiB"),
             ),
             Self::Net(error) => super::sparse::failure(url, &error),
             Self::Refused(Refused::Io(error)) if error.kind() == io::ErrorKind::OutOfMemory => {
@@ -1260,7 +1262,7 @@ impl Body {
     ///
     /// # Errors
     ///
-    /// The request failed, its status is not 200, or its head declares more than 512 MiB, or the file cannot be opened.
+    /// The request failed, its status is not 200, or its head declares more than 1 GiB, or the file cannot be opened.
     pub(crate) async fn open(net: &Net, source: &Source, token: Option<&str>) -> Result<Self, Failed> {
         match source {
             Source::Url(url) => Ok(Self::Net(Download::start(net, url, net::Class::Download, token).await?)),
@@ -1319,7 +1321,7 @@ impl Body {
 }
 
 /// Streams an archive body through `sys::net` within download bounds. Requires status 200 and at most the response
-/// `content-length`, or 512 MiB.
+/// `content-length`, or 1 GiB.
 #[derive(Debug)]
 pub(crate) struct Download {
     response: net::Response,
@@ -1332,7 +1334,7 @@ impl Download {
     ///
     /// # Errors
     ///
-    /// The request failed, its status is not 200, or its head declares more than 512 MiB.
+    /// The request failed, its status is not 200, or its head declares more than 1 GiB.
     pub(crate) async fn start(net: &Net, url: &str, class: net::Class, token: Option<&str>) -> Result<Self, Failed> {
         let request = net::Request {
             method: net::Method::Get,
@@ -1374,7 +1376,7 @@ impl Download {
     ///
     /// # Errors
     ///
-    /// The request failed, or the body passes the length that its head declares, or 512 MiB.
+    /// The request failed, or the body passes the length that its head declares, or 1 GiB.
     pub(crate) async fn next(&mut self) -> Result<Option<Vec<u8>>, Failed> {
         while let Some(part) = self.response.next().await.map_err(Failed::Net)? {
             if let net::Part::Body(bytes) = part {

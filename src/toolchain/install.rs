@@ -17,6 +17,9 @@
 //! record of the component comes last, after the checksum holds, so a failed install leaves only files that their
 //! names describe. A view links each file of the records of its set, in a directory that one rename publishes, and it
 //! never changes. It also holds in `lib/rustlib` the files that rustup writes there (`rustup_files`).
+//!
+//! A custom toolchain is one component. The root manifest names its archive, which holds a whole sysroot at its top, and
+//! its view holds the files of that archive alone.
 
 use std::{
     fs, io,
@@ -86,10 +89,10 @@ pub(crate) type Base = (PathBuf, B3);
 
 /// An installed component set's sysroot, keyed by the base that it completes, by the SHA-256 of its channel manifest, and
 /// by sorted component IDs. The store holds that manifest, because the set comes from it. A base that is no distribution
-/// has none. The first requester creates its view. Missing components install concurrently. The engine computes one
-/// query at a time, so each install uses an [`install`] job instead of a query. One process makes each view, under its
-/// crash-released lock, and each other one waits for it. A new set makes a new view. A warm run checks its recorded file
-/// stamps.
+/// has none, and neither has a custom toolchain. The first requester creates its view. Missing components install
+/// concurrently. The engine computes one query at a time, so each install uses an [`install`] job instead of a query. One
+/// process makes each view, under its crash-released lock, and each other one waits for it. A new set makes a new view. A
+/// warm run checks its recorded file stamps.
 #[derive(Debug)]
 pub(crate) struct Sysroot;
 
@@ -148,8 +151,8 @@ pub(crate) async fn view(
         ))
     };
     let bytes = match (base, manifest) {
-        (None, Some(manifest)) => store.manifest(&manifest).ok_or_else(|| missing(manifest))?,
-        _ => Vec::new(),
+        (None, Some(manifest)) => Some(store.manifest(&manifest).ok_or_else(|| missing(manifest))?),
+        _ => None,
     };
     let ids: Vec<_> = components.iter().map(Component::id).collect();
     if let Some(lock) = &lock {
@@ -183,8 +186,9 @@ pub(crate) async fn view(
                 paths.push(path);
                 Ok(())
             })?;
-            match &base {
-                None => rustup_files(&dir.join("lib/rustlib"), (&bytes, &records), |path, expected| {
+            match (&base, &bytes) {
+                (None, None) => Ok(()),
+                (None, Some(bytes)) => rustup_files(&dir.join("lib/rustlib"), (bytes, &records), |path, expected| {
                     if complete {
                         complete = match fs::File::open(path) {
                             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -201,7 +205,7 @@ pub(crate) async fn view(
                     paths.push(path.to_owned());
                     Ok(())
                 }),
-                Some(base) => parts(base, |path, own| {
+                (Some(base), _) => parts(base, |path, own| {
                     let (held, source) = (dir.join(path), base.join(path));
                     if !own {
                         complete = complete && fs::symlink_metadata(held).is_ok();
@@ -214,7 +218,7 @@ pub(crate) async fn view(
                 }),
             }?;
             if !complete {
-                build(&store, &dir, (base.as_deref(), &bytes, &records))?;
+                build(&store, &dir, (base.as_deref(), bytes.as_deref()), &records)?;
             }
             paths.sort_unstable();
             paths.dedup();
@@ -281,10 +285,10 @@ pub(crate) fn held_by(store: &Store, views: &[PathBuf]) -> Vec<PathBuf> {
 /// the channel manifest offers each.
 pub(super) const COMPONENTS: [&str; 5] = ["rustc", "rust-std", "cargo", "rustfmt", "clippy"];
 
-/// Components installed for a selection, sorted by ID: those of [`COMPONENTS`]. With them the dist, except in an engine
-/// that installs nothing. Each view of a build holds the three tools, so a build script or a test that runs one of them
-/// runs that of the lock, as under rustup. `None` when the lock records no toolchain, a machine key names a local
-/// toolchain for the selection, or rustup holds it.
+/// Components installed for a selection, sorted by ID: those of [`COMPONENTS`], or the one of a custom toolchain. With
+/// them the dist, except in an engine that installs nothing. Each view of a build holds the three tools, so a build script
+/// or a test that runs one of them runs that of the lock, as under rustup. `None` when the lock records no toolchain, a
+/// machine key names a local toolchain for the selection, or rustup holds it.
 #[derive(Debug)]
 pub(crate) struct Install;
 
@@ -294,13 +298,16 @@ impl Query for Install {
     type Value = Option<(Option<Location>, Vec<Component>)>;
 
     async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
-        let Some(pin) = &selection.pin else {
+        if selection.pin.is_none() && selection.custom.is_none() {
             return Ok(None);
-        };
+        }
         if super::has_local(cx, selection).await? || discover::rustup(cx, selection).await?.is_some() {
             return Ok(None);
         }
-        let set = base(cx, pin).await?;
+        let set = match &selection.pin {
+            Some(pin) => base(cx, pin).await?,
+            None => vec![whole(selection)?],
+        };
         let (_, place) = installer(cx).await?;
         Ok(Some((place.map(|(_, dist)| dist), set)))
     }
@@ -327,23 +334,57 @@ pub(super) async fn base(cx: &mut Cx<'_>, pin: &lock::Toolchain) -> Result<Vec<C
     Ok(set)
 }
 
+/// The custom toolchain of `selection` for this host, as one component.
+///
+/// # Errors
+///
+/// SR2001 for a host with no archive.
+fn whole(selection: &Selection) -> Result<Component, Failure> {
+    let name = selection.channel.as_deref().unwrap_or_default();
+    let archives = selection.custom.as_ref().map_or(&[][..], |custom| &custom.archives);
+    let host = host().unwrap_or_else(|| std::env::consts::OS.to_owned());
+    if let Some((_, gzip)) = archives.iter().find(|(target, _)| *target == host) {
+        return Ok(Component {
+            name: name.to_owned(),
+            target: host,
+            archives: Archives {
+                gzip: gzip.clone(),
+                xz: None,
+            },
+            whole: true,
+        });
+    }
+    let error = Diagnostic::error("SR2001", format!("the toolchain `{name}` has no archive for `{host}`"));
+    let error = archives.iter().fold(error, |error, (host, _)| {
+        error.note(format!("`subrosa.toml` names one for `{host}`"))
+    });
+    Err(vec![error.help(format!(
+        "add `[toolchains.{name}.archives.{host}]`, or name its sysroot with the machine key `toolchains.{name}`"
+    ))])
+}
+
 /// The toolchain that subrosa installs for `selection`: the view of the components of [`Install`], with those
 /// components. `None` when subrosa installs none for it.
 ///
 /// # Errors
 ///
-/// SR2001 means a missing host or `rustc` in the channel manifest. SR2003 means missing `rust-std`. Also returns
-/// manifest and install errors.
+/// SR2001 means a missing host, a missing archive, or a missing `rustc` in the channel manifest. SR2003 means missing
+/// `rust-std`. Also returns manifest and install errors.
 pub(super) async fn toolchain(
     cx: &mut Cx<'_>,
     selection: &Selection,
 ) -> Result<Option<(Located, Vec<Component>)>, Failure> {
-    let (Some(pin), Some((_, set))) = (&selection.pin, (*cx.get::<Install>(selection).await?).clone()) else {
+    let Some((_, set)) = (*cx.get::<Install>(selection).await?).clone() else {
         return Ok(None);
     };
-    let view = (*cx.get::<Sysroot>(&(None, Some(pin.manifest), set.clone())).await?).clone();
+    let manifest = selection.pin.as_ref().map(|pin| pin.manifest);
+    let view = (*cx.get::<Sysroot>(&(None, manifest, set.clone())).await?).clone();
+    let name = match &selection.pin {
+        Some(pin) => discover::named(pin),
+        None => selection.channel.clone().unwrap_or_default(),
+    };
     let located = Located {
-        origin: Origin::Installed(discover::named(pin)),
+        origin: Origin::Installed(name),
         rustc: view.join("bin").join(discover::RUSTC),
         sysroot: view,
         manifest: false,
@@ -482,9 +523,9 @@ pub(super) fn stored(error: &io::Error) -> Diagnostic {
     Diagnostic::error("SR5002", format!("the store failed: {error}"))
 }
 
-/// The stored `component` record, installed from `dist` if absent. Installs once per store, regardless of process
-/// count ([`archive::exclusive`]). `downloads` counts the installs at once, which share the link. Each decode runs on
-/// a token of `runtime`.
+/// The stored `component` record, installed from `dist` if absent. A custom toolchain needs no dist. Installs once per
+/// store, regardless of process count ([`archive::exclusive`]). `downloads` counts the installs at once, which share the
+/// link. Each decode runs on a token of `runtime`.
 ///
 /// # Errors
 ///
@@ -517,7 +558,7 @@ pub(crate) async fn install(
     if let Some(record) = verified().await.map_err(|error| stored(&error))? {
         return Ok(record);
     }
-    if matches!(dist, Location::Dir(dir) if dir.as_os_str().is_empty()) {
+    if !component.whole && matches!(dist, Location::Dir(dir) if dir.as_os_str().is_empty()) {
         return Err(no_dist());
     }
     let download = download(
@@ -561,7 +602,7 @@ pub(crate) async fn keep(
     store: &Store,
     (target, archives): (&str, Vec<(String, PathBuf)>),
 ) -> Result<(Component, Vec<PathBuf>), Diagnostic> {
-    let mut extract = Extract::new(runtime.buffers().clone(), store, "library", None);
+    let mut extract = Extract::new(runtime.buffers().clone(), store, ("library", false), None);
     let (store, target) = (store.clone(), target.to_owned());
     let kept = move || {
         for (name, path) in archives {
@@ -586,6 +627,7 @@ pub(crate) async fn keep(
             name: "rust-std".to_owned(),
             target,
             archives: Archives { gzip, xz: None },
+            whole: false,
         };
         let paths = commit(&store, &component.id(), &record).map_err(Refused::Io)?;
         Ok((component, paths))
@@ -617,7 +659,7 @@ pub(super) async fn unpacked(
 }
 
 /// What `end` makes of the files of `component`, which come from its archive in `dist`. `downloads` counts the downloads
-/// at once, which share the link. Notes the rates of the link and of the decode.
+/// at once, which share the link. Notes the rates of the link to the dist and of the decode.
 ///
 /// # Errors
 ///
@@ -633,12 +675,11 @@ async fn download<T: Send + 'static>(
     let xz = (component.archives.xz.as_ref()).filter(|_| prefers_xz(&rates, &origin, downloads));
     let archive = xz.unwrap_or(&component.archives.gzip);
     let (source, shown) = located(dist, &archive.url);
-    let id = component.id();
     let unpacked = unpack(
         runtime,
         (net, store),
         (&source, archive, xz.is_some()),
-        (&id, counts),
+        (component, counts),
         end,
     )
     .await;
@@ -655,11 +696,10 @@ async fn download<T: Send + 'static>(
                 "subrosa downloaded it from `{shown}`, and wrote no record of it"
             ))
         });
+        let kind = if component.whole { "toolchain" } else { "component" };
         match refusal {
             true => error,
-            false => error.note(format!(
-                "subrosa installs the component `{name}` for `{target}` from it"
-            )),
+            false => error.note(format!("subrosa installs the {kind} `{name}` for `{target}` from it")),
         }
     })?;
     let archive::Flow {
@@ -667,7 +707,8 @@ async fn download<T: Send + 'static>(
         waited,
         decoding,
     } = flow;
-    if received >= NOTED {
+    // The archive of a custom toolchain comes over another link than the dist.
+    if received >= NOTED && !component.whole {
         // The waits for bytes give the rate of the link. xz decoding can be slower than the network, leaving arriving
         // bytes in client buffers. Whole-install timing then measures decoding throughput, which would select xz for
         // every link.
@@ -738,13 +779,14 @@ async fn unpack<T: Send + 'static>(
     runtime: &rt::Context,
     (net, store): (&Net, &Store),
     (source, archive, xz): (&Source, &Archive, bool),
-    (id, counts): (&str, &Counts),
+    (component, counts): (&Component, &Counts),
     end: fn(Extract) -> Result<T, Refused>,
 ) -> Result<(T, archive::Flow), Failed> {
     let mut body = Body::open(net, source, None).await?;
     counts.installing.fetch_add(1, Ordering::Relaxed);
     type State<T> = (Sha256, Reading, Extract, fn(Extract) -> Result<T, Refused>);
-    let extract = Extract::new(runtime.buffers().clone(), store, id, body.length());
+    let named = (component.id(), component.whole);
+    let extract = Extract::new(runtime.buffers().clone(), store, (&named.0, named.1), body.length());
     let state: State<T> = (archive.hash, Reading::new(xz), extract, end);
     let feed = |(_, reading, extract, _): &mut State<T>, batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| extract.write(event)))
@@ -756,6 +798,7 @@ async fn unpack<T: Send + 'static>(
 /// The writer of one archive of a component. An entry `<archive>/<component>/<path>` goes to the writer
 /// of `source::archive` as `<path>` of the sysroot, under the rules of a contained path. Each other entry is skipped:
 /// the files at the top of the archive, such as `install.sh` and the licenses, and the `manifest.in` of the component.
+/// Each entry of a `whole` sysroot goes to that writer, as `<path>` or as `./<path>`.
 #[derive(Debug)]
 struct Extract {
     budget: rt::Budget,
@@ -764,23 +807,25 @@ struct Extract {
     /// `files/` of the store, which holds the temporary directory of the writer.
     files: PathBuf,
     id: String,
+    whole: bool,
     /// The length of the archive, which bounds its entries.
     length: Option<u64>,
     /// The top directory of the archive, as its first entry names it.
     top: Option<String>,
-    /// The writer, once an entry names the directory of the component.
+    /// The writer, once an entry gives the prefix of each path of the sysroot.
     writer: Option<archive::Writer>,
     /// Whether the entry in progress is skipped, so its bytes go nowhere.
     skipped: bool,
 }
 
 impl Extract {
-    fn new(budget: rt::Budget, store: &Store, id: &str, length: Option<u64>) -> Self {
+    fn new(budget: rt::Budget, store: &Store, (id, whole): (&str, bool), length: Option<u64>) -> Self {
         Self {
             budget,
             store: store.clone(),
             files: store.toolchains("files"),
             id: id.to_owned(),
+            whole,
             length,
             top: None,
             writer: None,
@@ -795,14 +840,20 @@ impl Extract {
                 rule,
             };
             let path = std::str::from_utf8(entry.path).map_err(|_| refuse("has a name that is not UTF-8"))?;
-            let (top, rest) = path.split_once('/').unwrap_or((path, ""));
-            if *self.top.get_or_insert_with(|| top.to_owned()) != top {
-                return Err(refuse("is outside the directory of its archive"));
-            }
-            let component = rest.split_once('/').filter(|&(_, inner)| inner != "manifest.in");
-            self.skipped = component.is_none();
-            if let (None, Some((component, _))) = (&self.writer, component) {
-                let prefix = format!("{top}/{component}/");
+            let prefix = if self.whole {
+                // `tar -C <sysroot> .` writes each path below `./`.
+                let dotted = path == "." || path.starts_with("./");
+                Some(if dotted { "./".to_owned() } else { String::new() })
+            } else {
+                let (top, rest) = path.split_once('/').unwrap_or((path, ""));
+                if *self.top.get_or_insert_with(|| top.to_owned()) != top {
+                    return Err(refuse("is outside the directory of its archive"));
+                }
+                let component = rest.split_once('/').filter(|&(_, inner)| inner != "manifest.in");
+                component.map(|(component, _)| format!("{top}/{component}/"))
+            };
+            self.skipped = prefix.is_none();
+            if let (None, Some(prefix)) = (&self.writer, prefix) {
                 let writer = archive::Writer::new(
                     self.budget.clone(),
                     &self.files,
@@ -821,9 +872,16 @@ impl Extract {
     }
 
     /// Ends the writer, and moves each file of the component to `files/` under its digest, where no equal file is. The
-    /// record of the component.
+    /// record of the component. A `whole` sysroot holds `rustc`.
     fn finish(self) -> Result<Record, Refused> {
         let writer = self.writer.ok_or(NO_COMPONENT)?;
+        let rustc = format!("bin/{}", discover::RUSTC);
+        if self.whole && !writer.holds(&rustc) {
+            return Err(Refused::Entry {
+                path: rustc,
+                rule: "is missing",
+            });
+        }
         let (mut made, mut record) = (FastSet::default(), Vec::new());
         writer.take(|path, node, at| {
             let item = match *node {
@@ -950,12 +1008,13 @@ fn read(body: &[u8]) -> Option<Record> {
 /// Makes the view `view` of the components of `records`: each directory, and a link of each file, in a temporary
 /// directory that one rename publishes. Without `llvm-tools`, also links rustc's `lib/libLLVM*` at
 /// `lib/rustlib/<host>/lib`, matching llvm-tools bytes. `rust-objcopy` and macOS `rust-lld` search there. A path that
-/// two components hold keeps the file of the first. Then the lists of rustup, or each entry of `base` that no component
-/// gave.
+/// two components hold keeps the file of the first. Then the lists of rustup for the components of `manifest`, or each
+/// entry of `base` that no component gave.
 fn build(
     store: &Store,
     view: &Path,
-    (base, manifest, records): (Option<&Path>, &[u8], &[(Component, Record)]),
+    (base, manifest): (Option<&Path>, Option<&[u8]>),
+    records: &[(Component, Record)],
 ) -> io::Result<()> {
     let name = view.file_name().unwrap_or_default().display();
     let staging = view.with_file_name(format!(".{name}.installing"));
@@ -983,13 +1042,14 @@ fn build(
         })?;
         let rustlib = temporary.join("lib/rustlib");
         fs::create_dir_all(&rustlib).at(&rustlib)?;
-        match base {
-            None => rustup_files(&rustlib, (manifest, records), |path, bytes| {
+        match (base, manifest) {
+            (None, None) => Ok(()),
+            (None, Some(manifest)) => rustup_files(&rustlib, (manifest, records), |path, bytes| {
                 fs::write(path, bytes).at(path)?;
                 data.push(path.to_owned());
                 Ok(())
             }),
-            Some(base) => {
+            (Some(base), _) => {
                 let bin = temporary.join("bin");
                 fs::create_dir_all(&bin).at(&bin)?;
                 parts(base, |path, own| {

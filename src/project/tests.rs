@@ -365,7 +365,9 @@ fn lone_package_writes_its_own_requirements() {
 /// root-only, and its keys hold whole seconds above 0 and a count. A group of `[test]` needs a selector
 /// and a setting, and its keys hold selectors, counts, and `"all"`. A
 /// publication key holds a pattern of the file selection, and a readme that is a path or `false`. The
-/// key `nightly` of `[toolchain]` names a nightly, and a nightly `channel` makes it void.
+/// key `nightly` of `[toolchain]` names a nightly, and a nightly `channel` makes it void. A custom toolchain takes no name of
+/// a channel. It needs its release, and each archive needs a URL and a whole SHA-256. Only a domain selects it. The
+/// `profile` of a domain exists.
 /// Catches a rule silently accepted, reported
 /// under the wrong code, or reported with a second error. Also catches a walk that never ends, and a cycle reported on
 /// a profile outside it.
@@ -764,6 +766,42 @@ fn rule_violations_are_coded() {
             "[vendor]\ndir = \"../shared\"\n",
             "SR1003",
             "`dir` must name a directory below the root, not `../shared`",
+        ),
+        (
+            "[toolchains.stable]\nrelease = \"1.97\"\n",
+            "SR1005",
+            "`stable` is a channel of Rust, and no custom toolchain takes its name",
+        ),
+        (
+            "[toolchains.vendor]\n",
+            "SR1004",
+            "`[toolchains.vendor]` needs `release`",
+        ),
+        (
+            "[toolchains.vendor]\nrelease = \"1.97.0-dev\"\n",
+            "SR1003",
+            "`release` is a Rust release such as \"1.85\", found `1.97.0-dev`",
+        ),
+        (
+            "[toolchains.vendor]\nrelease = \"1.97\"\n\n[toolchains.vendor.archives.x86_64-unknown-linux-gnu]\nurl = \"a.tar.gz\"\nsha256 = \"85070d82\"\n",
+            "SR1003",
+            "`url` of `[toolchains.vendor.archives.x86_64-unknown-linux-gnu]` takes a URL with `https://`\n\
+             `sha256` of `[toolchains.vendor.archives.x86_64-unknown-linux-gnu]` takes a SHA-256 of 64 lowercase hex digits",
+        ),
+        (
+            "[toolchains.vendor]\nrelease = \"1.97\"\n\n[toolchains.vendor.archives.x86_64-unknown-linux-gnu]\nurl = \"https://a.example/a.tar.gz\"\n",
+            "SR1004",
+            "`[toolchains.vendor.archives.x86_64-unknown-linux-gnu]` needs `sha256`",
+        ),
+        (
+            "[toolchain]\nchannel = \"vendor\"\n\n[toolchains.vendor]\nrelease = \"1.97\"\n",
+            "SR1003",
+            "`vendor` is not a release (\"1.92.0\" or \"1.92\"), `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`",
+        ),
+        (
+            "[domains.guest]\nmembers = [\"m\"]\nprofile = \"fast\"\n",
+            "SR1003",
+            "profile `fast` does not exist",
         ),
         (
             "[vendor]\n",

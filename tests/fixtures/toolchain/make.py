@@ -1,6 +1,6 @@
 # Writes the toolchain fixtures of subrosa: archives of components in the layout of the Rust dist, as gzip (the zlib
-# of Python) and as xz (`xz -6 -C none`, as the dist writes them), and `cases.txt`: each file that a sysroot takes from
-# an archive, with its mode and the SHA-256 of its bytes.
+# of Python) and as xz (`xz -6 -C none`, as the dist writes them), the archive of a custom toolchain, and `cases.txt`:
+# each file that a sysroot takes from an archive, with its mode and the SHA-256 of its bytes.
 import hashlib, io, os, subprocess, sys, tarfile, zlib
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
@@ -63,6 +63,26 @@ def tar(top, component, files):
     return buffer.getvalue()
 
 
+def sysroot(files, links):
+    # A whole sysroot at the top of its archive, with each directory, as `tar -C <sysroot> -c .` writes it.
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
+        entry(archive, ".", 0o755)
+        made = set()
+        for path in [path for path, _, _ in files] + [path for path, _ in links]:
+            parts = path.split("/")[:-1]
+            made.update("/".join(parts[:count + 1]) for count in range(len(parts)))
+        for path in sorted(made):
+            entry(archive, f"./{path}", 0o755)
+        for path, mode, text in files:
+            entry(archive, f"./{path}", mode, text.encode())
+        for path, target in links:
+            info = tarfile.TarInfo(f"./{path}")
+            info.type, info.linkname, info.mode, info.mtime = tarfile.LNKTYPE, f"./{target}", 0o644, 1153612800
+            archive.addfile(info)
+    return buffer.getvalue()
+
+
 def gzip(data):
     c = zlib.compressobj(6, zlib.DEFLATED, 31, 9)
     return c.compress(data) + c.flush()
@@ -83,5 +103,15 @@ for name, (top, component, files) in archives.items():
         at = data.index(f"{top}/{component}/share".encode())
         broken[at + 148] ^= 1
         open(os.path.join(out, "broken.tar.gz"), "wb").write(gzip(bytes(broken)))
+# The custom toolchain: the files of `rustc` with a standard library of `a`, the compiler under its name on Windows, and a
+# hard link of its LLVM.
+LLVM = "libLLVM.so.21.1-rust-1.99.1-stable"
+files = archives["rustc"][2] + archives["rust-std-a"][2][:1] + [("bin/rustc.exe", 0o755, "rustc.exe\n")]
+links = [(f"lib/rustlib/fixture/lib/{LLVM}", f"lib/{LLVM}")]
+open(os.path.join(out, "custom.tar.gz"), "wb").write(gzip(sysroot(files, links)))
+texts = {path: (mode, text) for path, mode, text in files}
+for path, (mode, text) in list(texts.items()) + [(path, texts[target]) for path, target in links]:
+    kind = "x" if mode & 0o111 else "f"
+    cases.append(f"custom {kind} {hashlib.sha256(text.encode()).hexdigest()} {path}")
 open(os.path.join(out, "cases.txt"), "w").write("\n".join(cases) + "\n")
 print("\n".join(cases))

@@ -78,7 +78,7 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
 4. Reject missing expected cases, unfinished work, failures (`SR5077` case, `SR5017` run) and late errors.
    `SR5047` means no match. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
    `SR5072` needs two failures alone and a pass after the named test with the same seed. Keep the failure.
-   `SR5085` means that no program of this host starts the tests of `--target`. Those units did not run.
+   `SR5085` means that no program of this host starts the tests of their target. Those units did not run.
    Its help names a bundle of the tests, `target/tests.tar`. A note says why there is none.
 5. For `--verify-reuse`, apply [the verification rules](verify-test-reuse.md).
    With `--no-run`, it verifies the reused compiles instead, under [the rules of a build](build-inputs.md).

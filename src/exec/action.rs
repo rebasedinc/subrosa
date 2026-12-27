@@ -87,7 +87,7 @@ pub(super) struct Exec<'p> {
     pub(super) doc_parts: bool,
     /// Whether the stable compiler writes symbol-ordered rows in a Stringdex search index.
     pub(super) native_doc_index: bool,
-    /// The target of the request, when this host is of another one.
+    /// The target of the bundle that it runs, when this host is of another one.
     pub(super) foreign: Option<String>,
     /// The tools of Xcode on a macOS host, with the SDK of `SDKROOT` when the user names one.
     pub(super) xcode: Option<Xcode>,

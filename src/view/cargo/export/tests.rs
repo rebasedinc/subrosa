@@ -5,9 +5,10 @@ use crate::{
     format::cfg::Condition,
     model::Names,
     project::{
-        EnvValue, GitRef, Patch, Profile, ProfileSettings, Settings, Source, TargetFlags, TestGroup, TestSettings,
-        Toolchain,
+        Domain, EnvValue, GitRef, Patch, Profile, ProfileSettings, Settings, Source, TargetFlags, TestGroup,
+        TestSettings, Toolchain,
     },
+    toolchain::Custom,
     view::{cargo::HeldLock, read::read},
 };
 
@@ -31,7 +32,7 @@ fn export_files<const N: usize>(
         settings,
         test: &TestSettings::default(),
         profiles: &[],
-        domains: 1,
+        domains: &[],
         solutions: false,
         release: None,
         held: &held,
@@ -209,7 +210,7 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
             ..TestSettings::default()
         },
         profiles: &profiles,
-        domains: 2,
+        domains: &[Domain::default(), Domain::default()],
         solutions: true,
         release: None,
         held: &HeldLock::default(),
@@ -288,15 +289,17 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
 }
 
 /// Contract: the export loses no need of built files without a word. With a locked nightly, each entry holds the keys
-/// that Cargo reads with `-Z bindeps`, and `rust-toolchain.toml` names the target of each file. A stable Cargo refuses
-/// the whole workspace for `artifact`. So with a locked stable, an entry keeps its library alone, and an entry with no
-/// `lib = true` leaves the manifest, `Cargo.lock`, and each feature that names it. No Cargo takes a file of the own
-/// package, a procedural macro, or one package by two names, so the first name that stays holds the package. Cargo
-/// accepts an optional second name until a feature activates it, so it stays, before the first name too. One line names
-/// each lost need and each optional second name at its entry, with what to do. Catches an export that loses the library
-/// too, a key or a value that Cargo refuses, a feature or a record of `Cargo.lock` that names no entry of a manifest, a
-/// name that Cargo refuses later with no word, and a line with no place. Oracle: the keys of RFC 3028, and what stock
-/// Cargo refuses, by hand.
+/// that Cargo reads with `-Z bindeps`, and `rust-toolchain.toml` names the target of each file but that of a custom
+/// toolchain, whose library is in no dist. The entry of a file from a lock domain with a `target` names that target. A
+/// stable Cargo refuses the whole workspace for `artifact`. So with a locked stable, an entry keeps its library alone,
+/// and an entry with no `lib = true` leaves the manifest, `Cargo.lock`, and each feature that names it. No Cargo takes
+/// a file of the own package, a procedural macro, or one package by two names, so the first name that stays holds the
+/// package. Cargo accepts an optional second name until a feature activates it, so it stays, before the first name too.
+/// One line names each lost need and each optional second name at its entry, with what to do. Catches an export that
+/// loses the library or the target of a domain, a key or a value that Cargo refuses, a toolchain file that stops each
+/// command of Cargo offline, a feature or a record of `Cargo.lock` that names no entry of a manifest, a name that Cargo
+/// refuses later with no word, and a line with no place. Oracle: the keys of RFC 3028, and what stock Cargo and rustup
+/// refuse, by hand.
 #[test]
 fn the_export_writes_or_names_each_need_of_built_files() {
     let files = |kinds: &str, target: &str, lib: bool| {
@@ -314,6 +317,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             &(files(r#""bin:Un-Pack""#, r#""target""#, false) + r#","optional":true"#),
         )
         .replace("normal", "build"),
+        own("guest", "normal", r#"{"member":"guest"}"#, &bin),
         dep("plug", &files(r#""proc-macro""#, "null", false)),
         own("also", "normal", r#"{"member":"root"}"#, r#","optional":true"#),
         own("root", "normal", r#"{"member":"root"}"#, ""),
@@ -325,9 +329,22 @@ fn the_export_writes_or_names_each_need_of_built_files() {
     let library = r#"{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}"#;
     let features =
         r#","features":[{"name":"pack","enables":["dep:also","dep:tool","gen/std","kit/std"]}],"feature-groups""#;
-    let view = view(&deps, "gen 1,kit 1,plug 1,tool 1", library).replace(r#","feature-groups""#, features);
+    let view = view(&deps, "gen 1,kit 1,plug 1,tool 1", library).replace(r#","feature-groups""#, features)
+        + r#"{"type":"package","name":"guest","dir":"guest","domain":"vm","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"guest","kind":"bin","path":"src/main.rs","edition":"2021"}]}
+{"type":"member","domain":"vm","name":"guest","deps":[]}
+"#;
     let view = read(&view).unwrap();
-    let native = "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\nalso = 8\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\nagain = 7\n";
+    let vm = Domain {
+        name: "vm".to_owned(),
+        toolchain: Some("vendor".to_owned()),
+        target: Some("riscv32im-risc0-zkvm-elf".to_owned()),
+        ..Domain::default()
+    };
+    let vendor = Custom {
+        release: crate::resolve::release("1.97.0").unwrap(),
+        archives: Vec::new(),
+    };
+    let native = "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\nalso = 8\nguest = 9\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\nagain = 7\n";
     let manifests = [("app/subrosa.toml".to_owned(), native.to_owned())];
     let names = names();
     let exported = |channel: &str| {
@@ -339,6 +356,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
                 targets: Vec::new(),
                 nightly: None,
             }),
+            toolchains: vec![("vendor".to_owned(), vendor.clone())],
             ..Settings::default()
         };
         let inputs = Inputs {
@@ -346,7 +364,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             settings: &settings,
             test: &TestSettings::default(),
             profiles: &[],
-            domains: 1,
+            domains: std::slice::from_ref(&vm),
             solutions: false,
             release: crate::resolve::release(channel),
             held: &HeldLock::default(),
@@ -385,11 +403,12 @@ fn the_export_writes_or_names_each_need_of_built_files() {
         "pack = [\"dep:also\", \"dep:tool\", \"gen/std\", \"kit/std\"]\n\n\
          [dependencies]\nalso = { version = \"0.1.0\", path = \"..\", package = \"root\", optional = true }\n\
          gen = { version = \"^1\", artifact = [\"cdylib\"] }\n\
+         guest = { version = \"0.1.0\", path = \"../guest\", artifact = [\"bin\"], target = \"riscv32im-risc0-zkvm-elf\" }\n\
          kit = { version = \"^1\", artifact = [\"bin\"], target = \"wasm32-unknown-unknown\", lib = true }\n\
          root = { version = \"0.1.0\", path = \"..\" }\n\n\
          [build-dependencies]\ntool = { version = \"^1\", optional = true, artifact = [\"bin:Un-Pack\"], target = \"target\" }\n"
     );
-    assert_eq!(locked, ["app", "gen", "kit", "root", "tool"]);
+    assert_eq!(locked, ["app", "gen", "guest", "kit", "root", "tool"]);
     assert!(
         toolchain.ends_with("\ntargets = [\"wasm32-unknown-unknown\"]\n"),
         "{toolchain}"
@@ -416,7 +435,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
          [dependencies]\nalso = { version = \"0.1.0\", path = \"..\", package = \"root\", optional = true }\n\
          kit = { version = \"^1\" }\nroot = { version = \"0.1.0\", path = \"..\" }\n"
     );
-    assert_eq!(locked, ["app", "kit", "root"]);
+    assert_eq!(locked, ["app", "guest", "kit", "root"]);
     assert!(toolchain.ends_with("\nchannel = \"1.90.0\"\n"), "{toolchain}");
     let help = "build `app` with `sr`, or give `[toolchain] channel` a nightly and run `sr export`";
     assert_eq!(
@@ -425,6 +444,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             left(1, "the artifact dependency `gen`", help),
             left(2, "`artifact` of the dependency `kit`, and keeps its library", help),
             left(5, "the artifact dependency `tool`", help),
+            left(9, "the artifact dependency `guest`", help),
             left(3, "the artifact dependency `plug`", help),
             also(),
             left(4, "the artifact dependency `twin`", help),
@@ -447,7 +467,7 @@ fn a_project_with_no_cargo_form_gives_sr3014_and_no_file() {
         settings: &settings,
         test: &TestSettings::default(),
         profiles: &[],
-        domains: 1,
+        domains: &[],
         solutions: false,
         release: None,
         held: &HeldLock::default(),
@@ -683,7 +703,7 @@ fn the_export_binds_the_edge_of_a_record_to_a_member() {
         settings: &settings,
         test: &TestSettings::default(),
         profiles: &[],
-        domains: 1,
+        domains: &[],
         solutions: false,
         release: None,
         held: &held,
@@ -782,7 +802,7 @@ fn the_export_leaves_a_cargo_fuzz_workspace_to_its_own_files() {
         settings: &settings,
         test: &TestSettings::default(),
         profiles: &[],
-        domains: 3,
+        domains: &[],
         solutions: false,
         release: None,
         held: &held,
@@ -822,7 +842,7 @@ fn the_export_keeps_a_cargo_fuzz_member_of_the_root_workspace() {
         settings: &settings,
         test: &TestSettings::default(),
         profiles: &[],
-        domains: 1,
+        domains: &[],
         solutions: false,
         release: None,
         held: &held,

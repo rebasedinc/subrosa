@@ -3178,6 +3178,78 @@ fn each_unit_takes_the_settings_of_its_class() {
     assert!(dev.iter().all(|id| !test.contains(id)), "{dev:?} {test:?}");
 }
 
+/// Contract: each member of a lock domain with a `target` and a `profile` builds with both in each command, with each crate
+/// that it links, also for a build script that reads it. A program of a third party that its own build script runs stays on
+/// the host. A library of the domain that a crate of another domain links takes those of that crate, and one compiler
+/// builds both, so no edge is SR4033. A build of each member, as `sr ci` makes it, thus holds the units of the application
+/// and no other one. Catches a program for a bare machine that `sr ci` or a build script builds for the host, a generator
+/// that this host cannot start, a guest program that a debug build makes slow, two programs from two commands, and a
+/// program with the flags of the fuzzer. Oracle: the built-in table of the profiles, by hand.
+#[cfg(unix)]
+#[test]
+fn the_members_of_a_domain_take_its_target_and_its_profile() {
+    let scratch = planning(&[
+        (
+            "subrosa.toml",
+            "[workspace]\nmembers = [\"app\", \"codec\", \"guest\"]\n\n\
+             [domains.guest]\nmembers = [\"codec\", \"guest\"]\ntarget = \"thumbv7em-none-eabi\"\nprofile = \"release\"\n",
+        ),
+        (
+            "app/subrosa.toml",
+            "[package]\nname = \"app\"\n\n[deps]\ncodec = true\nguest = { artifact = \"bin\" }\n",
+        ),
+        ("app/src/lib.rs", ""),
+        ("codec/subrosa.toml", "[package]\nname = \"codec\"\n"),
+        ("codec/src/lib.rs", ""),
+        (
+            "guest/subrosa.toml",
+            "[package]\nname = \"guest\"\n\n[deps]\ncodec = true\n",
+        ),
+        ("guest/src/main.rs", ""),
+    ]);
+    suffixed(&scratch, "");
+    let built = |packages: &[&str], profile: &str| {
+        let request = crate::plan::Request {
+            packages: packages.iter().map(|&name| name.to_owned()).collect(),
+            profile: profile.to_owned(),
+            ..crate::plan::Request::default()
+        };
+        // The triple is the fourth word of a unit.
+        let line =
+            |(unit, _, settings): (String, B3, String)| format!("{} {settings}", unit.split(' ').nth(3).unwrap());
+        let mut lines: Vec<String> = plan(&scratch, &request).into_iter().map(line).collect();
+        lines.sort();
+        lines
+    };
+    let release = "3 none off auto unwind []";
+    let guest = [
+        format!("thumbv7em-none-eabi codec/codec Lib Target: {release}"),
+        format!("thumbv7em-none-eabi guest/guest Bin Target: {release}"),
+    ];
+    let dev = "0 full off auto unwind overflow assert []";
+    let app = ["app/app", "codec/codec"].map(|krate| format!("x86_64-unknown-test {krate} Lib Target: {dev}"));
+    assert_eq!(built(&["app"], "dev"), [&guest[..], &app].concat());
+    assert_eq!(built(&[], "dev"), [&guest[..], &app].concat());
+    // The fuzzer instruments the application alone.
+    let fuzzed = built(&["app"], "fuzz");
+    assert!(guest.iter().all(|line| fuzzed.contains(line)), "{fuzzed:?}");
+    let script = "[package]\nname = \"app\"\n\n[build-deps]\nguest = { artifact = \"bin\" }\n";
+    scratch.write("app/subrosa.toml", script);
+    scratch.write("app/build.rs", "");
+    // The build script of the guest runs a generator, which is no member of the domain.
+    let runs = "[package]\nname = \"guest\"\n\n[deps]\ncodec = true\n\n\
+                [build-deps]\ngen = { path = \"../vendor/gen\", artifact = \"bin\" }\n";
+    scratch.write("guest/subrosa.toml", runs);
+    scratch.write("guest/build.rs", "");
+    let generator = "[package]\nname = \"gen\"\nversion = \"1.0.0\"\nedition = \"2021\"\n";
+    scratch.write("vendor/gen/Cargo.toml", generator);
+    scratch.write("vendor/gen/src/main.rs", "");
+    let read = built(&["app"], "dev");
+    assert!(guest.iter().all(|line| read.contains(line)), "{read:?}");
+    let generator = "x86_64-unknown-test gen/gen Bin Host: 0 none off auto unwind []";
+    assert!(read.iter().any(|line| line == generator), "{read:?}");
+}
+
 /// Contract: each native `debug` level lowers to the `-C debuginfo` value that Cargo gives for its Cargo form. Catches
 /// a level that lowers to `full`. Oracle: `cargo build -v` of the pinned Cargo (1.101.0-nightly, 2026-11-22), by hand:
 /// `1` for `limited`, `2` for `full`, and `line-directives-only` for its name. Cargo gives no `-C debuginfo` for `0`,

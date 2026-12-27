@@ -399,7 +399,7 @@ impl<'e> Trees<'e> {
                 };
                 match failed {
                     archive::Failed::Length(length) if file => refused(&format_args!(
-                        "the compressed archive holds {length} bytes, more than its opening length or 512 MiB"
+                        "the compressed archive holds {length} bytes, more than its opening length or 1 GiB"
                     )),
                     failed => failed.diagnostic(shown, |why| refused(&why)),
                 }

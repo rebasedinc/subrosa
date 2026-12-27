@@ -1,0 +1,14 @@
+[workspace]
+members = []
+
+[toolchains.vendor]
+release = "1.97.0"
+
+[toolchains.vendor.archives.x86_64-unknown-linux-gnu]
+url = "https://example.com/x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+[domains.guest]
+members = []
+toolchain = "vendor"
+profile = "release"

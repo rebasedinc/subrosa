@@ -86,9 +86,9 @@ impl Query for Explained {
         if !external {
             return Ok(whys);
         }
-        let selection = cx.get::<project::Selected>(root).await?;
-        let pin = lock.build.as_deref().or(selection.pin.as_ref());
-        let default = bounded(&request, pin.map(|pin| &pin.release));
+        let selected = cx.get::<project::Selected>(root).await?;
+        let named = cx.get::<project::DomainCompiler>(&(root.clone(), *domain)).await?;
+        let default = bounded(&request, (*named).as_ref().unwrap_or(&selected).release());
         // Each version of the lock pinned gives the lock again, with the requirement of each edge.
         let (mut pinned, mut kept) = (Prefer::default(), Prefer::default());
         for package in &lock.packages {

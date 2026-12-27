@@ -163,14 +163,18 @@ impl Project {
 }
 
 /// One lock and one dependency policy.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Domain {
     /// The directory of an independent workspace. Its path dependencies resolve in the caller's domain.
     pub root: Option<String>,
     /// `default` for the workspace's own, otherwise the `[domains.<name>]` name.
     pub name: String,
-    /// The channel of its own compiler. `None` for that of the project.
+    /// The channel or the custom toolchain of its own compiler. `None` for the compiler of the project.
     pub toolchain: Option<String>,
+    /// The target of its members. `None` for the target of the command.
+    pub target: Option<String>,
+    /// The profile of its programs. `None` for the profile of the command.
+    pub profile: Option<String>,
     /// Its shared requirements: `[workspace.deps]`, or the domain's `deps`.
     pub requirements: Vec<Requirement>,
 }
@@ -760,7 +764,7 @@ pub struct DepSpec {
 pub struct Artifacts {
     /// The requested kinds, each with an optional crate name.
     pub kinds: Vec<(CrateKind, Option<Sym>)>,
-    /// `host`, a target name, or the consumer's target when absent.
+    /// `host`, or a target name. `None` for the target of its domain, else of the consumer.
     pub target: Option<Sym>,
     /// Whether the entry also links its ordinary Rust library.
     pub lib: bool,
@@ -1000,6 +1004,8 @@ pub struct Settings {
     pub targets: Vec<TargetFlags>,
     /// `[toolchain]`.
     pub toolchain: Option<Toolchain>,
+    /// `[toolchains]`: each custom toolchain, by name.
+    pub toolchains: Vec<(String, toolchain::Custom)>,
     /// `[patch]`: replacement sources by package name.
     pub patches: Vec<Patch>,
     /// `[registries]`: each alternative registry, by name, and the URL of its sparse index.
@@ -1770,10 +1776,18 @@ impl Query for DomainCompiler {
         let Some(channel) = &named.toolchain else {
             return Ok(None);
         };
-        let file = crate::resolve::file(*domain, &named.name);
+        let custom = outline.custom(*domain).cloned();
+        let pin = match custom {
+            Some(_) => None,
+            None => {
+                let file = crate::resolve::file(*domain, &named.name);
+                crate::resolve::pinned(cx, root, &file, Some(channel)).await?
+            }
+        };
         Ok(Some(toolchain::Selection {
             channel: Some(channel.clone()),
-            pin: crate::resolve::pinned(cx, root, &file, Some(channel)).await?,
+            pin,
+            custom,
             ..toolchain::Selection::default()
         }))
     }
@@ -1803,10 +1817,9 @@ async fn selection(
     }
     let mut selection = toolchain::Selection {
         channel,
-        pin: None,
         std,
         components,
-        rustup: None,
+        ..toolchain::Selection::default()
     };
     // A trial takes the sysroot of rustup that serves it, with no lock record, so it needs no dist.
     if let Some(selected) = rustup {
@@ -2700,10 +2713,9 @@ impl Query for Load {
             return Err(errors);
         }
         let mut domains = vec![Domain {
-            root: None,
             name: "default".to_owned(),
-            toolchain: None,
             requirements: draft.requirements.clone(),
+            ..Domain::default()
         }];
         for domain in draft.workspace.iter().flat_map(|workspace| &workspace.domains) {
             if let Some(dir) = &domain.root
@@ -2723,6 +2735,8 @@ impl Query for Load {
                 root: domain.root.clone(),
                 name: domain.name.clone(),
                 toolchain: domain.toolchain.clone(),
+                target: domain.target.clone(),
+                profile: domain.profile.clone(),
                 requirements: domain.requirements.clone(),
             });
         }
@@ -2764,6 +2778,22 @@ impl Outline {
     /// Native domains share a workspace unless they declare their own root.
     pub(crate) fn workspace(&self, domain: usize) -> usize {
         if self.domains[domain].root.is_some() { domain } else { 0 }
+    }
+
+    /// The custom toolchain that `domain` names. `None` for a domain with a channel of Rust.
+    pub(crate) fn custom(&self, domain: usize) -> Option<&toolchain::Custom> {
+        let named = self.domains[domain].toolchain.as_ref()?;
+        let (_, custom) = self.settings.toolchains.iter().find(|(name, _)| name == named)?;
+        Some(custom)
+    }
+
+    /// The declared targets of `domain`: `[toolchain] targets`. A domain with a custom toolchain has none, because only its
+    /// own `rustc` knows its target.
+    pub(crate) fn targets(&self, domain: usize) -> &[String] {
+        match &self.settings.toolchain {
+            Some(toolchain) if self.custom(domain).is_none() => &toolchain.targets,
+            _ => &[],
+        }
     }
 
     /// Each workspace has one Cargo lock, even when it contains several native domains.

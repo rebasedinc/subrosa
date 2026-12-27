@@ -46,7 +46,8 @@ pub(crate) struct Inputs<'i> {
     pub(crate) test: &'i TestSettings,
     /// Each built-in profile, then each custom profile ([`profiles`]).
     pub(crate) profiles: &'i [Resolved],
-    pub(crate) domains: usize,
+    /// Each lock domain, the default one first.
+    pub(crate) domains: &'i [project::Domain],
     /// Whether a lock holds a solution other than `default`.
     pub(crate) solutions: bool,
     /// The locked release: that of the build toolchain of `subrosa.lock`, else that of a root `[toolchain] channel` that
@@ -77,13 +78,22 @@ impl<'i> Inputs<'i> {
             settings: &outline.settings,
             test,
             profiles,
-            domains: outline.domains.len(),
+            domains: &outline.domains,
             solutions: locks.iter().any(|lock| !lock.solutions.is_empty()),
             release: (locks.first().and_then(|lock| lock.build.as_ref()))
                 .map(|build| build.release.clone())
                 .or_else(|| crate::resolve::release(channel?)),
             held,
         }
+    }
+
+    /// The lock domain of the member of `view` that a dependency names.
+    fn domain(&self, view: &View, target: &Target) -> Option<&'i project::Domain> {
+        let Target::Member(name) = target else {
+            return None;
+        };
+        let member = view.members.iter().find(|member| member.name == *name)?;
+        self.domains.iter().find(|domain| domain.name == member.domain)
     }
 
     /// Whether the locked toolchain is a nightly. Only its Cargo reads `artifact`, and only with `-Z bindeps`.
@@ -209,7 +219,7 @@ pub(crate) fn export(
 /// another package, so it keeps no fuzz crate and no dependency that only a fuzz crate declares, and a member of fuzz
 /// crates alone is no Cargo member. An entry whose built files Cargo cannot take ([`refused`]) keeps its library alone,
 /// and an entry with no `lib = true` leaves, as each second name of a package ([`renamed`]) does that is not optional. A
-/// feature keeps no item of an entry that left.
+/// feature keeps no item of an entry that left. Cargo knows no target of a domain, so the entry of a built file names it.
 /// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
 /// lock again.
 fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
@@ -233,9 +243,14 @@ fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
     for (package, native) in declared.filter(|(package, _)| package.member) {
         let second = renamed((view, &lookup), inputs, native);
         package.deps.retain(|dep| dep.optional || !second.contains(&dep));
-        package.deps.retain_mut(|dep| match refused(inputs, native, dep) {
-            Some(_) => dep.artifact.take().is_some_and(|files| files.lib),
-            None => true,
+        package.deps.retain_mut(|dep| {
+            if refused(inputs, native, dep).is_some() {
+                return dep.artifact.take().is_some_and(|files| files.lib);
+            }
+            if let Some(files) = dep.artifact.as_mut().filter(|files| files.target.is_none()) {
+                files.target = (inputs.domain(view, &dep.target)).and_then(|domain| domain.target.clone());
+            }
+            true
         });
         if package.separate {
             apart.push((package.dir.clone(), package.name.clone()));
@@ -506,11 +521,18 @@ impl<'v> Form<'v> {
                     "{HEADER}[toolchain]\nchannel = {}\n",
                     toml::quote(toolchain.channel.as_ref()?)
                 );
-                // rustup installs the standard library of the target of each built file too.
+                // rustup installs the standard library of the target of each built file too. No dist holds that of a custom
+                // toolchain: rustup would ask for it in each command of Cargo, and fail with no network.
                 let mut targets = toolchain.std.clone();
+                let custom = |dep: &&Dep| {
+                    let domain = inputs.domain(view, &dep.target);
+                    let named = domain.and_then(|domain| domain.toolchain.as_ref());
+                    (inputs.settings.toolchains.iter()).any(|(name, _)| Some(name) == named)
+                };
                 let deps = (view.packages.iter())
                     .filter(|package| package.member)
-                    .flat_map(|package| &package.deps);
+                    .flat_map(|package| &package.deps)
+                    .filter(|dep| !custom(dep));
                 for target in deps.filter_map(|dep| dep.artifact.as_ref()?.target.as_ref()) {
                     if !matches!(target.as_str(), "host" | "target") && !targets.contains(target) {
                         targets.push(target.clone());
@@ -1264,8 +1286,8 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
         .map(|member| member.domain.as_str())
         .filter(|domain| !kept.contains(domain))
         .collect();
-    if inputs.domains.saturating_sub(gone.len()) > 1 {
-        let cargo = "Cargo builds each member in one workspace, with one lock and one compiler.";
+    if inputs.domains.len().saturating_sub(gone.len()) > 1 {
+        let cargo = "Cargo builds each member in one workspace, with one lock, one compiler and one profile.";
         lines.push(left_out(root, "`[domains]`", cargo));
     }
     if inputs.solutions {

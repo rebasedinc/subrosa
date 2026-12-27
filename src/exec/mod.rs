@@ -737,15 +737,28 @@ async fn executor<'p>(
         (!tests.coverage.is_empty(), tests.fuzz.is_some())
     });
     let outline = cx.get::<project::Load>(root).await?;
-    let base = crate::plan::profile::chain(&outline.settings.profiles, &request.profile).map(|(base, ..)| base);
-    let refused = match (asked && !instrumented, fuzzed && base != Some("fuzz")) {
-        (true, _) => Some(("coverage", "sr test --coverage <format>", "coverage")),
-        (_, true) => Some(("fuzzing", "sr fuzz", "fuzz")),
+    // A lock domain can name the profile of its crates in place of the command.
+    let mut domains = (units.roots.iter()).map(|root| &outline.domains[units.units[root.index()].compiler]);
+    let fuzzes = |domain: &&project::Domain| {
+        let profile = domain.profile.as_ref().unwrap_or(&request.profile);
+        let chain = crate::plan::profile::chain(&outline.settings.profiles, profile);
+        chain.is_some_and(|(base, ..)| base == "fuzz")
+    };
+    let refused = match (asked && !instrumented, fuzzed) {
+        (true, _) => Some((domains.next(), "coverage", "sr test --coverage <format>", "coverage")),
+        (_, true) => {
+            (domains.find(|domain| !fuzzes(domain))).map(|domain| (Some(domain), "fuzzing", "sr fuzz", "fuzz"))
+        }
         _ => None,
     };
-    if let Some((what, command, builtin)) = refused {
-        let message = format!("the profile `{}` instruments no unit for {what}", request.profile);
-        let help = format!("run `{command}` with no `--profile`, or name a profile that inherits `{builtin}`");
+    if let Some((domain, what, command, builtin)) = refused {
+        let own = domain.and_then(|domain| Some((&domain.name, domain.profile.as_ref()?)));
+        let profile = own.map_or(&request.profile, |(_, profile)| profile);
+        let message = format!("the profile `{profile}` instruments no unit for {what}");
+        let help = match own {
+            Some((name, _)) => format!("`[domains.{name}]` names this profile: put the package into another domain"),
+            None => format!("run `{command}` with no `--profile`, or name a profile that inherits `{builtin}`"),
+        };
         return Err(vec![Diagnostic::error("SR4026", message).help(help)]);
     }
     let (mut compilers, mut toolchains) = (Vec::new(), Vec::new());
@@ -970,7 +983,7 @@ async fn scope<'p>(
         compilers,
         doc_parts: false,
         native_doc_index: false,
-        foreign: foreign(request.target.as_ref()),
+        foreign: None,
         xcode,
         apple_drivers,
         named,
@@ -1652,10 +1665,8 @@ pub(crate) fn store_error(error: &std::io::Error) -> Diagnostic {
 }
 
 /// `target`, when this host is of another target.
-fn foreign(target: Option<&String>) -> Option<String> {
-    target
-        .filter(|target| crate::toolchain::host().as_ref() != Some(target))
-        .cloned()
+fn foreign(target: &str) -> Option<String> {
+    (crate::toolchain::host().as_deref() != Some(target)).then(|| target.to_owned())
 }
 
 /// The request's final-artifact directory in the output directory `out` ([`crate::project::Root::out`]). Uses

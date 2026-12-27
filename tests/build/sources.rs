@@ -2063,7 +2063,7 @@ fn a_cold_build_downloads_each_tree_that_its_plan_reads() {
     assert_eq!(
         fresh(Some(&longer)),
         "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the archive has the checksum \
-         sha256:00265660d20046871d3d1856b0aeafbe1545807b5b5748120cbdb2ec188568bf, and the lock names \
+         sha256:00265660d20046871d3d1856b0aeafbe1545807b5b5748120cbdb2ec188568bf, not \
          sha256:9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
     );
     let gone = fresh(None);
@@ -2238,8 +2238,7 @@ fn a_cold_build_downloads_each_tree_that_its_plan_reads() {
     let refused = build("four");
     let stderr = String::from_utf8_lossy(&refused.stderr).replace("\r\n", "\n");
     let first = format!(
-        "error[SR4008]: the archive of `util 0.1.0` is refused: the archive has the checksum sha256:{}, and the lock \
-         names sha256:{}",
+        "error[SR4008]: the archive of `util 0.1.0` is refused: the archive has the checksum sha256:{}, not sha256:{}",
         sha256(&altered),
         sha256(&genuine)
     );
@@ -2366,7 +2365,7 @@ fn a_cold_locked_fetch_reads_no_index() {
 }
 
 /// A locked fetch reads Cargo's sparse crates.io archive through the lock checksum.
-/// A changed archive or one over 512 MiB cannot publish a tree. A replacement index must supply its own archive.
+/// A changed archive or one over 1 GiB cannot publish a tree. A replacement index must supply its own archive.
 /// An unusable cache directory still permits the online request to crates.io. A local proxy records that request.
 /// An offline fetch reports the native cache-open error when the host distinguishes it from a missing file.
 /// The source digest comes from the vendored cfg-if archive, extracted with tar and hashed with sha256sum.
@@ -2423,12 +2422,12 @@ fn a_locked_fetch_reuses_only_the_verified_crates_io_archive() {
     assert!(!scratch.0.join("corrupt").join(tree).exists());
     assert_eq!(fs::read(&file).unwrap(), changed);
 
-    fs::File::create(&file).unwrap().set_len((512 << 20) + 1).unwrap();
+    fs::File::create(&file).unwrap().set_len((1 << 30) + 1).unwrap();
     let oversized = fetch("oversized", public);
     assert_eq!(oversized.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&oversized.stderr).starts_with(
-        "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the compressed archive holds 536870913 bytes, \
-         more than its opening length or 512 MiB"
+        "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the compressed archive holds 1073741825 bytes, \
+         more than its opening length or 1 GiB"
     ));
     assert!(!scratch.0.join("oversized").join(tree).exists());
 

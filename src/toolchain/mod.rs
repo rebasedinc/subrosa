@@ -106,6 +106,15 @@ impl Toolchain {
             .map(|name| Path::new(name).display())
     }
 
+    /// The help for a part that the archive of a custom toolchain lacks. `None` for another toolchain.
+    fn archive(&self) -> Option<String> {
+        let custom = self.installed.iter().find(|component| component.whole)?;
+        let (name, host) = (&custom.name, &custom.target);
+        Some(format!(
+            "name an archive that holds it in `[toolchains.{name}.archives.{host}]`"
+        ))
+    }
+
     /// SR2003 for the standard library of `target`, which it lacks. Where Rust has none `published`, subrosa lacks the
     /// sources of one.
     fn lacks(&self, target: &str, published: bool) -> Diagnostic {
@@ -115,7 +124,8 @@ impl Toolchain {
             Some(toolchain) => {
                 format!("run `rustup component add rust-src --toolchain {toolchain}`, and subrosa builds the library")
             }
-            None => format!("install it, or `rust-src`, in the sysroot `{}`", self.sysroot.display()),
+            None => (self.archive())
+                .unwrap_or_else(|| format!("install it, or `rust-src`, in the sysroot `{}`", self.sysroot.display())),
         };
         let message = format!("the toolchain `{name}` has no standard library for `{target}`");
         Diagnostic::error("SR2003", message).help(help)
@@ -210,6 +220,9 @@ pub struct Selection {
     /// The record of the build toolchain in `subrosa.lock`. subrosa installs the toolchain that it names,
     /// unless a machine key names a local toolchain for it, or rustup holds it.
     pub pin: Option<lock::Toolchain>,
+    /// The custom toolchain that `channel` names. It has no `pin`, because the manifest names each archive. subrosa installs
+    /// it, unless a machine key names a local toolchain for it.
+    pub custom: Option<Custom>,
     /// The targets of the root `[toolchain]` `targets` and `std`, sorted. A trial, which has no lock record, takes a
     /// sysroot of rustup only with the standard library of each.
     pub std: Vec<String>,
@@ -218,6 +231,24 @@ pub struct Selection {
     /// The sysroot that rustup installed for the release that rustup selects for a trial (overview §3.3, "Trial"),
     /// which the trial takes with no lock record. `None` for a native root.
     pub rustup: Option<PathBuf>,
+}
+
+/// A custom toolchain: a build of rustc that no dist of Rust holds, such as that of a vendor of a virtual machine. The
+/// root `[toolchains.<name>]` pins it, and a lock domain selects it by its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Custom {
+    /// The release of its `rustc`, with no suffix such as `-dev`.
+    pub release: Version,
+    /// The archive of its sysroot for each host, by the triple of the host.
+    pub archives: Vec<(String, Archive)>,
+}
+
+impl Selection {
+    /// The release of its compiler that the lock or the manifest names.
+    pub(crate) fn release(&self) -> Option<&Version> {
+        let custom = || self.custom.as_ref().map(|custom| &custom.release);
+        self.pin.as_ref().map(|pin| &pin.release).or_else(custom)
+    }
 }
 
 /// The toolchain of a selection, with the facts of its host and of one target.
@@ -368,7 +399,8 @@ pub(crate) enum Tool {
 /// # Errors
 ///
 /// SR2005 for a toolchain that has none. Its help for a sysroot that rustup installed, which holds the channel manifest
-/// of rustup, gives both the managed tool and the command that adds the component to rustup.
+/// of rustup, gives both the managed tool and the command that adds the component to rustup. A custom toolchain can have no
+/// Clippy, so its help also gives the key that takes a package out of the root lints.
 pub(crate) async fn tool(
     cx: &mut Cx<'_>,
     (selection, toolchain): (&Selection, &Toolchain),
@@ -386,7 +418,11 @@ pub(crate) async fn tool(
         if cx.get::<inputs::PathKind>(&path).await?.is_some() {
             return Ok(Tool::Local(path));
         }
-        let name = toolchain.sysroot.display().to_string();
+        let name = match &toolchain.origin {
+            // A Rust release that subrosa installed has a `pin`, so this is a custom toolchain.
+            Origin::Installed(name) => name.clone(),
+            Origin::Local(_) => toolchain.sysroot.display().to_string(),
+        };
         let help = match toolchain.rustup() {
             Some(dir) => {
                 let tool = if component == "clippy" {
@@ -398,7 +434,13 @@ pub(crate) async fn tool(
                     "run `rustup component add {component} --toolchain {dir}` or use `sr toolchain run {tool} -- <args>` for a managed copy"
                 )
             }
-            None => format!("install its `{component}` component"),
+            None => match toolchain.archive() {
+                Some(help) if component == "clippy" => {
+                    format!("{help}, or set `[lints] workspace = false` in each package that it compiles")
+                }
+                Some(help) => help,
+                None => format!("install its `{component}` component"),
+            },
         };
         return Err(no(&name, help));
     };
@@ -815,7 +857,8 @@ pub struct Identity {
 /// What the identity of a toolchain rests on, beside the output of `rustc -vV`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Basis {
-    /// subrosa installed it: the SHA-256 of the gzip archive of its `rustc`, which its channel manifest names.
+    /// subrosa installed it: the SHA-256 of the gzip archive of its `rustc`, which its channel manifest names, or of the
+    /// archive of a custom toolchain.
     Installed(Sha256),
     /// A local toolchain: the digest of its `rustc` binary, and of its distribution manifest. With no
     /// manifest, no other machine can name it, so only this machine can trust it.
@@ -1017,7 +1060,8 @@ impl Query for Find {
         let release = release.ok_or_else(|| unreadable("it names no release"))?;
         let host = field(&verbose, "host").ok_or_else(|| unreadable("it names no host"))?;
         let host = host.to_owned();
-        let basis = match installed.iter().find(|component| component.name == "rustc") {
+        let compiler = |component: &&Component| component.whole || component.name == "rustc";
+        let basis = match installed.iter().find(compiler) {
             Some(rustc) => Basis::Installed(rustc.archives.gzip.hash),
             None => {
                 let binary = *cx.get::<Digest>(&located.rustc).await?;
@@ -1039,6 +1083,18 @@ impl Query for Find {
                 Basis::Local { binary, manifest }
             }
         };
+        let plain = Version::new(release.major, release.minor, release.patch);
+        if let (Some(custom), Origin::Installed(name)) = (&selection.custom, &located.origin)
+            && custom.release != plain
+        {
+            let message = format!(
+                "the archive of `{name}` for `{host}` holds rustc {release}, not rustc {}",
+                custom.release
+            );
+            let help =
+                format!("set `release = \"{plain}\"` in `[toolchains.{name}]`, or name an archive of the release");
+            return Err(vec![Diagnostic::error("SR2004", message).help(help)]);
+        }
         let identity = Identity { verbose, basis };
         // rustc writes `unknown` when it was built without a commit.
         let date = identity.field("commit-date").filter(|&date| date != "unknown");
@@ -1075,10 +1131,13 @@ impl Query for Find {
 persist!(Selection {
     channel,
     pin,
+    custom,
     std,
     components,
     rustup
 });
+
+persist!(Custom { release, archives });
 
 impl Persist for Origin {
     fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {

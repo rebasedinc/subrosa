@@ -4,14 +4,9 @@ use std::{io, sync::Arc};
 
 use crate::{
     diagnostic::Diagnostic,
-    digest::{self, Sha256},
+    digest::Sha256,
     engine::{Cx, Failure, inputs::PathKind},
-    format::{
-        lock,
-        semver::Version,
-        state::{Decoder, Persist, Writer, persist},
-        toml,
-    },
+    format::{lock, semver::Version, state::persist, toml},
     source::{Location, Origins},
     store::{Notes, Store},
     sys::net::client::{Class, Method},
@@ -35,15 +30,18 @@ pub struct Archives {
     pub xz: Option<Archive>,
 }
 
-/// One component of a toolchain in a channel manifest: its package, its target, and its archives.
+/// One component of a toolchain: its package, its target, and its archives. A channel manifest names each component of a
+/// Rust release. A custom toolchain is one component.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
-    /// Its package, after `renames`: `rustc`, `rust-std`, or `clippy-preview`.
+    /// Its package, after `renames`: `rustc`, `rust-std`, or `clippy-preview`. The name of a custom toolchain.
     pub name: String,
     /// Its target, `*` for a component of no target, such as `rust-src`.
     pub target: String,
     /// Its archives.
     pub archives: Archives,
+    /// Whether its archive holds a whole sysroot at its top, as that of a custom toolchain does.
+    pub whole: bool,
 }
 
 impl Component {
@@ -103,6 +101,7 @@ pub fn component(document: &toml::Document<'_>, component: &str, target: &str) -
             gzip,
             xz: archive("xz_url", "xz_hash")?,
         },
+        whole: false,
     }))
 }
 
@@ -291,22 +290,11 @@ async fn read(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Result<Vec<u8>, F
 
 persist!(Archive { url, hash });
 
-impl Persist for Component {
-    fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
-        self.name.encode(e);
-        self.target.encode(e);
-        self.archives.gzip.encode(e);
-        self.archives.xz.encode(e);
-    }
+persist!(Archives { gzip, xz });
 
-    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
-        Some(Self {
-            name: String::decode(d)?,
-            target: String::decode(d)?,
-            archives: Archives {
-                gzip: Archive::decode(d)?,
-                xz: Persist::decode(d)?,
-            },
-        })
-    }
-}
+persist!(Component {
+    name,
+    target,
+    archives,
+    whole
+});

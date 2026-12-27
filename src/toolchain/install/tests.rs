@@ -87,6 +87,7 @@ fn component(name: &str, target: &str, (archive, bytes): (&str, &str), xz: bool)
             gzip: at(&format!("{archive}.tar.gz"), bytes),
             xz: xz.then(|| at(&format!("{archive}.tar.xz"), &format!("{archive}.tar.xz"))),
         },
+        whole: false,
     }
 }
 
@@ -283,7 +284,7 @@ fn a_component_installs_once_for_each_store_and_each_file_once() {
     let store = Store::new(scratch.0.join("hardlinks"));
     let files = store.toolchains("files");
     let budget = Runtime::new().unwrap().run(async |context| context.buffers().clone());
-    let mut extract = super::Extract::new(budget, &store, "component", None);
+    let mut extract = super::Extract::new(budget, &store, ("component", false), None);
     use crate::format::tar::{Entry, Event, Kind};
     for (path, kind, body, target) in [
         ("archive/component/lib/a", Kind::File, &b"shared"[..], ""),
@@ -329,7 +330,7 @@ fn a_component_installs_once_for_each_store_and_each_file_once() {
         let store = Store::new(scratch.0.join("vanished"));
         let files = store.toolchains("files");
         let budget = Runtime::new().unwrap().run(async |context| context.buffers().clone());
-        let mut extract = super::Extract::new(budget, &store, "component", None);
+        let mut extract = super::Extract::new(budget, &store, ("component", false), None);
         let entry = Entry {
             path: b"archive/component/lib/a",
             kind: Kind::File,
@@ -494,7 +495,7 @@ fn an_archive_that_does_not_verify_or_unpack_writes_no_record() {
             .note(format!("subrosa downloaded it from `{url}`, and wrote no record of it")),
         ]
     };
-    let checksum = format!("the archive has the checksum {actual}, and the lock names {expected}");
+    let checksum = format!("the archive has the checksum {actual}, not {expected}");
     assert_eq!(error, refused(&checksum, &shown));
     let broken = component("rust-std", "a", ("broken", "broken.tar.gz"), false);
     let error = installed(&store, &dist, broken.clone()).join().unwrap().unwrap_err();
@@ -508,6 +509,55 @@ fn an_archive_that_does_not_verify_or_unpack_writes_no_record() {
         .map(|(path, ..)| path)
         .collect();
     assert_eq!(names, locks);
+}
+
+/// Contract: the archive of a custom toolchain holds a whole sysroot at its top, as `tar -C <sysroot> .` writes it, and its
+/// view holds each file of that archive and no other one. The install needs no dist. An archive with no `bin/rustc` at its
+/// top, such as one in the form of the Rust dist, is SR2004, and the store gets no record and no file of it.
+/// Catches a path that keeps its `./`, a lost hard link, a list of rustup that names no component, a refusal for want of
+/// the key `dist`, and a view with no compiler. Oracle: `cases.txt` of `make.py`, and the log of the origin.
+#[test]
+fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
+    let scratch = Scratch::new("custom");
+    let store = scratch.0.join("store");
+    let (url, log) = served(std::time::Duration::ZERO);
+    let view = |archive: &str| {
+        let url = format!("{url}/dist/{DATE}/{archive}.tar.gz");
+        let hash = Sha256::of(&fs::read(fixture(&format!("{archive}.tar.gz"))).unwrap());
+        let custom = Component {
+            name: "vendor".to_owned(),
+            target: "x86_64-unknown-test".to_owned(),
+            archives: Archives {
+                gzip: Archive { url, hash },
+                xz: None,
+            },
+            whole: true,
+        };
+        Runtime::new().unwrap().run(async |runtime| {
+            let mut engine = engine(runtime, &store, "");
+            let view = engine.get::<Sysroot>(runtime, &(None, None, vec![custom])).await;
+            view.map(|view| (*view).clone())
+        })
+    };
+    let custom = view("custom").unwrap();
+    assert_eq!(listed(&custom), hosted(cases("custom")));
+    let kept = ["files", "components"].map(|dir| listed(&store.join("toolchains-v1").join(dir)));
+    let [refusal] = &view("rustc").unwrap_err()[..] else {
+        panic!("one refusal");
+    };
+    let rustc = super::discover::RUSTC;
+    let message =
+        format!("the archive of `vendor` for `x86_64-unknown-test` is refused: the entry `bin/{rustc}` is missing");
+    assert_eq!((refusal.code, &*refusal.message), ("SR2004", &*message));
+    let found = ["files", "components"].map(|dir| listed(&store.join("toolchains-v1").join(dir)));
+    assert_eq!(found[0], kept[0]);
+    let records = |listed: &[(String, Option<bool>, String)]| {
+        let names = listed.iter().map(|(path, ..)| path.clone());
+        names.filter(|path| !path.ends_with(".lock")).collect::<Vec<_>>()
+    };
+    assert_eq!(records(&found[1]), records(&kept[1]));
+    let asked = ["custom", "rustc"].map(|archive| format!("/dist/{DATE}/{archive}.tar.gz 200"));
+    assert_eq!(origin::taken(&log), asked);
 }
 
 /// Contract: xz and gzip installs produce equal records under the gzip-named ID. Includes

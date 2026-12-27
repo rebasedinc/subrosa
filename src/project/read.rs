@@ -226,12 +226,12 @@ impl<'d, 'a> Reader<'d, 'a> {
             .ok()
     }
 
-    /// `rust-version = "1.85"` or `"1.85.0"`, which [`crate::resolve::release`] reads, as Cargo reads it: a part has no
-    /// leading zero, and fits in 64 bits.
-    pub(super) fn release(&mut self, text: &str, span: Span) -> bool {
+    /// The key `what` with a Rust release, `"1.85"` or `"1.85.0"`, which [`crate::resolve::release`] reads, as Cargo reads
+    /// `rust-version`: a part has no leading zero, and fits in 64 bits.
+    pub(super) fn release(&mut self, what: &str, text: &str, span: Span) -> bool {
         let valid = rust_release(text).is_some();
         if !valid {
-            let message = format!("`rust-version` is a Rust release such as \"1.85\", found `{text}`");
+            let message = format!("`{what}` is a Rust release such as \"1.85\", found `{text}`");
             self.push(self.error("SR1003", span, message, "invalid release"));
         }
         valid

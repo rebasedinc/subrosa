@@ -23,7 +23,8 @@ use std::process::Stdio;
 /// report leaves out each file of `tests/` and each `tests.rs`, and a binary that a test runs adds its counts. The
 /// coverage run takes the dependency unit of `sr test`, and a later `sr test` compiles nothing, so a normal unit keeps
 /// its key. `--coverage json --coverage html` writes the other reports from the same merge, and a profile that
-/// instruments nothing is SR4026. A run in the profile `coverage` runs no doctest, and so leaves no counter file in the
+/// instruments nothing is SR4026, also one that a lock domain names. Beside covered tests, SR4034 names the package of
+/// such a domain. A run in the profile `coverage` runs no doctest, and so leaves no counter file in the
 /// package. Each path of a report takes the separator of the host, and the html report removes the new directory of
 /// an ended operation. On Unix the store path holds a `"` and a `\`, which
 /// the response file of each tool escapes.
@@ -150,6 +151,26 @@ fn a_coverage_run_writes_the_lcov_of_cargo_llvm_cov() {
     assert!(
         refused.status.code() == Some(1) && stderr.contains("error[SR4026]: the profile `release` instruments no unit"),
         "{stderr}"
+    );
+    // The profile of a lock domain replaces that of the command, so the tests of the domain have no counters.
+    let root = root.replace("[\"app\"]", "[\"app\", \"tool\"]");
+    scratch.write(
+        "subrosa.toml",
+        &format!("{root}\n[domains.tool]\nmembers = [\"tool\"]\nprofile = \"release\"\n"),
+    );
+    scratch.write("tool/subrosa.toml", "[package]\nname = \"tool\"\n");
+    scratch.write("tool/src/lib.rs", "#[test]\nfn runs() {}\n");
+    let both = String::from_utf8(sr(&["test", "--coverage", "lcov"]).stderr).unwrap();
+    let alone = String::from_utf8(sr(&["test", "-p", "tool", "--coverage", "lcov"]).stderr).unwrap();
+    assert!(
+        both.contains("warning[SR4034]: the report holds no coverage of the tests of `tool`")
+            && both.contains("`[domains.tool]` builds them in the profile `release`"),
+        "{both}"
+    );
+    assert!(
+        alone.contains("error[SR4026]: the profile `release` instruments no unit for coverage")
+            && alone.contains("`[domains.tool]` names this profile"),
+        "{alone}"
     );
 }
 
@@ -1296,7 +1317,8 @@ fn the_replay_reads_the_lines_of_libfuzzer() {
 /// `target/<profile>/<crate>`, also of a custom profile that inherits `fuzz`. The profile gives the sanitizer after the
 /// seven flags of cargo-fuzz, and the stack depth after it on Linux, and the walk holds `cfg(fuzzing)` there and not in
 /// `sr test`. A crate that is no fuzz crate is SR4003, so is a request with no fuzz crate, and a named crate that
-/// `requires` leaves out is SR4006, also beside a campaign that runs. A profile that does not inherit `fuzz` is SR4026.
+/// `requires` leaves out is SR4006, also beside a campaign that runs. A profile that does not inherit `fuzz` is SR4026,
+/// also one that a lock domain names.
 /// No budget, two budgets, and a value that libFuzzer reads as another value are usage errors, and so are `--input`
 /// with a directory, with two crates, and with a budget. A blob that a campaign finds again takes a new age. Catches a
 /// scratch corpus that is not empty under `--runs`, a `--runs` that removes the scratch corpus of `--seconds`, a
@@ -1678,6 +1700,12 @@ fn own_machine_a_campaign_gets_a_reproducible_command() {
         let replay = Replay::run(&scratch, args);
         assert_eq!((replay.code, replay.codes), (code, owned(refused)), "{args:?}");
     }
+    // The profile of a lock domain replaces `fuzz` too.
+    let domain = format!("{root}\n[domains.own]\nmembers = [\"app\"]\nprofile = \"release\"\n");
+    scratch.write("subrosa.toml", &domain);
+    let own = Replay::run(&scratch, &["fuzz", "parse", "--runs", "1"]);
+    assert_eq!((own.code, own.codes), (Some(1), owned(&["SR4026"])));
+    scratch.write("subrosa.toml", &root);
     // A crate name of two root packages: `--input` needs `-p`.
     let mut util = fs::read_to_string(scratch.0.join("util/subrosa.toml")).unwrap();
     util.push_str("\n[crates.parse]\nkind = \"fuzz\"\npath = \"fuzz/parse.rs\"\n");

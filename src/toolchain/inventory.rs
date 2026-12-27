@@ -33,7 +33,7 @@ impl Query for Borrowed {
 }
 
 /// The sysroot of the compiler a build would use, when this host already holds it: the borrowed one, else the view of
-/// the lock record in the store. It installs nothing.
+/// the toolchain of the lock in the store. It installs nothing.
 #[cfg(feature = "editor")]
 pub(crate) struct Installed;
 
@@ -45,12 +45,12 @@ impl Query for Installed {
 
     async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
         let borrowed = cx.get::<Borrowed>(selection).await?;
-        match (&*borrowed, &selection.pin) {
-            (None, Some(_)) => match super::install::toolchain(cx, selection).await {
-                Err(errors) if errors == [super::no_dist()] => Ok(None),
-                found => Ok(found?.map(|(located, _)| located.sysroot)),
-            },
-            (sysroot, _) => Ok(sysroot.clone()),
+        if borrowed.is_some() {
+            return Ok((*borrowed).clone());
+        }
+        match super::install::toolchain(cx, selection).await {
+            Err(errors) if errors == [super::no_dist()] => Ok(None),
+            found => Ok(found?.map(|(located, _)| located.sysroot)),
         }
     }
 }
@@ -201,7 +201,8 @@ pub(crate) async fn inventory(
                 format!("cannot read components in `{}`: {error}", path.display()),
             )]
         })?;
-        let (release, host, manifest, channel) = if managed {
+        let custom = managed.then(|| custom(&path)).flatten();
+        let (release, host, manifest, channel) = if managed && custom.is_none() {
             let invalid = || {
                 vec![Diagnostic::error(
                     "SR2004",
@@ -238,7 +239,7 @@ pub(crate) async fn inventory(
                     })
             };
             let host = field("host: ")?;
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = custom.unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let channel = alias.unwrap_or_else(|| name.strip_suffix(&format!("-{host}")).unwrap_or(&name).to_owned());
             (field("release: ")?, host, None, channel)
         };
@@ -302,6 +303,15 @@ pub(crate) async fn inventory(
     Ok(found)
 }
 
+/// `<name>-<host>` of the custom toolchain whose view is `view`, from the ID of its one component
+/// ([`super::Component::id`]). `None` for the view of a Rust release, which holds `rustc` and a standard library.
+fn custom(view: &Path) -> Option<String> {
+    match &crate::store::components_of(view)?[..] {
+        [id] => Some(id.rsplit_once('-')?.0.to_owned()),
+        _ => None,
+    }
+}
+
 fn view_name(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -354,9 +364,12 @@ pub(crate) fn protect(store: &Store, roots: &mut crate::store::Roots) -> io::Res
             if !view_name(&view) || !view.is_dir() {
                 continue;
             }
-            let digest = Sha256::of(&std::fs::read(view.join("lib/rustlib").join(MANIFEST))?);
             let mut paths = super::held_by(store, std::slice::from_ref(&view));
-            paths.extend([view, store.manifest_path(&digest)]);
+            if custom(&view).is_none() {
+                let digest = Sha256::of(&std::fs::read(view.join("lib/rustlib").join(MANIFEST))?);
+                paths.push(store.manifest_path(&digest));
+            }
+            paths.push(view);
             for path in paths {
                 if let Some(name) = store.item_at(None, &path) {
                     roots.hold(name, 0, true);

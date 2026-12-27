@@ -744,8 +744,8 @@ fn an_archive_downloads_once_for_each_store() {
 
 /// Contract: the entries of an archive declare at most 512 MiB, or 20 times the length of the archive when that
 /// is more. A file gives its length, and so does the `content-length` of a download. A head that declares more than
-/// 512 MiB fails before its body, and a body longer than its `content-length` fails. Catches a lost archive length, a
-/// download refused at exactly 512 MiB, an unchecked body length, or a cache file that grows after opening.
+/// 1 GiB fails before its body, and a body longer than its `content-length` fails. Catches a lost archive length, a
+/// download refused at exactly 1 GiB, an unchecked body length, or a cache file that grows after opening.
 /// Oracle: the bounds of Cargo (`MAX_UNPACK_SIZE`,
 /// `MAX_COMPRESSION_RATIO`) and responses written by hand.
 #[test]
@@ -779,8 +779,8 @@ fn an_archive_length_bounds_its_entries_and_its_download() {
                 2\r\nab\r\n0\r\n\r\n";
     let port = raw(vec![
         ("/long".to_owned(), long),
-        ("/over".to_owned(), declared((512 << 20) + 1).into_bytes()),
-        ("/bound".to_owned(), declared(512 << 20).into_bytes()),
+        ("/over".to_owned(), declared((1 << 30) + 1).into_bytes()),
+        ("/bound".to_owned(), declared(1 << 30).into_bytes()),
         ("/more".to_owned(), more.as_bytes().to_vec()),
     ]);
     let net = Net::new(Config::default());
@@ -796,10 +796,10 @@ fn an_archive_length_bounds_its_entries_and_its_download() {
         }
         let over = acquired(url("/over")).await;
         assert!(
-            matches!(over, Err(Failed::Length(declared)) if declared == (512 << 20) + 1),
+            matches!(over, Err(Failed::Length(declared)) if declared == (1 << 30) + 1),
             "{over:?}"
         );
-        // A head of 512 MiB starts its body, which ends before its length.
+        // A head of 1 GiB starts its body, which ends before its length.
         let bound = acquired(url("/bound")).await;
         assert!(matches!(bound, Err(Failed::Net(_))), "{bound:?}");
         let more = acquired(url("/more")).await;

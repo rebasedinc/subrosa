@@ -1026,28 +1026,44 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     let first = format!("error[SR7007]: cannot fetch `{url}/dist/2026-10-15/r");
     assert!(missing.starts_with(&first), "{missing}");
     // `sr fetch` installs the `rustc` and the standard library of the host and of each declared target, so an offline
-    // run after it answers.
-    fs::create_dir_all(scratch.0.join("fetch")).unwrap();
+    // run after it answers. A lock domain can declare the target.
+    fs::create_dir_all(scratch.0.join("domain/guest/src")).unwrap();
     fs::write(
-        scratch.0.join("fetch/subrosa.toml"),
-        "[package]\nname = \"c\"\n\n[toolchain]\nchannel = \"1.99.1\"\ntargets = [\"aarch64-unknown-linux-musl\"]\n",
+        scratch.0.join("domain/guest/subrosa.toml"),
+        "[package]\nname = \"guest\"\n",
     )
     .unwrap();
-    let fetched = sr("fetch", "fetched", &url, &["fetch"]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&fetched.stderr);
-    assert_eq!(fetched.status.code(), Some(0), "{stderr}");
-    assert!(
-        stderr.contains(" · 1 lock, 0 sources, 3 toolchain components\n"),
-        "{stderr}"
-    );
-    // The store records each installed component: `rustc`, and the `rust-std` of the host and of musl.
-    let records = (fs::read_dir(scratch.0.join("fetched/toolchains-v1/components")).unwrap())
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| !name.ends_with(".lock"))
-        .count();
-    assert_eq!(records, 3);
-    let (code, stderr) = offline("fetch", "fetched");
-    assert_eq!(code, Some(0), "{stderr}");
+    fs::write(scratch.0.join("domain/guest/src/lib.rs"), "").unwrap();
+    fs::create_dir_all(scratch.0.join("fetch")).unwrap();
+    let domain = "\n[workspace]\nmembers = [\"guest\"]\n\n[domains.guest]\nmembers = [\"guest\"]\n\
+                  target = \"aarch64-unknown-linux-musl\"\n";
+    for (project, store, declared, locks) in [
+        (
+            "fetch",
+            "fetched",
+            "targets = [\"aarch64-unknown-linux-musl\"]\n",
+            "1 lock",
+        ),
+        ("domain", "domain-fetched", domain, "2 locks"),
+    ] {
+        let manifest = format!("[package]\nname = \"c\"\n\n[toolchain]\nchannel = \"1.99.1\"\n{declared}");
+        fs::write(scratch.0.join(project).join("subrosa.toml"), manifest).unwrap();
+        let fetched = sr(project, store, &url, &["fetch"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&fetched.stderr);
+        assert_eq!(fetched.status.code(), Some(0), "{stderr}");
+        assert!(
+            stderr.contains(&format!(" · {locks}, 0 sources, 3 toolchain components\n")),
+            "{stderr}"
+        );
+        // The store records each installed component: `rustc`, and the `rust-std` of the host and of musl.
+        let records = (fs::read_dir(scratch.0.join(store).join("toolchains-v1/components")).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with(".lock"))
+            .count();
+        assert_eq!(records, 3);
+        let (code, stderr) = offline(project, store);
+        assert_eq!(code, Some(0), "{stderr}");
+    }
     // `[toolchain] std` and `components` add the standard library of musl and `rust-src` to each view, and `sr fetch`
     // installs them. They change no resolution: the lock equals the lock of a project that declares neither.
     fs::create_dir_all(scratch.0.join("declared")).unwrap();

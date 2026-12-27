@@ -26,6 +26,8 @@ use crate::{
         Interner, Sym,
         hash::{FastMap, FastSet},
     },
+    source::Location,
+    toolchain::{Archive, Custom},
 };
 
 /// How a manifest is read, decided by discovery before lowering.
@@ -183,6 +185,8 @@ pub(super) struct DomainDraft {
     pub(super) name: String,
     pub(super) root: Option<String>,
     pub(super) toolchain: Option<String>,
+    pub(super) target: Option<String>,
+    pub(super) profile: Option<String>,
     /// Patterns over the workspace's members.
     pub(super) members: Vec<String>,
     pub(super) requirements: Vec<Requirement>,
@@ -348,6 +352,11 @@ pub(crate) const TOP: &[ManifestKey] = &[
         "toolchain",
         "The Rust toolchain of the project: its channel, its targets, and its components.",
     ),
+    key(
+        "toolchains",
+        "Each custom toolchain, by name, with its release and its archive for each host. A lock domain selects one with \
+         `toolchain`.",
+    ),
     key("format", "The formatter of `sr fmt`."),
     key(
         "patch",
@@ -385,6 +394,7 @@ pub(crate) const ROOT_ONLY: &[&str] = &[
     "profile",
     "target",
     "toolchain",
+    "toolchains",
     "patch",
     "registries",
     "vendor",
@@ -580,7 +590,8 @@ const DEP: &[ManifestKey] = &[
     ),
     key(
         "target",
-        "The target of the files of `artifact`: `host`, or a target name. The default is the target of the consumer.",
+        "The target of the files of `artifact`: `host`, or a target name. The default is the target of the domain that gives \
+         them, else that of the consumer.",
     ),
     key(
         "lib",
@@ -904,8 +915,19 @@ const DOMAIN: &[ManifestKey] = &[
     ),
     key(
         "toolchain",
-        "The release of the compiler of the domain, as `channel` of `[toolchain]` names one. The lock of the domain pins \
-         it. The default is the compiler of the project. Only a file crosses two compilers, such as a program (`SR4033`).",
+        "The compiler of the domain: a release, as `channel` of `[toolchain]` names one, which the lock of the domain pins, or \
+         a custom toolchain of `[toolchains]`. The default is the compiler of the project. Only a file crosses two \
+         compilers, such as a program (`SR4033`).",
+    ),
+    key(
+        "target",
+        "The target of each member of the domain, in each command, such as `bpfel-unknown-none`. The default is the target \
+         of the command.",
+    ),
+    key(
+        "profile",
+        "The profile of each program of the domain, with each crate that it links, in each command. The default is the \
+         profile of the command.",
     ),
     key(
         "members",
@@ -965,6 +987,28 @@ const TOOLCHAIN: &[ManifestKey] = &[
         "Each component that the toolchain holds, such as `rust-src`.",
     ),
 ];
+/// The keys of `[toolchains.<name>]`.
+const CUSTOM: &[ManifestKey] = &[
+    key(
+        "release",
+        "The Rust release of its `rustc`, such as `1.97.0`. It bounds the `rust-version` of each dependency of the domain.",
+    ),
+    key(
+        "archives",
+        "The archive of the toolchain for each host, by the triple of the host.",
+    ),
+];
+/// The keys of `[toolchains.<name>.archives.<host>]`.
+const ARCHIVE: &[ManifestKey] = &[
+    key(
+        "url",
+        "The URL of the archive: a `.tar.gz` file of at most 1 GiB, with the `bin` and the `lib` of the sysroot at its top.",
+    ),
+    key(
+        "sha256",
+        "The SHA-256 of the archive, as 64 lowercase hex digits. subrosa runs no compiler from an archive with another one.",
+    ),
+];
 /// The keys of an entry of `[env]`, as a table.
 const ENV: &[ManifestKey] = &[
     key(
@@ -1007,6 +1051,8 @@ pub(crate) const TABLES: &[(&str, &[ManifestKey])] = &[
     ("`[target.\"<platform>\"]`", TARGET),
     ("An entry of `[tools]`", TOOL_REQUIREMENT),
     ("`[toolchain]`", TOOLCHAIN),
+    ("`[toolchains.<name>]`", CUSTOM),
+    ("`[toolchains.<name>.archives.<host>]`", ARCHIVE),
     ("`[format]`", FORMAT),
     ("`[patch.<name>]`", PATCH),
     ("`[registries.<name>]`", REGISTRY),
@@ -1185,17 +1231,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             }
             match name {
                 "subrosa-version" => self.subrosa_version(node),
-                "default-target" => {
-                    if let Some(target) = self.read.string(node, name) {
-                        if target_name(target) {
-                            draft.settings.default_target = Some(target.to_owned());
-                        } else {
-                            let message = format!("`{target}` is not the name of a built-in target");
-                            self.read
-                                .push(self.read.error("SR1003", node.span, message, "invalid target"));
-                        }
-                    }
-                }
+                "default-target" => draft.settings.default_target = self.target_of(node, name),
                 "package" => package = self.read.table(node, "package").map(|table| (table, node.span)),
                 "workspace" => draft.workspace = self.workspace(node, &mut draft.requirements, &mut draft.settings),
                 "domains" => domains = self.domains(key, node),
@@ -1238,6 +1274,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 "profile" => draft.settings.profiles = self.profiles(node),
                 "target" => draft.settings.targets = self.targets(node),
                 "toolchain" => draft.settings.toolchain = self.toolchain(node),
+                "toolchains" => draft.settings.toolchains = self.toolchains(node),
                 "patch" => draft.settings.patches = self.patches(node),
                 "registries" => draft.settings.registries = self.registries(node),
                 "vendor" => draft.settings.vendor = self.vendor(node),
@@ -1456,7 +1493,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 fields.rust_version = self
                     .read
                     .string(node, "rust-version")
-                    .filter(|&text| self.read.release(text, node.span))
+                    .filter(|&text| self.read.release("rust-version", text, node.span))
                     .map(str::to_owned)
             }
             "license" => fields.license = self.read.string(node, "license").map(str::to_owned),
@@ -1538,14 +1575,24 @@ impl<'d, 'a> Cx<'d, 'a> {
             };
             let mut members = Vec::new();
             let mut requirements = Vec::new();
-            let (mut root, mut toolchain) = (None, None);
+            let (mut root, mut toolchain, mut target, mut profile) = (None, None, None, None);
             for (field, node) in self.entries(domain, DOMAIN, "[domains]") {
                 if &*field.name == "root" {
                     root = self.read.string(node, "root").map(str::to_owned);
                 } else if &*field.name == "toolchain" {
                     toolchain = (self.read.string(node, "toolchain"))
-                        .filter(|&text| self.channel(text, node.span))
+                        .filter(|&text| self.declares("toolchains", text) || self.channel(text, node.span))
                         .map(str::to_owned);
+                } else if &*field.name == "target" {
+                    target = self.target_of(node, "target");
+                } else if &*field.name == "profile" {
+                    profile = self.read.string(node, "profile").map(str::to_owned);
+                    let unknown =
+                        |name: &&String| !BUILTIN_PROFILES.contains(&name.as_str()) && !self.declares("profile", name);
+                    if let Some(name) = profile.as_ref().filter(unknown) {
+                        let message = format!("profile `{name}` does not exist");
+                        self.read.push(self.read.error("SR1003", node.span, message, "profile"));
+                    }
                 } else if &*field.name == "members" {
                     members = self.patterns(node, false);
                 } else if let Some(table) = self.read.table(node, "deps") {
@@ -1555,6 +1602,8 @@ impl<'d, 'a> Cx<'d, 'a> {
             domains.push(DomainDraft {
                 root,
                 toolchain,
+                target,
+                profile,
                 name: key.name.to_string(),
                 members,
                 requirements,
@@ -2882,6 +2931,107 @@ impl<'d, 'a> Cx<'d, 'a> {
         Some(toolchain)
     }
 
+    /// The target that the key `key` names. SR1003 for another value, such as the path of a target specification.
+    fn target_of(&mut self, node: &'d Node<'a>, key: &str) -> Option<String> {
+        let target = self.read.string(node, key)?;
+        if !target_name(target) {
+            let message = format!("`{target}` is not the name of a built-in target");
+            self.read
+                .push(self.read.error("SR1003", node.span, message, "invalid target"));
+            return None;
+        }
+        Some(target.to_owned())
+    }
+
+    /// `[toolchains]`: each custom toolchain, by name. SR1005 for the name of a channel of Rust.
+    fn toolchains(&mut self, node: &'d Node<'a>) -> Vec<(String, Custom)> {
+        let mut toolchains = Vec::new();
+        let Some(table) = self.read.table(node, "toolchains") else {
+            return toolchains;
+        };
+        for (key, node) in self.read.document.entries(table) {
+            if !self.read.name(&key.name, key.span) {
+                continue;
+            }
+            if valid_channel(&key.name) {
+                let message = format!(
+                    "`{}` is a channel of Rust, and no custom toolchain takes its name",
+                    key.name
+                );
+                self.read
+                    .push(self.read.error("SR1005", key.span, message, "reserved name"));
+                continue;
+            }
+            let what = format!("[toolchains.{}]", key.name);
+            let Some(table) = self.read.table(node, &what) else {
+                continue;
+            };
+            let (mut release, mut archives) = (None, Vec::new());
+            for (field, node) in self.entries(table, CUSTOM, &what) {
+                if &*field.name == "release" {
+                    release = (self.read.string(node, "release"))
+                        .filter(|&text| self.read.release("release", text, node.span))
+                        .and_then(read::rust_release);
+                } else if let Some(hosts) = self.read.table(node, "archives") {
+                    for (host, node) in self.read.document.entries(hosts) {
+                        let what = format!("[toolchains.{}.archives.{}]", key.name, host.name);
+                        let archive = self.archive(node, &what);
+                        archives.extend(archive.map(|archive| (host.name.to_string(), archive)));
+                    }
+                }
+            }
+            self.needs(table, &CUSTOM[..1], (&what, node.span));
+            toolchains.extend(release.map(|release| (key.name.to_string(), Custom { release, archives })));
+        }
+        toolchains
+    }
+
+    /// The archive of the table `what`, `[toolchains.<name>.archives.<host>]`. SR1003 for a value of another form.
+    fn archive(&mut self, node: &'d Node<'a>, what: &str) -> Option<Archive> {
+        let table = self.read.table(node, what)?;
+        let (mut url, mut hash) = (None, None);
+        for (field, node) in self.entries(table, ARCHIVE, what) {
+            let Some(text) = self.read.string(node, &field.name) else {
+                continue;
+            };
+            let refused = if &*field.name == "url" {
+                url = match Location::parse(text) {
+                    Location::Url(url) => Some(url),
+                    Location::Dir(_) => None,
+                };
+                url.is_none().then_some("a URL with `https://`")
+            } else {
+                hash = format!("sha256:{text}").parse().ok();
+                hash.is_none().then_some("a SHA-256 of 64 lowercase hex digits")
+            };
+            if let Some(takes) = refused {
+                let message = format!("`{}` of `{what}` takes {takes}", field.name);
+                self.read
+                    .push(self.read.error("SR1003", node.span, message, "invalid value"));
+            }
+        }
+        self.needs(table, ARCHIVE, (what, node.span));
+        Some(Archive { url: url?, hash: hash? })
+    }
+
+    /// SR1004 for each key of `keys` that the table `what` at `span` lacks.
+    fn needs(&mut self, table: &'d Table<'a>, keys: &[ManifestKey], (what, span): (&str, Span)) {
+        for key in keys {
+            if self.read.document.get(table, key.name).is_none() {
+                let message = format!("`{what}` needs `{}`", key.name);
+                self.read
+                    .push(self.read.error("SR1004", span, message, "incomplete table"));
+            }
+        }
+    }
+
+    /// Whether the root table `table` has the entry `name`.
+    fn declares(&self, table: &str, name: &str) -> bool {
+        let document = self.read.document;
+        let table = document.table(document.root(), table).ok().flatten();
+        table.is_some_and(|table| document.get(table, name).is_some())
+    }
+
     /// `[env]`: each variable that each action and program gets, a string or `{ path = "…" }` below the
     /// root or the root itself. `{ git = "revision" }` is the commit of `HEAD`, which only a compile gets. SR1005
     /// identifies a reserved name. SR1003 identifies a path outside the root.
@@ -3202,9 +3352,9 @@ impl<'d, 'a> Cx<'d, 'a> {
                 let Some(text) = self.read.string(node, &field.name) else {
                     continue;
                 };
-                match crate::source::Location::parse(text) {
-                    crate::source::Location::Url(url) => registries.push((key.name.to_string(), url)),
-                    crate::source::Location::Dir(_) => {
+                match Location::parse(text) {
+                    Location::Url(url) => registries.push((key.name.to_string(), url)),
+                    Location::Dir(_) => {
                         let message = format!(
                             "`index` of `{}` must be the URL of a sparse index, with `https://`: subrosa reads no index \
                              over git",
@@ -3592,8 +3742,9 @@ impl<'d, 'a> Cx<'d, 'a> {
         let message = format!(
             "`{text}` is not a release (\"1.92.0\" or \"1.92\"), `stable`, `beta`, `nightly`, or `nightly-YYYY-MM-DD`"
         );
+        let error = self.read.error("SR1003", span, message, "invalid toolchain");
         self.read
-            .push(self.read.error("SR1003", span, message, "invalid toolchain"));
+            .push(error.help("a lock domain can also name a custom toolchain of `[toolchains]`"));
         false
     }
 }
@@ -3807,6 +3958,11 @@ pub(crate) fn schema() -> String {
         }),
         "target" => map(w, |w| object(w, TARGET, |_, _| false)),
         "toolchain" => object(w, TOOLCHAIN, |_, _| false),
+        "toolchains" => map(w, |w| {
+            object(w, CUSTOM, |w, key| {
+                key == "archives" && map(w, |w| object(w, ARCHIVE, |_, _| false))
+            })
+        }),
         "format" => object(w, FORMAT, |_, _| false),
         "registries" => map(w, |w| object(w, REGISTRY, |_, _| false)),
         "vendor" => object(w, VENDOR, |_, _| false),

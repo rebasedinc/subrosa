@@ -589,6 +589,8 @@ async fn settled(
         &mut inputs,
     )
     .await?;
+    // A lock with no compiler record does not hold the release that bounds it.
+    let bound_by = release.as_ref().filter(|_| inputs.build.is_none()).cloned();
     // git can merge two locks cleanly into records that no resolve chose together. So only a lock whose bytes this
     // store checked replays, and a plan checks what it reads instead.
     let (current, proof) = match &read {
@@ -604,7 +606,8 @@ async fn settled(
     let mut forbidden = Vec::new();
     if current && let Some(Read::One(lock)) = &mut read {
         let checked = matches!(how, Settle::Audit)
-            || (store.as_ref().zip(seen)).is_some_and(|(store, seen)| store.checked(&proof_key(seen, proof)));
+            || (store.as_ref().zip(seen))
+                .is_some_and(|(store, seen)| store.checked(&proof_key(seen, (proof, bound_by.as_ref()))));
         if planned && !checked {
             let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
             forbidden = self::forbidden(&file, lock, &request, cx.names(), now).map_err(resource)?;
@@ -659,8 +662,8 @@ async fn settled(
             && let Some(store) = &store
         {
             let saved = || {
-                let (completion, store) = (*completion, store.clone());
-                runtime.blocking(0, move || completion.read(&store))
+                let (completion, store, release) = (*completion, store.clone(), bound_by.clone());
+                runtime.blocking(0, move || completion.read(&store, release.as_ref()))
             };
             let mut answer = saved().await;
             if answer.is_none() {
@@ -680,7 +683,7 @@ async fn settled(
                         &mut metadata,
                         (root, path, &file),
                         (&lock, &request, seen),
-                        (Some(store), policy, None),
+                        (Some(store), (policy, bound_by.as_ref()), None),
                     )
                     .await?;
                     if let Some(report) = cx.lent::<Report>() {
@@ -769,7 +772,7 @@ async fn settled(
     if current && let Some(Read::One(lock)) = &mut read {
         if same_records(lock, &new) {
             if let (Some(store), Some(seen)) = (&store, seen) {
-                store.check(&proof_key(seen, proof));
+                store.check(&proof_key(seen, (proof, bound_by.as_ref())));
             }
             metadata.end(runtime, solution).await;
             replays(cx, draft, &file, lock);
@@ -807,7 +810,7 @@ async fn settled(
             &mut metadata,
             (root, path, &file),
             (&new, &request, seen),
-            (store.as_ref(), policy, completed),
+            (store.as_ref(), (policy, bound_by.as_ref()), completed),
         )
         .await?;
     }
@@ -887,24 +890,22 @@ async fn lock_toolchain(
             inputs.nightly = updated(cx, (input, Some(*held))).await?.map(Box::new);
         }
     }
-    if domain == 0 || named.is_some() {
+    // The manifest pins a custom toolchain, so the lock holds no record of it, and an update moves none.
+    if (domain == 0 || named.is_some()) && selection.custom.is_none() {
         inputs.build = selection.pin.clone().map(Box::new);
         if update.is_some_and(|update| update.names.is_empty()) {
             let channel = selection.channel.as_deref().unwrap_or("stable");
             inputs.build = updated(cx, (channel, selection.pin.clone())).await?.map(Box::new);
         }
     }
-    let compiler = if selection.pin.is_none() && crate::toolchain::has_local(cx, selection).await? {
+    let compiler = if selection.release().is_none() && crate::toolchain::has_local(cx, selection).await? {
         Some(cx.get::<crate::toolchain::Find>(selection).await?)
     } else {
         None
     };
-    let release = (inputs
-        .build
-        .as_deref()
-        .or(selection.pin.as_ref())
-        .map(|pin| &pin.release))
-    .or_else(|| compiler.as_ref().map(|compiler| &compiler.release));
+    let release = (inputs.build.as_deref().map(|pin| &pin.release))
+        .or_else(|| selection.release())
+        .or_else(|| compiler.as_ref().map(|compiler| &compiler.release));
     if domain == 0 {
         let highest = (request.roots.iter())
             .filter_map(|member| member.rust_version.as_ref())
@@ -1078,7 +1079,8 @@ impl Completion {
         store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.0), &indexes);
     }
 
-    fn read(self, store: &Store) -> Option<(Lock, Vec<Diagnostic>)> {
+    /// The completed lock, whose proof covers `release` too ([`Beside`]).
+    fn read(self, store: &Store, release: Option<&Version>) -> Option<(Lock, Vec<Diagnostic>)> {
         let indexes = store.note(Notes::CargoLock, &format!("Cargo indexes {}", self.0))?;
         let mut reader = Decoder::new(&indexes);
         for (url, expected) in Vec::<(String, B3)>::decode(&mut reader)? {
@@ -1093,7 +1095,7 @@ impl Completion {
         let key = self.key(&indexes);
         let bytes = store.note(Notes::CargoLock, &key)?;
         let digest = B3::of(&bytes);
-        if !store.checked(&digest) {
+        if !store.checked(&proof_key(digest, (None, release))) {
             return None;
         }
         let diagnostics = store.note(Notes::CargoLock, &format!("{key} diagnostics {digest}"))?;
@@ -1113,13 +1115,20 @@ impl Completion {
     }
 }
 
+/// What the proof of a lock covers beside the lock: the digest of its other inputs, and the release that bounds a lock
+/// with no compiler record.
+type Beside<'a> = (Option<B3>, Option<&'a Version>);
+
 /// A lock that holds all the inputs of its proof needs no extra hash.
-fn proof_key(lock: B3, inputs: Option<B3>) -> B3 {
-    let Some(inputs) = inputs else { return lock };
+fn proof_key(lock: B3, (inputs, release): Beside<'_>) -> B3 {
+    if inputs.is_none() && release.is_none() {
+        return lock;
+    }
     let mut key = Encoder::new(Domain::Fingerprint);
     key.str("supply-chain lock proof");
     key.digest(&lock);
-    key.digest(&inputs);
+    key.option(inputs.as_ref(), Encoder::digest);
+    key.option(release, |key, release| key.str(&release.to_string()));
     key.finish()
 }
 
@@ -1129,7 +1138,7 @@ async fn write<'e>(
     metadata: &mut Metadata<'e>,
     (root, path, file): (&Root, PathBuf, &str),
     (new, request, seen): (&Lock, &ResolveRequest, Option<B3>),
-    (store, policy, completed): (Option<&Store>, Option<B3>, Option<Completed>),
+    (store, (policy, release), completed): (Option<&Store>, Beside<'_>, Option<Completed>),
 ) -> Result<(), Failure> {
     let runtime = cx.runtime();
     let text = lock::write(&unbound(new, request, &cx.names().read())?);
@@ -1143,7 +1152,7 @@ async fn write<'e>(
     }
     if let Some(edits) = cx.lent::<UpdateEdits>() {
         if let Some(store) = store {
-            store.check(&proof_key(digest, proof));
+            store.check(&proof_key(digest, (proof, release)));
         }
         if let Some((store, (completion, indexes, warnings))) = note {
             completion.save(&store, indexes, text.as_bytes(), warnings);
@@ -1177,7 +1186,7 @@ async fn write<'e>(
         round.wrote(&path, digest);
     }
     if let Some(store) = store {
-        store.check(&proof_key(digest, proof));
+        store.check(&proof_key(digest, (proof, release)));
     }
     metadata.beside(runtime, cx.renew::<Written>(&path)).await?;
 

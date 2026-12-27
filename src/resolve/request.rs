@@ -29,10 +29,7 @@ impl Query for Request {
             packages.push(cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?);
         }
         let settings = &outline.settings;
-        let targets = settings
-            .toolchain
-            .as_ref()
-            .map_or(&[][..], |toolchain| &toolchain.targets);
+        let targets = outline.targets(*domain);
         let selection = cx.get::<project::Selected>(root).await?;
         let mut facts = Vec::with_capacity(targets.len());
         let mut triples = Vec::with_capacity(targets.len());

@@ -3,6 +3,7 @@
 use super::Scratch;
 use super::age;
 use super::json::Json;
+use super::origin;
 use super::pinned;
 #[cfg(unix)]
 use super::records;
@@ -256,7 +257,6 @@ const WASM: &str = "wasm32-unknown-unknown";
 
 /// Writes `bytes` to `path` as one gzip member, and gives the SHA-256 of the file. Each deflate block is stored
 /// (RFC 1951, Section 3.2.4), because the `sr` of a test has no optimization and inflates the 0.9 GiB of a dist slowly.
-#[cfg(unix)]
 fn stored(mut bytes: impl std::io::Read, path: &Path) -> subrosa::digest::Sha256 {
     use std::io::Write as _;
     let mut file = fs::File::create(path).unwrap();
@@ -1287,6 +1287,169 @@ fn a_lock_domain_builds_its_program_with_its_own_compiler() {
     let (code, stderr) = failed(&["--set", &key, "build"]);
     let refusal = "error[SR4033]: `gen` links `util`, which another compiler builds\n";
     assert!(code == Some(1) && stderr.contains(refusal), "{stderr}");
+}
+
+/// Contract: the root pins a custom toolchain, by its release and by an archive for each host, and a lock domain selects it.
+/// A build of the program of the domain gets the archive of this host, and compiles the program with it. An unchanged build,
+/// an edit of the application, another profile of the command, and a second checkout get and compile nothing of the domain,
+/// which names its own profile. `sr lock`, an update, and a command that needs no file of the domain get nothing, also on a
+/// host with no archive. There, a build of the program is SR2001 before a compile. An archive with another SHA-256 or
+/// another release than the manifest is SR2004. The target set of the project does not bound the domain. An archive can have
+/// no Clippy, and SR2005 then names the key that takes a package out of the lints of the root. The list of the toolchains
+/// names it, and the removal of unused ones keeps it.
+/// Catches a download for a command that needs none, a result that only one checkout or one profile can take, an archive
+/// that the manifest does not name, a compile before a refusal, SR4005 for the target of a guest, a list that fails on an
+/// archive with the files of rustup, and a request to the dist for a channel with the name of the toolchain.
+/// Oracle: the release and the commit in the `rustc -vV` of the packed toolchain, the SHA-256 of the archive, the log of the
+/// origin, and the actions by hand.
+#[test]
+fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
+    let (release, old) = super::old_rustc();
+    let field = |sysroot: &str, name: &str| {
+        let verbose = Command::new(Path::new(sysroot).join("bin/rustc")).arg("-vV").output();
+        let verbose = String::from_utf8(verbose.unwrap().stdout).unwrap();
+        let value = verbose.lines().find_map(|line| line.strip_prefix(name));
+        value.unwrap().to_owned()
+    };
+    let host = field(&old, "host: ");
+    let scratch = Scratch::new("custom-toolchain");
+    let beside = scratch.0.parent().unwrap().to_path_buf();
+    let archive = beside.join("vendor.tar.gz");
+    // As that of a vendor, the archive has no Clippy. The build uses no Cargo and no tool of LLVM.
+    let tools = format!("--exclude=./lib/rustlib/{host}/bin");
+    let mut tar = Command::new("tar")
+        .args(["-C", &old, "--exclude=*clippy*", "--exclude=*cargo*", &tools])
+        .args(["-cf", "-", "./bin", "./lib"])
+        .env("COPYFILE_DISABLE", "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let hash = stored(tar.stdout.take().unwrap(), &archive).hex().digits(64).to_owned();
+    assert!(tar.wait().unwrap().success());
+    let (url, log) = origin::origin(move |_| (200, Vec::new(), fs::read(&archive).unwrap()));
+    let root = |(release, target, sha256): (&str, &str, &str), more: &str| {
+        let own = format!(
+            "targets = [\"{host}\"]\n\n[toolchains.nightly-vm]\nrelease = \"{release}\"\n\n\
+             [toolchains.nightly-vm.archives.{target}]\nurl = \"{url}/{target}.tar.gz\"\nsha256 = \"{sha256}\"\n\n\
+             [domains.guest]\nmembers = [\"guest\"]\ntoolchain = \"nightly-vm\"\nprofile = \"release\"\n{more}"
+        );
+        scratch.root(&["util", "app", "guest"], &own);
+    };
+    let embedded = |guest: &str| {
+        let manifest = format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\nguest = {guest}\n");
+        scratch.write("app/subrosa.toml", &manifest);
+    };
+    let program = "static GUEST: &[u8] = include_bytes!(env!(\"CARGO_BIN_FILE_GUEST\"));\n\n\
+                   fn main() {\n    println!(\"{} {}\", util::greet(), GUEST.len());\n}\n";
+    let vendor = (release, &*host, &*hash);
+    root(vendor, "");
+    embedded("{ artifact = \"bin\" }");
+    scratch.write("app/src/main.rs", program);
+    scratch.write(
+        "guest/subrosa.toml",
+        "[package]\nname = \"guest\"\nedition = \"2021\"\n",
+    );
+    scratch.write("guest/src/main.rs", "fn main() {\n    println!(\"guest\");\n}\n");
+    // The exit code, the crate of each start, the requests, and the output.
+    let run = |dir: &Path, args: &[&str]| {
+        let mut command = scratch.command(&[&["--format", "json"], args].concat());
+        let output = command.current_dir(dir).output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let starts = super::compiled(&stdout);
+        (output.status.code(), starts, origin::taken(&log), stdout)
+    };
+    let none = Vec::<String>::new;
+    let passes = |args: &[&str], starts: &[&str], asked: &[String]| {
+        let (code, started, requests, stdout) = run(&scratch.0, args);
+        assert_eq!((code, &*requests), (Some(0), asked), "{args:?}: {stdout}");
+        assert_eq!(started, starts, "{args:?}");
+        stdout
+    };
+    let fails = |args: &[&str], asked: &[String], (code, message): (&str, &str), more: &str| {
+        let (exit, started, requests, stdout) = run(&scratch.0, args);
+        assert_eq!(
+            (exit, started, &*requests),
+            (Some(1), none(), asked),
+            "{args:?}: {stdout}"
+        );
+        let error = &super::diagnostics_of(&stdout)[0];
+        assert_eq!((error.get("code").text(), error.get("message").text()), (code, message));
+        let texts = [error.get("notes").texts(), error.get("help").texts()].concat();
+        assert!(texts.contains(&more), "{args:?}: {texts:?}");
+    };
+    let build = ["build", "--locked", "-p", "app"];
+    let asked = [format!("/{host}.tar.gz 200")];
+    passes(&["lock"], &[], &[]);
+    passes(&["check", "-p", "util"], &["util"], &[]);
+    passes(&build, &["app", "guest", "util"], &asked);
+    let bytes = fs::read(app(&scratch)).unwrap();
+    for sysroot in [pinned::sysroot(), &old] {
+        let library = format!("/rustc/{}", field(sysroot, "commit-hash: "));
+        assert!(
+            bytes.windows(library.len()).any(|at| at == library.as_bytes()),
+            "{library}"
+        );
+    }
+    passes(&build, &[], &[]);
+    passes(&[&build[..], &["--release"]].concat(), &["app", "util"], &[]);
+    let second = beside.join("second");
+    for file in [
+        "subrosa.toml",
+        "subrosa.lock",
+        "subrosa.guest.lock",
+        "util/subrosa.toml",
+        "util/src/lib.rs",
+        "app/subrosa.toml",
+        "app/src/main.rs",
+        "guest/subrosa.toml",
+        "guest/src/main.rs",
+    ] {
+        fs::create_dir_all(second.join(file).parent().unwrap()).unwrap();
+        fs::copy(scratch.0.join(file), second.join(file)).unwrap();
+    }
+    let (code, started, requests, stdout) = run(&second, &build);
+    assert_eq!((code, started, requests), (Some(0), none(), none()), "{stdout}");
+    scratch.write("app/src/main.rs", &program.replace("{} {}", "{}, {}"));
+    passes(&build, &["app"], &[]);
+    let listed = passes(&["toolchain", "list"], &[], &[]);
+    let found = format!("\"origin\":\"managed\",\"channel\":\"nightly-vm\",\"release\":\"{release}\"");
+    assert!(listed.contains(&found), "{listed}");
+    // The name starts as that of a channel does, and the dist has no such channel.
+    passes(&["--set", &format!("dist={url}"), "update"], &[], &[]);
+    let unused = passes(&["toolchain", "remove", "--unused", "--plan"], &[], &[]);
+    assert!(unused.contains("\"reason\":\"workspace selection\""), "{unused}");
+
+    // The archive holds the library of the host alone.
+    embedded("{ artifact = \"bin\", target = \"riscv32im-risc0-zkvm-elf\" }");
+    let build = ["build", "-p", "app"];
+    let library = "the toolchain `nightly-vm` has no standard library for `riscv32im-risc0-zkvm-elf`";
+    let help = format!("name an archive that holds it in `[toolchains.nightly-vm.archives.{host}]`");
+    fails(&build, &[], ("SR2003", library), &help);
+    embedded("{ artifact = \"bin\" }");
+    root(vendor, "\n[lints.clippy]\nall = \"deny\"\n");
+    let clippy = "the toolchain `nightly-vm` has no `clippy`";
+    let help = format!("{help}, or set `[lints] workspace = false` in each package that it compiles");
+    fails(&["check", "-p", "guest"], &[], ("SR2005", clippy), &help);
+
+    root(("1.77", &host, &hash), "");
+    let other = format!("the archive of `nightly-vm` for `{host}` holds rustc {release}, not rustc 1.77.0");
+    let help = format!("set `release = \"{release}\"` in `[toolchains.nightly-vm]`, or name an archive of the release");
+    fails(&build, &[], ("SR2004", &other), &help);
+    let zero = "0".repeat(64);
+    root((release, &host, &zero), "");
+    let refused = format!(
+        "the archive of `nightly-vm` for `{host}` is refused: the archive has the checksum sha256:{hash}, not sha256:{zero}"
+    );
+    let from = format!("subrosa downloaded it from `{url}/{host}.tar.gz`, and wrote no record of it");
+    fails(&build, &asked, ("SR2004", &refused), &from);
+
+    let there = "x86_64-unknown-vendor";
+    root((release, there, &hash), "");
+    passes(&["lock"], &[], &[]);
+    passes(&["check", "-p", "util"], &[], &[]);
+    let missing = format!("the toolchain `nightly-vm` has no archive for `{host}`");
+    let named = format!("`subrosa.toml` names one for `{there}`");
+    fails(&build, &[], ("SR2001", &missing), &named);
 }
 
 /// Contract: the project file of an editor names one toolchain, so it holds the crates that one compiler builds: that of

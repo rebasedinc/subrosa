@@ -90,7 +90,8 @@ pub(super) const KEYS: &[ConfigKey] = &[
     ConfigKey {
         name: "toolchains.<name>",
         summary: "The sysroot of a local toolchain, such as a build of the compiler, for the toolchain `<name>` \
-                  that `subrosa.lock` records or for the channel `<name>`. Its identity is local",
+                  that `subrosa.lock` records, for the channel `<name>`, or for the custom toolchain `<name>`. Its \
+                  identity is local",
         env: None,
     },
     ConfigKey {

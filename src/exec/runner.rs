@@ -34,7 +34,7 @@ use std::{
 use super::{
     Built, Feed, Run,
     action::{Exec, Stop},
-    executor, report,
+    executor, foreign, report,
     reuse::{Decision, Origin, Reason},
     schedule, store_error, weights,
 };
@@ -2172,20 +2172,21 @@ impl Exec<'_> {
             Ok(Status::Exited(101)) => tested.harness != Harness::Doctest || !tested.cases.is_empty(),
             Ok(_) => true,
         };
-        let Some(target) = self.foreign.as_ref().filter(|_| !started) else {
+        if started {
             return tested;
-        };
-        let runner = match self.bundled.get(test) {
-            Some((_, unit)) => unit.runner.as_ref().map(|(program, _)| program),
+        }
+        let (target, runner) = match self.bundled.get(test) {
+            Some((_, unit)) => (self.foreign.clone(), unit.runner.as_ref().map(|(program, _)| program)),
             None => {
                 let triple = self.units.units[self.tests[test].unit()].triple;
-                // The tests of a proc macro are of the host, so they take no runner of the target.
-                if self.names.read().text(triple) != target {
-                    return tested;
-                }
                 let runner = self.runners.iter().find(|runner| runner.triple == triple);
-                runner.map(|runner| &runner.program)
+                // The tests of a proc macro are of the host, so they take no runner of the target.
+                let target = foreign(self.names.read().text(triple));
+                (target, runner.map(|runner| &runner.program))
             }
+        };
+        let Some(target) = target else {
+            return tested;
         };
         let (message, help) = match runner {
             Some(runner) => (

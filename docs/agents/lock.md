@@ -5,7 +5,8 @@ Resolve each native domain and write its lock with `sr --format json lock`. Use 
 Start at a native root with `subrosa.toml`. Record the starting manifests and locks. Preserve unrelated edits.
 Resolution can fetch inputs. `--offline` requires local inputs. [Preview manual changes](why-lock.md) before accepting lock writes.
 
-A domain with a `toolchain` in `[domains.NAME]` pins that compiler in `subrosa.NAME.lock` and resolves for it.
+A domain with a `toolchain` in `[domains.NAME]` resolves for that compiler.
+`subrosa.NAME.lock` pins a Rust release. The root `[toolchains]` pins a custom toolchain, so no lock records it.
 
 Root `[policy] min-publish-age` defaults to seven days for new registry selections.
 Locked versions, staged versions, exact first-party requirements, exceptions and precise updates can bypass that filter.

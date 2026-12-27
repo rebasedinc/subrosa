@@ -173,7 +173,7 @@ pub(crate) struct Dep {
 pub(crate) struct Files {
     /// Each kind, with a crate or without: `bin:<name>` or `bin`.
     pub(crate) kinds: Vec<String>,
-    /// `host`, `target`, or a target name. `None` for the target of the consumer.
+    /// `host`, `target`, or a target name. `None` for the target of its domain, else of the consumer.
     pub(crate) target: Option<String>,
     /// Whether the entry also links the library.
     pub(crate) lib: bool,

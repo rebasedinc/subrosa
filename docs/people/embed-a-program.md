@@ -49,6 +49,28 @@ bpf_target_arch = ["x86_64", "aarch64"]
 Each build takes the entry of its target. The `cfg` reaches `probe` and each crate that it links, and their build scripts
 read it in `CARGO_CFG_BPF_TARGET_ARCH`. It reaches no crate of the application.
 
+## Give the program its own target and profile
+
+By default, a program takes the target and the profile of each command.
+A `#![no_std]` program for another machine then fails in `sr ci`. A debug build can be too slow, or change a digest that you compare.
+Put the program into a lock domain in the root `subrosa.toml`, and set both:
+
+```toml
+[domains.guest]
+members = ["guest"]
+target = "riscv32im-unknown-none-elf"
+profile = "release"
+```
+
+Each crate that the program links takes both. An entry with no `target` takes that of the domain, also in `[build-deps]`.
+Such a target has no library for tests. Turn them off in `guest/subrosa.toml`:
+
+```toml
+[crates.guest]
+kind = "bin"
+test = false
+```
+
 ## Build the program with another compiler
 
 A program such as a code generator can need a nightly compiler while your project stays on stable.
@@ -68,6 +90,42 @@ project.
 Only a file crosses the two compilers. A crate that links a library of the other compiler gives `SR4033`.
 Name a library that both sides use by its path in `guest/subrosa.toml`, such as `codec = { path = "../codec" }`.
 The domain then builds a copy of its own from `codec/Cargo.toml`, which `sr export` writes.
+
+## Build the program with a custom toolchain
+
+A program for a virtual machine can need the `rustc` of its vendor, which no release of Rust holds.
+
+1. Find the release of the compiler, its archive for each host that builds the program, and the SHA-256 of each archive.
+   An archive is a `.tar.gz` file of at most 1 GiB, with `bin` and `lib` at its top.
+   It also holds the standard library of each target of the program.
+2. Pin the toolchain in the root `subrosa.toml`, and select it by its name:
+
+   ```toml
+   [toolchains.vendor]
+   release = "1.97.0"
+
+   [toolchains.vendor.archives.aarch64-apple-darwin]
+   url = "https://example.com/rust-aarch64-apple-darwin.tar.gz"
+   sha256 = "<64 hex digits>"
+
+   [toolchains.vendor.archives.x86_64-unknown-linux-gnu]
+   url = "https://example.com/rust-x86_64-unknown-linux-gnu.tar.gz"
+   sha256 = "<64 hex digits>"
+
+   [domains.guest]
+   members = ["guest"]
+   toolchain = "vendor"
+   target = "riscv32im-unknown-none-elf"
+   profile = "release"
+   ```
+
+3. Run `sr build`. Subrosa downloads the archive of your host when a build needs the program.
+
+The dependencies of `guest` resolve for `release`. If the archive holds another release, `SR2004` gives the value to write.
+On a host with no archive, a build of the program gives `SR2001` before it compiles a crate. Each other build works there.
+
+If your lints name Clippy and the archive has none, `sr check` gives `SR2005`. Then set `[lints] workspace = false` in
+`guest/subrosa.toml`.
 
 ## Find the variable
 

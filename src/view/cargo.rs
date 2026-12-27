@@ -25,6 +25,7 @@ use crate::{
     },
     model::hash::FastMap,
     project::{CrateKind, DepClass, Source, between},
+    store::git_tree_of,
     sys::fs::normal,
 };
 use features::Selection;
@@ -39,8 +40,9 @@ pub(crate) enum Ask {
         at: String,
         selection: Selection,
     },
-    /// `locate-project`: the manifest of the root with `workspace`, else of the current package at `at`. `plain`
-    /// gives the path alone.
+    /// `locate-project`: the manifest of the package at `at`, or of the root for `None`. `workspace` asks for that of the
+    /// workspace: the crate itself for one of a registry, else the root. Cargo names the root of its repository for a
+    /// crate of git, which the view does not hold. `plain` gives the path alone.
     Locate {
         workspace: bool,
         plain: bool,
@@ -169,6 +171,9 @@ impl Ask {
         };
         match &mut self {
             Self::Metadata { at, .. } | Self::Locate { at: Some(at), .. } => *at = dir,
+            Self::Locate { at, .. } if dir.strip_prefix(STORE).is_some_and(|tree| git_tree_of(tree).is_none()) => {
+                *at = Some(dir);
+            }
             _ => {}
         }
         Ok(self)

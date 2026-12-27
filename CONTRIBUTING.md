@@ -250,7 +250,7 @@ After a change to a parser, the store or the machine admission, run the matching
 - **Fuzz.** `cargo xtask fuzz TARGET --seconds 600` runs one target. It copies each input that it finds to `fuzz/artifacts/TARGET/`.
   Correct the cause. Then copy the input into `fuzz/corpus/TARGET/` as a regression.
 - **Soak.** `cargo xtask soak --project semver --seed 1 --hours 0.25 --least 40` drives parallel commands in worktrees of one project.
-  It compares samples with clean runs. `--least` also requires that the store evicts. Set `SUBROSA_STORE_SIZE=2GiB` for that.
+  It compares samples with clean runs. `--least` also requires that the store evicts. Set `SUBROSA_STORE_SIZE=1GiB` for that, or `128MiB` on macOS.
   Find the records under `$XDG_STATE_HOME/subrosa/qualification`. The default state directory is `~/.local/state`.
   Use the same seed and `--until <step>` to replay a difference.
 - **Mutation audit.** The tests must catch each selected change. Preview a selection with `--list`, then run it without that flag.

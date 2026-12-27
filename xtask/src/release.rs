@@ -90,7 +90,8 @@ const CHECKS: &[Check] = &[
         inputs: Inputs::Product(&["fuzz", "xtask/src/fuzz.rs"]),
         command: r#".github/run-with-memory cargo xtask fuzz --all --seconds 120 --seed "$SEED""#,
     },
-    // Parallel agents in worktrees of one project, against clean runs. The small store makes each run collect.
+    // Parallel agents in worktrees of one project, against clean runs. The small store makes each run collect. It grows about
+    // eight times slower on macOS.
     Check {
         name: "soak",
         jobs: &[
@@ -99,7 +100,8 @@ const CHECKS: &[Check] = &[
             ("aarch64-apple-darwin", "macos-latest", 1),
         ],
         inputs: Inputs::Product(&["xtask/src/soak.rs"]),
-        command: r#"export SUBROSA_STORE_SIZE=2GiB XDG_STATE_HOME="$PWD/results"
+        command: r#"case "$TARGET" in *darwin) size=128MiB ;; *) size=1GiB ;; esac
+export SUBROSA_STORE_SIZE=$size XDG_STATE_HOME="$PWD/results"
 .github/run-with-memory cargo xtask soak --project semver --seed "$SEED" --hours 0.25 --least 40 \
   --sr "$PWD/archives/subrosa-$TARGET/sr""#,
     },

@@ -1024,6 +1024,49 @@ fn own_tables<'p>(names: &Interner, resolved: &'p Resolved) -> Vec<(Table<'p>, V
     tables
 }
 
+/// The class and package tables of the profile `resolved` below `[profile.<name>]`, each with its keys of `tables`.
+fn class_tables(
+    view: &View,
+    names: &Interner,
+    (name, _, [first, dependency, host], packages): &Resolved,
+    tables: &[(Table<'_>, Vec<&'static str>)],
+) -> String {
+    // The value of the profile for `key` in `table`. A third-party package takes the table of each third-party
+    // package before the dependency settings.
+    let value = |table: Table<'_>, key: &str| {
+        let class = |codegen: &Codegen| keys(names, codegen).into_iter().find(|(held, _)| *held == key);
+        let set = |package: &str| {
+            let layers = (packages.iter()).find(|(held, _)| held == package);
+            let set = package_keys(layers.map_or(&[][..], |(_, layers)| layers.as_slice()));
+            set.into_iter().find(|(held, _)| *held == key)
+        };
+        let member = |package: &str| (view.packages.iter()).any(|held| held.member && held.name == package);
+        match table {
+            Table::Dependencies => set(THIRD_PARTY).or_else(|| class(dependency)),
+            Table::Host => class(host),
+            Table::Package(package) if member(package) => set(package).or_else(|| class(first)),
+            Table::Package(package) => (set(package).or_else(|| set(THIRD_PARTY))).or_else(|| class(dependency)),
+        }
+    };
+    let (profile, mut text) = (toml::key(name), String::new());
+    for (table, written) in tables {
+        let lines: Vec<String> = (TABLE_KEYS.iter())
+            .filter(|key| written.contains(key))
+            .filter_map(|key| value(*table, key))
+            .map(|(key, value)| format!("{key} = {value}\n"))
+            .collect();
+        let header = match table {
+            Table::Dependencies => "package.\"*\"".to_owned(),
+            Table::Host => "build-override".to_owned(),
+            Table::Package(package) => format!("package.{}", toml::key(package)),
+        };
+        if !lines.is_empty() {
+            write!(text, "\n[profile.{profile}.{header}]\n{}", lines.concat()).unwrap_or_default();
+        }
+    }
+    text
+}
+
 /// The `[profile.<name>]` tables of each profile: the effective first-party settings, then each class and package table.
 /// Cargo merges the class and package tables of a profile into each profile that inherits it ([`parent`]). So a table
 /// also writes each key that a table of a parent writes, with the value of its own profile.
@@ -1034,9 +1077,9 @@ fn profile_tables(view: &View, inputs: &Inputs<'_>) -> String {
         .map(|profile| own_tables(inputs.names, profile))
         .collect();
     let mut text = String::new();
-    for (at, (name, _, [first, dependency, host], packages)) in inputs.profiles.iter().enumerate() {
-        let profile = toml::key(name);
-        writeln!(text, "\n[profile.{profile}]").unwrap_or_default();
+    for (at, resolved) in inputs.profiles.iter().enumerate() {
+        let (name, _, [first, ..], _) = resolved;
+        writeln!(text, "\n[profile.{}]", toml::key(name)).unwrap_or_default();
         if let Some(inherits) = inherits(inputs, name) {
             writeln!(text, "inherits = {}", toml::quote(inherits)).unwrap_or_default();
         }
@@ -1059,38 +1102,7 @@ fn profile_tables(view: &View, inputs: &Inputs<'_>) -> String {
             }
             next = parent(inputs, &inputs.profiles[at].0);
         }
-        // The value of the profile for `key` in `table`. A third-party package takes the table of each third-party
-        // package before the dependency settings.
-        let value = |table: Table<'_>, key: &str| {
-            let class = |codegen: &Codegen| keys(inputs.names, codegen).into_iter().find(|(held, _)| *held == key);
-            let set = |package: &str| {
-                let layers = (packages.iter()).find(|(held, _)| held == package);
-                let set = package_keys(layers.map_or(&[][..], |(_, layers)| layers.as_slice()));
-                set.into_iter().find(|(held, _)| *held == key)
-            };
-            let member = |package: &str| (view.packages.iter()).any(|held| held.member && held.name == package);
-            match table {
-                Table::Dependencies => set(THIRD_PARTY).or_else(|| class(dependency)),
-                Table::Host => class(host),
-                Table::Package(package) if member(package) => set(package).or_else(|| class(first)),
-                Table::Package(package) => (set(package).or_else(|| set(THIRD_PARTY))).or_else(|| class(dependency)),
-            }
-        };
-        for (table, written) in tables {
-            let lines: Vec<String> = (TABLE_KEYS.iter())
-                .filter(|key| written.contains(key))
-                .filter_map(|key| value(table, key))
-                .map(|(key, value)| format!("{key} = {value}\n"))
-                .collect();
-            let header = match table {
-                Table::Dependencies => "package.\"*\"".to_owned(),
-                Table::Host => "build-override".to_owned(),
-                Table::Package(package) => format!("package.{}", toml::key(package)),
-            };
-            if !lines.is_empty() {
-                write!(text, "\n[profile.{profile}.{header}]\n{}", lines.concat()).unwrap_or_default();
-            }
-        }
+        text.push_str(&class_tables(view, inputs.names, resolved, &tables));
     }
     text
 }

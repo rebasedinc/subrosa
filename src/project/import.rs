@@ -30,8 +30,8 @@ use report::{Lines, legacy, line, row_line, setting, split, words};
 use ui::{Converted, Trybuild, cargo_test, trybuild};
 #[cfg(feature = "toolchain")]
 pub(in crate::project) use walk::lint_flags;
-use walk::{ALIASES, Inherited, Toolchain, set, sets, setters, variable_line, walk};
 pub(in crate::project) use walk::{CargoPaths, selects_nightly};
+use walk::{Inherited, Toolchain, set, sets, setters, variable_line, walk};
 pub(crate) use workspace::full;
 pub(super) use workspace::given_lints;
 use workspace::{
@@ -681,7 +681,7 @@ fn config_text(
     for (name, value) in variables {
         // Of the variables that set one key, Cargo takes the first that is set.
         let first = |names: &[&str]| names.iter().find(|other| set(variables, other)) == Some(&name.as_str());
-        if (ALIASES.iter()).all(|(_, names)| !names.contains(&name.as_str()) || first(names)) {
+        if (table::ALIASES.iter()).all(|(_, names)| !names.contains(&name.as_str()) || first(names)) {
             variable_line(&mut lines, (name, value));
         }
     }

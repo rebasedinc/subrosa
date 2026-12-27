@@ -1,6 +1,6 @@
 //! The contexts of `sr check --all-contexts` and `sr check --msrv` in one session, and the invariants of each plan.
 
-use super::{Answer, Build, Derive, Planned, Request, Session, members, platforms, unchecked, unstable};
+use super::{Answer, Build, Derive, Planned, Request, Session, members, platforms, unstable};
 use crate::{
     diagnostic::Diagnostic,
     engine::Value,
@@ -192,7 +192,9 @@ impl Contexts {
                 .await;
         };
         let store = self.session.store("check")?;
-        let (plan, selection, warnings) = self.selected(runtime, (at, Some(base)), &store).await?;
+        let plan = self.contexts[at].request.clone();
+        let since = (Some(base), &mut self.compared, store.as_path());
+        let (plan, selection, warnings) = self.session.required(runtime, &self.root, plan, since).await?;
         let mut result = self
             .session
             .planned(runtime, request, &self.root, (&plan, mode), None)
@@ -218,7 +220,9 @@ impl Contexts {
     ) -> Result<Build, Vec<Diagnostic>> {
         let store = self.session.store("check")?;
         self.checked[at] = None;
-        let (mut plan, selection, warnings) = self.selected(runtime, (at, since), &store).await?;
+        let plan = self.contexts[at].request.clone();
+        let since = (since, &mut self.compared, store.as_path());
+        let (mut plan, selection, warnings) = self.session.required(runtime, &self.root, plan, since).await?;
         let full = plan == self.contexts[at].request;
         self.execution(runtime, &mut plan).await?;
         let mode = Mode::Check;
@@ -251,103 +255,6 @@ impl Contexts {
             plan.isolated = outline.settings.domain_features();
         }
         Ok(())
-    }
-
-    /// The roots that this context can check, the causes of its selection, and the warnings for skipped nightly crates.
-    async fn selected(
-        &mut self,
-        runtime: &rt::Context,
-        (at, since): (usize, Option<&str>),
-        store: &Path,
-    ) -> Result<
-        (
-            crate::plan::Request,
-            Option<crate::ops::since::Selection>,
-            Vec<Diagnostic>,
-        ),
-        Vec<Diagnostic>,
-    > {
-        let mut plan = self.contexts[at].request.clone();
-        let mode = Mode::Check;
-        let key = crate::plan::Plan::key(&self.root, &plan, mode);
-        // A shard of `sr ci` selects the roots of its items in the request of the context.
-        let shard = match plan.selected {
-            Some(_) => {
-                let selection = (key.0.clone(), key.1.clone());
-                Some(
-                    self.session
-                        .engine
-                        .get::<crate::plan::KeptIds>(runtime, &selection)
-                        .await?,
-                )
-            }
-            None => None,
-        };
-        let toolchain = self.session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
-        let units = self.session.engine.get::<crate::plan::Plan>(runtime, &key).await?;
-        let unstable = unstable(
-            &mut self.session.engine,
-            runtime,
-            &self.root,
-            (&units, toolchain.nightly()),
-        )
-        .await?;
-        let mut selection = None;
-        if let Some(since) = since {
-            let engine = &mut self.session.engine;
-            let selected = (since, &mut self.compared, crate::ops::since::Work::Build);
-            let (chosen, request) =
-                crate::ops::since::select(engine, runtime, &self.root, (&plan, mode, store), selected).await?;
-            (selection, plan) = (Some(chosen), request);
-        }
-        // A crate for a nightly compiler stays out of the plan, as no other compiler reads it.
-        let skipped: Vec<_> = (units.units.iter().zip(&unstable))
-            .filter_map(|(unit, attribute)| Some((unit, attribute.as_ref()?)))
-            .collect();
-        if !skipped.is_empty() {
-            let kept: Vec<_> = match plan.selected {
-                Some(_) => {
-                    let selection = ((*self.root).clone(), plan.clone());
-                    let engine = &mut self.session.engine;
-                    engine.get::<crate::plan::KeptIds>(runtime, &selection).await?.to_vec()
-                }
-                None => units.roots.iter().map(|root| units.units[root.index()].id).collect(),
-            };
-            let kept = kept
-                .into_iter()
-                .filter(|id| skipped.iter().all(|(unit, _)| unit.id != *id));
-            plan.selected = Some(crate::plan::Kept::new(kept.collect()));
-        }
-        let names = Arc::clone(self.session.engine.names());
-        let names = names.read();
-        // The plan of a shard also holds each left-out root that a root of an item needs. The plan job gave the warning
-        // of each left-out root, so a shard warns only of one that its selection holds.
-        let warned =
-            (skipped.into_iter()).filter(|(unit, _)| shard.as_ref().is_none_or(|shard| shard.contains(&unit.id)));
-        let warnings = warned
-            .map(|(unit, attribute)| unchecked(&names, unit, (attribute, &toolchain)))
-            .collect();
-        Ok((plan, selection, warnings))
-    }
-
-    /// The build toolchain of the project, which each policy context selects.
-    ///
-    /// # Errors
-    ///
-    /// The errors of the selection and of the discovery of the toolchain.
-    async fn toolchain(
-        &mut self,
-        runtime: &rt::Context,
-    ) -> Result<Value<crate::toolchain::Toolchain>, Vec<Diagnostic>> {
-        let selection = self
-            .session
-            .engine
-            .get::<project::Selected>(runtime, &self.root)
-            .await?;
-        self.session
-            .engine
-            .get::<crate::toolchain::Find>(runtime, &selection)
-            .await
     }
 
     /// The plan and the retained facts of each context, in order, which each invariant reads. It starts
@@ -477,7 +384,7 @@ impl Contexts {
         let read = self.evidence(runtime).await?;
         let features = self.features(runtime).await?;
         let (project, _) = project::load_in(runtime, &mut self.session.engine, &self.root).await?;
-        let found = self.toolchain(runtime).await?;
+        let found = self.session.toolchain(runtime, &self.root).await?;
         // Each context keeps the target of the command. Its facts and those of the host decide where an entry applies.
         let target = (self.contexts.first()).and_then(|context| context.request.target.clone());
         let target = target.unwrap_or_else(|| found.host.clone());

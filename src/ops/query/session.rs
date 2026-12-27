@@ -436,6 +436,20 @@ impl Session {
         Ok(plan)
     }
 
+    /// The build toolchain of the project at `root`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the selection and of the discovery of the toolchain.
+    pub(in crate::ops) async fn toolchain(
+        &mut self,
+        runtime: &rt::Context,
+        root: &Root,
+    ) -> Result<Value<crate::toolchain::Toolchain>, Vec<Diagnostic>> {
+        let selection = self.engine.get::<project::Selected>(runtime, root).await?;
+        (self.engine.get::<crate::toolchain::Find>(runtime, &selection)).await
+    }
+
     /// Applies project defaults, then selects the roots that the revision can affect.
     pub(super) async fn affected(
         &mut self,
@@ -456,6 +470,72 @@ impl Session {
         )
         .await?;
         Ok((plan, Some(selection)))
+    }
+
+    /// The roots of `plan` that a required check can check, the causes of the selection of `since`, and the SR4022 warning
+    /// of each crate that it leaves out, because only a nightly compiler reads it. Each caller of one command gives the
+    /// same slot of the comparison.
+    pub(super) async fn required(
+        &mut self,
+        runtime: &rt::Context,
+        root: &Root,
+        mut plan: crate::plan::Request,
+        (since, compared, store): (Option<&str>, &mut Option<crate::ops::since::Compared>, &Path),
+    ) -> Result<
+        (
+            crate::plan::Request,
+            Option<crate::ops::since::Selection>,
+            Vec<Diagnostic>,
+        ),
+        Vec<Diagnostic>,
+    > {
+        let mode = crate::toolchain::Mode::Check;
+        let key = crate::plan::Plan::key(root, &plan, mode);
+        // A shard of `sr ci` selects the roots of its items in the request of the context.
+        let shard = match plan.selected {
+            Some(_) => {
+                let selection = (key.0.clone(), key.1.clone());
+                Some(self.engine.get::<crate::plan::KeptIds>(runtime, &selection).await?)
+            }
+            None => None,
+        };
+        let toolchain = self.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
+        let units = self.engine.get::<crate::plan::Plan>(runtime, &key).await?;
+        let unstable = super::unstable(&mut self.engine, runtime, root, (&units, toolchain.nightly())).await?;
+        let mut selection = None;
+        if let Some(since) = since {
+            let selected = (since, compared, crate::ops::since::Work::Build);
+            let what = (&plan, mode, store);
+            let (chosen, request) = crate::ops::since::select(&mut self.engine, runtime, root, what, selected).await?;
+            (selection, plan) = (Some(chosen), request);
+        }
+        // A crate for a nightly compiler stays out of the plan, as no other compiler reads it.
+        let skipped: Vec<_> = (units.units.iter().zip(&unstable))
+            .filter_map(|(unit, attribute)| Some((unit, attribute.as_ref()?)))
+            .collect();
+        if !skipped.is_empty() {
+            let kept: Vec<_> = match plan.selected {
+                Some(_) => {
+                    let selection = (root.clone(), plan.clone());
+                    (self.engine.get::<crate::plan::KeptIds>(runtime, &selection).await?).to_vec()
+                }
+                None => units.roots.iter().map(|root| units.units[root.index()].id).collect(),
+            };
+            let kept = kept
+                .into_iter()
+                .filter(|id| skipped.iter().all(|(unit, _)| unit.id != *id));
+            plan.selected = Some(crate::plan::Kept::new(kept.collect()));
+        }
+        let names = Arc::clone(self.engine.names());
+        let names = names.read();
+        // The plan of a shard also holds each left-out root that a root of an item needs. The plan job gave the warning
+        // of each left-out root, so a shard warns only of one that its selection holds.
+        let warned =
+            (skipped.into_iter()).filter(|(unit, _)| shard.as_ref().is_none_or(|shard| shard.contains(&unit.id)));
+        let warnings = warned
+            .map(|(unit, attribute)| super::unchecked(&names, unit, (attribute, &toolchain)))
+            .collect();
+        Ok((plan, selection, warnings))
     }
 
     /// The units and actions that `plan` gives in `mode` for the project at `root` (see [`plan`](super::plan)).

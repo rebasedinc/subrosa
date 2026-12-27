@@ -275,11 +275,7 @@ async fn bind(
     (root, store): (&Root, &Path),
 ) -> Result<Bound, Vec<Diagnostic>> {
     let (head, overlay, paths) = source(runtime, (root, store)).await?;
-    let selection = session.engine.get::<project::Selected>(runtime, root).await?;
-    let found = session
-        .engine
-        .get::<crate::toolchain::Find>(runtime, &selection)
-        .await?;
+    let found = session.toolchain(runtime, root).await?;
     Ok(Bound {
         head,
         overlay,

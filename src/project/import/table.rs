@@ -20,6 +20,27 @@ pub(crate) struct Row {
     pub(crate) sr: &'static str,
 }
 
+/// The keys of the Cargo configuration that a variable of another name sets, each with its variables from the highest
+/// precedence. Each other key has one variable ([`setter`]).
+pub(crate) const ALIASES: [(&str, &[&str]); 7] = [
+    (
+        "build.rustflags",
+        &["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"],
+    ),
+    (
+        "build.rustdocflags",
+        &["CARGO_ENCODED_RUSTDOCFLAGS", "RUSTDOCFLAGS", "CARGO_BUILD_RUSTDOCFLAGS"],
+    ),
+    ("build.rustc", &["RUSTC", "CARGO_BUILD_RUSTC"]),
+    ("build.rustdoc", &["RUSTDOC", "CARGO_BUILD_RUSTDOC"]),
+    ("build.rustc-wrapper", &["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]),
+    (
+        "build.rustc-workspace-wrapper",
+        &["RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"],
+    ),
+    ("build.target-dir", &["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]),
+];
+
 /// An item of Cargo. A segment in angle brackets, such as `<name>`, is a placeholder: it matches one segment of a key.
 /// A placeholder before the last segment of an item matches one or more segments, such as a URL with dots.
 #[derive(Clone, Copy, Debug)]
@@ -121,9 +142,20 @@ pub(crate) fn toolchain(key: &[&str]) -> Option<&'static Row> {
     })
 }
 
+/// The key of the configuration of Cargo that the variable `name` sets, when [`ALIASES`] names it.
+pub(crate) fn alias(name: &str) -> Option<&'static str> {
+    (ALIASES.iter()).find_map(|(key, names)| names.contains(&name).then_some(*key))
+}
+
 /// The row of the variable `name`: its own row, else the row of the key of the configuration of Cargo that it sets
-/// ([`setter`]).
+/// ([`alias`], [`setter`]). Each variable that sets `build.rustflags` takes the row of `RUSTFLAGS`, because subrosa takes
+/// that key only from a file.
 pub(crate) fn variable(name: &str) -> Option<&'static Row> {
+    let name = match alias(name) {
+        Some("build.rustflags") => "RUSTFLAGS",
+        Some(key) => return config(&key.split('.').collect::<Vec<_>>()),
+        None => name,
+    };
     let key: Vec<&str> = name.split('_').collect();
     let own = find(&key, |item| match item {
         Variable(item) => Some((item, '_')),

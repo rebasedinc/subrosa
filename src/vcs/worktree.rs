@@ -470,15 +470,12 @@ fn state(output: &[u8], comparison: &mut Comparison) -> State {
                 if *y == b'.' && *kind == b'1' {
                     continue;
                 }
-                // `1 XY sub mH mI mW hH hI path`, and `u XY sub m1 m2 m3 mW h1 h2 h3 path`.
-                let (index, worktree, path) = if *kind == b'1' {
-                    let mut fields = entry.splitn(9, |&byte| byte == b' ');
-                    (fields.nth(4), fields.next(), fields.nth(2))
-                } else {
-                    let mut fields = entry.splitn(11, |&byte| byte == b' ');
-                    (None, fields.nth(6), fields.nth(3))
+                let mut modes = entry.split(|&byte| byte == b' ').skip(4);
+                let (index, worktree) = match kind {
+                    b'1' => (modes.next(), modes.next()),
+                    _ => (None, modes.nth(2)),
                 };
-                if let (Some(worktree), Some(path)) = (worktree, path) {
+                if let (Some(worktree), Some(path)) = (worktree, listed(entry)) {
                     moved.push((path.to_vec(), index.and_then(Kind::of), Kind::of(worktree)));
                 }
             }
@@ -486,6 +483,19 @@ fn state(output: &[u8], comparison: &mut Comparison) -> State {
         }
     }
     (moved, untracked)
+}
+
+/// The path of the entry `entry` of `git status --porcelain=v2 -z --no-renames`: `1 XY sub mH mI mW hH hI path` for a
+/// changed path, `u XY sub m1 m2 m3 mW h1 h2 h3 path` for an unmerged one, `? path` for an untracked one, and `! path`
+/// for an ignored one. `None` for a header.
+fn listed(entry: &[u8]) -> Option<&[u8]> {
+    let fields = match entry.first()? {
+        b'1' => 9,
+        b'u' => 11,
+        b'?' | b'!' => 2,
+        _ => return None,
+    };
+    entry.splitn(fields, |&byte| byte == b' ').nth(fields - 1)
 }
 
 /// The changes of the output of `git diff --cached --raw -z --no-renames`: `:<mode> <mode> <object> <object> <status>`,
@@ -625,12 +635,35 @@ impl Query for Head {
     }
 }
 
+/// The output of `git <args>` in `dir`, which a query reads. The git of the machine runs with the overrides of `vcs`. It
+/// keeps its notes in the store, which the command requires.
+///
+/// # Errors
+///
+/// SR8005 when git does not run or does not exit with 0. Its message gives the reason.
+async fn asked(cx: &mut Cx<'_>, dir: &Path, args: &[&str]) -> Result<Vec<u8>, Failure> {
+    let Some(store) = cx.store().map(Path::to_path_buf) else {
+        return Err(vec![Diagnostic::error(
+            "SR9001",
+            "internal error: git runs with no store",
+        )]);
+    };
+    let unanswered = |unavailable: Unavailable| vec![Diagnostic::error("SR8005", unavailable.message())];
+    let git = Git::find(cx.runtime(), &store, std::env::vars_os().collect()).await;
+    let git = git.map_err(|error| unanswered(Unavailable::Repository(error.message.to_string())))?;
+    let mut tally = Tally::default();
+    let ran = read(cx.runtime(), (&git, &mut tally), (dir, &store), args).await;
+    cx.started_git(tally.processes);
+    match ran.map_err(unanswered)? {
+        (true, out, _) => Ok(out),
+        (false, _, said) => Err(unanswered(Unavailable::Repository(said))),
+    }
+}
+
 /// The `Cargo.toml` of each directory, `Cargo.lock`, `rust-toolchain.toml`, and `rust-toolchain` that git tracks below
 /// a directory. Each one is a path from the directory with `/`, from `git ls-files -z --cached` in the
 /// directory. `None` with no checkout ([`GitDir`]). The stat of the index keys it ([`Written`]), so a command with an
-/// unchanged index starts no git. It fails with SR8005 when git does not run or does not exit with 0, and its message
-/// gives the reason. The git of the machine runs with the overrides of `vcs`. It keeps its notes in the store,
-/// which the command requires.
+/// unchanged index starts no git. It fails with SR8005 when git gives no answer.
 #[derive(Debug)]
 pub struct Tracked;
 
@@ -644,15 +677,6 @@ impl Query for Tracked {
             return Ok(None);
         };
         cx.get::<Written>(&index).await?;
-        let Some(store) = cx.store().map(Path::to_path_buf) else {
-            return Err(vec![Diagnostic::error(
-                "SR9001",
-                "internal error: git runs with no store",
-            )]);
-        };
-        let unanswered = |unavailable: Unavailable| vec![Diagnostic::error("SR8005", unavailable.message())];
-        let git = Git::find(cx.runtime(), &store, std::env::vars_os().collect()).await;
-        let git = git.map_err(|error| unanswered(Unavailable::Repository(error.message.to_string())))?;
         let listing = [
             "ls-files",
             "-z",
@@ -663,13 +687,7 @@ impl Query for Tracked {
             "rust-toolchain.toml",
             "rust-toolchain",
         ];
-        let mut tally = Tally::default();
-        let ran = read(cx.runtime(), (&git, &mut tally), (dir, &store), &listing).await;
-        cx.started_git(tally.processes);
-        let out = match ran.map_err(unanswered)? {
-            (true, out, _) => out,
-            (false, _, said) => return Err(unanswered(Unavailable::Repository(said))),
-        };
+        let out = asked(cx, dir, &listing).await?;
         // A path that is not UTF-8 is no path of an export.
         let paths = (out.split(|&byte| byte == 0))
             .filter_map(|path| std::str::from_utf8(path).ok())

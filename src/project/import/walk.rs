@@ -68,31 +68,11 @@ pub(super) struct Walk {
     pub(super) report: Vec<Line>,
 }
 
-/// The keys of the Cargo configuration that a variable of another name sets, each with its variables from the highest
-/// precedence. Each other key has one variable: `CARGO_` and its path in capitals, with `_` for each `.` and `-`.
-pub(super) const ALIASES: [(&str, &[&str]); 7] = [
-    (
-        "build.rustflags",
-        &["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"],
-    ),
-    (
-        "build.rustdocflags",
-        &["CARGO_ENCODED_RUSTDOCFLAGS", "RUSTDOCFLAGS", "CARGO_BUILD_RUSTDOCFLAGS"],
-    ),
-    ("build.rustc", &["RUSTC", "CARGO_BUILD_RUSTC"]),
-    ("build.rustdoc", &["RUSTDOC", "CARGO_BUILD_RUSTDOC"]),
-    ("build.rustc-wrapper", &["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]),
-    (
-        "build.rustc-workspace-wrapper",
-        &["RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"],
-    ),
-    ("build.target-dir", &["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]),
-];
-
-/// The variables that set the key at `path` of the Cargo configuration, from the highest precedence ([`ALIASES`]).
+/// The variables that set the key at `path` of the Cargo configuration, from the highest precedence
+/// ([`table::ALIASES`]).
 pub(super) fn setters(path: &[&str]) -> Vec<String> {
     let key = path.join(".");
-    match ALIASES.iter().find(|(aliased, _)| *aliased == key) {
+    match table::ALIASES.iter().find(|(aliased, _)| *aliased == key) {
         Some((_, names)) => names.iter().map(|name| (*name).to_owned()).collect(),
         None => vec![table::setter(&key)],
     }
@@ -100,8 +80,7 @@ pub(super) fn setters(path: &[&str]) -> Vec<String> {
 
 /// Whether the import reads the variable `name`: it has a row, and subrosa does not read it as Cargo does.
 fn read(name: &str) -> bool {
-    (ALIASES.iter()).any(|(_, names)| names.contains(&name))
-        || table::variable(name).is_some_and(|row| !matches!(row.disposition, Disposition::Contract))
+    table::variable(name).is_some_and(|row| !matches!(row.disposition, Disposition::Contract))
 }
 
 /// Whether `variables` holds the variable `name`.
@@ -122,26 +101,19 @@ pub(super) fn sets(document: &Document<'_>, path: &[&str]) -> bool {
     false
 }
 
-/// Adds the line of the variable `name` with `value`. subrosa reads no variable of Cargo, and a project holds
-/// no setting of the environment, so the import writes none. A variable that sets a key of the Cargo configuration
-/// takes the row of that key, and each variable that sets `build.rustflags` takes the row of `RUSTFLAGS`.
+/// Adds the line of the variable `name` with `value` from its row. subrosa reads no variable of Cargo, and a project holds
+/// no setting of the environment, so the import writes none.
 pub(super) fn variable_line(lines: &mut Lines<'_>, (name, value): (&str, &str)) {
     if name == "CARGO_BUILD_TARGET" {
         return lines.machine(&[name], &format!("pass `--target {value}` to the command"));
     }
-    let key = (ALIASES.iter()).find_map(|(key, names)| names.contains(&name).then_some(*key));
-    let row = match key {
-        Some("build.rustflags") => table::variable("RUSTFLAGS"),
-        Some(key) => table::config(&key.split('.').collect::<Vec<_>>()),
-        None => table::variable(name),
-    };
-    match row {
+    match table::variable(name) {
         Some(row) if name.starts_with(&table::setter("alias.")) => lines.alias(&[name], row, Some(split(value))),
         Some(row) => lines.row(&[name], row, Some(&quote(value))),
         None => {}
     }
     // The line names the typed home of each flag that has one, as each build does.
-    if key == Some("build.rustflags")
+    if table::alias(name) == Some("build.rustflags")
         && let Some(line) = lines.report.last_mut()
         && let Some(homes) = crate::project::ignored(&value.replace('\x1f', " "))
     {

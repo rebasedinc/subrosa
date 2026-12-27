@@ -19,6 +19,7 @@ from statistics import median
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
 # Each comparison writes its section to a file with this name, with the samples in its rows.
 COMPARISONS = ("format", "editor", "pullRequest", "lint")
+TOOLS = ("sr", "cargo", "buck2")
 
 
 def machine(host):
@@ -42,18 +43,19 @@ def builds(rows, versions):
     for (project, platform), group in groupby(rows, key=lambda row: (row["project"], row["platform"])):
         group = {row["tool"]: row for row in group}
         name, version = project.split()[:2]
-        row = {"version": version, "platform": platform, "results": {tool: row["result"] for tool, row in group.items()},
+        results = dict.fromkeys(TOOLS) | {tool: row["result"] for tool, row in group.items()}
+        row = {"version": version, "platform": platform, "results": results,
                "reason": next((row["reason"] for row in group.values() if row["reason"]), "")[:200]}
         if name.startswith("github:"):
             projects.append({"name": name.removeprefix("github:")} | row)
             continue
+        tools = platforms.setdefault(platform, dict.fromkeys((*TOOLS, "buck2WithPublicRules")))
         for tool, result in group.items():
-            empty = {"version": versions[tool], "works": 0, "needsRule": 0, "fails": 0, "tests": 0}
-            count = platforms.setdefault(platform, {}).setdefault(tool, empty)
+            count = tools[tool] = tools[tool] or {"version": versions[tool], "works": 0, "needsRule": 0, "fails": 0, "tests": 0}
             count[result["result"]] += 1
             count["tests"] += (result["tests"] or {}).get("passed", 0)
         # Two tools that build a crate can still differ in a test. Without tests of Cargo, the reason only says why none ran.
-        if len(set(row["results"].values())) > 1 or (row["reason"] and group["cargo"]["tests"]):
+        if len({row["result"] for row in group.values()}) > 1 or (row["reason"] and group["cargo"]["tests"]):
             differences.append({"crate": name} | row)
     return {"platforms": platforms, "differences": differences, "projects": projects, "capabilities": []}
 

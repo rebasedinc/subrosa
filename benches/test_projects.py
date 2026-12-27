@@ -437,12 +437,13 @@ error: 1 target failed:
         self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
         self.assertEqual(found["resolution"]["tested"], {"crates": 8, "same": 6})
         sr, cargo = ({"version": version, "needsRule": 0} for version in ("0.4.0", "cargo 1.101.0"))
+        absent = {"buck2": None, "buck2WithPublicRules": None}
         self.assertEqual(found["builds"]["platforms"], {
-            "linux-x64": {"cargo": cargo | {"works": 2, "fails": 0, "tests": 3}, "sr": sr | {"works": 2, "fails": 0, "tests": 3}},
-            "windows-x64": {"cargo": cargo | {"works": 1, "fails": 0, "tests": 3}, "sr": sr | {"works": 0, "fails": 1, "tests": 0}}})
+            "linux-x64": absent | {"cargo": cargo | {"works": 2, "fails": 0, "tests": 3}, "sr": sr | {"works": 2, "fails": 0, "tests": 3}},
+            "windows-x64": absent | {"cargo": cargo | {"works": 1, "fails": 0, "tests": 3}, "sr": sr | {"works": 0, "fails": 1, "tests": 0}}})
         self.assertEqual(found["builds"]["differences"], [
-            {"crate": "a", "version": "1.0.0", "platform": "windows-x64", "results": {"cargo": "works", "sr": "fails"},
-             "reason": "sr SR5011 · a nested build"}])
+            {"crate": "a", "version": "1.0.0", "platform": "windows-x64",
+             "results": {"cargo": "works", "sr": "fails", "buck2": None}, "reason": "sr SR5011 · a nested build"}])
         self.assertEqual([(row["name"], row["version"]) for row in found["builds"]["projects"]], [("o/r", "0a")])
         self.assertEqual(found["performance"], {
             "revision": "0b", "date": "2026-12-25", "machine": "speed-linux-x64",

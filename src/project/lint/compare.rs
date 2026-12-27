@@ -16,9 +16,9 @@ use rsc_lint::{
 };
 
 use super::{
-    CargoMember, DEFINITIONS, Diagnostic, Failure, Resolve, Root,
+    DEFINITIONS, Diagnostic, Failure, Root,
     catalog::{Catalog, Settings},
-    incomplete, level_name, slashed, syntax,
+    incomplete, level_name, member, slashed, syntax,
 };
 use crate::{
     digest::Sink,
@@ -349,12 +349,7 @@ impl Query for WorkspaceFeatures {
         let mut roots = Vec::new();
         for (name, _) in packages.iter() {
             let dir = Path::new(if name == "." { "" } else { name });
-            let package = if trial {
-                cx.get::<CargoMember>(&(root.dir.to_path_buf(), slashed(dir), None))
-                    .await?
-            } else {
-                cx.get::<Resolve>(&(root.clone(), dir.to_owned())).await?
-            };
+            let package = member(cx, root, dir).await?;
             // Cargo metadata omits the package of cargo-fuzz when it has its own workspace.
             let separate = if trial {
                 crate::project::import::separate_trial(cx, root, dir).await?

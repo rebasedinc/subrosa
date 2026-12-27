@@ -21,11 +21,11 @@ use rsc_lint::{
 };
 
 use super::{
-    Cx, Failure, Load, Query, Root,
+    Cx, Failure, Query, Root,
     catalog::{Catalog, Setting, Settings},
     check_error,
     compare::member_config,
-    level_name, normal,
+    level_name, member, normal,
     record::{self, Code, File, Records},
     slashed,
 };
@@ -39,7 +39,7 @@ use crate::{
         state::persist,
     },
     plan::{Lowered, Plan, Units},
-    project::{CLIPPY, CrateKind},
+    project::{CLIPPY, CrateKind, Load},
     sys::rt,
     toolchain::{Lowering, Mode, lower, lower::ordered_lints},
 };
@@ -385,7 +385,7 @@ pub(super) async fn inputs(
     let Some((_, levels)) = levels else {
         return Ok(None);
     };
-    let package = super::package(cx, root, dir).await?;
+    let package = member(cx, root, dir).await?;
     let mut version = package.rust_version.as_deref().unwrap_or_default().split('.');
     let stated = version.next() == Some("1");
     let mut number = || version.next()?.parse().ok();

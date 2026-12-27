@@ -7,12 +7,14 @@ use rsc_lint::{
     clippy::LevelLimit,
 };
 
-use super::{
-    CargoMembership, Cx, Diagnostic, Failure, Lint, Load, Manifest, Policy, Query, Root, apply_native, level_name,
-    role, slashed,
-};
+use super::{Cx, Diagnostic, Failure, Lint, Manifest, Policy, Query, Root, apply_native, level_name, role, slashed};
 use crate::{
-    project::{cargo, discover::display, import, manifest::LEVELS},
+    project::{
+        Load, cargo,
+        discover::display,
+        import::{self, CargoMembership},
+        manifest::LEVELS,
+    },
     toolchain::lower::ordered_lints,
 };
 

@@ -23,11 +23,7 @@ use std::{
 
 use rsc_lint::{CheckError, DefinitionProblem, ExampleError, Level, Limits, Origin, RuleFile, Rules};
 
-use super::{
-    Edition, Lint, Load, Manifest, Resolve, Root, RustSources,
-    import::{CargoMember, CargoMembership},
-    role, syntax,
-};
+use super::{Edition, Lint, Manifest, Root, RustSources, member, member_dirs, role, syntax};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
@@ -64,18 +60,17 @@ impl Query for Check {
 
     async fn compute(cx: &mut Cx<'_>, (root, selected, example): &Self::Key) -> Result<Self::Value, Failure> {
         // TrialLowering selects a build toolchain. Structural policy only needs each member's sources and edition.
-        let members = Members::load(cx, root).await?;
-        let dirs = members.dirs();
+        let dirs = member_dirs(cx, root).await?;
         let definitions = cx.take_hashed(&root.dir.join(DEFINITIONS)).await?;
         let bytes: &[u8] = definitions.as_ref().map_or(&[], |(_, raw)| raw);
         let owner = selected.as_ref().and_then(|path| owner(&dirs, path));
         let mut reports = Vec::new();
         let mut remaining = Limits::default().findings;
-        for dir in dirs {
+        for dir in &dirs {
             if selected.is_some() && owner != Some(dir) {
                 continue;
             }
-            let package = package(cx, root, dir).await?;
+            let package = member(cx, root, dir).await?;
             let levels = if example.is_some() {
                 BTreeMap::new()
             } else {
@@ -129,7 +124,7 @@ impl Query for Check {
                     .ok_or_else(|| vec![Diagnostic::error("SR8102", "the workspace exceeds the finding limit")])?;
                 files.push((path, digest, hits));
             }
-            reports.push((dir.to_path_buf(), (revision.finish(), policy.registry), files));
+            reports.push((dir.clone(), (revision.finish(), policy.registry), files));
         }
         if reports.is_empty() {
             return Err(vec![Diagnostic::error(
@@ -141,41 +136,8 @@ impl Query for Check {
     }
 }
 
-pub(super) enum Members {
-    Native(Value<super::Outline>),
-    Trial(Value<<CargoMembership as Query>::Value>),
-}
-
-impl Members {
-    pub(super) async fn load(cx: &mut impl Reads, root: &Root) -> Result<Self, Failure> {
-        if root.trial.is_some() {
-            cx.get::<CargoMembership>(&root.dir.to_path_buf())
-                .await
-                .map(Self::Trial)
-        } else {
-            cx.get::<Load>(root).await.map(Self::Native)
-        }
-    }
-
-    pub(super) fn dirs(&self) -> Vec<&Path> {
-        match self {
-            Self::Native(native) => native.packages.iter().collect(),
-            Self::Trial(cargo) => cargo.members.iter().map(|member| Path::new(&member.dir)).collect(),
-        }
-    }
-}
-
-fn owner<'a>(dirs: &[&'a Path], path: &Path) -> Option<&'a Path> {
-    super::owner(dirs.iter().map(|&dir| (dir, dir)), path)
-}
-
-pub(super) async fn package(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Value<super::Package>, Failure> {
-    if root.trial.is_some() {
-        cx.get::<CargoMember>(&(root.dir.to_path_buf(), slashed(dir), None))
-            .await
-    } else {
-        cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await
-    }
+fn owner<'a>(dirs: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
+    super::owner(dirs.iter().map(|dir| (dir.as_path(), dir)), path)
 }
 
 pub(super) async fn levels(
@@ -210,14 +172,14 @@ pub(crate) async fn for_file(
     root: &Root,
     path: &Path,
 ) -> Result<(Value<super::Package>, BTreeMap<String, Level>), Failure> {
-    let members = Members::load(cx, root).await?;
-    let dir = owner(&members.dirs(), path).ok_or_else(|| {
+    let dirs = member_dirs(cx, root).await?;
+    let dir = owner(&dirs, path).ok_or_else(|| {
         vec![Diagnostic::error(
             "SR4003",
             format!("no member owns `{}`", path.display()),
         )]
     })?;
-    let package = package(cx, root, dir).await?;
+    let package = member(cx, root, dir).await?;
     let levels = levels(cx, root, dir, package.apart).await?;
     Ok((package, levels))
 }

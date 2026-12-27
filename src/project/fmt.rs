@@ -19,7 +19,7 @@ use crate::{
     format::state::persist,
     model::{Names, Sym, hash::FastMap},
     project::{
-        self, Crate, Edition, FormatSettings, Load, Manifest, Resolve, Root, RustSources,
+        self, Crate, Edition, FormatSettings, Manifest, Root, RustSources,
         modules::{Children, declared, module_dir},
         role,
     },
@@ -489,10 +489,9 @@ pub(crate) async fn settings(
 /// The root file of each crate of each member of the project at `root`, once for each file: its package directory
 /// relative to the root, its path from there, its edition, and its check with no drift.
 pub(crate) async fn crate_roots(cx: &mut impl Reads, root: &Root) -> Result<Vec<CrateRoot>, Failure> {
-    let outline = cx.get::<Load>(root).await?;
     let mut roots = Vec::new();
-    for dir in outline.packages.iter() {
-        let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+    for dir in project::member_dirs(cx, root).await? {
+        let package = project::member(cx, root, &dir).await?;
         append_roots(cx.names(), (&package.dir, package.name, &package.crates), &mut roots);
     }
     Ok(roots)

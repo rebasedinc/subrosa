@@ -72,7 +72,7 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     sys::{
-        fs::{EntryKind, Paths},
+        fs::{EntryKind, Paths, slashed},
         rt,
     },
     toolchain,
@@ -95,6 +95,28 @@ pub struct Project {
     pub package_domains: Vec<usize>,
     /// What only the root manifest declares.
     pub settings: Settings,
+}
+
+/// The directory of each member of the project at `root`, relative to it. A trial takes them from its Cargo workspace, with
+/// no lowering.
+pub(crate) async fn member_dirs(cx: &mut impl Reads, root: &Root) -> Result<Vec<PathBuf>, Failure> {
+    if root.trial.is_none() {
+        let outline = cx.get::<Load>(root).await?;
+        return Ok(outline.packages.iter().map(Path::to_path_buf).collect());
+    }
+    let cargo = cx.get::<import::CargoMembership>(&root.dir.to_path_buf()).await?;
+    Ok((cargo.members.iter())
+        .map(|member| PathBuf::from(&member.dir))
+        .collect())
+}
+
+/// The package of the member in `dir` of the project at `root`. A trial takes it from its `Cargo.toml`, with no lowering.
+pub(crate) async fn member(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Value<Package>, Failure> {
+    if root.trial.is_none() {
+        return cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await;
+    }
+    cx.get::<import::CargoMember>(&(root.dir.to_path_buf(), slashed(dir), None))
+        .await
 }
 
 /// The deepest member that contains `path`. Each caller supplies its own view of the member directories.
@@ -202,7 +224,7 @@ impl Source {
             && Path::new(path).starts_with("..")
         {
             let dir = crate::sys::fs::normal(&root.join(&*path));
-            *path = crate::sys::fs::slashed(&crate::sys::fs::relative(root, &dir));
+            *path = slashed(&crate::sys::fs::relative(root, &dir));
         }
     }
 
@@ -1661,8 +1683,8 @@ pub(crate) fn skipped(path: &Path, cause: &str) -> Diagnostic {
 /// SR5067 of `form` for `path`, with the note `cause` and the name to change.
 fn utf8_rule(form: fn(&'static str, String) -> Diagnostic, path: &Path, cause: &str) -> Diagnostic {
     let odd = not_utf8_dir(path).unwrap_or(path);
-    let message = format!("the path `{}` is not UTF-8", crate::sys::fs::slashed(path));
-    (form("SR5067", message).note(cause)).help(format!("rename `{}`", crate::sys::fs::slashed(odd)))
+    let message = format!("the path `{}` is not UTF-8", slashed(path));
+    (form("SR5067", message).note(cause)).help(format!("rename `{}`", slashed(odd)))
 }
 
 /// Gives each path below the root `from` the root `to`, in lexical normal form. Windows keeps the spelling that a

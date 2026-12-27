@@ -2055,7 +2055,10 @@ unsafe extern "system" fn query_information(
             }
             // FileNameInformation (9) and FileNormalizedNameInformation (48) give the name alone.
             draft::only_names(file, matches!(class, 9 | 48));
-            let fixed = class == 18 && place(file).is_some_and(|opened| opened.explicit.load(Acquire)) && len == crate::metadata::nt::ALL_BYTES && matches!(result.cast_unsigned(), 0 | 0x8000_0005)
+            let fixed = class == 18
+                && place(file).is_some_and(|opened| opened.explicit.load(Acquire))
+                && len == crate::metadata::nt::ALL_BYTES
+                && matches!(result.cast_unsigned(), 0 | 0x8000_0005)
                 // SAFETY: each completed status supplies the caller's byte count and the corresponding output.
                 && unsafe { crate::metadata::nt::all_fields(info.cast(), result, (*status).information) };
             if result == 0 || fixed {

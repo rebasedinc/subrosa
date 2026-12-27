@@ -3271,7 +3271,12 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
         &format!("{oak}/Cargo.toml"),
         "[package]\nname = \"oak-tree\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
     );
-    root.write(&format!("{oak}/src/lib.rs"), "pub fn rings() -> u32 {\n    8\n}\n");
+    root.write(
+        &format!("{oak}/src/lib.rs"),
+        "pub fn rings() -> u32 {\n    8\n}\n\n#[macro_export]\nmacro_rules! grown {\n    ($name:ident) => {\n        \
+         pub struct $name;\n\n        impl $name {\n            pub fn rings(&self) -> u32 {\n                \
+         $crate::rings()\n            }\n        }\n    };\n}\n",
+    );
     let index = format!("index={}", root.0.join("registry").display());
     let mut server = Server::with(root, &["--set", &index]);
     server.initialize("utf-16");
@@ -3320,9 +3325,9 @@ fn completed(server: &mut Server, uri: &str, version: u8, place: (&str, &str, &s
 /// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
 /// and V5 step 1). After a type, the list has its variants and functions and those of the traits in scope that it
 /// implements, then its methods. In each group, the name that the text used last before the cursor comes first, then the
-/// one that the crate uses most. Catches a missing crate, also one with a dash in its name, a private or
-/// `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind or order, and a path whose first name
-/// the saved file resolves to nothing.
+/// one that the crate uses most, then the first one in the alphabet. Catches a missing crate, also one with a dash in
+/// its name, a private or `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind or order, and
+/// a path whose first name the saved file resolves to nothing.
 /// Oracle: the items that the sources of the fixture declare, `HashMap::with_capacity` of the standard library, and
 /// the rule of the Rust reference that each module of a crate can name a private import of its root.
 #[test]
@@ -3359,7 +3364,7 @@ fn completion_lists_the_public_names_of_a_path() {
             &[("with_capacity", 2), ("with_capacity_and_hasher", 2)],
         ),
         (8, "crate::", &[("HashMap", 22), ("main", 3), ("helper", 3)]),
-        (9, "oak_tree::", &[("rings", 3)]),
+        (9, "oak_tree::", &[("grown!", 3), ("rings", 3)]),
     ] {
         let listed = completed(&mut server, &main, version, (app, "println!", typed));
         let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
@@ -4031,13 +4036,13 @@ fn a_name_has_the_scope_of_the_open_text() {
 /// of a keyword has `r#`.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, no type after a call that returns an `impl Trait` or a future with the lifetime of an
-/// argument, a missing method of a primitive type or of a literal, a wrong group order, a new local with no type, the
-/// saved type of a local with another value, a lost type after an edit in another place, the module of that edit in
-/// place of the module of the cursor, a method that no client asks for after its first list, a list in a comment, a
-/// receiver after `:` or in parentheses with no type, a path head `Self`, `self`, `super` or a primitive type that
-/// names nothing, a private function of another module after a type, and a check of the fixture that ends with an
-/// internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or a method item
-/// asks for the trimmed paths.
+/// argument, a type that a macro of another crate writes with no name or no method, a missing method of a primitive
+/// type or of a literal, a wrong group order, a new local with no type, the saved type of a local with another value, a
+/// lost type after an edit in another place, the module of that edit in place of the module of the cursor, a method
+/// that no client asks for after its first list, a list in a comment, a receiver after `:` or in parentheses with no
+/// type, a path head `Self`, `self`, `super` or a primitive type that names nothing, a private function of another
+/// module after a type, and a check of the fixture that ends with an internal error of rustc: with no diagnostic, the
+/// forced trimmed print of a binding of a variant or a method item asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -4046,7 +4051,7 @@ fn completion_lists_the_members_of_a_receiver() {
     let app = "mod shapes {\n    pub struct Square {\n        pub side: u32,\n        hidden: u32,\n    }\n\n    \
                impl Square {\n        pub fn new(side: u32) -> Self {\n            Square { side, hidden: side }\n        \
                }\n\n        pub fn area(&self) -> u32 {\n            self.side * self.secret()\n        }\n\n        \
-               fn secret(&self) -> u32 {\n            self.hidden\n        }\n    }\n}\n\ntrait Describe {\n    \
+               fn secret(&self) -> u32 {\n            self.hidden\n        }\n    }\n}\n\noak_tree::grown!(Elm);\n\ntrait Describe {\n    \
                fn describe(&self) -> String;\n}\n\nimpl Describe for shapes::Square {\n    fn describe(&self) -> String \
                {\n        format!(\"{}\", self.area())\n    }\n}\n\nstruct Pair {\n    left: shapes::Square,\n    \
                names: Vec<String>,\n    r#type: u8,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
@@ -4057,8 +4062,8 @@ fn completion_lists_the_members_of_a_receiver() {
                shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n        r#type: 1,\n    };\n    let text = \
                String::from(\"x\");\n    let view = &text;\n    let wrap = Some;\n    let make = shapes::Square::new;\n    \
                drop(pair.titled(\"b\"));\n    \
-               println!(\"{} {} {} {:?} {} {} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
-               make(3).area(), pair.ready(), pair.views().count(), pair.r#type);\n}\n";
+               println!(\"{} {} {} {:?} {} {} {} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
+               make(3).area(), pair.ready(), pair.views().count(), pair.r#type, Elm.rings());\n}\n";
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
     let body = "println!";
@@ -4098,13 +4103,14 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "text.trim().to_up", &[("to_uppercase", 2)], false),
         (body, "\"abc\".char", &[("char_indices", 2), ("chars", 2)], false),
         (body, "pair.total().pow", &[("pow", 2)], false),
+        (body, "Elm.", &[("rings", 2)], true),
         (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], true),
         (body, "leaf::inner::Thing::new().", &[("into", 2)], true),
         (area, "Self::", &[("new", 2), ("from", 2), ("try_from", 2)], false),
         (
             area,
             "super::",
-            &[("shapes", 9), ("Describe", 8), ("Pair", 22), ("main", 3)],
+            &[("shapes", 9), ("Describe", 8), ("Elm", 22), ("Pair", 22), ("main", 3)],
             false,
         ),
         (

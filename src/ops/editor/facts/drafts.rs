@@ -278,7 +278,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<
     let mut next = Some(Question::default());
     while next.is_some() {
         let load = |path: &Path| files.borrow_mut().load(normal(&root.join(path)));
-        code.read(load, |_, source| {
+        code.read(types.clone(), load, |_, source, types| {
             let files = &mut *files.borrow_mut();
             let names = source.files().map(|name| (code.file(root, name), name));
             let names: BTreeMap<PathBuf, &str> = names.collect();
@@ -287,7 +287,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<
                 *all.0.entry(*name).or_default() += count;
             }
             let set = |name: &str, value: Option<&str>| code.holds(name, value);
-            let mut drafts = Drafts::new(source, types.clone(), &set);
+            let mut drafts = Drafts::new(source, types, &set);
             for _ in 0..QUESTIONS {
                 let Some(mut question) = next.take() else { return };
                 let changed = files.changed(&mut question);

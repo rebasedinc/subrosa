@@ -12,7 +12,7 @@ use std::{
 
 use rsc_lint::{
     Level,
-    analysis::{outline, typed},
+    analysis::{outline, store::Store, typed},
     clippy::{
         LevelLimit,
         config::{ClippyConfig, Severity},
@@ -151,7 +151,8 @@ impl Query for CrateLint {
         let work = move |load: &mut dyn FnMut(&Path) -> File| {
             let config: &[u8] = config.as_deref().map_or(&[], |bytes| bytes);
             let last = last.as_deref().filter(|last| last.config == B3::of(config));
-            check(&inputs, config, &store, load, last.map_or(&[], |last| &last.files))
+            let linked = inputs.code.linked(&store);
+            check(&inputs, config, linked, load, last.map_or(&[], |last| &last.files))
         };
         let (mut report, record) = record::files(cx, root, work).await??;
         if let Some(record) = record {
@@ -185,13 +186,13 @@ fn levels(inputs: &Inputs) -> Result<(BTreeMap<String, Level>, Level), Failure> 
     Ok((levels, cap))
 }
 
-/// The findings of a crate, and the record of a library. `store` holds the records of the libraries that it links.
+/// The findings of a crate, and the record of a library. `types` and `macros` are those of [`Code::linked`].
 /// `last` holds the files of an earlier check with equal inputs. A file whose bytes stay keeps its findings and needs
 /// only its outline, while the outline of each other file stays too.
 fn check(
     inputs: &Inputs,
     config: &[u8],
-    store: &Path,
+    (types, macros): (Store, Vec<String>),
     load: &mut dyn FnMut(&Path) -> File,
     last: &[Checked],
 ) -> Result<(Report, Option<Vec<u8>>), Failure> {
@@ -207,7 +208,7 @@ fn check(
             None => Some(bytes),
         }
     };
-    let checked = inputs.code.read(text, |facts, code| {
+    let checked = inputs.code.read(types, text, |facts, code, types| {
         let (mut files, mut asked) = (BTreeMap::new(), BTreeSet::new());
         let (digests, mut bodies) = (digests.borrow(), code.bodies(facts));
         for (path, tree) in facts.files() {
@@ -231,10 +232,9 @@ fn check(
         }
         let same = |file: &Checked| known.get(&*file.path).is_some_and(|last| last.outline == file.outline);
         if !last.is_empty() && (files.len() != last.len() || !files.values().all(same)) {
-            return None;
+            return Err(Box::new(types));
         }
         let (settings, problems) = ClippyConfig::read(config);
-        let (types, macros) = inputs.code.linked(store);
         let macros: Vec<&str> = macros.iter().map(String::as_str).collect();
         let package = Package {
             minor: inputs.minimum.0,
@@ -285,10 +285,10 @@ fn check(
             record: None,
             config,
         };
-        Some((report, record))
+        Ok((report, record))
     });
     // An edit that another file can see needs each file.
-    checked.map_or_else(|| check(inputs, config, store, load, &[]), Ok)
+    checked.or_else(|types| check(inputs, config, (*types, macros), load, &[]))
 }
 
 fn finding(level: Level, hit: verified::Finding) -> Finding {

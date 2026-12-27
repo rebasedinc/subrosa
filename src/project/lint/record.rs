@@ -187,12 +187,13 @@ impl Code {
         self.standard.is_some()
     }
 
-    /// What `work` makes of the crate as its files write it and of the code that its macros give. `load` gives the bytes
-    /// of a path below the base, and it gets each path one time.
+    /// What `work` makes of the crate as its files write it, of the code that its macros give, and of `types`, the types
+    /// and the macros of the other crates. `load` gives the bytes of a path below the base, and it gets each path one time.
     pub(crate) fn read<B: AsRef<[u8]> + ?Sized, T>(
         &self,
+        types: store::Store,
         mut load: impl FnMut(&Path) -> Option<Arc<B>>,
-        work: impl FnOnce(&Crate<'_>, &analysis::Source<'_>) -> T,
+        work: impl FnOnce(&Crate<'_>, &analysis::Source<'_>, store::Store) -> T,
     ) -> T {
         let crates = self.crates();
         let input = Input {
@@ -215,17 +216,18 @@ impl Code {
             bytes.filter(|_| *count <= LOADS)
         };
         let root = slashed(&self.path);
-        let expanded = Expanded::read("", &root, input, &mut load, || false);
-        let (facts, code) = match &expanded {
-            Ok(expanded) => (expanded.written(), Some(expanded.facts())),
+        let expanded = Expanded::read("", &root, input, &|path| types.macro_at(path), &mut load, || false);
+        let code = expanded.as_ref().ok().map(Expanded::facts);
+        let facts = match (&expanded, &code) {
+            (Ok(expanded), Some(code)) => expanded.written(code),
             // The source alone gives the facts of a crate that is too large for the expansion or names a file two times.
-            Err(_) => (Crate::read(&root, &input, &mut load), None),
+            _ => Crate::read(&root, &input, &mut load),
         };
-        work(&facts, &analysis::Source::new(code.as_ref().unwrap_or(&facts)))
+        work(&facts, &analysis::Source::new(code.as_ref().unwrap_or(&facts)), types)
     }
 
-    /// The types of the other crates from the records in `store`, and each macro of a direct one that Clippy reads as a
-    /// call of `format_args!`, such as `log::info`.
+    /// The types and the macros of the other crates from the records in `store`, and the path of each macro of a direct one
+    /// that Clippy reads as a call of `format_args!`, such as `log::info`.
     pub(crate) fn linked(&self, store: &Path) -> (store::Store, Vec<String>) {
         let (mut marked, notes) = (BTreeMap::new(), store.join(TYPE_NOTES));
         let mut read = |name: &str| {
@@ -252,8 +254,8 @@ impl Code {
 
     /// The record of the crate, from its sources alone.
     fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> Vec<u8> {
-        self.read(load, |facts, code| {
-            recorded(facts, typed::record(&self.name, code, self.linked(store).0).ok())
+        self.read(self.linked(store).0, load, |facts, code, types| {
+            recorded(facts, typed::record(&self.name, code, types).ok())
         })
     }
 }

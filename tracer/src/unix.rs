@@ -2472,11 +2472,10 @@ impl Start {
     }
 }
 
-/// The first bytes of the file `program`. Empty for one that does not read, that is no regular file, or that macOS holds.
+/// The first bytes of the file `program`. Empty for one that does not read, or that is no regular file.
 #[cfg(target_os = "macos")]
 fn start_of<'a>(program: &Text<PATH>, bytes: &'a mut [u8; macho::BYTES]) -> &'a [u8] {
-    let path = program.as_bytes();
-    if path.is_empty() || path.starts_with(b"/bin/") || path.starts_with(b"/usr/bin/") {
+    if program.as_bytes().is_empty() {
         return &[];
     }
     // Darwin has the file type in the mode at byte four. Avoid opening devices and pipes.

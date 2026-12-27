@@ -2388,33 +2388,42 @@ fn a_case_runs_again_after_a_change_of_what_its_write_found() {
     }
 }
 
-/// Contract: on Apple silicon, an Intel program runs as it does without subrosa: from a build script, as the interpreter of
-/// a script, and as the first process of a test. It loads no tracer, so its test runs each time. Catches the library of
-/// the tracer in its environment: dyld cannot load that library there, and ends the program with SIGABRT. Oracle: the
-/// program runs its arguments, by hand.
+/// Contract: on Apple silicon, a program that cannot load the tracer runs as it does without subrosa: from a build script,
+/// as the interpreter of a script, and as the first process of a test. It leaves no record, so its test runs each time.
+/// Such a program has only an Intel part, or an `arm64e` part, which the kernel takes before an `arm64` part. Catches the
+/// library of the tracer in its environment: dyld cannot load that library there, and ends the program with SIGABRT.
+/// Oracle: each program runs its arguments, by hand.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn an_intel_program_runs_in_a_build_script_and_in_a_test() {
-    let scratch = Scratch::new("intel");
+fn a_program_that_cannot_load_the_tracer_runs_in_a_build_script_and_in_a_test() {
+    let scratch = Scratch::new("foreign");
     scratch.write(
-        "intel.c",
+        "run.c",
         "#include <unistd.h>\nint main(int count, char **args) { return execv(args[1], args + 1); }\n",
     );
-    let [source, program, script] = ["intel.c", "intel", "script"].map(|name| scratch.0.join(name));
-    let mut cc = std::process::Command::new("cc");
-    cc.args(["-arch", "x86_64", "-o"]).args([&program, &source]);
-    assert!(cc.status().unwrap().success());
-    scratch.write("script", &format!("#!{} /usr/bin/true\n", program.display()));
-    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&script, executable).unwrap();
-    let runner = format!("\n[target.\"cfg(all())\"]\nrunner = [{program:?}]\n");
+    let mut starts = Vec::new();
+    let programs: [(&str, &[&str]); 3] = [
+        ("intel", &["-arch", "x86_64"]),
+        ("signed", &["-arch", "arm64e"]),
+        ("both", &["-arch", "arm64", "-arch", "arm64e"]),
+    ];
+    for (name, parts) in programs {
+        let [source, program, script] = ["run.c", name, &format!("{name}.sh")].map(|name| scratch.0.join(name));
+        let mut cc = std::process::Command::new("cc");
+        cc.args(parts).arg("-o").args([&program, &source]);
+        assert!(cc.status().unwrap().success());
+        fs::write(&script, format!("#!{} /usr/bin/true\n", program.display())).unwrap();
+        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        starts.extend([program, script]);
+    }
+    let runner = format!("\n[target.\"cfg(all())\"]\nrunner = [{:?}]\n", starts[0]);
     scratch.root(&["util", "app"], &runner);
     scratch.write(
         "util/build.rs",
         &format!(
-            "fn main() {{\n    for program in [{program:?}, {script:?}] {{\n        \
-             let mut intel = std::process::Command::new(program);\n        \
-             assert!(intel.arg(\"/usr/bin/true\").status().unwrap().success());\n    }}\n}}\n"
+            "fn main() {{\n    for program in {starts:?} {{\n        \
+             let status = std::process::Command::new(program).arg(\"/usr/bin/true\").status().unwrap();\n        \
+             assert!(status.success(), \"{{program}}: {{status}}\");\n    }}\n}}\n"
         ),
     );
     scratch.write("util/src/lib.rs", "#[test]\nfn passes() {}\n");

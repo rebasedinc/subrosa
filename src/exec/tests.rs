@@ -2302,6 +2302,48 @@ fn an_interrupted_build_leaves_no_unpublished_output() {
     drop(crate::sys::fs::lock(&operations[0].join("operation")).unwrap());
 }
 
+/// Contract: an interrupt keeps each output directory that a record names, so the next build starts a process only for each
+/// crate with no record. Catches a dropped build that removes the directory of a run whose record a job creates: that job
+/// ends also after the drop. On Linux the job moves debug files into the directory, so the removal can also stop half
+/// way. The library is then gone, and each later test that links it fails (2026-12-27). Oracle: the build drops at the
+/// first record that appears between two polls, so the scheduler does not see that its job ended.
+#[test]
+fn an_interrupt_keeps_each_output_that_a_record_names() {
+    const CRATES: usize = 8;
+    let scratch = Scratch::new();
+    let names: Vec<String> = (0..CRATES).map(|at| format!("c{at}")).collect();
+    let mut files = vec![("subrosa.toml".to_owned(), format!("[workspace]\nmembers = {names:?}\n"))];
+    for name in &names {
+        files.push((
+            format!("{name}/subrosa.toml"),
+            format!("[package]\nname = \"{name}\"\n"),
+        ));
+        files.push((format!("{name}/src/lib.rs"), "pub fn value() {}\n".to_owned()));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
+    let root = scratch.write("recorded", &files);
+    scratch.plan(&root);
+    let records = || fs::read_dir(scratch.dir.join("store/results-v14")).map_or(0, Iterator::count);
+    let (set, counts) = scratch.set();
+    let request = scratch.request(&root, &set, &counts);
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let plan = (&scratch.request, None);
+        let mut build = std::pin::pin!(execute(runtime, &request, plan, Mode::Build, false, None));
+        let mut seen = outer_tracer();
+        std::future::poll_fn(|cx| {
+            if records() > seen || std::future::Future::poll(build.as_mut(), cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+            seen = seen.max(records());
+            std::task::Poll::Pending
+        })
+        .await;
+    });
+    let recorded = records() - outer_tracer();
+    let (_, processes) = scratch.build(&root);
+    assert_eq!(processes.len() + recorded, CRATES);
+}
+
 /// Contract: action weights use previous durations. Without one, the weight is 1 ms per KiB
 /// of root source. The first build starts `large`, whose source is larger. After an edit of both and a new crate
 /// `tiny`, the second build starts `heavy`, whose constant took far longer to compile, and `tiny` last. Catches

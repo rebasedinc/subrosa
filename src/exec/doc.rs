@@ -14,7 +14,7 @@ use super::{
     Done, Feed, Outcome, Report,
     action::{Access, Exec, Failed, InvocationClaim, Keyed, Miss, Publication, Ran, Reused, Stage},
     report,
-    schedule::Emitted,
+    schedule::{Emitted, Unpublished},
     store_error,
 };
 use crate::{
@@ -551,11 +551,8 @@ pub(super) enum Work {
 
 /// What a doc node does next, which the schedule carries out.
 pub(super) enum Next {
-    /// It ends as `end`. Its output directory stays when its records name it. Else it goes once no other node holds it.
-    End {
-        end: End,
-        recorded: bool,
-    },
+    /// It ends. Its output directory goes once no other node holds it, unless a publication took the directory.
+    End(End),
     /// Its process runs in the output directory of `miss`, which it holds while it runs when `holds`.
     Run {
         miss: Box<Miss>,
@@ -576,8 +573,15 @@ pub(super) enum Next {
     Failed(Failed),
 }
 
-/// Takes up the doc node `index` of `exec` on the lane, for `work`.
-pub(super) async fn step(exec: &mut Exec<'_>, cx: &mut Cx<'_>, index: usize, work: Work) -> Next {
+/// Takes up the doc node `index` of `exec` on the lane, for `work`. A step that publishes takes its output directory
+/// from `unpublished`.
+pub(super) async fn step(
+    exec: &mut Exec<'_>,
+    cx: &mut Cx<'_>,
+    unpublished: &mut Unpublished,
+    index: usize,
+    work: Work,
+) -> Next {
     let next = match work {
         Work::Ready(Node::Step(at)) if exec.lowering.steps[at].shared => shared(exec, cx, at).await,
         Work::Ready(Node::Step(at)) => local(exec, cx, at).await,
@@ -597,7 +601,7 @@ pub(super) async fn step(exec: &mut Exec<'_>, cx: &mut Cx<'_>, index: usize, wor
         Work::Ready(Node::Decision) => decide(exec, cx).await,
         Work::Ended(miss, ran, messages, duration) => {
             let at = index - exec.lowering.len();
-            ended(exec, cx, at, (miss, ran), (messages, duration)).await
+            ended(exec, cx, unpublished, at, (miss, ran), (messages, duration)).await
         }
         Work::Sealed(sealing) => {
             let (invocation, observed, stage) = *sealing;
@@ -671,10 +675,7 @@ async fn local(exec: &mut Exec<'_>, cx: &mut Cx<'_>, at: usize) -> Result<Next, 
 
 /// The end of a doc node that has nothing to run: the key of its group has a record, or the decision keeps the pages.
 const fn no_run() -> Next {
-    Next::End {
-        end: End::Reused,
-        recorded: false,
-    }
+    Next::End(End::Reused)
 }
 
 /// Keeps the invocation digest of each shared step of `exec` for the key of the group, and gives the invocation digest
@@ -760,6 +761,7 @@ async fn new_group(
 async fn ended(
     exec: &mut Exec<'_>,
     cx: &mut Cx<'_>,
+    unpublished: &mut Unpublished,
     at: usize,
     (mut miss, ran): (Box<Miss>, Box<Ran>),
     (messages, duration): (Vec<Message>, u64),
@@ -769,10 +771,7 @@ async fn ended(
     let run = exec
         .observe_step(cx, index, &mut miss, *ran, (messages, duration))
         .await?;
-    let ran = Next::End {
-        end: End::Ran,
-        recorded: false,
-    };
+    let ran = Next::End(End::Ran);
     if exec.lowering.steps[at].shared {
         let out = match &exec.docs().group {
             Group::Miss(miss, _) => Some(exec.store.path(&miss.dir)),
@@ -813,6 +812,7 @@ async fn ended(
     let observed = (run.observed, run.purity);
     let published = exec.publish_step(
         cx,
+        unpublished,
         index,
         *miss,
         observed,
@@ -822,10 +822,7 @@ async fn ended(
     let docs = exec.docs_mut();
     docs.keys[at] = Some(key);
     docs.results[at] = Some(done);
-    Ok(Next::End {
-        end: End::Ran,
-        recorded: true,
-    })
+    Ok(Next::End(End::Ran))
 }
 
 /// Selects the crates that must write pages under the documentation lock.
@@ -878,10 +875,7 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
         .filter(|(name, ..)| !running.contains(name))
         .map(|(name, ..)| name.clone())
         .collect();
-    let ended = Next::End {
-        end: End::Ran,
-        recorded: false,
-    };
+    let ended = Next::End(End::Ran);
     // The tree of the group, its key, and its crates: those of the shared steps, or with `--no-deps`, those of the group
     // of the state, which the invocation record of the group names. With no record of that group, the tree is empty.
     let (tree, named, crates) = match (group, held.and_then(|state| state.group)) {
@@ -1369,10 +1363,7 @@ async fn sealed(
     }
     (docs.results[head], docs.group) = (Some(done), Group::Sealed(key));
     docs.cold_claim = None;
-    Ok(Next::End {
-        end: End::Ran,
-        recorded: true,
-    })
+    Ok(Next::End(End::Ran))
 }
 
 /// Writes the doc state after the last local step of the doc request of `exec`. Then it
@@ -1761,6 +1752,7 @@ impl Exec<'_> {
     async fn publish_step(
         &mut self,
         cx: &mut Cx<'_>,
+        unpublished: &mut Unpublished,
         index: usize,
         miss: Miss,
         observed: (Observed, Purity),
@@ -1769,7 +1761,7 @@ impl Exec<'_> {
         let (invocation, digest) = (miss.invocation, observed.0.digest());
         let publication = publication(miss, observed, (diagnostics, duration, verified));
         let runtime = cx.runtime().clone();
-        let stage = self.publish(&runtime, publication, None, true).await;
+        let stage = self.publish(&runtime, publication, None, Some(unpublished)).await;
         self.published(cx, index, (invocation, digest, verified), stage).await
     }
 

@@ -12,7 +12,11 @@ use std::{
     task::{Poll, Waker},
 };
 
-use super::{BUILD_FACTS, CARGO_REPORT, Done, HOST, run, schedule::Runs, store_error, trace};
+use super::{
+    BUILD_FACTS, CARGO_REPORT, Done, HOST, run,
+    schedule::{Runs, Unpublished},
+    store_error, trace,
+};
 use crate::{
     diagnostic::Diagnostic,
     digest::{self, B3, Domain, Encoder},
@@ -3940,16 +3944,22 @@ impl Exec<'_> {
     }
 
     /// Takes `publication` on: it seals the output directory, unless it is sealed, and creates the records when
-    /// `record` holds. A run whose producer has not published stops at its seal. `token`, while the action holds it,
-    /// returns at the end.
+    /// `record` gives the directories of the build. A run whose producer has not published stops at its seal. `token`,
+    /// while the action holds it, returns at the end.
+    ///
+    /// The job ends also after an interrupt drops the build, and its record then names the directory. So the directory
+    /// leaves `record` before the job starts. A job that fails leaves its directory for store GC.
     pub(super) fn publish<'r>(
         &self,
         runtime: &'r rt::Context,
         mut publication: Box<Publication>,
         token: Option<Token>,
-        record: bool,
+        record: Option<&mut Unpublished>,
     ) -> impl Future<Output = std::io::Result<Stage>> + use<'r> {
         let (store, tokens, budget) = (self.store.clone(), runtime.tokens().clone(), runtime.buffers().clone());
+        let records = record
+            .map(|unpublished| unpublished.keep(&publication.miss.dir))
+            .is_some();
         async move {
             let _token = token;
             let job = move || {
@@ -3957,7 +3967,7 @@ impl Exec<'_> {
                     Some(sealed) => sealed,
                     None => publication.seal(&store, (&tokens, &budget))?,
                 };
-                if record {
+                if records {
                     publication.record(&store, sealed)
                 } else {
                     if let Some(claim) = &mut publication.miss.claim {

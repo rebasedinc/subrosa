@@ -1298,10 +1298,10 @@ impl<'p> Schedule<'p> {
     }
 }
 
-/// The output directory of each node that has one and has not published, and the paying owner of each run. Each entry
-/// names one node that writes its directory. When a build drops before its end, each directory goes after native
-/// cleanup of each run that writes it.
-struct Unpublished {
+/// The output directory of each node that has one, until the job that records it takes it ([`Unpublished::keep`]), and
+/// the paying owner of each run. Each entry names one node that writes its directory. When a build drops before its end,
+/// each directory goes after native cleanup of each run that writes it.
+pub(super) struct Unpublished {
     store: Store,
     dirs: Vec<Option<String>>,
     paid: Vec<Option<Paid>>,
@@ -1310,6 +1310,13 @@ struct Unpublished {
 }
 
 impl Unpublished {
+    /// Keeps the directory `dir`, whichever nodes hold it. A record can name it, or an unconfirmed process can write it.
+    pub(super) fn keep(&mut self, dir: &str) {
+        for held in &mut self.dirs {
+            held.take_if(|held| held == dir);
+        }
+    }
+
     /// Removes the output directory of node `index`, when it has one that did not publish, and no other node holds it.
     /// So a directory that several nodes write goes with the last of them.
     fn discard<'r>(&mut self, runtime: &'r rt::Context, index: usize) -> Option<Beside<'r>> {
@@ -1330,11 +1337,7 @@ impl Unpublished {
     fn release<'r>(&mut self, runtime: &'r rt::Context, index: usize) -> Option<Beside<'r>> {
         if self.paid[index].as_ref().is_some_and(Paid::retained) {
             let dir = self.dirs[index].take()?;
-            for held in &mut self.dirs {
-                if held.as_ref() == Some(&dir) {
-                    *held = None;
-                }
-            }
+            self.keep(&dir);
         }
         self.discard(runtime, index)
     }
@@ -1683,6 +1686,16 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         self.beside.extend(self.unpublished.discard(self.runtime, index));
     }
 
+    /// Creates the records of the sealed run `publication` of node `index`, whose producers published. It holds no
+    /// token: the records are small writes. `digests` are its invocation and observed digests. The seal of the group of a
+    /// doc request also seals its tree here first, with the spare tokens.
+    fn publish(&mut self, index: usize, publication: Box<Publication>, (invocation, observed): (B3, B3)) {
+        self.schedule.nodes[index].phase = Phase::Publishing;
+        let work = (self.exec).publish(self.runtime, publication, None, Some(&mut self.unpublished));
+        let work = Box::pin(async move { Finished::Published(index, invocation, observed, work.await) });
+        self.beside.push(Some(index), work);
+    }
+
     /// As [`Turn::discard`], once the token of the run of node `index` went ([`Unpublished::release`]).
     fn release(&mut self, index: usize) {
         self.beside.extend(self.unpublished.release(self.runtime, index));
@@ -1726,7 +1739,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         }
         // A run whose producers have not all published stops at its seal.
         let record = self.schedule.nodes[step.action()].ahead == 0;
-        let step = self.exec.step(self.runtime, self.cx, step, record);
+        let step = (self.exec).step(self.runtime, self.cx, &mut self.unpublished, step, record);
         let side = Side {
             beside: &mut self.beside,
             finished: &mut self.finished,
@@ -1835,11 +1848,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     /// Takes what a node of a doc request does next.
     fn doc(&mut self, index: usize, next: doc::Next) {
         match next {
-            doc::Next::End { end, recorded } => {
-                match recorded {
-                    true => self.unpublished.dirs[index] = None,
-                    false => self.release(index),
-                }
+            doc::Next::End(end) => {
+                self.release(index);
                 self.schedule.done(index, end);
             }
             // After a stop of `--fail-fast`, no doc node starts work, as no action does.
@@ -1851,9 +1861,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.discard(index);
             }
             doc::Next::Seal(publication, invocation, observed) => {
-                self.schedule.nodes[index].phase = Phase::Publishing;
-                let work = publish(self.runtime, self.exec, index, publication, (invocation, observed));
-                self.beside.push(Some(index), work);
+                self.publish(index, publication, (invocation, observed));
             }
             doc::Next::Claim(_) | doc::Next::Hold if self.schedule.stopped => self.schedule.fail(index, End::Skipped),
             doc::Next::Hold => self.schedule.held_docs.push(index),
@@ -2100,9 +2108,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             Finished::Published(index, invocation, observed, Ok(Stage::Sealed(publication))) => {
                 if self.schedule.nodes[index].ahead == 0 {
-                    self.schedule.nodes[index].phase = Phase::Publishing;
-                    let work = publish(self.runtime, self.exec, index, publication, (invocation, observed));
-                    self.beside.push(Some(index), work);
+                    self.publish(index, publication, (invocation, observed));
                 } else {
                     self.schedule.park(index, Parked::Sealed(publication));
                 }
@@ -2117,10 +2123,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 drop(claim);
                 self.beside.extend(state.map(|state| save(self.runtime, state)));
             }
-            Finished::Published(index, _, _, Err(error)) => {
-                self.unpublished.dirs[index] = None;
-                self.fail(index, [store_error(&error)]);
-            }
+            Finished::Published(index, _, _, Err(error)) => self.fail(index, [store_error(&error)]),
             Finished::Compared(index, compared) => {
                 // The report names the directory of a result that differs.
                 if matches!(compared.1, Ok((Verdict::Differed(_), _))) {
@@ -2357,16 +2360,13 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         (winner, tree, written): (Recorded, B3, Vec<PathBuf>),
         listing: Option<Listing>,
     ) {
-        let dir = self.unpublished.dirs[index].take();
         self.exec.written.extend(written);
         // Incremental compiles depend on slot state, and rustc renames objects on every run, so different trees for
         // equal keys are no findings. An output that names its directory is another tree in another directory, so a run
         // again after its invocation record went is no finding.
-        let moved = dir.is_some_and(|dir| dir != winner.dir)
-            && (self.exec.own.contains(&index)
-                || (self.exec.lowering).names_its_directory(self.exec.units, &self.exec.names.read(), index));
         if winner.tree != tree
-            && !moved
+            && !self.exec.own.contains(&index)
+            && !(self.exec.lowering).names_its_directory(self.exec.units, &self.exec.names.read(), index)
             && (self.exec.lowering)
                 .slot_unit(self.exec.units, &self.exec.names.read(), index)
                 .is_none()
@@ -2433,8 +2433,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 }
                 Parked::Sealed(publication) => {
                     let digests = (publication.miss.invocation, publication.observed.digest());
-                    let work = publish(self.runtime, self.exec, index, publication, digests);
-                    self.beside.push(Some(index), work);
+                    self.publish(index, publication, digests);
                 }
             }
         }
@@ -3145,20 +3144,6 @@ fn offered<'r>(
     })
 }
 
-/// Creates the records of the sealed run `publication` of action `index`, whose producers published. It holds no
-/// token: the records are small writes. `digests` are its invocation and observed digests. The seal of the group of a
-/// doc request also seals its tree here first, with the spare tokens.
-fn publish<'r>(
-    runtime: &'r rt::Context,
-    exec: &Exec<'_>,
-    index: usize,
-    publication: Box<Publication>,
-    (invocation, observed): (B3, B3),
-) -> Beside<'r> {
-    let work = exec.publish(runtime, publication, None, true);
-    Box::pin(async move { Finished::Published(index, invocation, observed, work.await) })
-}
-
 /// Saves the compiler state of a published action beside its consumers. The build ends after it.
 fn save(runtime: &rt::Context, (operation, slot): (Arc<store::Operation>, Arc<store::Slot>)) -> Beside<'_> {
     let tokens = runtime.tokens().clone();
@@ -3205,8 +3190,16 @@ impl<'p> Exec<'p> {
         self.lowering.len() + self.scheduled.len() + doc::nodes(self.lowering.steps.len())
     }
 
-    /// Takes one step of the engine lane. A publication creates its records only when `record` holds.
-    async fn step<'r>(&mut self, runtime: &'r rt::Context, cx: &mut Cx<'_>, step: Step, record: bool) -> Stepped<'r> {
+    /// Takes one step of the engine lane. A publication creates its records only when `record` holds, and then takes its
+    /// directory from `unpublished`.
+    async fn step<'r>(
+        &mut self,
+        runtime: &'r rt::Context,
+        cx: &mut Cx<'_>,
+        unpublished: &mut Unpublished,
+        step: Step,
+        record: bool,
+    ) -> Stepped<'r> {
         match step {
             Step::Prepare(index, None) => match self.cached(cx, index).await {
                 Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
@@ -3302,7 +3295,7 @@ impl<'p> Exec<'p> {
                             };
                             return Stepped::Publish(index, Box::pin(work));
                         }
-                        let work = self.publish(runtime, publication, Some(token), record);
+                        let work = self.publish(runtime, publication, Some(token), record.then_some(unpublished));
                         Stepped::Publish(
                             index,
                             Box::pin(async move { Finished::Published(index, invocation, digest, work.await) }),
@@ -3329,7 +3322,7 @@ impl<'p> Exec<'p> {
                     Err(failure) => Stepped::Failed(index, failure),
                 }
             }
-            Step::Doc(index, work) => Stepped::Doc(index, doc::step(self, cx, index, work).await),
+            Step::Doc(index, work) => Stepped::Doc(index, doc::step(self, cx, unpublished, index, work).await),
             Step::Tracer(_, send) => {
                 send.send(self.traced_cases(cx).await);
                 Stepped::Given

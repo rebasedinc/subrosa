@@ -228,7 +228,7 @@ async fn check(
             true,
         );
         if let Some(tracer) = &tracer {
-            spec.observation = Some(tracer.observation(&prefix, (None, None), None));
+            spec.observation = Some(tracer.observation(&prefix, (None, None, None), None));
         }
         prefixes.push(prefix);
         runs.push(async move {
@@ -236,6 +236,7 @@ async fn check(
             process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await
         });
     }
+    let started = crate::sys::fs::changes_from();
     let ran = rt::all(runs).await;
     // The top of the checkout of the root names each path that a check read above the root (`trace::name`).
     let at = real.to_path_buf();
@@ -271,12 +272,15 @@ async fn check(
                         (&at, top.as_deref()),
                         &needed,
                         (None, None, None),
-                        trace::Scope::Compile {
-                            backend: None,
-                            clippy: None,
-                            #[cfg(windows)]
-                            draft: None,
-                        },
+                        (
+                            started,
+                            trace::Scope::Compile {
+                                backend: None,
+                                clippy: None,
+                                #[cfg(windows)]
+                                draft: None,
+                            },
+                        ),
                     )
                 };
                 let mut trace = runtime.read_trace(read).await;

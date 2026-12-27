@@ -56,6 +56,9 @@ unsafe extern "system" {
     fn FindClose(find: Handle) -> i32;
     fn QueryDosDeviceW(device: *const u16, target: *mut u16, capacity: u32) -> u32;
     fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
+    fn CreateNamedPipeW(
+        name: *const u16, open: u32, mode: u32, instances: u32, output: u32, input: u32, timeout: u32, security: Handle,
+    ) -> Handle;
 }
 
 /// Whether a lookup of one exact name, as Windows makes for each component of a path, finds `..\exact\one.txt`.
@@ -206,6 +209,15 @@ fn main() {
     let pipe: Vec<u16> = "\\\\.\\pipe\\subrosa-absent\0".encode_utf16().collect();
     // The Windows ABI defines this function. No process makes this pipe, so the wait ends at once.
     unsafe { WaitNamedPipeW(pipe.as_ptr(), 1) };
+    // The one instance of this pipe gives data and takes none. Windows refuses a client that writes, and the instance
+    // stays free for a client that reads.
+    let pipe = format!(r"\\.\pipe\subrosa-{}", std::process::id());
+    let name: Vec<u16> = pipe.encode_utf16().chain([0]).collect();
+    // The Windows ABI defines this function. The pipe ends with this process.
+    let server = unsafe { CreateNamedPipeW(name.as_ptr(), 2, 0, 1, 0, 0, 0, ptr::null_mut()) };
+    assert_ne!(server as isize, -1);
+    fs::OpenOptions::new().write(true).open(&pipe).unwrap_err();
+    fs::File::open(&pipe).unwrap();
     // The same root of pipes in other forms of the root of DOS names, which NT names with no regard to case.
     for root in [r"\dosdevices\PIPE\", r"\??\GLOBALROOT\DosDevices\pipe\", r"\??\globalroot\??\pipe\"] {
         native_open(root, None, 0x10_0080, 0x20).unwrap_or_else(|status| panic!("{root}: {status:#x}"));

@@ -48,6 +48,10 @@
 //! Tag `l` is a listing with the same fields of its directory (Unix). Its time comes before the read of an entry. On
 //! Windows the loader opens and maps an image with no handle for the tracer, so the read of an image takes these fields
 //! from the path of the file after the map.
+//! Tag `u` is an open of a file that can read it and change it, with the same fields. It has a `W` too. The fields tell
+//! whether the image could read bytes, and whether they are from before the run.
+//! Tag `w` is a `W` whose call made a directory at the path, and tag `y` one after which a link can be there (Unix). A
+//! run that made a directory as often as it wrote its path took it away each time.
 
 //! Tag `g` describes the first Windows metadata refusal in an image. It carries a one-byte API tag from [`FileApi`].
 //! Four little-endian u32 fields give the class, status, buffer capacity, and flags. A NUL terminates the path.
@@ -208,8 +212,10 @@ pub enum Event<'a> {
     Denied(&'a [u8]),
     /// `U`: it looked for the path, which exists, and its rights refused the process.
     Refused(&'a [u8]),
-    /// `W`: it wrote, created, renamed, or removed the path.
-    Written(&'a [u8]),
+    /// `W`: it wrote, created, renamed, or removed the path. `w` and `y` tell what it made there.
+    Written(&'a [u8], Option<Made>),
+    /// `u`: it opened the file to read it and to change it.
+    Updated(Held, &'a [u8]),
     /// `V`: the host refused its write of the path, for the rights of the path or for a write rule. It changed nothing.
     RefusedWrite(&'a [u8]),
     /// `K`: it gave the file of the path another name (a hard link). That reads the path and moves its change time.
@@ -250,7 +256,17 @@ pub enum Event<'a> {
     End,
 }
 
-/// What the open of a read gave of its file, by its descriptor or its handle (`o`), or that of a listing of its
+/// What a call made at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
+    /// `w`: a directory.
+    Directory,
+    /// `y`: a symbolic link, another name of a file, or an entry that can be or hold one: a clone, or an entry of a
+    /// directory whose links have no event.
+    Link,
+}
+
+/// What the open of a read gave of its file, by its descriptor or its handle (`o`, `u`), or that of a listing of its
 /// directory (`l`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
@@ -499,17 +515,18 @@ impl<'a> Fields<'a> {
         Some(match tag {
             b'R' => Event::Read(None, self.next()?),
             b'L' => Event::Listed(None, self.next()?),
-            b'o' | b'l' => {
-                let held = Some(Held {
+            b'o' | b'l' | b'u' => {
+                let held = Held {
                     index: self.number()?,
                     size: self.number()?,
                     changed: i64::from_le_bytes(self.take()?),
                     at: i64::from_le_bytes(self.take()?),
-                });
+                };
                 let path = self.next()?;
                 match tag {
-                    b'o' => Event::Read(held, path),
-                    _ => Event::Listed(held, path),
+                    b'o' => Event::Read(Some(held), path),
+                    b'l' => Event::Listed(Some(held), path),
+                    _ => Event::Updated(held, path),
                 }
             }
             b'S' => Event::Examined(self.next()?),
@@ -544,7 +561,9 @@ impl<'a> Fields<'a> {
             b'A' => Event::Absent(self.next()?),
             b'D' => Event::Denied(self.next()?),
             b'U' => Event::Refused(self.next()?),
-            b'W' => Event::Written(self.next()?),
+            b'W' => Event::Written(self.next()?, None),
+            b'w' => Event::Written(self.next()?, Some(Made::Directory)),
+            b'y' => Event::Written(self.next()?, Some(Made::Link)),
             b'V' => Event::RefusedWrite(self.next()?),
             b'K' => Event::Linked(self.next()?),
             b'E' | b'e' => Event::Variable(self.next()?, tag == b'e'),

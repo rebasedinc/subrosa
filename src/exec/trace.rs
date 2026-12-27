@@ -48,6 +48,9 @@ pub(super) const SERVED: &str = env!("SUBROSA_TRACER_HOST");
 /// Whether the tracer runs on this host.
 pub(crate) const TRACED: bool = !LIBRARY.is_empty();
 
+/// The directories of the store in which the runs make their files.
+pub(super) const RUNS: [&str; 2] = ["out", "tmp"];
+
 /// The variables that name the temporary directory: each traced run gets that of its operation, which stays out of each
 /// observed set.
 const TEMPORARY: [&str; 3] = ["TMPDIR", "TEMP", "TMP"];
@@ -91,6 +94,8 @@ pub(super) struct Tracer {
     library: PathBuf,
     /// The prefixes of the paths that each trace leaves out, one on each line, as `SUBROSA_TRACE_SKIP`.
     prefixes: String,
+    /// Those of the directories of the store in which the runs make their files. A link there can lead to an input.
+    runs: String,
     /// The names that a path can hold inside it and still stay out: each line of `prefixes` that names the store, and
     /// the `lib/rustlib/` of each line that names the sysroot.
     embedded: Vec<String>,
@@ -114,19 +119,19 @@ impl Tracer {
         &self.library
     }
 
-    /// Configure the observer separately from the program's environment. The observer records writes
-    /// under the private package copy and ignores the test's private temporary directory.
+    /// Configure the observer separately from the program's environment. The observer records writes under the private
+    /// copy `source` of the package. It leaves out the doc directory `docs` of a local step, and the private temporary
+    /// directory `temporary` of a test. The directories of the run come first, then an empty line: a path that a link
+    /// there leads out of each prefix is in the trace.
     pub(super) fn observation(
         &self,
         prefix: &Path,
-        (source, skip): (Option<&Path>, Option<&Path>),
+        (source, docs, temporary): (Option<&Path>, Option<&Path>, Option<&Path>),
         seed: Option<Seed<'_>>,
     ) -> Observation {
-        let mut skipped = self.prefixes.clone();
-        for line in skip.iter().flat_map(|dir| sources(dir)) {
-            skipped.push('\n');
-            skipped.push_str(&line);
-        }
+        let lines = |dir: Option<&Path>| dir.map(sources).unwrap_or_default();
+        let own = [lines(temporary), vec![self.runs.clone(), String::new()]].concat();
+        let skipped = [own, vec![self.prefixes.clone()], lines(docs)].concat().join("\n");
         let mut observation = Observation::new(&self.library, prefix, skipped.into());
         let env = &mut observation.settings;
         if let Some(source) = source {
@@ -264,10 +269,11 @@ pub(super) fn tracer<'r>(
     async move {
         let library = library(runtime, &shared, &toolchain_host).await?;
         let store = shared.store.path("");
-        let (prefixes, embedded) = runtime.blocking(0, move || prefixes(&store, &sysroots)).await;
+        let (prefixes, runs, embedded) = runtime.blocking(0, move || prefixes(&store, &sysroots)).await;
         Ok(Tracer {
             library,
             prefixes,
+            runs,
             embedded,
             entered,
             sdk: false,
@@ -383,6 +389,8 @@ pub(crate) struct Probing {
     tracer: Tracer,
     prefix: PathBuf,
     dir: PathBuf,
+    /// The time before the probe, by the clock that stamps a change of a file.
+    started: i64,
 }
 
 /// Under the tracer of an outer run, the trace of a probe (`inputs::probe`): the probe runs under a trace of its own,
@@ -403,10 +411,11 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
         drop(std::fs::remove_dir_all(&dir));
         return None;
     }
-    let (prefixes, embedded) = prefixes(&dir, &[]);
+    let (prefixes, runs, embedded) = prefixes(&dir, &[]);
     let tracer = Tracer {
         library,
         prefixes,
+        runs,
         embedded,
         entered: None,
         sdk: false,
@@ -418,6 +427,7 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
         tracer,
         prefix: dir.join("probe-"),
         dir,
+        started: fs::changes_from(),
     })
 }
 
@@ -425,7 +435,7 @@ impl Probing {
     /// Configure the probe to record its own inputs.
     pub(crate) fn configure(&self, spec: &mut crate::sys::process::ProcessSpec) {
         spec.env.extend(temporaries(&self.dir));
-        spec.observation = Some(self.tracer.observation(&self.prefix, (None, None), None));
+        spec.observation = Some(self.tracer.observation(&self.prefix, (None, None, None), None));
     }
 
     /// Reads the records of the probe, which gives the tracer of the outer run what it did ([`delegate`]), with no
@@ -437,7 +447,7 @@ impl Probing {
             (&self.dir, None),
             &[],
             (None, None, None),
-            Scope::Action((&[], &self.dir)),
+            (self.started, Scope::Action((&[], &self.dir))),
         );
         // A directory that stays is below the temporary directory, which its owner removes.
         drop(std::fs::remove_dir_all(&self.dir));
@@ -519,10 +529,14 @@ async fn write(
 
 /// The prefixes that each trace leaves out: the store, the private directory, the temporary directory of each run, the
 /// keyed sysroots, the kernel filesystems of Unix, the private directory of the machine admission, and the images of the
-/// .NET Framework, each also by its real path. Gives the lines, and the names that a path can embed and stay out
-/// ([`Tracer::skips`]): those of the store, and the `lib/rustlib/` of the sysroot. A sysroot such as `/usr` is too
-/// short a name to embed, so only its `lib/rustlib/` is one.
-fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, Vec<String>) {
+/// .NET Framework, each also by its real path. Gives the lines, then those of the directories in which the runs make
+/// their files, and the names that a path can embed and stay out ([`Tracer::skips`]): those of the store, and the
+/// `lib/rustlib/` of the sysroot. A sysroot such as `/usr` is too short a name to embed, so only its `lib/rustlib/` is
+/// one.
+fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, String, Vec<String>) {
+    let runs: Vec<String> = (sources(store).iter())
+        .flat_map(|line| RUNS.map(|dir| format!("{line}{dir}/")))
+        .collect();
     let mut lines = Vec::new();
     spelled(store, &mut lines);
     let stores = lines.len();
@@ -556,10 +570,10 @@ fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, Vec<String>) {
         let images = sources(&Path::new(&root).join("assembly"));
         lines.extend(images.into_iter().map(|dir| format!("{dir}NativeImages_")));
     }
-    (lines.join("\n"), embedded)
+    (lines.join("\n"), runs.join("\n"), embedded)
 }
 
-/// The lines of `SUBROSA_TRACE_SOURCE` for the private copy `dir` of a package, or of `SUBROSA_TRACE_SKIP` for the doc
+/// The lines of `SUBROSA_TRACE_SOURCE` for the private copy `dir` of a package, or of `SUBROSA_TRACE_SKIP` for another
 /// directory: each prefix that names it in a record of the tracer.
 fn sources(dir: &Path) -> Vec<String> {
     let mut lines = Vec::new();
@@ -867,17 +881,19 @@ impl Scope<'_> {
 
 /// Reads run records with `prefix`, from process `0` through each process start recorded there. Each path of `needed`
 /// must be in the trace: a path that the trace misses is a gap of the tracer, so the run is not tracked. `source` and
-/// `skip` are those that the tracer received ([`Tracer::observation`]).
+/// `skip` are those that the tracer received ([`Tracer::observation`]). The run started at `started`, by the clock that
+/// stamps a change of a file.
 pub(super) fn read(
     tracer: &Tracer,
     prefix: &Path,
     place: Place<'_>,
     needed: &[PathBuf],
     (source, skip, served): (Option<&Path>, Option<&Path>, Option<&Path>),
-    mut scope: Scope<'_>,
+    (started, mut scope): (i64, Scope<'_>),
 ) -> Trace {
     // Under the trace of an outer subrosa, this subrosa gives that tracer what the run did ([`delegate`]).
     let mut seen = Seen {
+        started,
         delegated: crate::sys::tracer::traced().then(Vec::new),
         ..Seen::default()
     };
@@ -1092,12 +1108,12 @@ pub(super) fn read(
                 // The tracer records no path under a prefix of `SUBROSA_TRACE_SKIP`, so each write is outside the store,
                 // or below the private copy of the package of the run. Such a write is no effect of a result: the run
                 // keeps its copy.
-                Event::Written(path) if sources.iter().any(|source| after(path, source.as_bytes()).is_some()) => {
+                Event::Written(path, _) if sources.iter().any(|source| after(path, source.as_bytes()).is_some()) => {
                     seen.source = true;
                 }
                 // A write of a skipped directory itself, such as the open of an unnamed file with `O_TMPFILE` in the
                 // private temporary directory of a test case, makes no entry outside it.
-                Event::Written(path)
+                Event::Written(path, _)
                     if (skipped.iter()).any(|dir| after(path, dir.trim_end_matches('/').as_bytes()) == Some(b"")) => {}
                 Event::RefusedWrite(path) => {
                     if seen.first(b'V', path)
@@ -1122,10 +1138,21 @@ pub(super) fn read(
                         );
                     }
                 }
-                Event::Written(path) => {
-                    if let Some(written) = seen.exact(path) {
-                        seen.local(format!("`{program}` wrote `{}`", name(place, &written).display()));
-                        seen.written.insert(written);
+                Event::Written(path, made) => {
+                    if let Some(path) = seen.exact(path) {
+                        if made == Some(trace::Made::Link) {
+                            seen.links.insert(path.clone());
+                        }
+                        if seen.local.is_none() && !seen.written.contains_key(&path) {
+                            seen.outside.push((program.clone(), path.clone()));
+                        }
+                        let directory = made == Some(trace::Made::Directory);
+                        *seen.written.entry(path).or_default() += if directory { 1 } else { -1 };
+                    }
+                }
+                Event::Updated(held, path) => {
+                    if let Some(path) = seen.exact(path) {
+                        seen.updates.push((path, held, program.clone()));
                     }
                 }
                 Event::Variable(b"", _) if linker => {}
@@ -1350,7 +1377,7 @@ fn wrote(prefixes: &[PathBuf], dir: &Path, budget: &rt::Budget) -> bool {
             return true;
         };
         for event in record.events {
-            if let Event::Written(path) = event
+            if let Event::Written(path, _) = event
                 && let Some(path) = native::name(path)
             {
                 parents.extend(Path::new(&*path).parent().map(Path::to_owned));
@@ -1428,6 +1455,8 @@ struct Started {
 /// The events of each record of a run, merged.
 #[derive(Debug, Default)]
 struct Seen {
+    /// When the run started, by the clock that stamps a change of a file (ns since the Unix epoch).
+    started: i64,
     process: Option<u32>,
     missing_child: bool,
     /// Up to eight distinct child starts without records. One more entry marks omissions.
@@ -1453,7 +1482,15 @@ struct Seen {
     projected: Option<Vec<u8>>,
     /// The name of each program that a process searched `PATH` for.
     searched: Vec<OsString>,
-    written: FastSet<PathBuf>,
+    /// Each path that a process wrote: the calls that made a directory there, less each other write. A removal is a
+    /// write. So the count of a directory is below 0 when the run took away one that it did not make.
+    written: FastMap<PathBuf, i64>,
+    /// Each of them at which a process made a link.
+    links: FastSet<PathBuf>,
+    /// Each of them that a process wrote before another effect kept the result in its workspace, with that program.
+    outside: Vec<(String, PathBuf)>,
+    /// Each open of a file to read it and to change it: the path, what the open gave of the file, and the program.
+    updates: Vec<(PathBuf, trace::Held, String)>,
     /// Each path that a process linked: an input whose change time the run moved.
     linked: FastSet<PathBuf>,
     variables: FastSet<String>,
@@ -1871,11 +1908,45 @@ impl Seen {
         }
     }
 
+    /// Each directory that the run made and took away, by its spellings and by its real path: nothing is there after the
+    /// run, which made it at least as often as it wrote its path. It is private then, as the temporary directory of a test
+    /// case is: no write in it is an effect, and no path in it is an input. A link that the run made, and `..`, can lead
+    /// from there to an input, so the set is empty with one of them.
+    fn gone(&self) -> FastSet<PathBuf> {
+        let mut gone = FastSet::default();
+        if !self.links.is_empty() || self.written.values().all(|made| *made < 0) {
+            return gone;
+        }
+        let mut places = FastMap::<PathBuf, (i64, Vec<&PathBuf>)>::default();
+        for (path, made) in &self.written {
+            let place = fs::real_name(path).unwrap_or_else(|| path.clone());
+            let (count, paths) = places.entry(place).or_default();
+            *count += made;
+            paths.push(path);
+        }
+        for (place, (made, paths)) in places {
+            if made >= 0 && (place.symlink_metadata()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+                gone.extend(paths.into_iter().cloned());
+                gone.insert(place);
+            }
+        }
+        let climbs = |path: &Path| {
+            (path.ancestors().filter(|dir| dir.ends_with("..")))
+                .any(|dir| dir.ancestors().skip(1).any(|dir| gone.contains(dir)))
+        };
+        let mut paths = self.paths.iter().map(|(path, _)| path).chain(self.written.keys());
+        let mut names = (self.metadata.values().flat_map(FastMap::keys)).filter_map(|name| native::name(name));
+        if paths.any(|path| climbs(path)) || names.any(|name| climbs(Path::new(&*name))) {
+            gone.clear();
+        }
+        gone
+    }
+
     /// The trace: each path once, as a name, sorted. A path that a process wrote is no input. A path that it linked is
-    /// an input. An examined-only path keys its kind. Read or listed paths take those
-    /// stronger observations instead. Ancestor directories of the store, the sysroot, or a prefix of `skipped` stay
-    /// out. A build script that starts a program without a record must run again. A compiler keys existing file arguments.
-    /// With [`Seen::delegated`], it also gives the events of the trace, each path absolute.
+    /// an input. An examined-only path keys its kind. Read or listed paths take those stronger observations instead.
+    /// Ancestor directories of the store, the sysroot, or a prefix of `skipped` stay out, and so does each directory of
+    /// [`Seen::gone`]. A build script that starts a program without a record must run again. A compiler keys existing file
+    /// arguments. With [`Seen::delegated`], it also gives the events of the trace, each path absolute.
     fn finish(
         mut self,
         tracer: &Tracer,
@@ -1885,7 +1956,11 @@ impl Seen {
         mut scope: Scope<'_>,
     ) -> (Trace, Option<Vec<u8>>) {
         let private = if matches!(scope, Scope::Test) { skipped } else { &[] };
-        let skips = |path: &Path| tracer.skips(path, private);
+        let gone = self.gone();
+        let skips = |path: &Path| {
+            tracer.skips(path, private) || !gone.is_empty() && path.ancestors().any(|dir| gone.contains(dir))
+        };
+        self.written.retain(|path, _| !skips(path));
         for (dir, _, args) in &self.untraced {
             for arg in args {
                 for file in named(dir, arg) {
@@ -1903,6 +1978,40 @@ impl Seen {
                 let held = opens.get(&path).map_or(held, |known| agreed(*known, held));
                 opens.insert(path, held);
             }
+        }
+        // An open to read and to change a file can read its bytes. An empty file that kept its state from before the run up
+        // to now is an input, and no process changed it. The state of a file with bytes proves less: a program can change
+        // it through a memory map, and the change time stays on Windows and on a tmpfs. So the bytes of each other open
+        // must be those of another write of the run.
+        let mut updates = std::mem::take(&mut self.updates);
+        updates.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+        for file in updates.chunk_by(|(one, ..), (other, ..)| one == other) {
+            let (path, held, program) = &file[0];
+            let Some(writes) = self.written.get(path).map(|made| made.unsigned_abs()) else {
+                continue;
+            };
+            let now = (fs::metadata(path).ok().filter(|now| now.kind == fs::EntryKind::File)).map(|now| now.tuple);
+            let kept = |held: &trace::Held| {
+                held.changed < self.started
+                    && now.is_some_and(|(_, index, size, _, changed, _)| {
+                        size == 0 && (held.index, held.size, held.changed) == (index, size, changed)
+                    })
+            };
+            let own = |held: &trace::Held| held.size == 0 || held.changed >= self.started && writes > 1;
+            if file.iter().all(|(_, held, _)| kept(held)) {
+                self.written.remove(path);
+                self.paths.push((path.clone(), Look::Content));
+                opens.insert(self::path(place.0, &name(place, path)), Some(*held));
+            } else if !file.iter().all(|(_, held, _)| own(held)) {
+                let path = name(place, path);
+                self.missed(format!(
+                    "`{program}` could read `{}` before it changed it",
+                    path.display()
+                ));
+            }
+        }
+        if let Some((program, path)) = (self.outside.iter()).find(|(_, path)| self.written.contains_key(path)) {
+            self.local = Some(format!("`{program}` wrote `{}`", name(place, path).display()));
         }
         let served = served.map(normal);
         let in_view = |path: &Path| served.as_ref().is_some_and(|dir| path.parent() == Some(dir));
@@ -1987,7 +2096,7 @@ impl Seen {
             // The root, and each directory above it, is a directory while a command runs in the root.
             if skips(&path)
                 || checked(&path)
-                || self.written.contains(&path)
+                || self.written.contains_key(&path)
                 || (kind
                     && (read.contains(&path) || tracer.leads_to_skipped(&path, skipped) || place.0.starts_with(&path)))
             {
@@ -2036,6 +2145,21 @@ impl Seen {
                 paths.insert((spelling, Look::Kind));
                 if let Some(events) = &mut self.delegated {
                     put(events, b'S', &fs::slashed_bytes(&stored));
+                }
+            }
+        }
+        // The run made each of these directories, so nothing was at its path, and the directory above it was there.
+        for dir in gone
+            .iter()
+            .filter(|dir| dir.parent().is_some_and(|above| !skips(above)))
+        {
+            for (path, state) in [(Some(dir.as_path()), Found::Absent), (dir.parent(), Found::Entry)] {
+                let Some(path) = path else { continue };
+                let logical = name(place, path);
+                found[state as usize].insert(logical.clone());
+                paths.insert((logical, Look::Kind));
+                if let Some(events) = &mut self.delegated {
+                    put(events, b"SAD"[state as usize], &native::bytes(path.as_os_str()));
                 }
             }
         }
@@ -2094,7 +2218,7 @@ impl Seen {
                 let changed = listed.unwrap_or(&path);
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
                 // that the trace leaves out is none either.
-                if self.written.contains(changed) || skips(&path) {
+                if self.written.contains_key(changed) || skips(&path) {
                     if listing || !reply.entry {
                         self.found[Found::Absent as usize].insert(changed.to_path_buf());
                     }
@@ -2128,7 +2252,7 @@ impl Seen {
                     // Only such a writer moves a field with no event of a write, so the path is a write of the run.
                     Ok(None) => {
                         self.local(format!("a program with no record changed `{}`", retained().display()));
-                        self.written.insert(path.into_owned());
+                        self.written.insert(path.into_owned(), -1);
                         continue;
                     }
                     Ok(Some(keyed)) => {
@@ -2141,7 +2265,7 @@ impl Seen {
                     Err(change) => change,
                 };
                 // The reply of an open file names its real path, and the run can write it through a link.
-                let real = || self.written.iter().filter_map(|path| fs::real_name(path)).collect();
+                let real = || self.written.keys().filter_map(|path| fs::real_name(path)).collect();
                 if written.get_or_init(real).contains(changed) {
                     continue;
                 }
@@ -2183,8 +2307,13 @@ impl Seen {
             for program in &self.searched {
                 put(events, b'Q', &native::bytes(program));
             }
-            for path in self.written.iter().filter(|path| !skips(path)) {
-                put(events, b'W', &native::bytes(path.as_os_str()));
+            // The outer trace compares the writes of a directory with the calls that made it.
+            for (path, made) in &self.written {
+                let link = self.links.contains(path);
+                for at in 0..(-made).max(1) {
+                    let tag = if link && at == 0 { b'y' } else { b'W' };
+                    put(events, tag, &native::bytes(path.as_os_str()));
+                }
             }
             for path in self.linked.iter().filter(|path| !skips(path)) {
                 put(events, b'K', &native::bytes(path.as_os_str()));
@@ -2230,7 +2359,7 @@ impl Seen {
             (None, None, false) => Purity::Tracked,
         };
         let mut written = Vec::with_capacity(self.written.len());
-        let mut left: Vec<PathBuf> = self.written.iter().cloned().collect();
+        let mut left: Vec<PathBuf> = self.written.keys().cloned().collect();
         while let Some(path) = left.pop() {
             if skips(&path) {
                 continue;
@@ -2247,7 +2376,7 @@ impl Seen {
                     // a one. So each entry is one that the run left, and an entry of another run is a change. A script
                     // that makes a directory with no such look can share it with other scripts.
                     let cleared = |path: &Path| {
-                        (path.ancestors().take_while(|dir| self.written.contains(*dir)))
+                        (path.ancestors().take_while(|dir| self.written.contains_key(*dir)))
                             .any(|dir| self.found[Found::Absent as usize].contains(dir) || read.contains(dir))
                     };
                     if path.is_dir() {
@@ -2261,7 +2390,7 @@ impl Seen {
                     // A script can move a directory into place, and no event then names what is below it. A path that
                     // is gone has no entries.
                     for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-                        if self.written.insert(entry.path()) {
+                        if self.written.insert(entry.path(), -1).is_none() {
                             left.push(entry.path());
                         }
                     }
@@ -2271,7 +2400,7 @@ impl Seen {
         }
         // A linked path that a process also wrote is no input.
         let linked = (self.linked.iter())
-            .filter(|path| !skips(path) && !self.written.contains(*path))
+            .filter(|path| !skips(path) && !self.written.contains_key(*path))
             .map(|path| name(place, path))
             .collect();
         let trace = Trace {

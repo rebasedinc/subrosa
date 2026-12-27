@@ -2978,7 +2978,7 @@ impl Exec<'_> {
             let prefix = miss.operation.report("");
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
             env.extend(trace::temporaries(&miss.operation.temporary()));
-            let mut observation = tracer.observation(&prefix, (source.as_deref(), skipped.as_deref()), None);
+            let mut observation = tracer.observation(&prefix, (source.as_deref(), skipped.as_deref(), None), None);
             let settings = &mut observation.settings;
             if observe_loader {
                 settings.push(("SUBROSA_TRACE_LOADER".into(), "1".into()));
@@ -3102,6 +3102,7 @@ impl Exec<'_> {
             )
         });
         let file = (!run).then(|| argument_file(&miss.operation, &mut spec.args)).flatten();
+        let started = miss.started.time;
         async move {
             let ended = async {
                 #[cfg(target_os = "macos")]
@@ -3218,13 +3219,16 @@ impl Exec<'_> {
                                 (&root, None),
                                 &[],
                                 (source.as_deref(), skipped.as_deref(), served.as_deref()),
-                                trace::Scope::Candidate(
-                                    &saved,
-                                    (&writes, &keeps),
-                                    &mut refused,
-                                    (!run, backend.as_deref()),
-                                    #[cfg(windows)]
-                                    draft.as_deref(),
+                                (
+                                    started,
+                                    trace::Scope::Candidate(
+                                        &saved,
+                                        (&writes, &keeps),
+                                        &mut refused,
+                                        (!run, backend.as_deref()),
+                                        #[cfg(windows)]
+                                        draft.as_deref(),
+                                    ),
                                 ),
                             );
                             refused.or_else(|| {
@@ -3297,7 +3301,7 @@ impl Exec<'_> {
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
             env.extend(trace::temporaries(&miss.operation.temporary()));
             miss.trace = Some(prefix.clone());
-            Some(tracer.observation(&prefix, (None, skip.as_deref()), None))
+            Some(tracer.observation(&prefix, (None, skip.as_deref(), None), None))
         } else {
             None
         };
@@ -3410,9 +3414,27 @@ impl Exec<'_> {
         let store = self.store.path("");
         let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
         let compiler = self.compiler(self.lowering.unit(index).0);
+        let runs: Vec<PathBuf> = [&store, &real]
+            .into_iter()
+            .flat_map(|dir| trace::RUNS.map(|run| dir.join(run)))
+            .collect();
         let mut skipped = vec![store, real, compiler.sysroot.clone(), compiler.base.clone()];
         // The sources of a standard library are in their own sysroot. No key holds them, and a trace leaves them out.
         let inside = skipped.extract_if(.., |dir| self.root.starts_with(dir)).count() > 0;
+        // A build script can make a link in its output directory. The file elsewhere that a path of dep-info leads to is the
+        // input then, as in a trace.
+        let below = |dirs: &[PathBuf], path: &Path| dirs.iter().any(|dir| path.starts_with(dir));
+        let mut needed: Vec<PathBuf> = info.paths.into_iter().map(PathBuf::from).collect();
+        if needed.iter().any(|path| below(&runs, path)) {
+            let skipped = skipped.clone();
+            let led = move |path: PathBuf| {
+                let form = crate::sys::fs::led(&path, true, |path| below(&runs, path), |path| below(&skipped, path));
+                form.unwrap_or(path)
+            };
+            needed = (cx.runtime())
+                .blocking(0, move || needed.into_iter().map(led).collect())
+                .await;
+        }
         // A variable that the invocation keys stays out of the set.
         let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
         if !failed {
@@ -3432,19 +3454,19 @@ impl Exec<'_> {
         // The tracer of an outer run traces each compile. The inputs of the build stay those of a build with no outer run.
         let mut trace = match enforced {
             true => None,
-            false => (self.trace(cx, index, miss, &info.paths).await?).filter(|_| self.needs_trace(index)),
+            false => (self.trace(cx, index, miss, &needed).await?).filter(|_| self.needs_trace(index)),
         };
         let top = self.checkout(cx).await;
         // Each file of dep-info by its observed name, in the order of rustc: the root of the crate comes first. `rank`
         // gives the place of each name in that order.
-        let mut files: Vec<OsString> = Vec::with_capacity(info.paths.len());
+        let mut files: Vec<OsString> = Vec::with_capacity(needed.len());
         let mut rank: FastMap<OsString, usize> = FastMap::default();
         // Each absolute dep-info name below the checkout, keyed by its trace name.
         let mut fixed: FastMap<OsString, OsString> = FastMap::default();
-        for path in &info.paths {
+        for path in &needed {
             // A canonical path has the `\\?\` prefix on Windows.
             let absolute = crate::sys::fs::plain(self.root.join(path));
-            if skipped.iter().any(|dir| absolute.starts_with(dir)) {
+            if below(&skipped, &absolute) {
                 continue;
             }
             let place = (self.root.as_path(), top.as_deref());
@@ -3457,7 +3479,7 @@ impl Exec<'_> {
             );
             let name = match config && self.lowering.runs_clippy(self.lowering.unit(index).0) {
                 true => traced.clone(),
-                false => trace::dependency(place, &self.root, Path::new(path)),
+                false => trace::dependency(place, &self.root, path),
             };
             if traced != name {
                 fixed.insert(traced, name.clone());
@@ -3666,7 +3688,7 @@ impl Exec<'_> {
         cx: &mut Cx<'_>,
         index: usize,
         miss: &mut Miss,
-        needed: &[String],
+        needed: &[PathBuf],
     ) -> Result<Option<trace::Trace>, Failure> {
         let (unit, run) = self.lowering.unit(index);
         let (Some(prefix), trace::Tracing::Ready(Some(tracer))) = (miss.trace.take(), &self.tracer) else {
@@ -3697,7 +3719,7 @@ impl Exec<'_> {
             .collect();
         let package = self.package_dir(unit, &self.names.read());
         let home = (cx.runtime().real_path(package.clone()).await).unwrap_or_else(|_| package.clone());
-        let real = home.clone();
+        let (real, started) = (home.clone(), miss.started.time);
         let trace = (cx.runtime())
             .read_trace(move || {
                 let place = (root.as_path(), top.as_deref());
@@ -3716,7 +3738,7 @@ impl Exec<'_> {
                     place,
                     &needed,
                     (source.as_deref(), skip.as_deref(), served.as_deref()),
-                    scope,
+                    (started, scope),
                 )
             })
             .await;

@@ -26,6 +26,7 @@ Neither rule supplies a pass.
 For `process-leak`, wait for each child to exit before the test returns.
 For `unobserved-child`, check the child trace. A missing trace prevents reuse even after the process exits.
 For `external-write`, include writes from nested commands when you check the paths outside the private directory.
+On Linux and macOS, a directory that the run itself makes and removes is private too.
 
 ## Environment changes
 

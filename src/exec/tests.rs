@@ -6279,7 +6279,9 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
 /// unkeyed host variables, including ones hidden by declarations. Catches unrecognized NT volume paths that prevent
 /// warm reuse. Catches a device query taken as a gap, which kept each `link.exe` 14.51 result from reuse, and a file
 /// under a device taken as a device or as a gap. Catches the wait for a pipe taken as a gap, which kept each MSBuild
-/// with worker nodes from reuse (`libz-ng-sys` 1.1.31). Catches a prefix of that root or a volume name compared by its
+/// with worker nodes from reuse (`libz-ng-sys` 1.1.31). Catches a lookup of the tracer that connects to a pipe after a
+/// failed write, in place of the next client: a traced `sr` then lost its helper and failed after ten seconds. Catches a
+/// prefix of that root or a volume name compared by its
 /// bytes, which gave a gap, and a relative `UNC\x` taken for a share. Catches a process that another thread initializes,
 /// in which `fork` of the MSYS runtime hangs (`git submodule` in the build script of git2-rs). Also catches a tracer that
 /// refuses that runtime, whose import slots lie on 4 bytes, and a job that lets it start each child outside the tree. The
@@ -7202,7 +7204,7 @@ fn a_test_run_takes_its_entropy_from_the_stream_of_its_seed() {
         fs::create_dir(&temporary).unwrap();
         let mut spec = process::tests::spec(binary.to_str().unwrap(), &["--exact", case, "--nocapture"]);
         let seed = super::trace::Seed { seed: SEED, case };
-        spec.observation = Some(tracer.observation(&records.join(""), (None, None), Some(seed)));
+        spec.observation = Some(tracer.observation(&records.join(""), (None, None, None), Some(seed)));
         spec.env.extend(super::trace::temporaries(&temporary));
         spec.deadline = Some(Duration::from_secs(60));
         let result = rt::Runtime::new().unwrap().run(async |context| {
@@ -7320,7 +7322,7 @@ fn a_copy_of_a_process_waits_for_no_lock_of_the_loader() {
         fs::create_dir(&records).unwrap();
         let arguments: Vec<&str> = [copy, action].into_iter().chain(library.map(String::as_str)).collect();
         let mut spec = process::tests::spec(&program, &arguments);
-        spec.observation = Some(tracer.observation(&records.join(""), (None, None), None));
+        spec.observation = Some(tracer.observation(&records.join(""), (None, None, None), None));
         let result = rt::Runtime::new().unwrap().run(async |context| {
             let token = context.tokens().acquire().await.unwrap();
             process::run(context, &spec, &token, std::future::pending(), |_| {})

@@ -1216,7 +1216,8 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
         "Rabs.txt",
         "m10=ok abs.txt",
         "Kabs.txt",
-        "Wlinked",
+        // As `W`, for a call that can make a link.
+        "ylinked",
         "Wappend.txt",
         "Wmade",
         "Rhow-read.txt",

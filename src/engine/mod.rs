@@ -463,7 +463,7 @@ impl Work {
 /// and the number of values that the engine computed before it. The number orders two events in one tick of the clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Moment {
-    time: i64,
+    pub(crate) time: i64,
     order: u32,
 }
 

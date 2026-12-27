@@ -30,6 +30,9 @@
 //! | `D` | path | It looked for the path, which the host does not let it reach |
 //! | `U` | path | It looked for the path, which exists, and its rights refused the process |
 //! | `W` | path | It wrote, created, renamed, or removed the path |
+//! | `w` | path | As `W`: it made a directory at the path (Unix) |
+//! | `y` | path | As `W`: it made a link at the path, or an entry that can be or hold one (Unix) |
+//! | `u` | as `o` | It opened the path to read it and to change it. The open has an event `W` too |
 //! | `V` | path | The host refused its write of the path: the rights of the path, or a write rule. On Windows this library holds the rule of a rename check (`windows::refuses`) |
 //! | `K` | path | It gave the file of the path another name (a hard link): it read the path and moved its change time |
 //! | `E` | name | It read the variable |
@@ -46,7 +49,9 @@
 //! | `Z` | | The image ended |
 //! | `-` | path | No event: a call that could write the path changed nothing, and the host did not refuse it |
 //!
-//! Each path is absolute. A path under a prefix of `SUBROSA_TRACE_SKIP` (one on each line) is not recorded.
+//! Each path is absolute. A path under a prefix of `SUBROSA_TRACE_SKIP` (one on each line) is not recorded. The prefixes
+//! before the empty line name the directories in which the run makes its files. A link there can lead to an input, so a
+//! path that leaves each prefix through one is recorded as its form outside.
 //! Bit 7 of the operation of `m` and `v` marks a reply that code which the image loaded after its start received, as
 //! a proc macro that rustc loads does (`metadata::LATER`).
 //!

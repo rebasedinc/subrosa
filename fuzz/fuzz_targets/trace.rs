@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use subrosa::format::trace::{self, Event, FileQuery, Joined, Record, Start, parse};
+use subrosa::format::trace::{self, Event, FileQuery, Joined, Made, Record, Start, parse};
 
 fn run(data: &[u8]) {
     let backend = std::path::Path::new("/backend");
@@ -70,11 +70,11 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         events.push(match each {
             Event::Read(None, path) => text(b'R', &[path]),
             Event::Listed(None, path) => text(b'L', &[path]),
-            Event::Read(Some(held), path) | Event::Listed(Some(held), path) => [
-                if matches!(each, Event::Read(..)) {
-                    &b"o"[..]
-                } else {
-                    b"l"
+            Event::Read(Some(held), path) | Event::Listed(Some(held), path) | Event::Updated(held, path) => [
+                match each {
+                    Event::Read(..) => &b"o"[..],
+                    Event::Listed(..) => b"l",
+                    _ => b"u",
                 },
                 &held.index.to_le_bytes(),
                 &held.size.to_le_bytes(),
@@ -111,7 +111,14 @@ fn write(record: &Record<'_>) -> Vec<u8> {
             Event::Absent(path) => text(b'A', &[path]),
             Event::Denied(path) => text(b'D', &[path]),
             Event::Refused(path) => text(b'U', &[path]),
-            Event::Written(path) => text(b'W', &[path]),
+            Event::Written(path, made) => {
+                let tag = match made {
+                    None => b'W',
+                    Some(Made::Directory) => b'w',
+                    Some(Made::Link) => b'y',
+                };
+                text(tag, &[path])
+            }
             Event::RefusedWrite(path) => text(b'V', &[path]),
             Event::Linked(path) => text(b'K', &[path]),
             Event::Variable(name, late) => text(if *late { b'e' } else { b'E' }, &[name]),

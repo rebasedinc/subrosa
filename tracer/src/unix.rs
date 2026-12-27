@@ -152,12 +152,12 @@ macro_rules! asking {
 }
 
 /// Defines each hook that forwards its call one time and records the paths of the call. An entry gives the function of
-/// the C library, the result of a call that succeeded, the recorder with its paths ([`written`], [`made`] or
-/// [`scanned`]), and what to record after such a call.
+/// the C library, the result of a call that succeeded, and the recorder with its paths ([`written`], [`made`] or
+/// [`scanned`]).
 macro_rules! hooks {
     ($(
         $(#[$attribute:meta])*
-        $name:ident($($argument:ident: $type:ty),+) -> $ok:pat => $record:ident($paths:expr) $(, $then:expr)?;
+        $name:ident($($argument:ident: $type:ty),+) -> $ok:pat => $record:ident($paths:expr);
     )+) => {$(
         $(#[$attribute])*
         #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
@@ -167,13 +167,9 @@ macro_rules! hooks {
             const NAME: &CStr =
                 // SAFETY: an identifier holds no NUL byte, and `concat!` adds one at the end.
                 unsafe { CStr::from_bytes_with_nul_unchecked(concat!(stringify!($name), "\0").as_bytes()) };
-            $record($paths, |result| matches!(result, $ok), || {
-                // SAFETY: the type is that of the function, and the caller keeps its contract.
-                let result = unsafe { call(&NEXT, NAME, -1, |next: Next| next($($argument),+)) };
-                $(if matches!(result, $ok) {
-                    $then;
-                })?
-                result
+            // SAFETY: the type is that of the function, and the caller keeps its contract.
+            $record($paths, |result| matches!(result, $ok), || unsafe {
+                call(&NEXT, NAME, -1, |next: Next| next($($argument),+))
             })
         }
     )+};
@@ -184,6 +180,8 @@ use host::{
     MAP_PRIVATE_ANONYMOUS, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, PRELOAD, RTLD_NOLOAD, moded,
 };
 
+/// `AT_SYMLINK_NOFOLLOW`: the call takes a link at the end of its path, and not the file that the link names.
+const NOFOLLOW: c_int = if cfg!(target_os = "macos") { 0x20 } else { 0x100 };
 const EFAULT: c_int = 14;
 const O_WRONLY: c_int = 1;
 const O_RDWR: c_int = 2;
@@ -197,6 +195,7 @@ const EROFS: c_int = 30;
 const ENOTDIR: c_int = 20;
 const EEXIST: c_int = 17;
 const EINVAL: c_int = 22;
+const ENOTEMPTY: c_int = if cfg!(target_os = "macos") { 66 } else { 39 };
 const PROT_READ_WRITE: c_int = 3;
 const F_OK: c_int = 0;
 const X_OK: c_int = 1;
@@ -290,7 +289,7 @@ struct State {
     token: Text<TOKEN>,
     /// Private settings, loaded once per image.
     prefix: Text<PATH>,
-    skip: Text<PATH>,
+    skip: Text<{ PATH * 4 }>,
     source: Text<PATH>,
     /// The saved document whose actual reads make the draft incomplete.
     document: Option<crate::metadata::Identity>,
@@ -1105,7 +1104,8 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(
             if matches!(tag, b'R' | UPDATE) {
                 random_device(full.as_bytes());
             }
-            !skipped(state, full.as_bytes())
+            // An open that must follow no link fails with ELOOP at one.
+            !skipped(state, &mut full, (tag, saved) != (FAILED, ELOOP))
         } else {
             gap();
             false
@@ -1125,25 +1125,36 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(
             // SAFETY: the path ends with a NUL byte.
             LOOK if unsafe { real::access(full.as_ptr(), F_OK) } == 0 => b'S',
             LOOK => failure(errno(), &full),
-            UPDATE => {
-                // The handle can read the previous bytes before it writes. The final file cannot prove that read.
+            UPDATE if fields.is_none_or(|(_, kind)| kind != S_IFREG) => {
+                // No event tells which bytes the handle can read.
                 gap();
                 b'R'
             }
             tag => tag,
         };
         match fields {
-            Some((_, true)) if tag == b'R' => push([b"S".as_slice(), full.event()]),
-            Some((fields, _)) => push([if tag == b'L' { b"l" } else { b"o" }, &fields, full.event()]),
+            Some((_, S_IFDIR)) if tag == b'R' => push([b"S".as_slice(), full.event()]),
+            Some((fields, _)) => {
+                let tag = match tag {
+                    b'L' => b"l",
+                    UPDATE => b"u",
+                    _ => b"o",
+                };
+                push([tag, &fields, full.event()]);
+            }
             None => push([&[tag], full.event()]),
         }
     }
     set_errno(saved);
 }
 
-/// One descriptor lookup checks the saved document and supplies the recorded identity, and whether it is a directory.
+/// The kinds of a file in its mode: a directory and a regular file.
+const S_IFDIR: u64 = 0o040000;
+const S_IFREG: u64 = 0o100000;
+
+/// One descriptor lookup checks the saved document and supplies the recorded identity, and the kind of the file.
 /// The clock read `at` before the lookup. With no time, only the document check stays.
-fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 32], bool)> {
+fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 32], u64)> {
     if at.is_none() && state.document.is_none() {
         return None;
     }
@@ -1166,7 +1177,7 @@ fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 3
     held[8..16].copy_from_slice(&size.to_le_bytes());
     held[16..24].copy_from_slice(&changed.to_le_bytes());
     held[24..].copy_from_slice(&at.to_le_bytes());
-    Some((held, mode & 0o170000 == 0o040000))
+    Some((held, mode & 0o170000))
 }
 
 /// The time now in ns since the Unix epoch, by the clock that stamps a change of a file ([`host::STAMP`]), as
@@ -1187,7 +1198,8 @@ fn stamp() -> Option<i64> {
 /// The tag of a lookup that failed: [`path_event`] gives it the class of its failure ([`failure`]).
 const FAILED: u8 = b'?';
 
-/// An open that can read and change an existing file. The trace records its read and its missing input evidence.
+/// An open that can read an existing file and change it. The event holds the state of the file at the open (`u`), so
+/// subrosa can tell whether the image could read bytes from before the run.
 const UPDATE: u8 = b'+';
 
 /// A look of the tracer itself: [`path_event`] asks the host what is at the path now.
@@ -1224,9 +1236,9 @@ fn looked(dirfd: c_int, path: *const c_char, ok: bool) {
     path_event(if ok { b'S' } else { FAILED }, dirfd, path);
 }
 
-/// Gives `take` the absolute form of `path`, relative to the directory `dirfd`, unless the trace leaves it out. A path
-/// whose absolute form the image cannot know is a gap.
-fn recorded(dirfd: c_int, path: *const c_char, take: impl FnOnce(&Text<PATH>)) {
+/// Gives `take` the absolute form of `path`, relative to the directory `dirfd`, unless the trace leaves it out. With
+/// `follow`, the call followed a link at the end of the path. A path whose absolute form the image cannot know is a gap.
+fn recorded((dirfd, path): (c_int, *const c_char), follow: bool, take: impl FnOnce(&Text<PATH>)) {
     let Some(state) = tracing().filter(|_| !path.is_null()) else {
         return;
     };
@@ -1235,7 +1247,7 @@ fn recorded(dirfd: c_int, path: *const c_char, take: impl FnOnce(&Text<PATH>)) {
     // SAFETY: the path ends with a NUL byte.
     if !absolute(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
         gap();
-    } else if !skipped(state, full.as_bytes()) {
+    } else if !skipped(state, &mut full, follow) {
         take(&full);
     }
     set_errno(saved);
@@ -1267,7 +1279,7 @@ fn entering(path: *const c_char, ok: impl Fn(&c_int) -> bool, call: impl FnOnce(
     let result = call();
     path_event(if ok(&result) { LOOK } else { FAILED }, AT_FDCWD, path);
     if ok(&result) {
-        recorded(AT_FDCWD, path, entered);
+        recorded((AT_FDCWD, path), true, entered);
     }
     result
 }
@@ -1278,7 +1290,7 @@ fn linked(dirfd: c_int, path: *const c_char, buffer: *const c_char, len: isize) 
     if len < 0 && errno() != EINVAL {
         return looked(dirfd, path, false);
     }
-    recorded(dirfd, path, |path| {
+    recorded((dirfd, path), false, |path| {
         let mut text = Text::<PATH>::new();
         // SAFETY: the path ends with a NUL byte, and the buffer holds `PATH - 1` bytes.
         let read = unsafe { real::readlink(path.as_ptr(), text.buffer().as_mut_ptr().cast(), PATH - 1) };
@@ -1303,7 +1315,8 @@ fn resolved(path: *const c_char, real: *const c_char, at: usize) {
     }
     // SAFETY: the call gave a path that ends with a NUL byte.
     let real = unsafe { CStr::from_ptr(real) };
-    recorded(AT_FDCWD, path, |path| told(Call::Real, path, real.to_bytes(), late(at)));
+    let real = real.to_bytes();
+    recorded((AT_FDCWD, path), true, |path| told(Call::Real, path, real, late(at)));
 }
 
 /// Records a native stat result while its caller still holds the buffer. A path that the trace leaves out is no input:
@@ -1341,7 +1354,9 @@ fn metadata(
         let private = dirfd != AT_FDCWD && !path.to_bytes().starts_with(b"/") && !state.draft.as_bytes().is_empty();
         if path.is_empty() || private || !absolute(dirfd, path, &mut full) {
             record::unverified(late);
-        } else if !skipped(state, full.as_bytes()) || serves(full.as_bytes()) {
+        } else if serves(full.as_bytes())
+            || !skipped(state, &mut full, !matches!(named, Some(Call::Lstat | Call::Lstatx)))
+        {
             let error = if result == 0 { 0 } else { saved };
             // SAFETY: success initialized the fields of the specified ABI. On failure the encoder reads no buffer.
             unsafe { record::metadata(named, (Validation::Repeat, late), full.event(), buffer.cast(), error) };
@@ -1372,7 +1387,7 @@ fn descriptor_metadata(fd: c_int, call: Option<Call>, (buffer, at): (*mut c_void
                 unsafe { record::metadata(call, (Validation::Compare, late), path.event(), buffer.cast(), 0) };
             }
         }
-        (Some(true), None) if !skipped(state, path.as_bytes()) || serves(path.as_bytes()) => {
+        (Some(true), None) if !private(state, path.as_bytes()) || serves(path.as_bytes()) => {
             // SAFETY: the successful call initialized the fields of its ABI.
             unsafe { record::metadata(call, (Validation::Repeat, late), path.event(), buffer.cast(), 0) };
         }
@@ -1402,10 +1417,6 @@ fn named(fd: c_int, out: &mut Text<PATH>) -> Option<bool> {
 
 /// The two path operations with identical stat semantics on each supported Unix host.
 fn stat_flags(flags: c_int) -> Option<Call> {
-    #[cfg(target_os = "macos")]
-    const NOFOLLOW: c_int = 0x20;
-    #[cfg(target_os = "linux")]
-    const NOFOLLOW: c_int = 0x100;
     match flags {
         0 => Some(Call::Stat),
         NOFOLLOW => Some(Call::Lstat),
@@ -1530,15 +1541,15 @@ fn served_open<R: OpenResult>(
     call: impl Fn(c_int, *const c_char) -> R,
 ) -> R {
     if !reads(flags) {
-        let result = written([(dirfd, path)], |result: &R| result.opened(), || call(dirfd, path));
+        // An open that must make the file follows no link at its end.
+        let follow = flags & (O_CREAT | O_EXCL) != (O_CREAT | O_EXCL);
+        let opened = |result: &R| result.opened();
+        let result = wrote((b'W', follow), [(dirfd, path)], opened, || call(dirfd, path));
         if result.opened() {
             result.check_document();
         }
-        if flags & O_ACCMODE != O_WRONLY
-            && flags & (O_TRUNC | O_DIRECTORY) == 0
-            && flags & (O_CREAT | O_EXCL) != (O_CREAT | O_EXCL)
-        {
-            path_event(if result.opened() { UPDATE } else { FAILED }, dirfd, path);
+        if result.opened() && flags & O_ACCMODE != O_WRONLY && flags & (O_TRUNC | O_DIRECTORY) == 0 && follow {
+            path_observation(UPDATE, dirfd, path, Some((result, None)));
         }
         return result;
     }
@@ -1565,44 +1576,137 @@ fn served_open<R: OpenResult>(
     )
 }
 
-/// Runs `call`, which can write each path of `paths`, relative to its directory, and records each write: the call wrote
-/// the paths when `ok` holds for its result. The event of each path is in the record before the call
-/// ([`record::Intent`]), so a kill inside the call keeps the write. A write that failed changed nothing, so it records
-/// nothing, unless the host refused it ([`finished`], [`refused`]).
+/// Runs `call`, which can write each path of `paths` ([`wrote`]).
 fn written<R, const N: usize>(
     paths: [(c_int, *const c_char); N],
     ok: impl Fn(&R) -> bool,
     call: impl FnOnce() -> R,
 ) -> R {
+    wrote((b'W', false), paths, ok, call)
+}
+
+/// Runs `call`, which changes the file that it finds at the path ([`wrote`]): with `follow`, that is the file that a
+/// link there names.
+fn changed<R>(
+    (follow, dirfd, path): (bool, c_int, *const c_char),
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
+    wrote((b'W', follow), [(dirfd, path)], ok, call)
+}
+
+/// Runs `call`, which makes a directory at each path of `paths` ([`wrote`]).
+fn new_directory<R, const N: usize>(
+    paths: [(c_int, *const c_char); N],
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
+    wrote((b'w', false), paths, ok, call)
+}
+
+/// Runs `call`, which can make a symbolic link at each path of `paths`, or below it ([`wrote`]).
+fn new_link<R, const N: usize>(
+    paths: [(c_int, *const c_char); N],
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
+    wrote((b'y', false), paths, ok, call)
+}
+
+/// Runs `call`, which gives the file at the path `from` another name at the path `to`, or makes a clone of it there
+/// ([`wrote`]). Such a call reads `from`, which is the event `tag`.
+fn copied<R>(
+    (tag, from, to): (u8, (c_int, *const c_char), (c_int, *const c_char)),
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
+    let result = new_link([to], &ok, call);
+    path_event(if ok(&result) { tag } else { LOOK }, from.0, from.1);
+    result
+}
+
+/// Runs `call`, which can write each path of `paths`, relative to its directory, and records each write with the tag
+/// `tag`: the call wrote the paths when `ok` holds for its result. With `follow`, the call follows a link at the end of
+/// each path. The event of each path is in the record before the call ([`record::Intent`]), so a kill inside the call
+/// keeps the write. A write that failed changed nothing. Its failure tells the image what is there ([`unwritten`]), and
+/// a write that the host refused has an event too ([`finished`], [`refused`]).
+///
+/// The trace has no event of a link that the run made in a directory of its own. So an entry that a rename moves out of
+/// there counts as a link.
+fn wrote<R, const N: usize>(
+    (tag, follow): (u8, bool),
+    paths: [(c_int, *const c_char); N],
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
     let saved = errno();
-    let mut intents = paths.map(|(dirfd, path)| writing(b'W', dirfd, path));
+    let mut intents = paths.map(|(dirfd, path)| writing(b'W', (dirfd, path), follow));
+    let tag = if intents.iter().any(Option::is_none) { b'y' } else { tag };
     let around = intents.each_mut().map(|intent| Around::before(intent.as_mut()?));
     set_errno(saved);
     let result = call();
-    let (wrote, error) = (ok(&result), errno());
+    let (wrote, error) = (ok(&result).then_some(tag), errno());
     for (((dirfd, path), intent), around) in paths.into_iter().zip(intents).zip(around) {
         match intent {
             Some(intent) => finished(intent, wrote, error),
-            None if !wrote => refused(dirfd, path, error),
+            None if wrote.is_none() => refused(dirfd, path, error),
             None => {}
         }
-        if let Some(around) = around.filter(|_| wrote) {
+        if let Some(around) = around.filter(|_| wrote.is_some()) {
             around.after();
         }
+    }
+    if wrote.is_none() {
+        unwritten(paths, error);
     }
     set_errno(error);
     result
 }
 
-/// Runs `call`, which removes or moves an entry, as [`written`] does. Then a look at each path records what is there. So
-/// the record shows an entry that the call did not find, and one that it took away.
+/// Records what a write that failed with `error` tells the image. The call found an entry at the last of `paths`
+/// (`EEXIST`), or a directory with entries there (`ENOTEMPTY`). The host refused it for the rights of a path or of the
+/// directory above it ([`refusal`]). Each other failure comes from what is at a path, or from no directory above it.
+#[cold]
+fn unwritten<const N: usize>(paths: [(c_int, *const c_char); N], error: c_int) {
+    let tag = match error {
+        EEXIST => b'S',
+        ENOTEMPTY => b'L',
+        _ if refusal(error) => FAILED,
+        _ => LOOK,
+    };
+    let last = matches!(tag, b'S' | b'L');
+    for (dirfd, path) in paths.into_iter().skip(if last { N - 1 } else { 0 }) {
+        // The class of a refusal ([`failure`]).
+        set_errno(EACCES);
+        path_event(tag, dirfd, path);
+        if !last {
+            recorded((dirfd, path), false, |path| {
+                let mut dir = Text::<PATH>::new();
+                if dir.push(above(path.as_bytes())) {
+                    set_errno(EACCES);
+                    path_event(tag, AT_FDCWD, dir.as_ptr());
+                }
+            });
+        }
+    }
+}
+
+/// The directory of the absolute path `path`. A `/` at the end of the path names no entry.
+fn above(path: &[u8]) -> &[u8] {
+    let name = path.iter().rposition(|&byte| byte != b'/').map_or(0, |at| at + 1);
+    let parent = path[..name].iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+    &path[..parent.max(1).min(path.len())]
+}
+
+/// Runs `call`, which removes or moves an entry, as [`written`] does. Then a look at each path records what the call
+/// took away.
 fn removed<R, const N: usize>(
     paths: [(c_int, *const c_char); N],
     ok: impl Fn(&R) -> bool,
     call: impl FnOnce() -> R,
 ) -> R {
-    let result = written(paths, ok, call);
-    for (dirfd, path) in paths {
+    let result = written(paths, &ok, call);
+    for (dirfd, path) in paths.into_iter().filter(|_| ok(&result)) {
         path_event(LOOK, dirfd, path);
     }
     result
@@ -1627,12 +1731,10 @@ impl Around {
     /// out, or that does not fit.
     fn before(intent: &mut record::Intent) -> Option<Self> {
         let state = tracing()?;
-        // The event after its tag is the path and its NUL byte. A `/` at the end of the path names no entry.
+        // The event after its tag is the path and its NUL byte.
         let path = intent.body().strip_suffix(b"\0")?;
-        let path = &path[..path.iter().rposition(|&byte| byte != b'/').map_or(1, |at| at + 1)];
-        let parent = path.iter().rposition(|&byte| byte == b'/')?.max(1);
         let mut dir = Text::new();
-        if !dir.push(&path[..parent]) || skipped(state, dir.as_bytes()) {
+        if !dir.push(above(path)) || private(state, dir.as_bytes()) {
             return None;
         }
         let mut before = [([0; 188], 0); SAMPLED.len()];
@@ -1692,13 +1794,14 @@ fn refusal(error: c_int) -> bool {
     matches!(error, EACCES | EPERM | EROFS)
 }
 
-/// Ends the event of a write before its call ([`writing`]): the call wrote the path when `wrote` holds. Else it failed
-/// with `error`, and a write that the host refused is `V`, so subrosa can name its path in a failure.
-fn finished(intent: record::Intent, wrote: bool, error: c_int) {
+/// Ends the event of a write before its call ([`writing`]) with the tag `wrote` of a call that wrote the path. With
+/// none, the call failed with `error`, and a write that the host refused is `V`, so subrosa can name its path in a
+/// failure.
+fn finished(intent: record::Intent, wrote: Option<u8>, error: c_int) {
     intent.commit(match (wrote, refusal(error)) {
-        (true, _) => b'W',
-        (false, true) => b'V',
-        (false, false) => b'-',
+        (Some(tag), _) => tag,
+        (None, true) => b'V',
+        (None, false) => b'-',
     });
 }
 
@@ -1725,17 +1828,18 @@ fn scanned((dirfd, path): (c_int, *const c_char), ok: impl Fn(&c_int) -> bool, c
 }
 
 /// Runs `call`, which makes a file or a directory from the template `template` and writes its name into the template,
-/// and records the write as [`written`] does. The event holds the template before the call, with the tag `-`: a kill
-/// inside the call leaves no name of a file that the call can have made, so the record misses the write. The call
-/// replaces the `X` of the last name of the template, so the event takes that name after the call, which has its length.
-fn made<R>(template: *mut c_char, ok: impl Fn(&R) -> bool, call: impl FnOnce() -> R) -> R {
+/// and records the write with the tag `tag` as [`wrote`] does. The event holds the template before the call, with the
+/// tag `-`: a kill inside the call leaves no name of a file that the call can have made, so the record misses the write.
+/// The call replaces the `X` of the last name of the template, so the event takes that name after the call, which has
+/// its length.
+fn made<R>((tag, template): (u8, *mut c_char), ok: impl Fn(&R) -> bool, call: impl FnOnce() -> R) -> R {
     let saved = errno();
-    let mut intent = writing(b'-', AT_FDCWD, template);
+    let mut intent = writing(b'-', (AT_FDCWD, template), false);
     let around = intent.as_mut().and_then(Around::before);
     set_errno(saved);
     let result = call();
-    let (made, error) = (ok(&result), errno());
-    if let Some(around) = around.filter(|_| made) {
+    let (made, error) = (ok(&result).then_some(tag), errno());
+    if let Some(around) = around.filter(|_| made.is_some()) {
         around.after();
     }
     match intent {
@@ -1744,7 +1848,7 @@ fn made<R>(template: *mut c_char, ok: impl Fn(&R) -> bool, call: impl FnOnce() -
             let name = unsafe { CStr::from_ptr(template) }.to_bytes();
             let name = name.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
             let body = intent.body();
-            // The event is the tag `W`, the path, and its NUL byte.
+            // The event is its tag, the path, and its NUL byte.
             let path = body.len().checked_sub(1).map(|len| &mut body[..len]);
             match path.and_then(|path| path.len().checked_sub(name.len()).map(|at| &mut path[at..])) {
                 Some(last) => last.copy_from_slice(name),
@@ -1752,17 +1856,21 @@ fn made<R>(template: *mut c_char, ok: impl Fn(&R) -> bool, call: impl FnOnce() -
             }
             finished(intent, made, error);
         }
-        None if !made => refused(AT_FDCWD, template, error),
+        None if made.is_none() => refused(AT_FDCWD, template, error),
         None => {}
+    }
+    if made.is_none() {
+        unwritten([(AT_FDCWD, template.cast_const())], error);
     }
     set_errno(error);
     result
 }
 
 /// The event of a write of `path`, relative to the directory `dirfd`, before the call, with the tag that a kill inside the
-/// call leaves. `None` for a path that the trace leaves out, unless it is below the package of the run ([`sourced`]). A
-/// path whose absolute form the image cannot know, or that does not fit, is a gap.
-fn writing(tag: u8, dirfd: c_int, path: *const c_char) -> Option<record::Intent> {
+/// call leaves. With `follow`, the call follows a link at the end of the path. `None` for a path that the trace leaves
+/// out, unless it is below the package of the run ([`sourced`]). A path whose absolute form the image cannot know, or
+/// that does not fit, is a gap.
+fn writing(tag: u8, (dirfd, path): (c_int, *const c_char), follow: bool) -> Option<record::Intent> {
     let state = tracing()?;
     if path.is_null() {
         return None;
@@ -1774,7 +1882,7 @@ fn writing(tag: u8, dirfd: c_int, path: *const c_char) -> Option<record::Intent>
         return None;
     }
     random_device(full.as_bytes());
-    if skipped(state, full.as_bytes()) && !sourced(state, full.as_bytes()) {
+    if skipped(state, &mut full, follow) && !sourced(state, full.as_bytes()) {
         return None;
     }
     record::intent([&[tag], full.event()])
@@ -1886,7 +1994,7 @@ fn accessed(dirfd: c_int, path: *const c_char, mode: c_int, call: impl Fn(c_int,
         if result != 0 || mode == F_OK || file.is_some() {
             return selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file);
         }
-        recorded(dirfd, path, |path| {
+        recorded((dirfd, path), true, |path| {
             for (_, call) in RIGHTS.into_iter().filter(|(right, _)| mode & right != 0) {
                 record::reply(call, (Validation::Repeat, LOADS.load(Relaxed)), &[1], path.event());
             }
@@ -1947,11 +2055,95 @@ fn dir_of(fd: c_int, out: &mut Text<PATH>) -> bool {
     }
 }
 
-/// Whether the trace leaves out `path`: it is under a prefix of `SUBROSA_TRACE_SKIP`.
-fn skipped(state: &State, path: &[u8]) -> bool {
+/// Whether the text of `path` is under a prefix of `SUBROSA_TRACE_SKIP`.
+fn private(state: &State, path: &[u8]) -> bool {
     #[cfg(target_os = "linux")]
     procfs(path);
     under(state.skip.as_bytes(), path)
+}
+
+/// Whether the trace leaves out `path`, the absolute path of a call that follows a link at its end with `follow`: it is
+/// under a prefix of `SUBROSA_TRACE_SKIP`. A run can make a link in a directory of its own, a prefix before the empty
+/// line. A path that leaves each prefix through such a link, or through `..`, names an input or an effect.
+fn skipped(state: &State, path: &mut Text<PATH>, follow: bool) -> bool {
+    if !private(state, path.as_bytes()) {
+        return false;
+    }
+    let error = errno();
+    let out = leads_out(state, path, follow);
+    set_errno(error);
+    !out
+}
+
+/// The most links that a lookup of one path follows, as on Linux.
+const LINKS: usize = 40;
+
+/// Follows each link and each `..` of `path` below a directory of the run, until the path is under no prefix. `path`
+/// then takes that form, and a later link on it stays. `false` when no form leaves the prefixes, for more than [`LINKS`]
+/// links, and for a form that does not fit. A name that is not there is no link.
+// Its texts take their stack only for a path of the run.
+#[inline(never)]
+fn leads_out(state: &State, path: &mut Text<PATH>, follow: bool) -> bool {
+    let skip = state.skip.as_bytes();
+    let own = &skip[..skip.windows(2).position(|pair| pair == b"\n\n").unwrap_or(0)];
+    // The place with no link, then what follows it from `at`.
+    let (mut place, mut rest) = (Text::<PATH>::new(), Text::<PATH>::new());
+    if !under(own, path.as_bytes()) || !rest.push(path.as_bytes()) {
+        return false;
+    }
+    let (mut at, mut links, mut moved) = (0, 0, false);
+    loop {
+        let left = &rest.as_bytes()[at..];
+        let start = left.iter().position(|&byte| byte != b'/').unwrap_or(left.len());
+        let len = left[start..]
+            .iter()
+            .position(|&byte| byte == b'/')
+            .unwrap_or(left.len() - start);
+        let name = &left[start..start + len];
+        if moved && !matches!(name, b"." | b"..") {
+            let mut form = Text::new();
+            if form.push(place.as_bytes())
+                && form.push(left)
+                && (form.len() > 0 || form.push(b"/"))
+                && !private(state, form.as_bytes())
+            {
+                *path = form;
+                return true;
+            }
+            moved = false;
+        }
+        at += start + len;
+        let parent = place.len();
+        match name {
+            b"" => return false,
+            b"." => {}
+            b".." => {
+                place.truncate(place.as_bytes().iter().rposition(|&byte| byte == b'/').unwrap_or(0));
+                moved = true;
+            }
+            _ if !(place.push(b"/") && place.push(name)) => return false,
+            _ if at == rest.len() && !follow || !under(own, place.as_bytes()) => {}
+            _ => {
+                let mut link = Text::<PATH>::new();
+                link.push(b"/");
+                let buffer = link.buffer()[1..].as_mut_ptr().cast();
+                // SAFETY: the path ends with a NUL byte, and the buffer holds `PATH - 2` bytes and a NUL byte.
+                let read = unsafe { real::readlink(place.as_ptr(), buffer, PATH - 2) };
+                let Ok(read @ 1..) = usize::try_from(read) else {
+                    continue;
+                };
+                // SAFETY: the link wrote its `read` bytes after the first byte.
+                unsafe { link.set_len(1 + read) };
+                links += 1;
+                if links > LINKS || !link.push(&rest.as_bytes()[at..]) {
+                    return false;
+                }
+                let absolute = link.as_bytes()[1] == b'/';
+                place.truncate(if absolute { 0 } else { parent });
+                (rest, at, moved) = (link, usize::from(absolute), true);
+            }
+        }
+    }
 }
 
 /// Marks `LOADED` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
@@ -2123,6 +2315,9 @@ impl Start {
             };
             if !found {
                 program.truncate(0);
+            } else if private(state, program.as_bytes()) {
+                // A link in a directory of the run can lead to a program elsewhere, whose bytes are an input.
+                path_event(b'R', AT_FDCWD, program.as_ptr());
             }
             let (argc, arguments) = strings(argv).fold((0, 0), |(n, bytes), arg| (n + 1, bytes + arg.len() + 1));
             let route = (argc + 10) * size_of::<usize>() + PATH + ELF;
@@ -2316,9 +2511,9 @@ fn foreign(program: &Text<PATH>) -> bool {
     program.push(path) && macho::foreign(start_of(&program, other))
 }
 
-/// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).
-pub(crate) fn skips(path: &[u8]) -> bool {
-    tracing().is_some_and(|state| skipped(state, path))
+/// Whether the trace leaves out the absolute path `path`, which else takes its form outside ([`skipped`]).
+pub(crate) fn skips(path: &mut Text<PATH>, follow: bool) -> bool {
+    tracing().is_some_and(|state| skipped(state, path, follow))
 }
 
 /// Whether subrosa supervises host ELF `program` instead of starting it directly. Routes images without
@@ -3655,9 +3850,9 @@ unsafe extern "C" fn fts_open(roots: *const *const c_char, options: c_int, compa
 hooks! {
     scandir(path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void) -> 0..
         => scanned((AT_FDCWD, path));
-    creat(path: *const c_char, mode: c_uint) -> 0.. => written([(AT_FDCWD, path)]);
-    mkdir(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
-    mkdirat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => written([(dirfd, path)]);
+    creat(path: *const c_char, mode: c_uint) -> 0.. => changed((true, AT_FDCWD, path));
+    mkdir(path: *const c_char, mode: c_uint) -> 0 => new_directory([(AT_FDCWD, path)]);
+    mkdirat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => new_directory([(dirfd, path)]);
     /// The action of a spawn that starts its program in another directory. `current_dir` of std takes it.
     posix_spawn_file_actions_addchdir_np(actions: *mut c_void, path: *const c_char) -> 0 => entering(path);
     mkfifo(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
@@ -3685,58 +3880,58 @@ hooks! {
     #[cfg(target_os = "macos")]
     renameatx_np(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
         => removed([(from_dir, from), (to_dir, to)]);
-    symlink(target: *const c_char, path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
-    symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> 0 => written([(dirfd, path)]);
+    symlink(target: *const c_char, path: *const c_char) -> 0 => new_link([(AT_FDCWD, path)]);
+    symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> 0 => new_link([(dirfd, path)]);
     /// `link`. The source is linked (`K`): the run reads it, and the link moves its change time.
-    link(from: *const c_char, to: *const c_char) -> 0
-        => written([(AT_FDCWD, to)]), path_event(b'K', AT_FDCWD, from);
+    link(from: *const c_char, to: *const c_char) -> 0 => copied((b'K', (AT_FDCWD, from), (AT_FDCWD, to)));
     /// `linkat`, which `std::fs::hard_link` calls. With `AT_EMPTY_PATH`, the source is the open file `from_dir`, whose
     /// open is in the record. Else the source is linked (`K`), as for `link`.
     linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> 0
-        => written([(to_dir, to)]), if flags & AT_EMPTY_PATH == 0 { path_event(b'K', from_dir, from) };
+        => copied((b'K', (from_dir, if flags & AT_EMPTY_PATH == 0 { from } else { ptr::null() }), (to_dir, to)));
     /// `clonefile`: the clone of the file `from` at the new path `to`, with no `open` of either. A clone keeps the
     /// change time of `from`, so `from` is an input.
     #[cfg(target_os = "macos")]
     clonefile(from: *const c_char, to: *const c_char, flags: c_uint) -> 0
-        => written([(AT_FDCWD, to)]), path_event(b'R', AT_FDCWD, from);
+        => copied((b'R', (AT_FDCWD, from), (AT_FDCWD, to)));
     /// `clonefileat`: as [`clonefile`], with each path relative to its directory.
     #[cfg(target_os = "macos")]
     clonefileat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
-        => written([(to_dir, to)]), path_event(b'R', from_dir, from);
+        => copied((b'R', (from_dir, from), (to_dir, to)));
     /// `fclonefileat`: the clone of an open file at a new path. `std::fs::copy` makes each copy on APFS with it, and
     /// calls no `open` for the new file. The open of the source is in the record.
     #[cfg(target_os = "macos")]
     fclonefileat(source: c_int, dirfd: c_int, path: *const c_char, flags: u32) -> 0 => written([(dirfd, path)]);
-    truncate(path: *const c_char, len: i64) -> 0 => written([(AT_FDCWD, path)]);
+    truncate(path: *const c_char, len: i64) -> 0 => changed((true, AT_FDCWD, path));
 
     // Calls that change the owner, the mode or the times of a path. Each moves the change time of the path, which the
     // stamp of an input holds. So each is a write.
-    chown(path: *const c_char, user: c_uint, group: c_uint) -> 0 => written([(AT_FDCWD, path)]);
+    chown(path: *const c_char, user: c_uint, group: c_uint) -> 0 => changed((true, AT_FDCWD, path));
     lchown(path: *const c_char, user: c_uint, group: c_uint) -> 0 => written([(AT_FDCWD, path)]);
     fchownat(dirfd: c_int, path: *const c_char, user: c_uint, group: c_uint, flags: c_int) -> 0
-        => written([(dirfd, path)]);
-    chmod(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
-    fchmodat(dirfd: c_int, path: *const c_char, mode: c_uint, flags: c_int) -> 0 => written([(dirfd, path)]);
-    utime(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
-    utimes(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
+        => changed((flags & NOFOLLOW == 0, dirfd, path));
+    chmod(path: *const c_char, mode: c_uint) -> 0 => changed((true, AT_FDCWD, path));
+    fchmodat(dirfd: c_int, path: *const c_char, mode: c_uint, flags: c_int) -> 0
+        => changed((flags & NOFOLLOW == 0, dirfd, path));
+    utime(path: *const c_char, times: *const c_void) -> 0 => changed((true, AT_FDCWD, path));
+    utimes(path: *const c_char, times: *const c_void) -> 0 => changed((true, AT_FDCWD, path));
     lutimes(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
     #[cfg(target_os = "linux")]
-    futimesat(dirfd: c_int, path: *const c_char, times: *const c_void) -> 0 => written([(dirfd, path)]);
+    futimesat(dirfd: c_int, path: *const c_char, times: *const c_void) -> 0 => changed((true, dirfd, path));
     /// `utimensat`. On Linux, a null path names the open file `dirfd`, as `futimens` does. The hook records nothing for
     /// it.
     utimensat(dirfd: c_int, path: *const c_char, times: *const c_void, flags: c_int) -> 0
-        => written([(dirfd, path)]);
+        => changed((flags & NOFOLLOW == 0, dirfd, path));
     /// `setattrlist`, which changes the attributes of a path, such as its times or its mode. `std::fs::set_times` calls
-    /// it on macOS.
+    /// it on macOS. Bit 0 of the options is `FSOPT_NOFOLLOW`.
     #[cfg(target_os = "macos")]
     setattrlist(path: *const c_char, list: *mut c_void, buffer: *mut c_void, size: usize, options: c_uint) -> 0
-        => written([(AT_FDCWD, path)]);
+        => changed((options & 1 == 0, AT_FDCWD, path));
 
     // The template holds the name of the new file after the call. `suffix` counts its bytes after the `XXXXXX`.
-    mkstemp(template: *mut c_char) -> 0.. => made(template);
-    mkostemp(template: *mut c_char, flags: c_int) -> 0.. => made(template);
-    mkstemps(template: *mut c_char, suffix: c_int) -> 0.. => made(template);
-    mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made(template);
+    mkstemp(template: *mut c_char) -> 0.. => made((b'W', template));
+    mkostemp(template: *mut c_char, flags: c_int) -> 0.. => made((b'W', template));
+    mkstemps(template: *mut c_char, suffix: c_int) -> 0.. => made((b'W', template));
+    mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made((b'W', template));
 }
 
 /// `mkdtemp`: the template holds the name of the directory after the call.
@@ -3744,7 +3939,7 @@ hooks! {
 unsafe extern "C" fn mkdtemp(template: *mut c_char) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     made(
-        template,
+        (b'w', template),
         |dir: &*mut c_char| !dir.is_null(),
         // SAFETY: the type is that of `mkdtemp`, and the caller keeps its contract.
         || unsafe { call(&NEXT, c"mkdtemp", ptr::null_mut(), |next: TemplateDir| next(template)) },
@@ -4169,7 +4364,7 @@ fn connected(fd: c_int, address: *const c_void, len: u32, result: c_int) {
     let started = result == 0 || error == EINPROGRESS;
     let name = socket_name(address, len);
     match family(address, len) {
-        Some(AF_UNIX) if name.first() == Some(&b'/') && skips(name) => {}
+        Some(AF_UNIX) if unnamed(name) => {}
         Some(AF_UNIX) if started && stream(fd) && peer(fd) => {}
         Some(AF_INET | AF_INET6) if started && joined(b'J', fd, Some((address, len))) => {}
         _ => name_event(b'N', name),
@@ -4387,9 +4582,15 @@ fn sent_to(address: *const c_void, len: u32) {
         return;
     }
     let name = socket_name(address, len);
-    if !(family(address, len) == Some(AF_UNIX) && name.first() == Some(&b'/') && skips(name)) {
+    if !(family(address, len) == Some(AF_UNIX) && unnamed(name)) {
         name_event(b'N', name);
     }
+}
+
+/// Whether the trace leaves out the path `name` of a Unix socket.
+fn unnamed(name: &[u8]) -> bool {
+    let mut path = Text::new();
+    name.first() == Some(&b'/') && path.push(name) && skips(&mut path, true)
 }
 
 /// `socket`: the event `I` of a socket of TCP or of UDP ([`socket::transport`]), whose close gets the event `B`
@@ -5174,9 +5375,9 @@ mod glibc {
 
     use super::{
         AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, accessed, call,
-        descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, real::Open, record,
-        removed, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags, stat_relative,
-        stat_result, tracing, written,
+        changed, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, real::Open,
+        record, removed, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags,
+        stat_relative, stat_result, tracing,
     };
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
@@ -5341,12 +5542,12 @@ mod glibc {
         scandirat64(
             dirfd: c_int, path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void
         ) -> 0.. => scanned((dirfd, path));
-        creat64(path: *const c_char, mode: c_uint) -> 0.. => written([(AT_FDCWD, path)]);
-        truncate64(path: *const c_char, len: i64) -> 0 => written([(AT_FDCWD, path)]);
-        mkstemp64(template: *mut c_char) -> 0.. => made(template);
-        mkostemp64(template: *mut c_char, flags: c_int) -> 0.. => made(template);
-        mkstemps64(template: *mut c_char, suffix: c_int) -> 0.. => made(template);
-        mkostemps64(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made(template);
+        creat64(path: *const c_char, mode: c_uint) -> 0.. => changed((true, AT_FDCWD, path));
+        truncate64(path: *const c_char, len: i64) -> 0 => changed((true, AT_FDCWD, path));
+        mkstemp64(template: *mut c_char) -> 0.. => made((b'W', template));
+        mkostemp64(template: *mut c_char, flags: c_int) -> 0.. => made((b'W', template));
+        mkstemps64(template: *mut c_char, suffix: c_int) -> 0.. => made((b'W', template));
+        mkostemps64(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made((b'W', template));
     }
 
     asking!(

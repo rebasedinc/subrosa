@@ -1,6 +1,6 @@
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use super::{Call, Event, Held, Joined, Record, Start, UNSEEN_ENVIRONMENT, Validation, parse};
+use super::{Call, Event, Held, Joined, Made, Record, Start, UNSEEN_ENVIRONMENT, Validation, parse};
 
 /// The bytes of a record by hand, in the form that the tracer writes: the magic word, the length, the flags, the
 /// process 7 that started at 9, then a frame for each event: its length, the event, and zeros up to a multiple of 4.
@@ -24,14 +24,15 @@ fn record(flags: u32, events: &[&[u8]]) -> Vec<u8> {
 }
 
 /// Contract (module doc and `tracer/src/lib.rs` table): records retain their program, their process, and their ordered
-/// events, and no event of `-`. Start events retain token, directory, program, and arguments. A read and a listing with
-/// the identity of their file (`o`, `l`) hold four little-endian numbers of 8 bytes before the path. An image ended when
+/// events, and no event of `-`. Start events retain token, directory, program, and arguments. A read, a listing, and an
+/// update with the identity of their file (`o`, `l`, `u`) hold four little-endian numbers of 8 bytes before the path. A
+/// call that made a directory (`w`) or a link (`y`) differs from each other write. An image ended when
 /// its record holds `Z`, or a start that replaced it and did not fail. Catches misplaced fields, missing start arguments,
 /// incorrect counts, a frame read at a wrong offset, an identity read in another order or with no path, and images
 /// treated as ended after failed starts. Oracle: the bytes by hand, in the form that the tracer writes.
 #[test]
 fn a_record_reads_each_event_of_the_table() {
-    let events: [&[u8]; 29] = [
+    let events: [&[u8]; 32] = [
         b"H0.1\0/bin/cc\0",
         b"R/a\0",
         // The file 0x0102 of 0x0304 bytes, which changed at 0x0506 and opened at 0x0708.
@@ -48,6 +49,9 @@ fn a_record_reads_each_event_of_the_table() {
         b"U/h\0",
         b"-/x\0",
         b"W/e\0",
+        b"w/i\0",
+        b"y/y\0",
+        b"u\x02\x01\0\0\0\0\0\0\x04\x03\0\0\0\0\0\0\x06\x05\0\0\0\0\0\0\x08\x07\0\0\0\0\0\0/u\0",
         b"V/v\0",
         b"K/f\0",
         b"EPATH\0",
@@ -75,21 +79,21 @@ fn a_record_reads_each_event_of_the_table() {
     };
     let bytes = record(0, &events);
     let record_of = |events: &[&[u8]]| record(0, events);
-    let held = Some(Held {
+    let held = Held {
         index: 0x0102,
         size: 0x0304,
         changed: 0x0506,
         at: 0x0708,
-    });
+    };
     assert_eq!(
         parse(&bytes),
         Some(Record {
             program: b"/bin/cc",
             events: vec![
                 Event::Read(None, b"/a"),
-                Event::Read(held, b"/o"),
+                Event::Read(Some(held), b"/o"),
                 Event::Listed(None, b"/b"),
-                Event::Listed(held, b"/l"),
+                Event::Listed(Some(held), b"/l"),
                 Event::Examined(b"/c"),
                 Event::Metadata(Call::Lstat, Validation::Repeat, false, &[2, 0, 0, 0], b"/link"),
                 Event::Metadata(Call::File, Validation::Compare, true, &[5, 0, 0, 0], b"C:/file"),
@@ -98,7 +102,10 @@ fn a_record_reads_each_event_of_the_table() {
                 Event::Absent(b"/d"),
                 Event::Denied(b"/g"),
                 Event::Refused(b"/h"),
-                Event::Written(b"/e"),
+                Event::Written(b"/e", None),
+                Event::Written(b"/i", Some(Made::Directory)),
+                Event::Written(b"/y", Some(Made::Link)),
+                Event::Updated(held, b"/u"),
                 Event::RefusedWrite(b"/v"),
                 Event::Linked(b"/f"),
                 Event::Variable(b"PATH", false),
@@ -215,7 +222,10 @@ fn a_record_misses_an_event_by_its_flag_a_lost_page_or_a_cut_call_before_its_eve
     assert_eq!(read(&lost), (true, false, vec![]));
     assert_eq!(read(&lookup), (false, false, vec![Event::End]));
     assert_eq!(read(&unnamed), (true, false, vec![Event::End]));
-    assert_eq!(read(&write), (false, true, vec![Event::Written(b"/a"), Event::End]));
+    assert_eq!(
+        read(&write),
+        (false, true, vec![Event::Written(b"/a", None), Event::End])
+    );
 }
 
 /// Contract (module doc): bit 1 of the flags says that the image read the realtime clock, and

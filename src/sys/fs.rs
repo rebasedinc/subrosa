@@ -183,6 +183,56 @@ pub(crate) fn real_name(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The form of the absolute path `path` outside the private places of a run, when a link or a `..` below a directory of
+/// the run leads there. `own` holds for each path of those directories, and `private` for each path of those places. A
+/// link at the end of `path` counts with `follow`. A later link on the form stays in it, because it is an input too.
+/// `None` when the path stays private, and past 40 links, where Linux ends a lookup.
+pub(crate) fn led(
+    path: &Path,
+    follow: bool,
+    own: impl Fn(&Path) -> bool,
+    private: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    use std::path::Component;
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        (path.components().rev().filter(|part| *part != Component::CurDir))
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    if !own(path) {
+        return None;
+    }
+    // The place with no link, and the parts after it, the next one last.
+    let (mut place, mut rest, mut links) = (PathBuf::new(), parts(path), 0);
+    while let Some(part) = rest.pop() {
+        let mut moved = part == "..";
+        if moved {
+            place.pop();
+        } else {
+            place.push(&part);
+            if (follow || !rest.is_empty())
+                && own(&place)
+                && let Ok(link) = fs::read_link(&place)
+            {
+                links += 1;
+                if links > 40 {
+                    return None;
+                }
+                place.pop();
+                rest.extend(parts(&plain(link)));
+                moved = true;
+            }
+        }
+        if moved && rest.last().is_none_or(|next| next != "..") {
+            let form = rest.iter().rev().fold(place.clone(), |form, part| form.join(part));
+            if !private(&form) {
+                return Some(form);
+            }
+        }
+    }
+    None
+}
+
 /// The extended form `\\?\` of an absolute path, which keeps the trailing spaces and dots of a name.
 #[cfg(windows)]
 pub(crate) fn verbatim(path: &Path) -> PathBuf {

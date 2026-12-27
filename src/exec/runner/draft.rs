@@ -68,7 +68,7 @@ impl Draft {
         }
         let operation = Arc::clone(operation);
         let records = runtime.blocking(0, move || operation.records()).await?;
-        run.observation = Some(tracer.observation(&records.prefix(), (None, None), None));
+        run.observation = Some(tracer.observation(&records.prefix(), (None, None, None), None));
         Ok((run, Some(records)))
     }
 

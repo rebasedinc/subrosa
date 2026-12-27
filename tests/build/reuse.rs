@@ -1969,14 +1969,7 @@ fn starts_tool() {
 /// as static programs too, whose calls `sr` supervises. Windows has no right to execute, so `link` leads to the tool.
 #[test]
 fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
-    let linked = "\n[target.\"cfg(all())\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
-    for flags in ["", linked]
-        .into_iter()
-        .take(if cfg!(target_os = "linux") { 2 } else { 1 })
-    {
-        let scratch = reuse_cases("test-reuse-links", LINK_CASES);
-        let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
-        scratch.write("subrosa.toml", &(root + flags));
+    for (supervised, scratch) in traced_cases("test-reuse-links", LINK_CASES) {
         for dir in ["a", "b"] {
             scratch.write(&format!("util/{dir}/name"), &format!("{dir}\n"));
             scratch.write(&format!("util/{dir}/same"), "");
@@ -2018,7 +2011,7 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
         // On macOS, the tracer sees nothing of the protected `/bin/sh`, so `starts_tool` always runs.
         let known = |name| cfg!(not(target_os = "macos")) || name != "starts_tool";
         let run = |reused| Vec::from_iter(cases.iter().map(|&name| (name.to_owned(), reused && known(name))));
-        assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{flags}");
+        assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{supervised}");
         // A junction goes as a directory goes.
         (if cfg!(windows) {
             fs::remove_dir(&link)
@@ -2028,14 +2021,370 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
         .unwrap();
         link_dir(&b, &link);
         right(0o644);
-        let ran = scratch.sr(&["--format", "json", "test", "-p", "util"]);
-        let stdout = String::from_utf8(ran.stdout).unwrap();
-        let mut failed: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))
-            .filter(|case| case.get("outcome").text() == "failed")
-            .map(|case| case.get("name").text().to_owned())
-            .collect();
-        failed.sort();
-        assert_eq!(failed, cases, "{flags}{stdout}");
+        assert_eq!(failed(&scratch), cases, "{supervised}");
+    }
+}
+
+/// The names of the cases that fail in the next run of `sr test`.
+fn failed(scratch: &Scratch) -> Vec<String> {
+    let ran = scratch.sr(&["--format", "json", "test", "-p", "util"]);
+    let stdout = String::from_utf8(ran.stdout).unwrap();
+    let mut failed: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))
+        .filter(|case| case.get("outcome").text() == "failed")
+        .map(|case| case.get("name").text().to_owned())
+        .collect();
+    failed.sort();
+    failed
+}
+
+/// The module of [`a_case_runs_again_after_a_change_behind_a_link_of_its_run`] that its cases and its build script share.
+const OWN_LINK: &str = r#"use std::{fs::File, io::{BufRead, BufReader}, path::{Path, PathBuf}};
+
+/// A new link to `data` in the directory `dir`.
+pub fn linked(dir: &Path) -> PathBuf {
+    let (data, link) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("data"), dir.join("link"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(data, &link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::junction_point(data, &link).unwrap();
+    link
+}
+
+/// The first line of a file. It asks for no field of the file, whose reply names the real path.
+pub fn line(path: PathBuf) -> String {
+    BufReader::new(File::open(path).unwrap()).lines().next().unwrap().unwrap()
+}
+"#;
+
+/// The cases of [`a_case_runs_again_after_a_change_behind_a_link_of_its_run`]. Each one other than `writes` passes only
+/// before the change of its file in `data`.
+const OWN_LINK_CASES: &str = r#"#![cfg_attr(windows, feature(junction_point))]
+#[path = "link.rs"]
+mod link;
+
+use std::fs;
+
+include!(concat!(env!("OUT_DIR"), "/link/generated.rs"));
+
+fn data(name: &str) -> std::path::PathBuf {
+    link::linked(&std::env::temp_dir()).join(name)
+}
+
+#[test]
+fn finds() {
+    assert!(!data("absent").exists());
+}
+
+#[test]
+fn includes() {
+    assert_eq!(GENERATED, "one");
+}
+
+#[test]
+fn lists() {
+    assert_eq!(fs::read_dir(data("")).unwrap().count(), 5);
+}
+
+#[test]
+fn measures() {
+    assert_eq!(fs::metadata(data("measured")).unwrap().len(), 3);
+}
+
+#[test]
+fn reads() {
+    assert_eq!(link::line(data("read")), "one");
+}
+
+#[test]
+fn scripted() {
+    assert_eq!(env!("SCRIPTED"), "one");
+}
+
+#[test]
+fn writes() {
+    fs::write(data("out/written"), "").unwrap();
+}
+"#;
+
+/// Contract (the reuse of a test case, of a build script, and of a compile): a path that leads out of the temporary
+/// directory or `OUT_DIR` through a link that the run made there is an input, or an effect, by its place outside. Catches
+/// a trace that leaves out each path below those directories: the pass of a case that reads its fixture through such a
+/// link stayed after an edit of the fixture, and a reused case did not write its file again. Oracle: each case asserts
+/// the state before the change, so it must fail after it, and `writes` leaves its file in each run. On Linux, the same
+/// cases run as static programs too, whose calls `sr` supervises.
+#[test]
+fn a_case_runs_again_after_a_change_behind_a_link_of_its_run() {
+    for (supervised, scratch) in traced_cases("test-reuse-own-links", OWN_LINK_CASES) {
+        scratch.write("util/link.rs", OWN_LINK);
+        scratch.write(
+            "util/build.rs",
+            "#![cfg_attr(windows, feature(junction_point))]\nmod link;\n\nfn main() {\n    \
+             let link = link::linked(std::env::var_os(\"OUT_DIR\").unwrap().as_ref());\n    \
+             println!(\"cargo::rustc-env=SCRIPTED={}\", link::line(link.join(\"script\")));\n}\n",
+        );
+        let data = |name: &str, text: &str| scratch.write(&format!("util/data/{name}"), text);
+        data("generated.rs", "const GENERATED: &str = \"one\";\n");
+        for file in ["measured", "read", "script"] {
+            data(file, "one");
+        }
+        let written = scratch.0.join("util/data/out/written");
+        fs::create_dir(written.parent().unwrap()).unwrap();
+        age(&scratch.0);
+        let cases = ["finds", "includes", "lists", "measures", "reads", "scripted", "writes"];
+        let run = |reused| Vec::from_iter(cases.map(|name| (name.to_owned(), reused && name != "writes")));
+        assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{supervised}");
+        fs::remove_file(&written).unwrap();
+        data("absent", "");
+        data("generated.rs", "const GENERATED: &str = \"two\";\n");
+        for file in ["measured", "read", "script"] {
+            data(file, "two or more");
+        }
+        assert_eq!(failed(&scratch), cases[..6], "{supervised}");
+        assert!(written.exists(), "{supervised}");
+    }
+}
+
+/// The cases of [`a_directory_that_a_case_makes_and_removes_is_private`]. Each makes its directory in `made`, which is
+/// there before the run. `climbs`, `links` and `moves` reach `input` from there.
+#[cfg(unix)]
+const MADE_CASES: &str = r#"use std::{env, fs::{self, File}, io::{BufRead, BufReader, Read}, path::{Path, PathBuf}};
+
+fn made(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("made").join(name)
+}
+
+fn line(path: PathBuf) -> String {
+    BufReader::new(File::open(path).unwrap()).lines().next().unwrap().unwrap()
+}
+
+fn cleaned(dir: &Path) {
+    fs::create_dir_all(dir.join("in")).unwrap();
+    fs::write(dir.join("one"), "text").unwrap();
+    fs::rename(dir.join("one"), dir.join("in/two")).unwrap();
+    let mut text = [0; 4];
+    File::options().read(true).write(true).open(dir.join("in/two")).unwrap().read_exact(&mut text).unwrap();
+    assert_eq!(text, *b"text");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cleans() {
+    cleaned(&made("cleans"));
+}
+
+#[test]
+fn climbs() {
+    fs::create_dir(made("climbs")).unwrap();
+    assert_eq!(line(made("climbs/../../input")), "one");
+    fs::remove_dir(made("climbs")).unwrap();
+}
+
+#[test]
+fn leaves() {
+    fs::create_dir_all(made("leaves")).unwrap();
+}
+
+#[test]
+fn links() {
+    fs::create_dir(made("links")).unwrap();
+    std::os::unix::fs::symlink("../..", made("links/up")).unwrap();
+    assert_eq!(line(made("links/up/input")), "one");
+    fs::remove_dir_all(made("links")).unwrap();
+}
+
+#[test]
+fn moves() {
+    let link = env::temp_dir().join("up");
+    fs::create_dir(made("moves")).unwrap();
+    std::os::unix::fs::symlink("../..", &link).unwrap();
+    fs::rename(link, made("moves/up")).unwrap();
+    assert_eq!(line(made("moves/up/input")), "one");
+    fs::remove_dir_all(made("moves")).unwrap();
+}
+
+#[test]
+fn replaces() {
+    if made("replaces").exists() {
+        fs::remove_dir_all(made("replaces")).unwrap();
+    }
+    cleaned(&made("replaces"));
+}
+"#;
+
+/// Contract (the reuse of a test case): a directory that a case makes and removes outside its temporary directory is as
+/// private as that directory, so the case keeps its pass. A directory that stays, and one that the case found and
+/// removed, are effects, and a path that leads out of the directory is an input. Catches a case that runs each time for
+/// its own scratch directory, and a stale pass of a case that reads its fixture through a link or `..` below that
+/// directory. Oracle: each run finds the state that the fixture gives by hand. `replaces` finds the directory of an
+/// earlier run in its first run only. After the edit of `input`, the cases that read it must fail, and `leaves` makes
+/// its directory again.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_a_case_makes_and_removes_is_private() {
+    let scratch = reuse_cases("test-reuse-made", MADE_CASES);
+    scratch.write("util/input", "one");
+    scratch.write("util/made/replaces/old", "");
+    age(&scratch.0);
+    let runs = [reuses(&scratch, &[]), reuses(&scratch, &[])].concat();
+    let reused = |name: &str| Vec::from_iter(runs.iter().map(|run| run.contains(&(name.to_owned(), true))));
+    assert_eq!(reused("cleans"), [false, true, true, true]);
+    assert_eq!(reused("replaces"), [false, false, true, true]);
+    assert_eq!(reused("leaves")[..2], [false, false]);
+    scratch.write("util/input", "two");
+    let left = scratch.0.join("util/made/leaves");
+    fs::remove_dir(&left).unwrap();
+    assert_eq!(failed(&scratch), ["climbs", "links", "moves"]);
+    assert!(left.exists());
+}
+
+/// The cases of [`a_case_runs_again_after_a_change_of_what_its_write_found`]. Each one other than `counts` passes only
+/// before the change of what is at its path. No case asks for that path in another way.
+const WRITE_CASES: &str = r#"use std::{fs::{self, File}, io::{Read, Seek, Write}, path::{Path, PathBuf}};
+
+fn at(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+fn opened(name: &str) -> File {
+    File::options().read(true).write(true).create(true).truncate(false).open(at(name)).unwrap()
+}
+
+#[test]
+fn counts() {
+    let (mut file, mut count) = (opened("count"), [0]);
+    file.read_exact(&mut count).unwrap();
+    file.rewind().unwrap();
+    file.write_all(&[count[0] + 1]).unwrap();
+}
+
+#[test]
+fn links_to_a_new_name() {
+    fs::hard_link(at("source"), at("name")).unwrap_err();
+}
+
+#[test]
+fn locks_an_empty_file() {
+    let mut file = opened("lock");
+    file.lock().unwrap();
+    assert_eq!(file.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn makes_a_directory() {
+    fs::create_dir(at("directory")).unwrap_err();
+}
+
+#[test]
+fn makes_a_file() {
+    File::create_new(at("file")).unwrap_err();
+}
+
+#[cfg(unix)]
+#[test]
+fn makes_a_link() {
+    std::os::unix::fs::symlink("source", at("link")).unwrap_err();
+}
+
+#[test]
+fn opens_a_directory() {
+    File::options().write(true).open(at("opened")).unwrap_err();
+}
+
+#[test]
+fn removes_a_full_directory() {
+    fs::remove_dir(at("full")).unwrap_err();
+}
+
+#[test]
+fn renames_over_a_full_directory() {
+    fs::rename(at("from"), at("to")).unwrap_err();
+}
+
+#[test]
+fn writes_a_protected_file() {
+    fs::write(at("protected"), "").unwrap_err();
+}
+
+#[test]
+fn writes_below_a_file() {
+    fs::write(at("plain/x"), "").unwrap_err();
+}
+
+#[test]
+fn writes_below_nothing() {
+    fs::write(at("nothing/x"), "").unwrap_err();
+}
+"#;
+
+/// Contract (the reuse of a test case): what a call that can write found at its path is an input. A write that fails
+/// tells the case what is there, and an open that can read a file and change it gives the case its bytes. Catches a
+/// tracer that drops each write that failed: a case that wants the failure kept its pass after its cause was gone. It
+/// also catches a lock file that keeps its case from reuse, and a reused case that does not change its file. Oracle:
+/// each case asserts the state before the change, so it must fail after it, and `count` counts the runs. On Linux, the
+/// same cases run as static programs too, whose calls `sr` supervises. It records a write before the call, so each
+/// failed write is an effect there, and only the case of the lock keeps its pass. On Windows, a removal or a rename first
+/// opens its path with the right to delete it, which is an effect too.
+#[test]
+fn a_case_runs_again_after_a_change_of_what_its_write_found() {
+    for (supervised, scratch) in traced_cases("test-reuse-writes", WRITE_CASES) {
+        for file in [
+            "directory/x",
+            "file",
+            "from/x",
+            "full/x",
+            "link",
+            "lock",
+            "name",
+            "opened/x",
+            "plain",
+            "source",
+            "to/x",
+        ] {
+            scratch.write(&format!("util/{file}"), "");
+        }
+        scratch.write("util/count", "0");
+        scratch.write("util/protected", "");
+        let util = scratch.0.join("util");
+        let protected = util.join("protected");
+        let free = fs::metadata(&protected).unwrap().permissions();
+        let mut rights = free.clone();
+        rights.set_readonly(true);
+        age(&scratch.0);
+        fs::set_permissions(&protected, rights).unwrap();
+        let mut cases = vec![
+            "counts",
+            "links_to_a_new_name",
+            "locks_an_empty_file",
+            "makes_a_directory",
+            "makes_a_file",
+            "opens_a_directory",
+            "removes_a_full_directory",
+            "renames_over_a_full_directory",
+            "writes_a_protected_file",
+            "writes_below_a_file",
+            "writes_below_nothing",
+        ];
+        if cfg!(unix) {
+            cases.insert(5, "makes_a_link");
+        }
+        let effect = |name: &str| name == "counts" || cfg!(windows) && name.ends_with("_a_full_directory");
+        let kept = |name| name == "locks_an_empty_file" || !supervised && !effect(name);
+        let run = |reused| Vec::from_iter(cases.iter().map(|&name| (name.to_owned(), reused && kept(name))));
+        assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{supervised}");
+        for dir in ["directory", "opened", "to"] {
+            fs::remove_dir_all(util.join(dir)).unwrap();
+        }
+        for file in ["file", "full/x", "link", "name", "plain"] {
+            fs::remove_file(util.join(file)).unwrap();
+        }
+        for dir in ["nothing", "plain"] {
+            fs::create_dir(util.join(dir)).unwrap();
+        }
+        fs::set_permissions(&protected, free).unwrap();
+        scratch.write("util/opened", "");
+        scratch.write("util/lock", "two");
+        assert_eq!(failed(&scratch), cases[1..], "{supervised}");
+        assert_eq!(fs::read_to_string(util.join("count")).unwrap(), "3", "{supervised}");
     }
 }
 
@@ -2621,6 +2970,23 @@ fn reuse_cases(name: &str, cases: &str) -> Scratch {
     );
     scratch.write("util/cases.rs", cases);
     scratch
+}
+
+/// The workspace of [`reuse_cases`] for each way of the trace: with the tracer in each program, and on Linux also with
+/// static programs, whose calls `sr` supervises (`true`).
+fn traced_cases(name: &str, cases: &str) -> impl Iterator<Item = (bool, Scratch)> {
+    [false, true]
+        .into_iter()
+        .take(if cfg!(target_os = "linux") { 2 } else { 1 })
+        .map(move |supervised| {
+            let scratch = reuse_cases(name, cases);
+            if supervised {
+                let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+                let flags = "\n[target.\"cfg(all())\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
+                scratch.write("subrosa.toml", &(root + flags));
+            }
+            (supervised, scratch)
+        })
 }
 
 /// The child signals after its tracer starts. A detached child stays alive until the runner removes its private directory.

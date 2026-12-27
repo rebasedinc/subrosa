@@ -17,7 +17,7 @@ Use `sr test --verify-reuse` to trace these tests again.
 ## Check child processes and nested builds
 
 Wait for each child process before the test returns.
-If you stop a child, wait for it to exit. A nested build that writes outside the test's private directory also prevents reuse.
+If you stop a child, wait for it to exit. A nested build that leaves files outside the test's private directory also prevents reuse.
 
 ## Keep a variable out of a test
 

@@ -742,6 +742,46 @@ fn skipped(bytes: &[u8]) -> bool {
     under(state().skip.as_bytes(), bytes)
 }
 
+/// Gives `path`, the absolute path of a call, the real path of its file when a link below a directory of the run leads
+/// out of each prefix of `SUBROSA_TRACE_SKIP`. A run can make a symbolic link or a junction in a directory of its own, a
+/// prefix before the empty line. The file that such a link names elsewhere is an input or an effect. `file` is the file
+/// that the call opened. With none, the tracer looks for the path as the call does: with `follow`, the call follows a
+/// link at the end of the path.
+fn leads_out(path: &mut Text<PATH>, file: Option<Handle>, follow: bool) {
+    let skip = state().skip.as_bytes();
+    let own = &skip[..skip.windows(2).position(|pair| pair == b"\n\n").unwrap_or(0)];
+    if under(own, path.as_bytes()) {
+        leave(path, file, follow);
+    }
+}
+
+/// The lookup of [`leads_out`]. A name that is not there stays below the real path of the first directory above it that
+/// is. The texts take their stack only for a path of the run.
+#[inline(never)]
+fn leave(path: &mut Text<PATH>, file: Option<Handle>, follow: bool) {
+    let mut real = Text::new();
+    let text = path.as_bytes();
+    let (mut end, mut options) = (text.len(), if follow { 0 } else { REPARSE });
+    let mut found = file.is_some_and(|file| queried(file, &mut real));
+    while !found {
+        real.truncate(0);
+        let look = |object: &Object| examined(object, options, |file| queried(file, &mut real));
+        found = object(&text[..end], look) == Some(Ok(true));
+        if !found {
+            let Some(parent) = above(&text[..end]).filter(|&parent| parent < end) else {
+                return;
+            };
+            (end, options) = (parent, 0);
+        }
+    }
+    let rest = &text[end..];
+    // A root keeps its separator, as `C:/`.
+    let rest = (rest.strip_prefix(b"/").filter(|_| real.as_bytes().ends_with(b"/"))).unwrap_or(rest);
+    if real.push(rest) && !skipped(real.as_bytes()) {
+        *path = real;
+    }
+}
+
 /// Whether `bytes` name a path below the package of the run of a build script in the store. A run that has no such
 /// package has no prefix.
 fn sourced(bytes: &[u8]) -> bool {
@@ -756,6 +796,9 @@ fn under(prefixes: &[u8], bytes: &[u8]) -> bool {
             && (case::strip_prefix(bytes, prefix).is_some() || case::strip_prefix(prefix, bytes) == Some(b"/"))
     })
 }
+
+/// `STATUS_DIRECTORY_NOT_EMPTY`: a removal found entries in the directory.
+const NOT_EMPTY: u32 = 0xc000_0101;
 
 /// Whether `status` says that Windows refused a write: no access, a file that cannot be deleted, or a volume that
 /// takes no write.
@@ -834,13 +877,14 @@ fn loaded_image(path: Option<&[u8]>) {
     path_observation(b'R', path, || path.and_then(image));
 }
 
-/// Samples the native file identity only after the trace accepts its path.
+/// Samples the native file identity only after the trace accepts its path. An update (`u`) with no identity is a gap.
 fn path_observation(tag: u8, path: Option<&[u8]>, identity: impl FnOnce() -> Option<[u8; 32]>) {
     let mut out = Text::new();
     match named(tag, path, &mut out) {
         Named::Path if out.as_bytes().len() > PATH => gap(),
         Named::Path => match identity() {
-            Some(fields) => push([b"o".as_slice(), &fields, out.as_bytes(), b"\0"]),
+            Some(fields) => push([if tag == b'u' { b"u" } else { b"o" }, &fields, out.as_bytes(), b"\0"]),
+            None if tag == b'u' => gap(),
             None => push([&[tag], out.as_bytes(), b"\0"]),
         },
         Named::Socket => event(b'N', b"socket"),
@@ -1004,6 +1048,34 @@ fn finished(intent: Intent, status: i32) {
         () if denied(status) => b'V',
         () => b'-',
     });
+}
+
+/// Records what a write of `path` that failed with `status` tells the image: what is there now, or the entries of a
+/// directory that is not empty. Windows can refuse the write for the rights of the path ([`denied`]). With nothing at
+/// the path, the directory above it can be the cause. Only a write with an event before its call ([`writing`]) has such
+/// a path: a lookup of a pipe connects to it, in place of the next client.
+#[cold]
+#[inline(never)]
+fn unwritten(path: &[u8], status: i32) {
+    if skipped(path) {
+        return;
+    }
+    let directory = above(path).map(|end| &path[..end]);
+    for path in [Some(path), directory].into_iter().flatten() {
+        let mut found = [0; 188];
+        let len = object(path, |object| sample(Call::Basic, object, &mut found));
+        // A lookup that fails holds its status in four bytes.
+        let tag = match found.first_chunk() {
+            Some(error) if len == Some(4) => looked(i32::from_le_bytes(*error)),
+            _ if status.cast_unsigned() == NOT_EMPTY => b'L',
+            _ if denied(status) => b'U',
+            _ => b'S',
+        };
+        observed(tag, Some(path));
+        if tag != b'A' {
+            break;
+        }
+    }
 }
 
 /// The lookups of a path that the validator repeats. A sample of a directory takes each one.
@@ -1428,6 +1500,7 @@ unsafe fn opening(
     let mut path = Text::new();
     // SAFETY: the caller forwards the attributes of the intercepted call.
     let named = unsafe { object_path(object, &mut path) };
+    leads_out(&mut path, None, options & REPARSE == 0);
     let mut intent = writing(named.then(|| path.as_bytes()));
     // Only an open that can make the file changes its directory.
     let around = intent.as_mut().filter(|_| makes).and_then(Around::before);
@@ -1464,10 +1537,8 @@ unsafe fn opened(
             gap();
             None
         }
-        // A write that failed for another reason than a missing path changed nothing. One that Windows refused is `V`.
-        () if status < 0 && looked(status) != b'A' && (makes || writes(access, options)) => {
-            denied(status).then_some(b'V')
-        }
+        // A write that failed changed nothing. One that Windows refused is `V`.
+        () if status < 0 && (makes || writes(access, options)) => Some(if denied(status) { b'V' } else { b'-' }),
         // An open that asked for more than the attributes and that Windows denied can find a path whose attributes the
         // process may read. The stat of subrosa asks for the attributes alone, so they decide the class. When they show
         // the path, its own rights refused the open, and subrosa keys its rights by its change time, which a later
@@ -1504,6 +1575,12 @@ unsafe fn opened(
     let object = redirected.map_or(object, ptr::from_ref);
     // SAFETY: the original and the redirected attributes remain live until the hook returns.
     let named = unsafe { object_path(object, &mut path) };
+    // SAFETY: a successful open wrote the handle that its caller still owns.
+    leads_out(
+        &mut path,
+        (status >= 0).then(|| unsafe { *file }),
+        options & REPARSE == 0,
+    );
     if named {
         draft::unqualified(path.as_bytes());
     }
@@ -1534,8 +1611,10 @@ unsafe fn opened(
         && access & (0x8000_0000 | 0x1000_0000 | 1) != 0
         && writes(access, options)
     {
-        // This open can consume the old bytes then replace them. A later digest cannot recover that input.
-        gap();
+        // The open can read the old bytes before it changes them. The identity of the file tells subrosa whether it has
+        // bytes from before the run.
+        // SAFETY: a successful open wrote the handle that its caller still owns.
+        path_observation(b'u', named.then(|| path.as_bytes()), || held(unsafe { *file }));
     }
     let path = named.then(|| path.as_bytes());
     // AFD makes a socket from the extended attributes of an open. With none it makes a handle that only waits for other
@@ -1550,11 +1629,17 @@ unsafe fn opened(
         });
     };
     match intent {
-        Some(intent) if matches!(tag, b'W' | b'V') => finished(intent, status),
+        Some(intent) if matches!(tag, b'W' | b'V' | b'-') => {
+            finished(intent, status);
+            if let (true, Some(path)) = (status < 0, path) {
+                unwritten(path, status);
+            }
+        }
         Some(intent) => {
             intent.commit(b'-');
             record();
         }
+        None if tag == b'-' => {}
         // A write with no event before its call names a path that the trace leaves out, such as one of the store. A
         // refusal of it is in the record all the same (`V`).
         None => record(),
@@ -1704,6 +1789,8 @@ unsafe fn query_object(
             gap();
             return result;
         }
+        // The lookup gives the attributes of a link itself.
+        leads_out(&mut path, None, false);
         // SAFETY: the caller supplied the attributes to the native lookup.
         let attributes = unsafe { object.as_ref() };
         let known = attributes.is_some_and(ordinary);
@@ -2734,7 +2821,9 @@ unsafe extern "system" fn set_information(
                         security: ptr::null_mut(),
                         quality: ptr::null_mut(),
                     };
-                    Some(object_path(&raw const object, &mut target))
+                    let named = object_path(&raw const object, &mut target);
+                    leads_out(&mut target, None, false);
+                    Some(named)
                 })
                 .flatten()
                 .unwrap_or(false)
@@ -2767,7 +2856,12 @@ unsafe extern "system" fn set_information(
             around.after(intent.body());
         }
         match intent {
-            Some(intent) => finished(intent, result),
+            Some(intent) => {
+                finished(intent, result);
+                if result < 0 {
+                    unwritten(path.as_bytes(), result);
+                }
+            }
             None if named == Some(true) && denied(result) => observed(b'V', Some(path.as_bytes())),
             None => {}
         }
@@ -2989,9 +3083,11 @@ pub(crate) fn serves(path: &[u8]) -> bool {
     record::served_path(state().serve.as_bytes(), path)
 }
 
-/// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).
-pub(crate) fn skips(path: &[u8]) -> bool {
-    skipped(path)
+/// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]), which
+/// else takes its form outside ([`leads_out`]).
+pub(crate) fn skips(path: &mut Text<PATH>, follow: bool) -> bool {
+    leads_out(path, None, follow);
+    skipped(path.as_bytes())
 }
 
 impl Drop for Starting {
@@ -4475,6 +4571,7 @@ fn patch() -> Option<()> {
                     as usize;
             let mut out = Text::new();
             let named = len > 0 && len < PATH && path(&mut out, &units[..len]);
+            leads_out(&mut out, None, true);
             loaded_image(named.then(|| out.as_bytes()));
             let name = module
                 .name

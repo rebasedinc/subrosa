@@ -835,7 +835,7 @@ async fn trace_case(
     let mut bytes = [0; 8];
     let seed = given.or_else(|| crate::sys::entropy::fill(&mut bytes).then(|| u64::from_le_bytes(bytes)));
     let entropy = seed.map(|seed| trace::Seed { seed, case: unit });
-    spec.observation = Some((traced.tracer).observation(&records.prefix(), (None, Some(temporary)), entropy));
+    spec.observation = Some((traced.tracer).observation(&records.prefix(), (None, None, Some(temporary)), entropy));
     Ok((records, seed))
 }
 
@@ -1018,7 +1018,7 @@ async fn keyed(
     (passed, micros, leaked, verifying): (bool, u64, bool, Option<B3>),
     (started, temporary): (i64, &Path),
 ) -> (Result<(B3, Observed), Reason>, bool, Reason) {
-    let trace = observed_tree(runtime, traced, records, temporary).await;
+    let trace = observed_tree(runtime, traced, records, (started, temporary)).await;
     let host = trace.entropy;
     if let Some(policy) = traced.forced {
         return (Err(policy), host, policy);
@@ -1057,7 +1057,7 @@ async fn observed_tree(
     runtime: &rt::Context,
     traced: &reuse::Traced,
     records: Records,
-    temporary: &Path,
+    (started, temporary): (i64, &Path),
 ) -> trace::Trace {
     let tracer = Arc::clone(&traced.tracer);
     let (root, top, temporary) = (traced.root.clone(), traced.top.clone(), temporary.to_path_buf());
@@ -1068,7 +1068,7 @@ async fn observed_tree(
             (&root, top.as_deref()),
             &[],
             (None, Some(&temporary), None),
-            trace::Scope::Test,
+            (started, trace::Scope::Test),
         )
     };
     runtime.read_trace(read).await
@@ -1155,9 +1155,10 @@ pub(super) async fn compare(
         let (records, _) = trace_case(runtime, traced, &mut spec, &temporary, (Some(seed), &unit))
             .await
             .ok()?;
+        let started = crate::sys::fs::changes_from();
         let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
         drop(child);
-        let trace = observed_tree(runtime, traced, records, &temporary).await;
+        let trace = observed_tree(runtime, traced, records, (started, &temporary)).await;
         cleared(runtime, temporary, false).await;
         let result = result.ok()?;
         let (status, expected) = if pair { (0, Case::Passed) } else { (101, Case::Failed) };

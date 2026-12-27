@@ -59,6 +59,7 @@ fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> su
         let tracer = Tracer {
             library: PathBuf::new(),
             prefixes: "/store/\n".to_owned(),
+            runs: String::new(),
             embedded: Vec::new(),
             entered: None,
             sdk,
@@ -72,7 +73,7 @@ fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> su
             (Path::new(&*dir), None),
             &[],
             (None, None, None),
-            scope,
+            (0, scope),
         )
     })
 }
@@ -87,6 +88,7 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
         let tracer = Tracer {
             library: PathBuf::new(),
             prefixes: String::new(),
+            runs: String::new(),
             embedded: Vec::new(),
             entered: None,
             sdk: false,
@@ -110,13 +112,16 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
             (dir, None),
             &[],
             (None, None, None),
-            super::Scope::Candidate(
-                &view,
-                (&[], &[]),
-                &mut refused,
-                (false, None),
-                #[cfg(windows)]
-                None,
+            (
+                0,
+                super::Scope::Candidate(
+                    &view,
+                    (&[], &[]),
+                    &mut refused,
+                    (false, None),
+                    #[cfg(windows)]
+                    None,
+                ),
             ),
         );
     });
@@ -157,6 +162,7 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
             let tracer = Tracer {
                 library: PathBuf::new(),
                 prefixes: format!("{}/", crate::sys::fs::slashed(&store)),
+                runs: String::new(),
                 embedded: Vec::new(),
                 entered: None,
                 sdk: false,
@@ -170,7 +176,7 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
                 (&root, None),
                 std::slice::from_ref(&saved),
                 (None, None, Some(&served)),
-                super::Scope::Action((&[], Path::new("/none"))),
+                (0, super::Scope::Action((&[], Path::new("/none")))),
             )
         });
         let mut expected = vec![(logical.into(), crate::store::Look::Served)];

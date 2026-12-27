@@ -668,9 +668,9 @@ pub(crate) fn same(version: u64) -> bool {
 }
 
 /// The tags of the events that a nested subrosa gives ([`observe`]), and those of them that name a path.
-const OBSERVED: &[u8] = b"RLSADUWVKEQ";
+const OBSERVED: &[u8] = b"RLSADUWyVKEQ";
 // A refused write can name an excluded path. Keep the refusal for the enclosing editor check.
-const PATHS: &[u8] = b"RLSADUWK";
+const PATHS: &[u8] = b"RLSADUWyK";
 
 /// A generated Cargo file of a nested run. A different view cannot supply the input of this run.
 fn cargo_file(path: &[u8]) -> bool {
@@ -696,16 +696,17 @@ pub(crate) fn opened(prefix: &[u8]) {
 /// then the event `O` of the prefix of that trace, which closes its `G` ([`opened`]). `events` is a sequence of events in
 /// the form of a record: each a tag of [`OBSERVED`], then one field that ends with a NUL byte. `flags` holds [`CLOCK`]
 /// and [`ENTROPY`]. An unverified child passes its metadata replies and write refusals through. Its gap stays open.
-/// A path under a prefix that the trace leaves out stays out. Returns 0 when it added them, 2 for a
-/// prefix, events, or flags that a record does not hold, and 3 when the image has no record. It adds nothing unless it
-/// returns 0.
+/// A path that `skips` leaves out stays out. Else the event takes the form that `skips` gives it, for a call that
+/// follows a link at the end of the path, or not. Returns 0 when it added them, 2 for a prefix, events, or flags that a
+/// record does not hold, and 3 when the image has no record. It adds nothing unless it returns 0.
 fn observe(
     prefix: &[u8],
     events: &[u8],
     flags: u32,
-    skips: impl Fn(&[u8]) -> bool,
+    skips: impl Fn(&mut Text<PATH>, bool) -> bool,
     serves: impl Fn(&[u8]) -> bool,
 ) -> u32 {
+    use crate::metadata::Call;
     /// Gives `take` the tag and the field of each event of `rest`. `false` at the first byte that is no such event.
     fn each(mut rest: &[u8], mut take: impl FnMut(&[u8], Option<&[u8]>)) -> bool {
         while let Some((&tag, after)) = rest.split_first() {
@@ -755,7 +756,16 @@ fn observe(
             } else {
                 record.gap();
             }
-        } else if !path.is_some_and(&skips) {
+        } else if let Some(path) = path {
+            let call = metadata
+                .then(|| Call::split(&event[1..]).map(|(call, ..)| call))
+                .flatten();
+            let link = matches!(call, Some(Call::Lstat | Call::Lstatx | Call::Reparse | Call::Link));
+            let mut place = Text::new();
+            if place.push(path) && !skips(&mut place, !link && event[0] != b'y') {
+                record.push([&event[..event.len() - path.len() - 1], place.event()]);
+            }
+        } else {
             record.push([event]);
         }
     });

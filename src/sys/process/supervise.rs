@@ -129,8 +129,10 @@ enum Effect {
     Read,
     /// It gives the file of the path another name (a hard link): it reads the path and moves its change time.
     Link,
-    /// It writes, creates, renames, or removes the path.
-    Write,
+    /// It writes, creates, renames, or removes the path. With `true`, it follows a symbolic link at the end.
+    Write(bool),
+    /// It makes the path, which can be a symbolic link. A rename can move one there.
+    NewLink,
 }
 
 /// What a call names.
@@ -175,22 +177,22 @@ const CALLS: &[(libc::c_long, Kind)] = &[
     (libc::SYS_chdir, Kind::Paths(&[(None, 0, Effect::Enter)])),
     (libc::SYS_execve, Kind::Start(&[(None, 0, Effect::Read)])),
     (libc::SYS_execveat, Kind::Start(&[(Some(0), 1, Effect::Read)])),
-    (libc::SYS_mkdirat, Kind::Paths(&[(Some(0), 1, Effect::Write)])),
-    (libc::SYS_unlinkat, Kind::Paths(&[(Some(0), 1, Effect::Write)])),
+    (libc::SYS_mkdirat, Kind::Paths(&[(Some(0), 1, Effect::Write(false))])),
+    (libc::SYS_unlinkat, Kind::Paths(&[(Some(0), 1, Effect::Write(false))])),
     // riscv64 has only `renameat2`.
     #[cfg(not(target_arch = "riscv64"))]
     (
         libc::SYS_renameat,
-        Kind::Paths(&[(Some(0), 1, Effect::Write), (Some(2), 3, Effect::Write)]),
+        Kind::Paths(&[(Some(0), 1, Effect::Write(false)), (Some(2), 3, Effect::NewLink)]),
     ),
     (
         libc::SYS_renameat2,
-        Kind::Paths(&[(Some(0), 1, Effect::Write), (Some(2), 3, Effect::Write)]),
+        Kind::Paths(&[(Some(0), 1, Effect::NewLink), (Some(2), 3, Effect::NewLink)]),
     ),
-    (libc::SYS_symlinkat, Kind::Paths(&[(Some(1), 2, Effect::Write)])),
+    (libc::SYS_symlinkat, Kind::Paths(&[(Some(1), 2, Effect::NewLink)])),
     (
         libc::SYS_linkat,
-        Kind::Paths(&[(Some(0), 1, Effect::Link), (Some(2), 3, Effect::Write)]),
+        Kind::Paths(&[(Some(0), 1, Effect::Link), (Some(2), 3, Effect::NewLink)]),
     ),
     (libc::SYS_getdents64, Kind::List),
     (libc::SYS_connect, Kind::Connect),
@@ -203,22 +205,22 @@ const CALLS: &[(libc::c_long, Kind)] = &[
 #[cfg(target_arch = "x86_64")]
 const LEGACY: &[(libc::c_long, Kind)] = &[
     (libc::SYS_open, Kind::Paths(&[(None, 0, Effect::Open(1))])),
-    (libc::SYS_creat, Kind::Paths(&[(None, 0, Effect::Write)])),
+    (libc::SYS_creat, Kind::Paths(&[(None, 0, Effect::Write(true))])),
     (libc::SYS_stat, Kind::Metadata),
     (libc::SYS_lstat, Kind::Metadata),
     (libc::SYS_access, Kind::Paths(&[(None, 0, Effect::Access(1, None))])),
     (libc::SYS_readlink, Kind::Paths(&[(None, 0, Effect::LookLink)])),
-    (libc::SYS_mkdir, Kind::Paths(&[(None, 0, Effect::Write)])),
-    (libc::SYS_rmdir, Kind::Paths(&[(None, 0, Effect::Write)])),
-    (libc::SYS_unlink, Kind::Paths(&[(None, 0, Effect::Write)])),
+    (libc::SYS_mkdir, Kind::Paths(&[(None, 0, Effect::Write(false))])),
+    (libc::SYS_rmdir, Kind::Paths(&[(None, 0, Effect::Write(false))])),
+    (libc::SYS_unlink, Kind::Paths(&[(None, 0, Effect::Write(false))])),
     (
         libc::SYS_rename,
-        Kind::Paths(&[(None, 0, Effect::Write), (None, 1, Effect::Write)]),
+        Kind::Paths(&[(None, 0, Effect::Write(false)), (None, 1, Effect::NewLink)]),
     ),
-    (libc::SYS_symlink, Kind::Paths(&[(None, 1, Effect::Write)])),
+    (libc::SYS_symlink, Kind::Paths(&[(None, 1, Effect::NewLink)])),
     (
         libc::SYS_link,
-        Kind::Paths(&[(None, 0, Effect::Link), (None, 1, Effect::Write)]),
+        Kind::Paths(&[(None, 0, Effect::Link), (None, 1, Effect::NewLink)]),
     ),
     (libc::SYS_getdents, Kind::List),
     (libc::SYS_time, Kind::Clock),
@@ -319,15 +321,7 @@ fn supervise(args: &[OsString]) -> ExitCode {
     }
     let mut record = prefix.clone();
     record.push(token);
-    let prefixes = |value: &OsStr| -> Vec<Vec<u8>> {
-        value
-            .as_bytes()
-            .split(|&byte| byte == b'\n')
-            .filter(|prefix| !prefix.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
-    let (skips, sources) = (prefixes(skip), prefixes(source));
+    let (skips, sources) = (Skips::read(skip), prefixes(source.as_bytes()));
     let stream = stream(seed, token);
     let mut command = Command::new(program);
     command.arg0(name).args(rest);
@@ -677,6 +671,48 @@ fn children() -> Option<OwnedFd> {
     }
 }
 
+/// Each line of `lines`, a list of path prefixes.
+fn prefixes(lines: &[u8]) -> Vec<Vec<u8>> {
+    (lines.split(|&byte| byte == b'\n').filter(|prefix| !prefix.is_empty()))
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// Whether `path` starts with one of `prefixes`. One with a `/` at its end names its directory too.
+fn under(prefixes: &[Vec<u8>], path: &[u8]) -> bool {
+    (prefixes.iter()).any(|prefix| path.starts_with(prefix) || prefix.strip_suffix(b"/") == Some(path))
+}
+
+/// The prefixes of `SUBROSA_TRACE_SKIP`.
+struct Skips {
+    /// Those of the directories of the run, which come before the empty line.
+    own: Vec<Vec<u8>>,
+    all: Vec<Vec<u8>>,
+}
+
+impl Skips {
+    fn read(skip: &OsStr) -> Self {
+        let skip = skip.as_bytes();
+        let own = skip.windows(2).position(|pair| pair == b"\n\n").unwrap_or(0);
+        Self {
+            own: prefixes(&skip[..own]),
+            all: prefixes(skip),
+        }
+    }
+
+    /// `path`, the absolute path of a call that follows a link at its end with `follow`, as the trace names it: a path
+    /// that leaves each prefix through a link or `..` below a directory of the run takes that form.
+    fn form(&self, path: Vec<u8>, follow: bool) -> Vec<u8> {
+        let form = crate::sys::fs::led(
+            Path::new(OsStr::from_bytes(&path)),
+            follow || path.ends_with(b"/"),
+            |path| under(&self.own, path.as_os_str().as_bytes()),
+            |path| under(&self.all, path.as_os_str().as_bytes()),
+        );
+        form.map_or(path, |form| form.into_os_string().into_vec())
+    }
+}
+
 /// The record of the program: each event once, and whether a call went by whose effect subrosa could not
 /// read.
 struct Record {
@@ -684,8 +720,7 @@ struct Record {
     /// The bytes of the record that the server wrote: its header and each frame. The header holds it at the end.
     length: usize,
     seen: FastSet<Vec<u8>>,
-    /// The prefixes of `SUBROSA_TRACE_SKIP`.
-    skips: Vec<Vec<u8>>,
+    skips: Skips,
     /// The prefixes of `SUBROSA_TRACE_SOURCE`: the package of a run of a build script in the store.
     sources: Vec<Vec<u8>>,
     gap: bool,
@@ -892,7 +927,7 @@ impl Record {
             // The process of the call ended first, or a signal came.
             return;
         }
-        let events = events(&notification);
+        let events = events(&notification, &self.skips);
         // The lookup of a metadata call comes before the answer, so the call of the image comes after it.
         let reply = sampled(&notification, &self.skips);
         // A path that subrosa read from the memory of the process counts only while its call still waits.
@@ -938,9 +973,10 @@ impl Record {
         }
     }
 
-    /// Writes the event of `path` once, unless the path starts with a prefix of `SUBROSA_TRACE_SKIP`. The event starts
-    /// with `head`: its tag, or a reply ([`reply`]). A write below the package of the run is in the record all the same: it
-    /// starts with a prefix of `SUBROSA_TRACE_SOURCE`.
+    /// Writes the event of `path`, unless the path starts with a prefix of `SUBROSA_TRACE_SKIP`. The event starts with
+    /// `head`: its tag, a reply ([`reply`]), or the state of a file ([`updated`]). The reader counts the writes of a path,
+    /// so only each other event is once in the record. A write below the package of the run is in the record all the same:
+    /// it starts with a prefix of `SUBROSA_TRACE_SOURCE`.
     fn event(&mut self, head: &[u8], path: &[u8]) {
         let tag = head[0];
         // An open of a random device of the kernel, or of the UUID that it draws for each read, requests entropy, as
@@ -950,12 +986,16 @@ impl Record {
         {
             self.entropy = true;
         }
-        let under = |prefixes: &[Vec<u8>]| prefixes.iter().any(|prefix| path.starts_with(prefix));
-        if tag != b'N' && under(&self.skips) && !(tag == b'W' && under(&self.sources)) {
+        let writes = matches!(tag, b'W' | b'y');
+        if tag != b'N' && under(&self.skips.all, path) && !(writes && under(&self.sources, path)) {
             return;
         }
-        self.unsampled |= tag == b'W';
-        self.once([head, path, b"\0"].concat());
+        self.unsampled |= writes;
+        let event = [head, path, b"\0"].concat();
+        match writes {
+            true => self.write(&event),
+            false => self.once(event),
+        }
     }
 
     /// Writes `event`, unless the record holds it.
@@ -1056,9 +1096,9 @@ fn kind(data: &libc::seccomp_data) -> Option<Kind> {
     }
 }
 
-/// The events of the call of `notification`, each with its start (a tag or a [`reply`]) and its absolute path: `None`
-/// when subrosa cannot read what the call does.
-fn events(notification: &libc::seccomp_notif) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+/// The events of the call of `notification`, each with its start (a tag or a [`reply`]) and its absolute path, in the
+/// form of `skips`: `None` when subrosa cannot read what the call does.
+fn events(notification: &libc::seccomp_notif, skips: &Skips) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let data = &notification.data;
     let pid = libc::pid_t::try_from(notification.pid).ok()?;
     let kind = kind(data)?;
@@ -1078,17 +1118,28 @@ fn events(notification: &libc::seccomp_notif) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
                 let Some(path) = absolute(pid, dir.map(|dir| descriptor(arg(dir))), name)? else {
                     continue;
                 };
+                let flags = match effect {
+                    Effect::Open(flags) => arg(flags),
+                    Effect::OpenHow(how) => long(pid, arg(how))?,
+                    _ => 0,
+                };
+                let follow = match effect {
+                    Effect::Open(_) | Effect::OpenHow(_) => follows(flags),
+                    Effect::Access(_, flags) => flags.is_none_or(|flags| arg(flags) & NOFOLLOW == 0),
+                    Effect::Enter | Effect::Read => true,
+                    Effect::Write(follow) => follow,
+                    Effect::LookLink | Effect::Link | Effect::NewLink => false,
+                };
+                let path = skips.form(path, follow);
                 // The filter gives the server no reply, so the server makes each lookup itself, as [`sampled`] does.
                 let tag = match effect {
-                    Effect::Open(flags) => open_tag(&path, arg(flags)),
-                    Effect::OpenHow(how) => open_tag(&path, long(pid, arg(how))?),
+                    Effect::Open(_) | Effect::OpenHow(_) => open_tag(&path, flags),
                     Effect::Enter => look(&path, true),
                     Effect::LookLink => {
                         events.push((reply(&path, Call::Link)?, path.clone()));
                         look(&path, false)
                     }
-                    Effect::Access(mode, flags) => {
-                        let follow = flags.is_none_or(|flags| arg(flags) & NOFOLLOW == 0);
+                    Effect::Access(mode, _) => {
                         // The kernel takes a mode of 0 to 7. A call with other bits fails before it looks for the path, so
                         // its event only adds a key.
                         let mode = u8::try_from(arg(mode) & 7).map_or(0, i32::from);
@@ -1105,11 +1156,13 @@ fn events(notification: &libc::seccomp_notif) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
                         b'R'
                     }
                     Effect::Link => b'K',
-                    Effect::Write => b'W',
+                    Effect::Write(_) => b'W',
+                    Effect::NewLink => b'y',
                 };
                 if leads(tag, &path) {
                     events.push((reply(&path, Call::Real)?, path.clone()));
                 }
+                events.extend(updated(&path, flags).map(|head| (head, path.clone())));
                 events.push((vec![tag], path));
             }
         }
@@ -1141,8 +1194,8 @@ enum Sampled {
 /// The lookups are those of the tracer (`metadata` and `descriptor_metadata` in `tracer/src/unix.rs`). A call of a
 /// path with no flag is `stat`, and one with `AT_SYMLINK_NOFOLLOW` is `lstat`. `statx` has both lookups only with the
 /// mask of the trace. `fstat`, and an empty name with `AT_EMPTY_PATH`, take the name that the file of the descriptor
-/// has now. `skips` holds the prefixes that the trace leaves out.
-fn sampled(notification: &libc::seccomp_notif, skips: &[Vec<u8>]) -> Sampled {
+/// has now. Each path takes its form of `skips`.
+fn sampled(notification: &libc::seccomp_notif, skips: &Skips) -> Sampled {
     let data = &notification.data;
     if !matches!(kind(data), Some(Kind::Metadata)) {
         return Sampled::Nothing;
@@ -1198,13 +1251,13 @@ fn sampled(notification: &libc::seccomp_notif, skips: &[Vec<u8>]) -> Sampled {
             _ => None,
         };
         match absolute(pid, dir, text) {
-            Some(Some(path)) => (call, path),
+            Some(Some(path)) => (call, skips.form(path, flags & NOFOLLOW == 0)),
             // The process ended, or it holds no such directory descriptor: the call gives no reply of a file.
             Some(None) => return Sampled::Nothing,
             None => return Sampled::Unverified,
         }
     };
-    if skips.iter().any(|prefix| path.starts_with(prefix)) {
+    if under(&skips.all, &path) {
         return Sampled::Nothing;
     }
     call.and_then(|call| reply(&path, call))
@@ -1236,6 +1289,12 @@ fn unlinked(name: &[u8]) -> bool {
     name.ends_with(b" (deleted)") && !Path::new(OsStr::from_bytes(name)).exists()
 }
 
+/// Whether an open with `flags` follows a link at the end of its path. An open that must make the file follows none.
+fn follows(flags: u64) -> bool {
+    let set = |flag: i32| u32::try_from(flag).is_ok_and(|flag| flags & u64::from(flag) != 0);
+    !set(libc::O_NOFOLLOW) && !(set(libc::O_CREAT) && set(libc::O_EXCL))
+}
+
 /// The tag of an open of `path` with `flags`: a write, or else the class of a refusal of the rights ([`refused`]), or
 /// else the kind of a directory that it opens, or else a read. An open with `O_PATH` asks for no right of the path.
 fn open_tag(path: &[u8], flags: u64) -> u8 {
@@ -1254,6 +1313,26 @@ fn open_tag(path: &[u8], flags: u64) -> u8 {
             None => b'R',
         },
     }
+}
+
+/// The start of the event `u` for an open of `path` with `flags`: the open can read a file and change it. The event holds
+/// the state of the file before the call. `None` for each other open, and when no file is there.
+fn updated(path: &[u8], flags: u64) -> Option<Vec<u8>> {
+    let flags = i32::from_ne_bytes(u32::try_from(flags & 0xFFFF_FFFF).ok()?.to_ne_bytes());
+    let new = libc::O_CREAT | libc::O_EXCL;
+    if flags & libc::O_ACCMODE != libc::O_RDWR || flags & libc::O_TRUNC != 0 || flags & new == new {
+        return None;
+    }
+    let at = crate::sys::fs::changes_from();
+    let file = crate::sys::fs::metadata(Path::new(OsStr::from_bytes(path))).ok()?;
+    let (_, index, size, _, changed, _) = file.tuple;
+    let state = [
+        index.to_le_bytes(),
+        size.to_le_bytes(),
+        changed.to_le_bytes(),
+        at.to_le_bytes(),
+    ];
+    (file.kind == crate::sys::fs::EntryKind::File).then(|| [&b"u"[..], state.as_flattened()].concat())
 }
 
 /// The class of a refusal of the rights of the host to `path` for `mode` (`faccessat`), as the tracer gives it:

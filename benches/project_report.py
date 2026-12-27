@@ -50,7 +50,7 @@ def label(plan):
     hosts = "+".join(dict.fromkeys(job["platform"] for job in plan["jobs"]))
     items = plan["projects"]
     if len(items) == 1 and items[0].startswith("github:"):
-        repo, commit = items[0].split()
+        repo, commit, *_ = items[0].split()
         subject = repo.removeprefix("github:").replace("/", "-")[:64] + "-" + commit[:7]
     elif "local" in plan:
         subject = Path(plan["local"]).name[:64] or "local"

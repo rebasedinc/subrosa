@@ -93,7 +93,9 @@ One command on the signing Mac controls a release. GitHub builds and tests, and 
 Do this setup once:
 
 - Keep the release key in the SSH agent. Set Git's `user.signingkey` to its public key file.
-- Log in with `gh auth login` as an administrator of the repository.
+- Log in with `gh auth login --scopes workflow` as an administrator of the repository.
+  `gh auth refresh --scopes workflow` adds the scope to an earlier login.
+  Without this scope, GitHub refuses the release when a later commit on `main` changed a workflow file.
 - Turn on immutable releases in the settings of the repository.
 
 Then do these steps for each release:

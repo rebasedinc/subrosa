@@ -1429,7 +1429,7 @@ impl Session {
         let outline = self.engine.get::<project::Load>(runtime, root).await?;
         let policy = outline.settings.supply.as_deref();
         let store = crate::store::Store::new(self.store("dependency updates")?);
-        self.snapshot(runtime, root, &store, policy, false, false)
+        self.snapshot(runtime, root, &store, policy, false)
             .await
             .map_err(|error| vec![error])
     }
@@ -1442,11 +1442,10 @@ impl Session {
         store: &crate::store::Store,
         policy: Option<&project::supply::Supply>,
         refresh: bool,
-        calls: bool,
     ) -> Result<crate::source::advisory::Snapshot, Diagnostic> {
         use crate::source::advisory;
         let Some(required) = policy.filter(|p| !p.advisory_sources.is_empty()) else {
-            return advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh, calls).await;
+            return advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh).await;
         };
         let trust = self.advisory_trust.as_ref().ok_or_else(|| {
             Diagnostic::error("SR6019", "the project requires signed advisory sources").help(
@@ -1456,14 +1455,9 @@ impl Session {
         let team = trust
             .as_ref()
             .map_err(Clone::clone)?
-            .verify(
-                runtime,
-                &self.client,
-                store,
-                advisory::Job::Check(&root.dir, required, calls),
-            )
+            .verify(runtime, &self.client, store, advisory::Job::Check(&root.dir, required))
             .await?;
-        let mut snapshot = advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh, calls).await?;
+        let mut snapshot = advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh).await?;
         snapshot.team = Some(team.identity);
         for (sources, feed) in team.feeds {
             snapshot.waited += feed.waited;

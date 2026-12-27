@@ -31,7 +31,7 @@ pub(crate) fn criteria(text: &str) -> Option<Vec<&str>> {
     Some(list)
 }
 
-pub(super) fn decoded(text: &str, limit: usize) -> Option<String> {
+fn decoded(text: &str, limit: usize) -> Option<String> {
     let bytes = base64::decode(text)?;
     (1..=limit)
         .contains(&bytes.len())

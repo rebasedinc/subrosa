@@ -9,7 +9,7 @@ function __sr_path
             continue
         end
         switch $word
-            case --format --color --set --jobs -j --trace --name --package -p --kind --target --profile --features -F --since --sanitize --message-format --edits --bin --example --junit --seed --fixture --unset-env --shards --weights --partition --plan-file --record --coverage --bundle --run-bundle --runs --seconds --input --stdin --file --binary --advisory-verifier --link-verifier --sign-link --link-receipt --review-verifier --sign-review --publish-advisories --output --crate --field --view --out --advisory --precise --when --registry --path --git --rev --tag --branch --token --base --mode --fact --lock --timeout-ms --agent --component --verifier --site --format-version --manifest-path
+            case --format --color --set --jobs -j --trace --name --package -p --kind --target --profile --features -F --since --sanitize --message-format --edits --bin --example --junit --seed --fixture --unset-env --shards --weights --partition --plan-file --record --coverage --bundle --run-bundle --runs --seconds --input --stdin --file --binary --advisory-verifier --review-verifier --sign-review --publish-advisories --output --crate --field --view --out --advisory --precise --when --registry --path --git --rev --tag --branch --token --base --mode --fact --lock --timeout-ms --agent --component --verifier --site --format-version --manifest-path
                 set skip 1
             case '-*'
             case '*'
@@ -58,9 +58,6 @@ complete -c sr -l stdin -x -a ''
 complete -c sr -l file -x -a ''
 complete -c sr -l binary -x -a ''
 complete -c sr -l advisory-verifier -x -a ''
-complete -c sr -l link-verifier -x -a ''
-complete -c sr -l sign-link -x -a ''
-complete -c sr -l link-receipt -x -a ''
 complete -c sr -l review-verifier -x -a ''
 complete -c sr -l sign-review -x -a ''
 complete -c sr -l publish-advisories -x -a ''
@@ -475,9 +472,6 @@ complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l refresh -d 'Refresh RustS
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l file -d 'Check only registry advisories in this Cargo lockfile. Skip workspace policy and yanks'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l binary -d 'Check crates.io entries in a cargo-auditable inventory without running the binary'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l advisory-verifier -d 'Print the public verifier for the advisory signing seed and publisher'
-complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l link-verifier -d 'Print the release verifier for a trusted link signing job'
-complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l sign-link -d 'Verify linked objects and publish the receipt for --binary in a release job'
-complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l link-receipt -d 'Check --binary against its signed link map and the project license policy'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l review-verifier -d 'Print the public verifier for a review signing seed and auditor'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l sign-review -d 'Sign one version review in a trusted job and write the note to standard output'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l publish-advisories -d 'Verify the staged archives and sign the advisory set in a trusted job'

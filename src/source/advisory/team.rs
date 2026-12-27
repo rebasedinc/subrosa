@@ -30,7 +30,7 @@ pub(crate) fn verifier(publisher: &str) -> Result<String, Diagnostic> {
 
 pub(crate) enum Job<'a> {
     Publish(&'a Path),
-    Check(&'a Path, &'a crate::project::supply::Supply, bool),
+    Check(&'a Path, &'a crate::project::supply::Supply),
 }
 
 pub(crate) struct Verified {
@@ -165,10 +165,9 @@ impl Trust {
         store: &Store,
         job: Job<'_>,
     ) -> Result<Verified, Diagnostic> {
-        let calls = matches!(job, Job::Check(_, _, true));
         let (path, workspace, age) = match job {
             Job::Publish(body) => (body.to_owned(), None, None),
-            Job::Check(root, policy, _) => {
+            Job::Check(root, policy) => {
                 for required in &policy.advisory_sources {
                     if !self.sources.contains(required) {
                         return Err(refused(format!(
@@ -241,7 +240,7 @@ impl Trust {
         } else {
             None
         };
-        let feeds = self.archives(runtime, net, store, &set, publishing, calls).await?;
+        let feeds = self.archives(runtime, net, store, &set, publishing).await?;
         self.check(&set, age)?;
         let identity = format!("{} {} {}", set.publisher, set.sequence, Sha256::of(body.as_bytes()));
         let note = if publishing {
@@ -278,7 +277,6 @@ impl Trust {
         store: &Store,
         set: &AdvisorySet<'_>,
         publishing: bool,
-        calls: bool,
     ) -> Result<Vec<(Vec<String>, Snapshot)>, Diagnostic> {
         let mut archives = BTreeMap::<Sha256, Vec<String>>::new();
         for &(source, _, digest) in &set.sources {
@@ -291,7 +289,7 @@ impl Trust {
             let expected = if publishing {
                 Expected::Staged(digest)
             } else {
-                Expected::Digest(digest, calls)
+                Expected::Digest(digest)
             };
             let snapshot = load(runtime, net, store, &file, expected, &self.directory)
                 .await

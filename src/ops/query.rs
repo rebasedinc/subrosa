@@ -639,7 +639,7 @@ pub(crate) async fn update_list(runtime: &rt::Context, request: &Request<'_>) ->
             out.key(&name);
             out.array_start();
             let mut seen = std::collections::BTreeSet::new();
-            for (_, issue, _) in issues.iter().flat_map(|index| index.matching(&name)) {
+            for (_, issue) in issues.iter().flat_map(|index| index.matching(&name)) {
                 if !issue.toolchain
                     && versions.iter().any(|version| issue.affects(version, None, None))
                     && seen.insert(&issue.id)

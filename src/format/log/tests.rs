@@ -447,60 +447,27 @@ fn version_review_binds_one_archive_and_canonical_criteria() {
     }
 }
 
-/// Rust string literals can contain non-UTF-8 bytes. They must not hide an invalid link input.
+/// Contract: a header names the architecture of its image, and a universal file names one for each of its two slices.
+/// Slices that overlap, and a slice of another CPU than its row, are refused. Catches a build for
+/// `universal2-apple-darwin` that stops, or that gives a damaged file. Oracle: the literal rows of the ELF gABI and of
+/// `fat_arch` in Apple's `mach-o/fat.h`.
 #[test]
-fn apple_map_checks_object_numbers_even_for_raw_literals() {
-    use super::link::apple_map;
-    let mut map = b"# Path: app\n# Arch: arm64\n# Object files:\n[  0] linker synthesized\n[  1] app.o\n\
-        # Sections:\n# Symbols:\n0x1000 0x02 [  1] literal string: \xc0\x03\n\n# Dead Stripped Symbols:\n"
-        .to_vec();
-    let target = "aarch64-apple-darwin";
-    assert_eq!(
-        apple_map(&map, target).unwrap().into_values().collect::<Vec<_>>(),
-        ["app.o"]
-    );
-    let last = map.iter().rposition(|&b| b == b']').unwrap();
-    map[last - 1] = b'2';
-    apple_map(&map, target).unwrap_err();
-}
-
-/// A Windows link can exceed 32 MiB of symbols. Keep every input even when the map repeats symbol rows.
-#[test]
-fn lld_maps_keep_the_inputs_for_the_selected_image() {
-    use super::link::{architectures, lld_map};
-    for (header, map, target, input, windows) in [
-        (
-            include_bytes!("../../../fuzz/corpus/log/seed-header-elf").as_slice(),
-            include_str!("../../../fuzz/corpus/log/seed-lld-elf"),
-            "x86_64-unknown-linux",
-            "input.a(input.o)",
-            false,
-        ),
-        (
-            include_bytes!("../../../fuzz/corpus/log/seed-header-pe").as_slice(),
-            include_str!("../../../fuzz/corpus/log/seed-lld-pe"),
-            "x86_64-pc-windows-msvc",
-            "input.o",
-            true,
-        ),
-    ] {
-        let image = &header[1..];
-        assert_eq!(
-            architectures(&mut std::io::Cursor::new(image), image.len() as u64).unwrap(),
-            (target, None)
-        );
-        let mut map = map.strip_prefix('L').unwrap().to_owned();
-        if windows {
-            let symbol = format!("00001020 00000000     0                 {}\n", "s".repeat(4096));
-            map.reserve_exact(symbol.len() * 8192);
-            for _ in 0..8192 {
-                map.push_str(&symbol);
-            }
-        }
-        let mut inputs = lld_map(&map, windows).unwrap().into_values().collect::<Vec<_>>();
-        inputs.sort_unstable();
-        assert_eq!(inputs, [input, "main.o"]);
-        lld_map(&map, !windows).unwrap_err();
+fn a_header_names_each_architecture_of_its_image() {
+    let read = |image: &[u8]| super::elf::architectures(&mut std::io::Cursor::new(image), image.len() as u64);
+    let elf = &include_bytes!("../../../fuzz/corpus/log/seed-header-elf")[1..];
+    assert_eq!(read(elf), Ok(("x86_64-unknown-linux", None)));
+    let mut image = [0; 128];
+    image[..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
+    // The CPU and its subtype, the place, the size and the alignment. Each slice is one header of an executable.
+    image[8..28].copy_from_slice(&[1, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0, 64, 0, 0, 0, 32, 0, 0, 0, 5]);
+    image[28..48].copy_from_slice(&[1, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 96, 0, 0, 0, 32, 0, 0, 0, 5]);
+    image[64..80].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1, 3, 0, 0, 0, 2, 0, 0, 0]);
+    image[96..112].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, 12, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(read(&image), Ok(("x86_64-apple-darwin", Some("aarch64-apple-darwin"))));
+    for (at, value) in [(23, 64), (31, 7)] {
+        let mut image = image;
+        image[at] = value;
+        assert_eq!(read(&image), Err(Broken("invalid ELF deployment metadata")), "{at}");
     }
 }
 

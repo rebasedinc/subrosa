@@ -7,7 +7,6 @@ Run `sr --format json audit` to check a native workspace or supported Cargo poli
 - With no input flag, check workspace policy. Unsupported Cargo policy can stop the audit.
 - `--file Cargo.lock` checks registry advisories only. It skips workspace policy and yanks.
 - `--binary PATH` checks crates.io entries in a cargo-auditable inventory without executing the binary.
-  Add `--link-receipt FILE` to check the signed link map and project license policy. Check `artifact` and `link_inputs`.
 - `--refresh` refreshes advisory data in the store. An explicit snapshot pin takes precedence.
   Offline use requires available evidence. Never substitute an unverified archive or disable a required check.
 
@@ -47,7 +46,6 @@ Run each job separately. Omit `--refresh` and `--deny-exit-code`. Incompatible m
 
 | Job | Required result |
 | --- | --- |
-| `--advisory-verifier PUBLISHER`, `--link-verifier PUBLISHER` or `--review-verifier AUDITOR` | Corresponding verifier record with `verifier` |
+| `--advisory-verifier PUBLISHER` or `--review-verifier AUDITOR` | Corresponding verifier record with `verifier` |
 | `--publish-advisories BODY` | Signed advisory set and `advisories-published.sources` |
 | `--sign-review BODY` | `signed-review.note` on stdout |
-| `--binary PATH --sign-link FILE` | Receipt at `FILE` and `link-published.inputs` |

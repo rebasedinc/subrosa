@@ -686,7 +686,7 @@ pub(crate) fn universal(slices: Vec<Vec<Placed>>) -> io::Result<Vec<(Placed, Pat
 
 /// The 32-bit fat header stores both offsets in big endian. Align both slices on 16 KiB pages.
 fn write_mach(mut out: std::fs::File, files: &[PathBuf; 2]) -> io::Result<()> {
-    use crate::format::log::link::architectures;
+    use crate::format::log::elf::architectures;
     use io::{Read as _, Seek as _, SeekFrom, Write as _};
     let invalid = io::ErrorKind::InvalidData;
     out.write_all(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2])?;

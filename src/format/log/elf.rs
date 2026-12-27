@@ -1,7 +1,8 @@
-//! Deployment checks for ELF programs. Read the loader's tables, which survive stripping.
-//! The ELF gABI defines the segments and dynamic tags. The LSB defines Verneed and Vernaux.
+//! Deployment checks for ELF programs, and the architectures of an ELF program or a Mach-O image. Read the loader's
+//! tables, which survive stripping. The ELF gABI defines the segments and dynamic tags. The LSB defines Verneed and
+//! Vernaux.
 
-use super::{Broken, link::architectures};
+use super::Broken;
 use std::io::{Read, Seek, SeekFrom};
 
 const INVALID: Broken = Broken("invalid ELF deployment metadata");
@@ -27,6 +28,53 @@ fn long(bytes: &[u8], at: usize) -> Result<u64, Broken> {
 
 fn number(bytes: &[u8], at: usize) -> Result<u64, Broken> {
     Ok(u32::from_le_bytes(field(bytes, at)?).into())
+}
+
+/// The architecture that the header of a program names, or the two of a universal Mach-O file. The machine field of an
+/// ELF program gives no C library. The slices of a universal file must not overlap.
+///
+/// # Errors
+///
+/// Refuse a short header, another format or architecture, and a malformed table of slices.
+pub fn architectures(file: &mut (impl Read + Seek), len: u64) -> Result<(&'static str, Option<&'static str>), Broken> {
+    let mach = |bytes: &[u8]| match bytes {
+        [0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1, _, _, _, _, 2 | 6 | 8, 0, 0, 0, ..] => match cpu {
+            12 => Ok("aarch64-apple-darwin"),
+            7 => Ok("x86_64-apple-darwin"),
+            _ => Err(INVALID),
+        },
+        _ => Err(INVALID),
+    };
+    let header = read::<64>(file, 0)?;
+    let single = match &header {
+        [0x7f, b'E', b'L', b'F', 2, 1, 1, ..] if matches!(&header[16..18], [2 | 3, 0]) => match &header[18..20] {
+            [62, 0] => "x86_64-unknown-linux",
+            [183, 0] => "aarch64-unknown-linux",
+            _ => return Err(INVALID),
+        },
+        [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2, ..] => {
+            let mut slices = [(0, 0, ""); 2];
+            for (slot, row) in slices.iter_mut().zip(header[8..48].as_chunks::<20>().0) {
+                let value = |at| field(row, at).map(u32::from_be_bytes);
+                let (at, size, align) = (u64::from(value(8)?), u64::from(value(12)?), value(16)?);
+                if size < 32 || at < 48 || at + size > len || align > 31 || !at.is_multiple_of(1 << align) {
+                    return Err(INVALID);
+                }
+                let inner = read::<32>(file, at)?;
+                if number(&inner, 4)? != u64::from(value(0)?) || number(&inner, 8)? != u64::from(value(4)?) {
+                    return Err(INVALID);
+                }
+                *slot = (at, at + size, mach(&inner)?);
+            }
+            slices.sort_unstable();
+            if slices[0].1 > slices[1].0 || slices[0].2 == slices[1].2 {
+                return Err(INVALID);
+            }
+            return Ok((slices[0].2, Some(slices[1].2)));
+        }
+        _ => mach(&header)?,
+    };
+    Ok((single, None))
 }
 
 /// Whether a linked program has something to load. With no entry point, a linker can drop each section and still write

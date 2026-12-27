@@ -43,10 +43,10 @@ pub fn stabilize<F: Read + Write + Seek>(file: &mut F) -> io::Result<()> {
 
 /// One member of an archive but its indexes and its name table: its name, the offset of that name, its data, and the
 /// first eight bytes of its data, which give its format.
-pub(crate) struct Member {
-    pub(crate) name: Vec<u8>,
+pub(super) struct Member {
+    pub(super) name: Vec<u8>,
     at: usize,
-    pub(crate) body: Range<usize>,
+    pub(super) body: Range<usize>,
     head: Vec<u8>,
 }
 
@@ -119,7 +119,7 @@ fn patches<F: Read + Seek>(file: &mut F) -> io::Result<Vec<(usize, Vec<u8>)>> {
 /// Each member of the archive `file` but its indexes and its name table, and that table. A name is a BSD name
 /// (`#1/<length>`) before the data of its member, with NUL bytes after it, a GNU or COFF name before its `/`, or a long
 /// name in the table, which ends with NUL in COFF and with `/\n` in GNU.
-pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, Table)> {
+pub(super) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, Table)> {
     let len = usize::try_from(file.seek(SeekFrom::End(0))?).map_err(io::Error::other)?;
     file.rewind()?;
     let mut reader = BufReader::new(&mut *file);

@@ -20,11 +20,6 @@ pub(super) const KEYS: &[ConfigKey] = &[
         env: None,
     },
     ConfigKey {
-        name: "link-trust",
-        summary: "The public release verifier, expected target triple and toolchain SHA-256 digest, separated by spaces",
-        env: None,
-    },
-    ConfigKey {
         name: "review-trust",
         summary: "The sorted comma-separated review criteria and up to 32 auditor verifier keys, separated by spaces",
         env: None,

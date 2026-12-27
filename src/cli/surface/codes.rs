@@ -1944,11 +1944,6 @@ pub(super) const CODES: &[Code] = &[
         explanation: "Check the config, audits and locked imports in `supply-chain/`. Resolve each conflict with the source of the review before using the package.",
     },
     Code {
-        code: "SR6024",
-        summary: "incomplete final link evidence",
-        explanation: "Check `link-trust` outside the project. Supply the final executable and its signed receipt, map and inventory. Each object needs its own digest, package identity and license.",
-    },
-    Code {
         code: "SR7001",
         summary: "no trusted roots",
         explanation: "subrosa checks the certificate of each origin against the roots of the host: Security.framework \

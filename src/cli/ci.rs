@@ -741,21 +741,7 @@ pub(super) async fn audit(
     let verifier = parsed.value("advisory-verifier");
     let reviewer = parsed.value("review-verifier");
     let sign = parsed.value("sign-review");
-    let issuer = parsed.value("link-verifier");
-    let receipt = parsed.value("link-receipt");
-    let signing = parsed.value("sign-link");
-    if (receipt.is_some() || signing.is_some())
-        && (binary.is_none() || signing.is_some() && (receipt.is_some() || refresh || parsed.flag("deny-exit-code")))
-    {
-        return Err(fail(
-            Diagnostic::error("SR0005", "use one link operation with `--binary`"),
-            EXIT_USAGE,
-        ));
-    }
-    let jobs = [publish, verifier, reviewer, sign, issuer]
-        .into_iter()
-        .flatten()
-        .count();
+    let jobs = [publish, verifier, reviewer, sign].into_iter().flatten().count();
     if jobs > 1 || jobs == 1 && (file.is_some() || binary.is_some() || refresh || parsed.flag("deny-exit-code")) {
         return Err(fail(
             Diagnostic::error("SR0005", "run each signing or verifier job separately from an audit"),
@@ -768,8 +754,6 @@ pub(super) async fn audit(
             "verifier",
             crate::source::advisory::verifier(publisher),
         ))
-    } else if let Some(publisher) = issuer {
-        Some(("link-verifier", "verifier", ci::supply::shipped::verifier(publisher)))
     } else if let Some(auditor) = reviewer {
         Some(("review-verifier", "verifier", ci::supply::review::verifier(auditor)))
     } else {
@@ -810,25 +794,7 @@ pub(super) async fn audit(
             EXIT_USAGE,
         ));
     }
-    let report = if let (Some(path), Some(note)) = (binary, receipt.or(signing)) {
-        let binary = std::path::Path::new(path);
-        let note = std::path::Path::new(note);
-        if signing.is_some() {
-            let count = ci::supply::shipped::sign(runtime, &request, binary, note)
-                .await
-                .map_err(|e| (e, EXIT_FAILED))?;
-            match format {
-                Format::Human => {
-                    writeln!(stderr, "Signed a release receipt for {count} link inputs").unwrap_or_default()
-                }
-                Format::Json => super::emit(stdout, records::published("link-published", "inputs", count).as_bytes()),
-            }
-            return Ok(());
-        }
-        let answer = ci::supply::shipped::audit(runtime, &request, binary, note, refresh).await;
-        super::reports(&answer.warnings, format, environment, (stdout, stderr));
-        answer.result.map_err(|errors| (errors, EXIT_FAILED))?
-    } else if let Some(path) = file.or(binary) {
+    let report = if let Some(path) = file.or(binary) {
         let (packages, graph) = if binary.is_some() {
             let bytes = file_bytes(path, "binary")?;
             let packages = crate::format::auditable::read(&bytes).ok_or_else(|| {
@@ -880,9 +846,7 @@ pub(super) async fn audit(
     };
     supply_report(&report, format, environment, (stdout, stderr));
     if format == Format::Human {
-        let label = if report.release.is_some() {
-            "shipped package"
-        } else if file.or(binary).is_some() {
+        let label = if file.or(binary).is_some() {
             "registry package"
         } else {
             "package"
@@ -925,12 +889,6 @@ fn supply_report(
         if let Some(team) = &report.team {
             row.key("signed_advisories");
             row.string(team);
-        }
-        if let Some((artifact, count)) = report.release {
-            row.key("artifact");
-            row.string(artifact.hex().digits(64));
-            row.key("link_inputs");
-            row.u64(count as u64);
         }
         if !report.reviews.is_empty() {
             row.key("signed_reviews");

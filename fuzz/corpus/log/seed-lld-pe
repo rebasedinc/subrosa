@@ -1,7 +1,0 @@
-LAddress  Size     Align Out     In      Symbol
-00001000 00000026  4096 .text
-00001000 00000016    16         main.o:(.text)
-00001000 00000000     0                 main
-00001020 00000006    16         input.o:(.text)
-00001020 00000000     0                 c_value
-00001020 00000000     0                 c_value

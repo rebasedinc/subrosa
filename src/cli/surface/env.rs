@@ -181,10 +181,6 @@ pub(super) const ENV: &[EnvVar] = &[
         summary: "The separate Ed25519 seed for `sr audit --publish-advisories` in trusted CI, in 64 lowercase hexadecimal digits",
     },
     EnvVar {
-        name: "SUBROSA_LINK_SIGNING_KEY",
-        summary: "The separate Ed25519 seed for `sr audit --sign-link` in 64 lowercase hexadecimal digits",
-    },
-    EnvVar {
         name: "SUBROSA_REVIEW_SIGNING_KEY",
         summary: "The separate Ed25519 seed for `sr audit --sign-review` in 64 lowercase hexadecimal digits",
     },

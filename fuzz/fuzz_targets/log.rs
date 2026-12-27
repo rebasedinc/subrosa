@@ -29,24 +29,12 @@ fn run(data: &[u8]) {
         return;
     };
     if choice == b'L' {
-        use subrosa::format::log::link::{Calls, Link, apple_map, architectures, inventory, lld_map};
-        drop(apple_map(rest, "aarch64-apple-darwin"));
-        let _deployment = subrosa::format::log::elf::linux(
-            &mut std::io::Cursor::new(rest),
-            rest.len() as u64,
-            "aarch64-unknown-linux",
-            Some(("/lib/ld-linux-aarch64.so.1", 17)),
-        );
-        let _loads = subrosa::format::log::elf::loads(&mut std::io::Cursor::new(rest));
-        let _image = architectures(&mut std::io::Cursor::new(rest), rest.len() as u64);
-        if let Ok(text) = std::str::from_utf8(rest) {
-            signed(text, |s| Link::parse(s).is_ok());
-            signed(text, |s| Calls::parse(s).is_ok());
-            drop(inventory(text));
-            for windows in [false, true] {
-                drop(lld_map(text, windows));
-            }
-        }
+        use subrosa::format::log::elf::{architectures, linux, loads};
+        let (mut file, size) = (std::io::Cursor::new(rest), rest.len() as u64);
+        let glibc = Some(("/lib/ld-linux-aarch64.so.1", 17));
+        let _deployment = linux(&mut file, size, "aarch64-unknown-linux", glibc);
+        let _loads = loads(&mut file);
+        let _image = architectures(&mut file, size);
         return;
     }
     if choice == b'R' {

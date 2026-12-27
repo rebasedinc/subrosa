@@ -5,9 +5,6 @@
 /// ELF deployment requirements.
 pub mod elf;
 
-/// Signed final link inventories and compiler evidence.
-pub mod link;
-
 /// Signed version review bodies.
 pub mod review;
 

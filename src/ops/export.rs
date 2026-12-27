@@ -429,7 +429,7 @@ async fn check_reviews(
     let policy = if policy.exceptions.iter().any(|e| e.relative) {
         let store = crate::store::Store::new(session.store("check exception dates")?);
         let snapshot = session
-            .snapshot(runtime, root, &store, Some(policy), false, false)
+            .snapshot(runtime, root, &store, Some(policy), false)
             .await
             .map_err(|e| vec![e])?;
         resolved = super::ci::supply::resolve_expiries(policy, &snapshot).map_err(|e| vec![e])?;

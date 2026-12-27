@@ -17,8 +17,8 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_ALL, GENERIC_READ,
-        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+        ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_ALL,
+        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
@@ -470,7 +470,9 @@ impl Listener {
                     .raw_os_error()
                     .map(|error| error.cast_unsigned())
                 {
-                    Some(ERROR_PIPE_CONNECTED) => {}
+                    // The client connected before this call. With no data it also closed, so its stream ends at the first
+                    // read, as that of each client that dies.
+                    Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => {}
                     Some(ERROR_IO_PENDING) => {
                         let handles = [self.stop.as_raw_handle(), done.as_raw_handle()];
                         let woke = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);

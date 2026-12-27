@@ -1228,6 +1228,41 @@ fn a_command_below_the_process_of_a_dead_scope_runs() {
     assert_eq!((built.status.code(), left), (Some(0), false));
 }
 
+/// Contract: a client that connects and closes at once ends no service. A lookup of the pipe is such a client, as
+/// `File.Exists` makes it. Catches a service that exits when the client closes before the service waits for it: each
+/// command then waits ten seconds for a service, and fails with SR5023. Oracle: one process serves before and after
+/// 2,000 such clients. Windows only: a Unix socket keeps such a client in its queue.
+#[cfg(windows)]
+#[test]
+fn own_machine_a_client_that_closes_at_once_ends_no_service() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let scratch = Scratch::new("closed-client");
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+    let service = admission_service();
+    let [namespace] = admission_namespaces().try_into().unwrap();
+    let pipe = control_pipe(&namespace);
+    let clients = AtomicUsize::new(0);
+    let start = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                while clients.load(Ordering::Relaxed) < 2_000 {
+                    if fs::File::options().read(true).write(true).open(&pipe).is_ok() {
+                        clients.fetch_add(1, Ordering::Relaxed);
+                    }
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(60),
+                        "{clients:?} clients"
+                    );
+                }
+            });
+        }
+    });
+    assert_eq!(admission_service(), service);
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+}
+
 /// A stopped service, which its drop kills. It takes no connection from its queue and answers nothing.
 #[cfg(unix)]
 struct Stopped(String);
@@ -1462,10 +1497,24 @@ fn control(namespace: &Path) -> Control {
     Control::connect(namespace.join("control.sock")).unwrap()
 }
 
-/// See the Unix form. The control pipe ends with the digest of the UTF-16 text of the root of `namespace`, and then
-/// its boot. A pipe is busy until the service listens for its next client.
+/// See the Unix form. A pipe is busy until the service listens for its next client.
 #[cfg(windows)]
 fn control(namespace: &Path) -> Control {
+    let pipe = control_pipe(namespace);
+    let start = std::time::Instant::now();
+    loop {
+        match fs::File::options().read(true).write(true).open(&pipe) {
+            Ok(control) => return control,
+            Err(error) => assert!(start.elapsed() < std::time::Duration::from_secs(60), "{pipe}: {error}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The control pipe of the service of `namespace`. Its name ends with the digest of the UTF-16 text of the root of
+/// `namespace`, and then its boot.
+#[cfg(windows)]
+fn control_pipe(namespace: &Path) -> String {
     use std::os::windows::ffi::OsStrExt;
     let root: Vec<u8> = (namespace.parent().unwrap().as_os_str().encode_wide())
         .flat_map(u16::to_le_bytes)
@@ -1484,17 +1533,10 @@ fn control(namespace: &Path) -> Control {
         .output()
         .unwrap();
     let pipes = String::from_utf8(pipes.stdout).unwrap();
-    let pipe = (pipes.lines().map(str::trim))
+    (pipes.lines().map(str::trim))
         .find(|pipe| pipe.starts_with(r"\\.\pipe\tsm-") && pipe.ends_with(&boot))
-        .unwrap_or_else(|| panic!("{pipes}"));
-    let start = std::time::Instant::now();
-    loop {
-        match fs::File::options().read(true).write(true).open(pipe) {
-            Ok(control) => return control,
-            Err(error) => assert!(start.elapsed() < std::time::Duration::from_secs(60), "{pipe}: {error}"),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        .unwrap_or_else(|| panic!("{pipes}"))
+        .to_owned()
 }
 
 /// Sends the bytes `message` of one admission message on `control`, and gives the answer of the service. Fails when

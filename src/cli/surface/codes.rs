@@ -196,7 +196,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1010",
         summary: "Cargo project without subrosa.toml",
-        explanation: "The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr why rebuild` and `sr query timings` read the latest build. `sr why reuse` reads the last test selection. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.",
+        explanation: "The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr fmt` formats the Cargo workspace. `sr why rebuild` and `sr query timings` read the latest build. `sr why reuse` reads the last test selection. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.",
     },
     Code {
         code: "SR1011",
@@ -449,8 +449,8 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR2005",
         summary: "a toolchain without a tool",
-        explanation: "`sr fmt` and the editor run the `rustfmt` of the toolchain of the project, unless \
-                      `[format] engine` selects the native formatter. `sr check` runs its `clippy-driver` where the \
+        explanation: "Where `[format] engine` is `rustfmt`, `sr fmt` and the editor run the `rustfmt` of the \
+                      toolchain of the project. `sr check` runs its `clippy-driver` where the \
                       lints name Clippy. subrosa installs each with a toolchain that it installs, unless the channel \
                       manifest of the lock lacks it. A local toolchain, which a machine key names, can lack it: \
                       install its `rustfmt` or `clippy` component. So can the sysroot of rustup, whose minimal \
@@ -2089,7 +2089,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "The native formatter reads the settings of rustfmt 1.12.0 from `rustfmt.toml` or \
                       `.rustfmt.toml`. The message names a setting that it does not support, the values that it \
                       supports, and the way to give up that setting. To keep the setting, select rustfmt with \
-                      `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
+                      `[format] engine = \"rustfmt\"` in the root `subrosa.toml`. `sr import` writes this key for a \
+                      Cargo project with such a setting.",
     },
     Code {
         code: "SR8203",

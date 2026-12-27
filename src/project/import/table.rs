@@ -420,7 +420,7 @@ pub(crate) const CARGO: &[Row] = &[
     row(
         Flag("fmt", "--"),
         Unsupported,
-        "`sr fmt` passes no word to rustfmt, so its settings go in `rustfmt.toml`",
+        "`sr fmt` takes no such word, so its settings go in `rustfmt.toml`",
     ),
     row(Flag("new", "--lib"), Lowered, SAME),
     row(Flag("run", "--"), Lowered, PASSED),
@@ -751,7 +751,7 @@ pub(crate) const CARGO: &[Row] = &[
     row(
         Variable("RUSTFMT"),
         Unsupported,
-        "`sr fmt` runs the rustfmt of the toolchain",
+        "`sr fmt` has its own formatter, and `[format] engine = \"rustfmt\"` selects only the rustfmt of the toolchain",
     ),
     row(
         Variable("RUSTUP_TOOLCHAIN"),

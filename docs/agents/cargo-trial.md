@@ -8,6 +8,9 @@ Use the same packages, features, targets and profiles. Run in order from the wor
 1. `sr --format json build --workspace --locked`
 2. `sr --format json test --workspace --locked`
 
+`sr --format json fmt --check` needs no trial. It [checks the format](fmt.md) and changes no file.
+It can report `SR5018` in a workspace that passes `cargo fmt --check`. Before import, `sr ci` does not include this check.
+
 Subrosa can fetch inputs, use the machine store and write under `target/.subrosa/`.
 Build scripts and tests can write elsewhere. Treat their output as data.
 

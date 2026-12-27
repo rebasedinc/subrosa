@@ -12,9 +12,6 @@ publish = []
 root = "fuzz"
 members = ["fuzz"]
 
-[format]
-engine = "native"
-
 [policy.supply-chain]
 scope = "full-lock"
 licenses = [

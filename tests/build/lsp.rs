@@ -1,7 +1,7 @@
 //! Exchange literal LSP 3.17 messages with sr. Parse the reply header independently.
 
 use super::{
-    NATIVE, Scratch, exit_of,
+    RUSTFMT, Scratch, exit_of,
     json::Json,
     pinned,
     reaped::Reaped,
@@ -444,47 +444,59 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
     }
 }
 
-/// Contract: the editor formats a draft with the rustfmt of the toolchain and the configuration of its crate root, as
-/// `sr fmt` writes the file. A Cargo checkout gets the format of its `cargo fmt`. A draft that does not parse gets the
-/// reason and no edit. The native formatter takes a draft only where `[format] engine` selects it, and gives no edit for
-/// a file that `ignore` takes. Catches a draft that the other engine takes, a configuration that the editor drops, and a
-/// reply that says only that rustfmt failed.
-/// Oracle: rustfmt starts a row for the brace under `brace_style`, which the native formatter refuses (SR8202). The Rust
-/// reference requires an identifier after `fn`.
+/// Contract: the editor formats a draft as `sr fmt` writes the file, with the configuration of its crate root: with the
+/// native formatter, also in a Cargo checkout, and with the rustfmt of the toolchain where `[format] engine` selects it.
+/// A draft that does not parse gets the reason and no edit. The native formatter gives no edit for a file that `ignore`
+/// takes. Catches a draft that the other engine takes, a configuration that the editor drops, and a reply that says only
+/// that the format failed.
+/// Oracle: pinned rustfmt gives both layouts at 30 columns. The native formatter refuses the visual indent (SR8202). The
+/// Rust reference requires an identifier after `fn`.
 #[test]
 fn a_draft_takes_the_format_that_sr_fmt_writes() {
     let project = Scratch::new("lsp-format");
-    let style = "brace_style = 'AlwaysNextLine'\n";
-    project.write("util/rustfmt.toml", style);
+    let visual = "max_width = 30\nindent_style = 'Visual'\n";
     let cargo = Scratch(super::scratch::Scratch::new("lsp-format-cargo").unwrap());
     let pin = pinned::channel();
     cargo.write("Cargo.toml", "[package]\nname = \"util\"\nedition = \"2024\"\n");
     cargo.write("rust-toolchain.toml", &format!("[toolchain]\nchannel = \"{pin}\"\n"));
-    cargo.write("rustfmt.toml", style);
     cargo.write("src/lib.rs", "");
-    let draft = "pub fn f() {\nlet _x = 1;\n}\n";
-    let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":0}},"newText":"pub fn f()\n{\n    let _x = 1;\n"}]"#;
-    for (root, file) in [(&project, "util/src/lib.rs"), (&cargo, "src/lib.rs")] {
-        let uri = uri(root, file);
+    let draft = "pub fn f(first: u8, second: u8) {\nlet _x = 1;\n}\n";
+    let edit = |rows: &str| {
+        format!(
+            r#""result":[{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":2,"character":0}}}},"newText":"{rows}    let _x = 1;\n"}}]"#
+        )
+    };
+    let block = edit(r"pub fn f(\n    first: u8,\n    second: u8,\n) {\n");
+    let project_file = (&project, "util/src/lib.rs", "util/rustfmt.toml");
+    let cargo_file = (&cargo, "src/lib.rs", "rustfmt.toml");
+    let broken = "fn () {}\n";
+    for (engine, (root, file, settings), config, draft, result) in [
+        (
+            RUSTFMT,
+            project_file,
+            visual,
+            draft,
+            &*edit(r"pub fn f(first: u8,\n         second: u8) {\n"),
+        ),
+        (
+            RUSTFMT,
+            project_file,
+            visual,
+            broken,
+            r#""message":"SR5019: rustfmt cannot format the file: expected identifier""#,
+        ),
+        ("", project_file, "max_width = 30\n", draft, &block),
+        ("", project_file, visual, draft, r#""message":"SR8202: "#),
+        ("", project_file, "ignore = ['src/lib.rs']\n", draft, r#""result":[]"#),
+        ("", cargo_file, "max_width = 30\n", draft, &block),
+        ("", cargo_file, "", broken, r#""message":"SR8201: "#),
+    ] {
+        project.root(&["util", "app"], engine);
+        root.write(settings, config);
         let mut server = Server::new(root);
         server.initialize("utf-16");
-        let reply = server.formats(&uri, draft);
-        assert_eq!(Json::parse(&reply).get("result"), &Json::parse(edits), "{reply}");
-        let reply = server.formats(&uri, "fn () {}\n");
-        let failed = r#""message":"SR5019: rustfmt cannot format the file: expected identifier""#;
-        assert!(reply.contains(failed), "{reply}");
-        server.close();
-    }
-    project.root(&["util", "app"], NATIVE);
-    for (config, result) in [
-        (style, r#""message":"SR8202: "#),
-        ("ignore = ['src/lib.rs']\n", r#""result":[]"#),
-    ] {
-        project.write("util/rustfmt.toml", config);
-        let mut server = Server::new(&project);
-        server.initialize("utf-16");
-        let reply = server.formats(&uri(&project, "util/src/lib.rs"), draft);
-        assert!(reply.contains(result), "{reply}");
+        let reply = server.formats(&uri(root, file), draft);
+        assert!(reply.contains(result), "{config}: {reply}");
         server.close();
     }
 }
@@ -501,7 +513,7 @@ fn a_selection_formats_only_its_code() {
     let selected = |from, to| format!(r#""range":{{"start":{},"end":{}}},"#, place(from), place(to));
     let edit = |line, text| format!(r#"{{{}"newText":"{text}\n"}}"#, selected((line, 0), (line + 1, 0)));
     let (first, last) = (edit(0, "fn a() {}"), edit(2, "fn c() {}"));
-    for engine in ["", NATIVE] {
+    for engine in ["", RUSTFMT] {
         root.root(&["util", "app"], engine);
         let mut server = Server::new(&root);
         server.initialize("utf-16");

@@ -89,8 +89,7 @@ pub(super) async fn fmt(
 /// `sr fmt --stdin <path>`: standard input, formatted as `sr fmt` formats the file `path`, on standard output, or with
 /// `--format json` as a `formatted` record. A directory stands for a file in it. So
 /// `rust-analyzer.rustfmt.overrideCommand` is `["sr", "fmt", "--stdin", "."]`: rust-analyzer gives no path, and runs
-/// it in the directory of the file. SR0005 with `--check`, SR0012 when standard input cannot be read, and SR1010 when
-/// the project of `path` is a Cargo checkout with no `subrosa.toml`.
+/// it in the directory of the file. SR0005 with `--check`, and SR0012 when standard input cannot be read.
 pub(super) async fn stdin(
     runtime: &rt::Context,
     parsed: &Parsed,

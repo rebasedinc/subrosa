@@ -946,7 +946,7 @@ persist!(Draft {
     workspace,
     settings,
     test,
-    native,
+    rustfmt,
     tools,
     requirements
 });

@@ -5322,7 +5322,7 @@ fn an_import_keeps_the_line_of_an_edge_of_a_cargo_only_package() {
 
 /// What a command of the surface does in a Cargo checkout with no `subrosa.toml` (first-use spec, "A clear boundary").
 enum Class {
-    /// It runs as a trial, or it removes the output directory of the trial.
+    /// It runs as a trial, it reads only the Cargo files, or it removes the output directory of the trial.
     Trial,
     /// It gives its own answer, which the tests of `sr init` and of `sr import` hold.
     Own,
@@ -5341,7 +5341,7 @@ enum Class {
 /// the command makes no store, and the help of the error names `sr import`. A query of `sr cargo` writes the error as
 /// Cargo does: text on stderr and exit code 101, also after `--format json`. With `--offline` and an empty source cache, `sr
 /// fix` gives SR1010, not an error of the fetch of its dependency. `sr new` refuses because its package joins the
-/// project above it, and `sr fmt --stdin` and `sr editor` refuse at the project of their path. Each command that needs
+/// project above it, and `sr editor` refuses at the project of its path. Each command that needs
 /// no project gives the exit code and the output that it gives outside a project. The help of an offline trial names no
 /// command that the checkout refuses, such as `sr fetch`. Catches a refusal after the store
 /// operation of a session, after a fetch, or after the write of a new package. Catches a command that needs no project
@@ -5387,8 +5387,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("bench", Class::Refused(&["bench"])),
         ("fuzz", Class::Refused(&["fuzz"])),
         ("doc", Class::Trial),
-        ("fmt", Class::Refused(&["fmt"])),
-        ("fmt", Class::Refused(&["fmt", "--stdin", "src/main.rs"])),
+        ("fmt", Class::Trial),
         ("fix", Class::Refused(&["fix"])),
         ("audit", Class::Trial),
         ("ci", Class::Trial),

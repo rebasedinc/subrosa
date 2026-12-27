@@ -1537,14 +1537,18 @@ impl Root {
         }
     }
 
+    /// The name of the manifest beside the sources of each package: `subrosa.toml`, or `Cargo.toml` in a trial.
+    pub(crate) fn manifest(&self) -> &'static str {
+        match self.trial {
+            None => crate::MANIFEST,
+            Some(_) => "Cargo.toml",
+        }
+    }
+
     /// The file whose real path gives the real path of the project: the root manifest, or `Cargo.toml` of a trial.
     #[must_use]
     pub fn anchor(&self) -> PathBuf {
-        self.dir.join(if self.trial.is_some() {
-            "Cargo.toml"
-        } else {
-            crate::MANIFEST
-        })
+        self.dir.join(self.manifest())
     }
 
     /// The directory of the outputs of the root: `target` below the root, or the output directory of a trial.
@@ -2092,8 +2096,8 @@ impl Query for TestTable {
     }
 }
 
-/// Whether the root `[format] engine` selects the native formatter. A root without the key and a Cargo checkout use the
-/// rustfmt of the toolchain.
+/// Whether the native formatter formats the project. Only the root `[format] engine` selects the rustfmt of the toolchain,
+/// so a Cargo checkout always takes the native one.
 #[derive(Debug)]
 pub(crate) struct SelectsNative;
 
@@ -2104,11 +2108,11 @@ impl Query for SelectsNative {
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<bool, Failure> {
         if root.trial.is_some() {
-            return Ok(false);
+            return Ok(true);
         }
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
-        Ok((*draft).as_ref().is_some_and(|draft| draft.native))
+        Ok((*draft).as_ref().is_none_or(|draft| !draft.rustfmt))
     }
 }
 
@@ -2883,8 +2887,16 @@ impl Query for Resolve {
 }
 
 /// The name and the crates of the package in `dir`, with no look at another package. `None` when the manifest there
-/// declares no package.
+/// declares no package. A trial reads `Cargo.toml`, with no lowering.
 async fn crates(cx: &mut Cx<'_>, root: &Root, dir: &Path) -> Result<Option<(Sym, Vec<Crate>)>, Failure> {
+    if root.trial.is_some() {
+        if cargo::load(cx, &root.dir, dir).await?.package.is_none() {
+            return Ok(None);
+        }
+        let key = (Arc::clone(&root.dir), dir.to_path_buf());
+        let package = cx.get::<Dependency>(&key).await?;
+        return Ok(Some((package.name, package.crates.clone())));
+    }
     let draft = lowered(cx, root, dir).await?;
     let Some((draft, package)) = (draft.as_ref().as_ref()).and_then(|draft| Some((draft, draft.package.as_ref()?)))
     else {

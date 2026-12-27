@@ -1305,6 +1305,52 @@ fn the_import_reports_each_setting_that_a_build_of_cargo_inherits() {
     assert_eq!(lines, expected);
 }
 
+/// Contract: where the native formatter refuses a key that the rustfmt of the project reads, the import selects rustfmt
+/// in the root manifest. The reason is there and in one line at a boundary (SR8202). Each other project gets no
+/// `[format]`, also one with a stable toolchain, because its rustfmt ignores the key. Catches an import after which
+/// `sr fmt` stops, and a project that keeps rustfmt with no cause. Oracle: rustfmt 1.12.0, which reads `indent_style`
+/// and `imports_granularity` only on nightly, and the native manifest by hand.
+#[test]
+fn the_import_keeps_rustfmt_for_a_refused_setting() {
+    for (channel, config, kept) in [
+        ("nightly-2026-12-05", "indent_style = \"Visual\"\n", true),
+        ("nightly-2026-12-05", "imports_granularity = \"Crate\"\n", false),
+        ("1.90.0", "indent_style = \"Visual\"\n", false),
+    ] {
+        let root = crate::scratch::Scratch::new("import-format").unwrap();
+        let package = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        write_files(
+            &root,
+            &[
+                ("Cargo.toml", "[workspace]\nmembers = [\"app\"]\n"),
+                (
+                    "rust-toolchain.toml",
+                    &format!("[toolchain]\nchannel = \"{channel}\"\n"),
+                ),
+                ("app/Cargo.toml", package),
+                ("app/src/main.rs", "fn main() {}\n"),
+                ("app/rustfmt.toml", config),
+            ],
+        );
+        let (imported, files) = proposed(&root);
+        let mut lines = report_lines(&imported, &root);
+        lines.retain(|(code, _)| code.starts_with("SR82"));
+        let reason = "`indent_style` in `app/rustfmt.toml` must be `\"Block\"` for the native formatter".to_owned();
+        let table = format!("\n[format]\n# {reason} (SR8202).\nengine = \"rustfmt\"\n");
+        let native = &files["subrosa.toml"];
+        assert_eq!(
+            (native.contains("[format]"), native.ends_with(&table)),
+            (kept, kept),
+            "{channel} {config}: {native}"
+        );
+        assert_eq!(
+            lines,
+            Vec::from_iter(kept.then_some(("SR8202", reason))),
+            "{channel} {config}"
+        );
+    }
+}
+
 /// Contract: each line of the import report has the class of its
 /// code, and the report gives its lines by class: unsupported, at a boundary, native facilities, then defects. In a
 /// class, the lines go by file, then by key. A line of no class keeps its place after them: the lock of `log` needs the
@@ -2070,7 +2116,7 @@ fn each_alias_gets_its_sr_command() {
             config(
                 "SR3002",
                 "fmt-unstable",
-                "`--config-path`: `sr fmt` passes no word to rustfmt, so its settings go in `rustfmt.toml`"
+                "`--config-path`: `sr fmt` takes no such word, so its settings go in `rustfmt.toml`"
             ),
             config(
                 "SR3002",

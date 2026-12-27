@@ -506,7 +506,7 @@ fn module_layout_uses_crate_settings() {
     let root = Scratch::new("module-settings");
     let pin = super::pinned::channel();
     let manifest = format!("[package]\nname='fixture'\nedition='2024'\n[toolchain]\nchannel='{pin}'\n");
-    root.write("subrosa.toml", &format!("{manifest}{}", super::NATIVE));
+    root.write("subrosa.toml", &manifest);
     root.write("src/lib.rs", "mod nested;\n");
     root.write("src/nested/rustfmt.toml", "newline_style='Unix'\n");
     let module = "src/nested/mod.rs";
@@ -540,10 +540,14 @@ fn module_layout_uses_crate_settings() {
     );
     assert_ne!(unix, windows);
     assert_ne!(unix, tabs);
-    // The native formatter takes no other `brace_style`, so a root with no `engine` runs rustfmt.
-    root.write("subrosa.toml", &manifest);
+    // Only rustfmt has the visual indent.
+    root.write("subrosa.toml", &format!("{manifest}{}", super::RUSTFMT));
+    root.write(
+        module,
+        "pub fn answer(first: u8, second: u8) -> u8 { first + second }\n",
+    );
     layout(
-        "brace_style='AlwaysNextLine'\nnewline_style='Unix'",
-        "pub fn answer() -> u8\n{\n    7\n}\n",
+        "indent_style='Visual'\nmax_width=30\nnewline_style='Unix'",
+        "pub fn answer(first: u8,\n              second: u8)\n              -> u8 {\n    first + second\n}\n",
     );
 }

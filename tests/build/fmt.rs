@@ -1,10 +1,10 @@
 //! `sr fmt`, and the clippy run of `sr check`.
 
+use super::RUSTFMT;
 use super::Scratch;
 use super::age;
 use super::pinned;
 use super::support::unwaited;
-use super::{NATIVE, RUSTFMT};
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
@@ -348,9 +348,9 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     assert!(!dir.join("child/untitled.rs").exists());
 }
 
-/// Contract: with `[format] engine = "native"`, `sr fmt --check` formats each crate root and each module that it
-/// declares, also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no rustfmt.
-/// It prints the diff of `rustfmt --check`, which a root with no `engine` runs, and fails with SR5018. `sr fmt`
+/// Contract: with no `[format] engine`, `sr fmt --check` formats each crate root and each module that it declares, also
+/// one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no rustfmt. It prints the
+/// diff of `rustfmt --check`, which a root with `engine = "rustfmt"` runs, and fails with SR5018. `sr fmt`
 /// publishes the files that drift as one edit set, and the next check passes. `sr fmt --stdin` gives a file of the
 /// project the bytes of `sr fmt`, with the settings of its crate root. As with `cargo fmt`, the key `edition` changes
 /// nothing for a crate. An unsupported setting is SR8202 and writes nothing. Catches a missed module, a setting that does
@@ -360,7 +360,6 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
 #[test]
 fn sr_fmt_formats_each_module_natively() {
     let scratch = Scratch::new("fmt-native");
-    scratch.root(&["util", "app"], NATIVE);
     scratch.write(
         "util/src/lib.rs",
         "mod inner;\n#[cfg(any())]\nmod off;\n#[rustfmt::skip]\nmod kept;\n#[cfg_attr(rustfmt, rustfmt::skip)]\nmod held;\n\n\
@@ -393,10 +392,10 @@ fn sr_fmt_formats_each_module_natively() {
     scratch.write("util/src/inner/mod.rs", hunks);
     let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((code, ran), (Some(1), 0), "{stderr}");
-    scratch.root(&["util", "app"], "");
+    scratch.root(&["util", "app"], RUSTFMT);
     let (_, reference, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((stdout, ran), (reference, 2), "{stderr}");
-    scratch.root(&["util", "app"], NATIVE);
+    scratch.root(&["util", "app"], "");
     scratch.write("util/src/inner/mod.rs", "pub fn x() {}\n");
     let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((code, ran), (Some(1), 0), "{stderr}");
@@ -431,17 +430,85 @@ fn sr_fmt_formats_each_module_natively() {
         assert_eq!((code, text.as_str()), (Some(0), output), "{stderr}");
     }
     scratch.write("util/src/inner/mod.rs", "pub fn   x() {}\n");
-    scratch.write("util/rustfmt.toml", "brace_style = 'AlwaysNextLine'\n");
+    scratch.write("util/rustfmt.toml", "indent_style = 'Visual'\n");
     let (code, _, stderr, _) = run(&["fmt"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("SR8202") && stderr.contains("brace_style") && stderr.contains("rustfmt.toml"),
+        stderr.contains("SR8202") && stderr.contains("indent_style") && stderr.contains("rustfmt.toml"),
         "{stderr}"
     );
     assert_eq!(
         fs::read_to_string(scratch.0.join("util/src/inner/mod.rs")).unwrap(),
         "pub fn   x() {}\n"
     );
+}
+
+/// Contract: in a Cargo checkout with no `subrosa.toml`, `sr fmt` gives each file the text of `cargo fmt --all`, with the
+/// edition of its package and the settings nearest to its crate root. It needs no toolchain, index or lock, and it
+/// changes no other file. `--stdin` gives the same text, and it reads no other package. The channel of the toolchain file
+/// decides whether a refused key stops the format (SR8202) or gives the warning SR8203. Catches SR1010, a package that
+/// only a path dependency adds to the workspace, an edition that the workspace gives, the settings of another package,
+/// and a `Cargo.lock`, a native manifest or a `target/` that a format leaves. Oracle: `cargo fmt --all` of the pinned
+/// toolchain on a copy of the checkout. Only the style of Rust 2024 sorts `u8` before `u16`, and a stable rustfmt ignores
+/// `indent_style`.
+#[test]
+fn sr_fmt_formats_a_cargo_checkout_as_cargo_fmt_does() {
+    let scratch = Scratch(super::scratch::Scratch::new("fmt-cargo").unwrap());
+    let toolchain = |channel: &str| format!("[toolchain]\nchannel = \"{channel}\"\n");
+    let source = "use m::{u16, u8};\nfn   f() {\n1;\n}\n";
+    let near = "[package]\nname = \"near\"\nedition = \"2021\"\n";
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"app\"]\n\n[workspace.package]\nedition = \"2024\"\n",
+        ),
+        ("rust-toolchain.toml", &toolchain(pinned::channel())),
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nedition.workspace = true\n\n[dependencies]\ncfg-if = \"1\"\nnear = { path = \"../near\" }\n",
+        ),
+        ("app/build.rs", source),
+        ("app/src/main.rs", &format!("mod   inner;\n{source}")),
+        ("app/src/inner.rs", source),
+        ("app/tests/it.rs", source),
+        ("near/Cargo.toml", near),
+        ("near/rustfmt.toml", "hard_tabs = true\n"),
+        ("near/src/lib.rs", source),
+    ] {
+        scratch.write(&format!("ws/{path}"), text);
+        scratch.write(&format!("cargo/{path}"), text);
+    }
+    let (ws, cargo) = (scratch.0.join("ws"), scratch.0.join("cargo"));
+    let sr = |args: &[&str]| {
+        let mut command = super::support::sr(&ws);
+        formatted(command.args(["--offline", "fmt"]).args(args), source.as_bytes())
+    };
+    let before = super::basics::tree(&ws);
+    let (code, _, error) = sr(&["--check"]);
+    assert_eq!((code, super::basics::tree(&ws)), (Some(1), before), "{error}");
+    let (code, _, error) = sr(&[]);
+    assert_eq!(code, Some(0), "{error}");
+    let oracle = super::cargo::consumer(&cargo, &scratch.0.join("home"))
+        .args(["fmt", "--all"])
+        .env("PATH", Path::new(pinned::sysroot()).join("bin"))
+        .output()
+        .unwrap();
+    assert!(oracle.status.success(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(super::basics::tree(&ws), super::basics::tree(&cargo));
+    scratch.write("ws/near/Cargo.toml", "[broken");
+    let (code, text, error) = sr(&["--stdin", "app/src"]);
+    let inner = fs::read_to_string(ws.join("app/src/inner.rs")).unwrap();
+    assert_eq!((code, text), (Some(0), inner), "{error}");
+    scratch.write("ws/near/Cargo.toml", near);
+    scratch.write("ws/near/rustfmt.toml", "hard_tabs = true\nindent_style = 'Visual'\n");
+    for (channel, expected, report) in [
+        (pinned::channel(), 1, "error[SR8202]: "),
+        ("stable", 0, "warning[SR8203]: "),
+    ] {
+        scratch.write("ws/rust-toolchain.toml", &toolchain(channel));
+        let (code, _, error) = sr(&["--check"]);
+        assert!(code == Some(expected) && error.contains(report), "{code:?}: {error}");
+    }
 }
 
 /// Contract: the native formatter reads each file with the edition of its crate, also Rust 2015 and 2018. A file
@@ -454,7 +521,6 @@ fn sr_fmt_formats_the_old_editions() {
         ("2018", "fn f(){m!(z\"a\");}\n", "fn f() {\n    m!(z\"a\");\n}\n"),
     ];
     let scratch = Scratch::new("fmt-editions");
-    scratch.root(&["util", "app"], NATIVE);
     let packages = [("util", "util/src/lib.rs"), ("app", "app/src/main.rs")];
     for ((edition, source, _), (package, file)) in old.into_iter().zip(packages) {
         let manifest = format!("[package]\nname = \"{package}\"\nedition = \"{edition}\"\n");
@@ -479,7 +545,7 @@ fn sr_fmt_formats_the_old_editions() {
 #[test]
 fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
     let scratch = Scratch::new("fmt-outside");
-    scratch.root(&["util"], NATIVE);
+    scratch.root(&["util"], "");
     scratch.write(
         "util/src/lib.rs",
         "#[path = \"../../tool/src/record.rs\"]\nmod record;\n\
@@ -511,7 +577,7 @@ fn sr_fmt_writes_a_file_behind_a_link_once() {
     use std::path::PathBuf;
 
     let (scratch, outside) = (Scratch::new("fmt-link"), Scratch::new("fmt-link-outside"));
-    scratch.root(&["app", "util"], NATIVE);
+    scratch.root(&["app", "util"], "");
     scratch.write("app/src/lib.rs", "mod outer;\nmod shared;\n");
     scratch.write("util/src/lib.rs", "mod shared;\n");
     scratch.write("util/src/shared.rs", "pub fn   shared() {}\n");
@@ -547,7 +613,7 @@ fn sr_fmt_writes_a_file_behind_a_link_once() {
 #[test]
 fn sr_fmt_formats_each_file_that_a_condition_selects() {
     let scratch = Scratch::new("fmt-conditional");
-    scratch.root(&["util"], NATIVE);
+    scratch.root(&["util"], "");
     scratch.write(
         "util/src/lib.rs",
         r##"#[cfg_attr(unix, path = "unix.rs")]
@@ -621,7 +687,6 @@ other! {
 #[test]
 fn a_broken_file_stops_only_itself() {
     let scratch = Scratch::new("fmt-broken");
-    scratch.root(&["util", "app"], NATIVE);
     let kept = "fn f() {\n    matches!(a, {..{;}});\n}\n";
     let layout = (format!("{kept}fn   g() {{}}\n"), format!("{kept}fn g() {{}}\n"));
     let files = [
@@ -698,7 +763,6 @@ fn a_broken_file_stops_only_itself() {
 #[test]
 fn a_warm_native_check_reads_only_the_changed_files() {
     let scratch = Scratch::new("fmt-warm");
-    scratch.root(&["util", "app"], NATIVE);
     scratch.write(
         "util/src/lib.rs",
         "mod broken;\nmod inner;\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
@@ -761,7 +825,7 @@ fn a_warm_native_check_reads_only_the_changed_files() {
 #[test]
 fn a_file_that_ignore_takes_keeps_its_text() {
     let scratch = Scratch::new("fmt-ignore");
-    scratch.root(&["util"], NATIVE);
+    scratch.root(&["util"], "");
     for (file, text) in [
         ("lib", "mod a;\nmod  out;\n"),
         ("a", "fn  a() {}\n"),
@@ -893,7 +957,7 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
         ),
     ];
     let nightly = Scratch::new("stdin-nightly");
-    nightly.root(&["util"], NATIVE);
+    nightly.root(&["util"], "");
     nightly.write("util/rustfmt.toml", &refused.map(|(line, ..)| line).join("\n"));
     let mut command = nightly.command(&["fmt", "--stdin", "util/src/lib.rs"]);
     let (code, text, error) = formatted(&mut command, flat.as_bytes());

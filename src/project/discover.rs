@@ -1052,9 +1052,6 @@ pub(crate) async fn buffer_settings(
         // No project selects a nightly toolchain for the file.
         return format_settings(cx, start.ancestors(), (None, false)).await.map(Some);
     };
-    if root.trial.is_some() {
-        return Err(vec![cargo_project(&root.dir)]);
-    }
     match *cx.get::<super::SelectsNative>(&root).await? {
         true => super::fmt::held(cx, &root, path).await.map(Some),
         false => Ok(None),
@@ -1146,7 +1143,10 @@ fn migration(refusal: rsc_fmt::Refusal, report: Diagnostic) -> Diagnostic {
             Migration::Reformat => "remove the key to take the native layout",
             Migration::Remove => "remove the key: it does not change the layout",
         })
-        .help("or select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`")
+        .help(
+            "or keep rustfmt: select it with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`, or run `cargo fmt` in \
+             a Cargo checkout",
+        )
 }
 
 pub(crate) const CLIPPY: ToolConfig = ToolConfig {

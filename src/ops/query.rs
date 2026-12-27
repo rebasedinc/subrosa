@@ -494,10 +494,10 @@ pub struct Fmt {
     pub warnings: Vec<Diagnostic>,
 }
 
-/// `sr fmt`: the format check of each crate root of the project containing `request.start`, with the formatter that
-/// `[format] engine` selects: the rustfmt of its toolchain, or the native one. Without `check`, it rewrites each file
-/// that drifts, then checks again. A file that the formatter cannot read stops no other file. Its crate root holds the
-/// error. With rustfmt, SR5001 when no store is configured.
+/// `sr fmt`: the format check of each crate root of the project containing `request.start`, with the native formatter, or
+/// with the rustfmt of its toolchain where `[format] engine` selects it. Without `check`, it rewrites each file that
+/// drifts, then checks again. A file that the formatter cannot read stops no other file. Its crate root holds the error.
+/// With rustfmt, SR5001 when no store is configured.
 pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> Answer<Fmt> {
     Session::found(runtime, request, async |session, root| {
         if *session.engine.get::<project::SelectsNative>(runtime, root).await? {

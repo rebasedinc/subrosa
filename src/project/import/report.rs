@@ -27,7 +27,7 @@ impl Class {
     pub(crate) fn of(code: &str) -> Option<Self> {
         match code {
             "SR1020" | "SR3002" | "SR3003" | "SR3014" | "SR5011" => Some(Self::Unsupported),
-            "SR3006" | "SR3009" | "SR3010" | "SR3011" | "SR3012" | "SR3015" => Some(Self::Boundary),
+            "SR3006" | "SR3009" | "SR3010" | "SR3011" | "SR3012" | "SR3015" | "SR8202" => Some(Self::Boundary),
             "SR3004" | "SR3008" | "SR4018" => Some(Self::Facility),
             "SR3005" => Some(Self::Defect),
             _ => None,

@@ -267,6 +267,18 @@ async fn chosen(
     }))
 }
 
+/// Whether the toolchain file of the Cargo checkout at `root` names a nightly channel. It reads no file above the root.
+pub(in crate::project) async fn selects_nightly(
+    r: &mut impl crate::engine::Reads,
+    root: &Path,
+) -> Result<bool, Failure> {
+    let file = chosen(r, (root, Some("")), RUSTUP, &mut Vec::new()).await?;
+    let toolchain = file.as_ref().map(Read::toolchain).transpose()?;
+    Ok((toolchain.as_ref())
+        .and_then(Toolchain::channel)
+        .is_some_and(|channel| channel.starts_with("nightly")))
+}
+
 /// Read only the root configuration that supplies imported lint flags. Never select a toolchain here.
 #[cfg(feature = "toolchain")]
 pub(in crate::project) async fn lint_flags(

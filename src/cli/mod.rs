@@ -836,15 +836,15 @@ async fn respond(
 
 /// The boundary of the trial (overview §3.3, "Trial"). In a Cargo checkout with no `subrosa.toml`, `check`, `build`,
 /// `test`, `run`, `doc`, unsharded `ci`, and `query --view skeleton` run as a trial. The Rust tools also use the trial
-/// selection. Only `toolchain pin` and `toolchain update` need native project files. `clean` removes the trial output. `init`
-/// and `import` give their own answer. Each command that needs no project runs as outside a project. Each other command
-/// needs native manifests, so it stops with SR1010 before machine admission and before any effect. `sr new`,
-/// `sr fmt --stdin`, and each subcommand of `sr editor` find their project from a path, so their handlers ask
-/// [`native`] at that path. A command that this table does not name stops with SR1010 until the owner of the boundary
-/// gives it a class.
+/// selection. Only `toolchain pin` and `toolchain update` need native project files. `clean` removes the trial output.
+/// `fmt` reads the Cargo files, and it lowers no trial. `init` and `import` give their own answer. Each command that needs
+/// no project runs as outside a project. Each other command needs native manifests, so it stops with SR1010 before machine
+/// admission and before any effect. `sr new` and each subcommand of `sr editor` find their project from a path, so their
+/// handlers ask [`native`] at that path. A command that this table does not name stops with SR1010 until the owner of the
+/// boundary gives it a class.
 async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> Result<(), Failed> {
     match command {
-        ["check" | "build" | "test" | "run" | "doc" | "clean" | "audit"]
+        ["check" | "build" | "test" | "run" | "doc" | "clean" | "audit" | "fmt"]
         | [
             "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"
             | "cargo" | "tool" | "toolchain",
@@ -863,7 +863,6 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         ["install"] if !parsed.args.is_empty() => Ok(()),
         ["uninstall"] | ["tool", "list" | "update" | "rollback"] => Ok(()),
         ["ci"] if !ci::sharded(parsed) => Ok(()),
-        ["fmt"] if parsed.flag("stdin") => Ok(()),
         ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),
         _ => native(runtime, Path::new(".")).await,
     }

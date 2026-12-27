@@ -1,5 +1,6 @@
 //! The native check of `sr fmt`: each crate root and each module file that it declares, formatted by rsc with the
-//! settings of the nearest rustfmt configuration up to the root. It runs where `[format] engine` selects `native`.
+//! settings of the nearest rustfmt configuration up to the root. It runs in each project whose `[format] engine` is not
+//! `rustfmt`. In a Cargo checkout it reads the Cargo files, and it lowers no trial.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -374,7 +375,7 @@ impl Query for Holder {
         let mut roots = Vec::new();
         for dir in path.ancestors() {
             let Ok(member) = dir.strip_prefix(&root.dir) else { break };
-            if cx.get::<FileDigest>(&dir.join(crate::MANIFEST)).await?.is_some() {
+            if cx.get::<FileDigest>(&dir.join(root.manifest())).await?.is_some() {
                 if let Some((name, crates)) = project::crates(cx, root, member).await? {
                     append_roots(cx.names(), (member, name, &crates), &mut roots);
                 }
@@ -468,7 +469,7 @@ type CrateRoot = (PathBuf, PathBuf, Edition, Format);
 
 /// The settings of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
 /// directory up to the root, as the editor reads it. The root `[toolchain] channel` decides whether nightly keys count.
-/// SR8202 for a key that the native formatter does not read.
+/// In a trial, the toolchain file of the root decides. SR8202 for a key that the native formatter does not read.
 pub(crate) async fn settings(
     cx: &mut impl Reads,
     root: &Root,
@@ -479,10 +480,14 @@ pub(crate) async fn settings(
         .dir
         .join(Path::new(shown).parent().unwrap_or_else(|| Path::new("")));
     let dirs = dir.ancestors().take_while(|parent| parent.starts_with(&root.dir));
-    let manifest = (root.native(), PathBuf::new(), role(root, Path::new("")));
-    let draft = cx.get::<Manifest>(&manifest).await?;
-    let toolchain = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.as_ref());
-    let nightly = project::nightly(toolchain).is_none();
+    let nightly = if root.trial.is_some() {
+        project::import::selects_nightly(cx, &root.dir).await?
+    } else {
+        let manifest = (root.native(), PathBuf::new(), role(root, Path::new("")));
+        let draft = cx.get::<Manifest>(&manifest).await?;
+        let toolchain = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.as_ref());
+        project::nightly(toolchain).is_none()
+    };
     project::format_settings(cx, dirs, (Some(project::syntax(edition)), nightly)).await
 }
 

@@ -28,10 +28,10 @@ pub(crate) use recipes::{fix_recipe, recipe};
 pub(crate) use report::{Class, Line, left, ordered, restated};
 use report::{Lines, legacy, line, row_line, setting, split, words};
 use ui::{Converted, Trybuild, cargo_test, trybuild};
-pub(in crate::project) use walk::CargoPaths;
 #[cfg(feature = "toolchain")]
 pub(in crate::project) use walk::lint_flags;
 use walk::{ALIASES, Inherited, Toolchain, set, sets, setters, variable_line, walk};
+pub(in crate::project) use walk::{CargoPaths, selects_nightly};
 pub(crate) use workspace::full;
 pub(super) use workspace::given_lints;
 use workspace::{
@@ -40,6 +40,7 @@ use workspace::{
 };
 
 use std::{
+    collections::BTreeSet,
     fmt::{self, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
@@ -52,6 +53,7 @@ use super::{
     rooted,
 };
 use crate::{
+    diagnostic::{Diagnostic, Severity},
     engine::{
         Cx, Failure, Query, Reads,
         inputs::{Home, PathKind, Probe, kind_value, unreadable},
@@ -64,6 +66,7 @@ use crate::{
     format::{lock, semver::Version, state::persist},
     model::Interner,
     source::CRATES_IO,
+    sys::fs::slashed,
 };
 
 /// The trial can also build a cargo-fuzz package outside the root workspace.
@@ -512,11 +515,7 @@ fn patches_text(
             }
             if !keys.insert(alias.clone()) {
                 report.push(
-                    crate::diagnostic::Diagnostic::error(
-                        "SR3005",
-                        format!("{origin}: duplicate native patch key `{alias}`"),
-                    )
-                    .into(),
+                    Diagnostic::error("SR3005", format!("{origin}: duplicate native patch key `{alias}`")).into(),
                 );
                 continue;
             }
@@ -1202,6 +1201,55 @@ pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), 
     Ok(())
 }
 
+/// Selects rustfmt in the root manifest of `translation` when the native formatter refuses a key of a rustfmt
+/// configuration of `packages`, so the project keeps its layout. SR8202 names each key, here and in the manifest.
+async fn keep_rustfmt(
+    r: &mut impl Reads,
+    (root, packages): (&Path, &[crate::engine::Value<Package>]),
+    translation: &mut Translation,
+) -> Result<(), Failure> {
+    let nightly = selects_nightly(r, root).await?;
+    let mut dirs = BTreeSet::new();
+    for package in packages {
+        let names = r.names().read();
+        let files = (package.crates.iter()).map(|krate| root.join(&package.dir).join(names.text(krate.path)));
+        dirs.extend(files.filter_map(|file| file.parent().map(Path::to_owned)));
+    }
+    let mut refused: Vec<Diagnostic> = Vec::new();
+    for dir in &dirs {
+        let above = dir.ancestors().take_while(|dir| dir.starts_with(root));
+        let Err(errors) = discover::format_settings(r, above, (None, nightly)).await else {
+            continue;
+        };
+        for error in errors {
+            // An error of another code stops rustfmt too, and `sr fmt` gives it.
+            if error.code == "SR8202" && !refused.contains(&error) {
+                refused.push(error);
+            }
+        }
+    }
+    let Some((_, text)) = translation.files.first_mut().filter(|_| !refused.is_empty()) else {
+        return Ok(());
+    };
+    text.push_str("\n[format]\n");
+    for mut diagnostic in refused {
+        // The manifest and the report name the file from the root.
+        if let Some(source) = diagnostic.source.take() {
+            let file = Path::new(&source.name);
+            let shown = slashed(file.strip_prefix(root).unwrap_or(file));
+            diagnostic.message = diagnostic.message.replace(&source.name, &shown);
+        }
+        writeln!(text, "# {} (SR8202).", diagnostic.message).unwrap_or_default();
+        diagnostic.severity = Severity::Warning;
+        diagnostic.labels.clear();
+        diagnostic.notes = vec!["the import selects rustfmt with `[format] engine = \"rustfmt\"`".to_owned()];
+        diagnostic.help.truncate(1);
+        translation.report.push(diagnostic.into());
+    }
+    text.push_str("engine = \"rustfmt\"\n");
+    Ok(())
+}
+
 /// Everything import reads from the Cargo workspace at an absolute root and its Cargo and rustup build configuration,
 /// with the variables of the environment. Gives the translation and each member package as Cargo lowers it, keyed by directory.
 /// `revisions` gives the full revision of each short `rev`.
@@ -1421,6 +1469,7 @@ pub(crate) async fn plan(
     )?;
     translation.report.extend(lines);
     (translation.report).extend(census(r, &root, (members, &packages), &whole).await?);
+    keep_rustfmt(r, (&root, &packages), &mut translation).await?;
     let packages = (members.iter())
         .map(|member| member.dir.clone())
         .zip(packages)

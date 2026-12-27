@@ -428,7 +428,6 @@ impl Exec<'_> {
             && self.lowering.backend_library(self.units, names, unit).is_none()
             && code.rustflags.is_empty()
             && !code.coverage
-            && self.entries.is_empty()
             && (!tool || code.linker.is_none())
             && crate::toolchain::lower::package_dir(names, u, None).0 != crate::toolchain::Symbol::ExternalRoot;
         plain.then_some(host)
@@ -495,6 +494,14 @@ impl Exec<'_> {
         action.u64(OBSERVATION);
         action.digest(&invocation);
         action.digest(&tree);
+        // Dep-info names no variable that rustc reads for itself, such as `RUSTC_BOOTSTRAP`. A path below the root counts
+        // by its place, so each checkout gives one key.
+        action.seq(&self.entries, |e, (name, value)| {
+            let place = Path::new(value).strip_prefix(&self.root);
+            e.bytes(&native::bytes(name));
+            e.tag(u8::from(place.is_ok()));
+            e.bytes(&native::bytes(place.map_or(value.as_os_str(), Path::as_os_str)));
+        });
         let key = action.finish();
         let mut expected = None;
         if !policy.offline && remote.available() {

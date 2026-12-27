@@ -349,13 +349,16 @@ fn oci_conflicts_verify_the_referenced_layer() {
 }
 /// A fresh store restores the exact library and object time. Missing or untrusted data can never become a local hit.
 /// Two empty stores must produce the same action and tree. A source outside the package must stay local.
+/// A root `[env]` that no code reads keeps the library shared, also with a path of the checkout. Another value of an entry
+/// takes no record, because rustc reads some variables, such as `RUSTC_BOOTSTRAP`, with no word about it.
 #[test]
 fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     use super::sources::util_lock;
     use std::fs;
+    const ENV: &str = "\n[env]\nHERE = { path = \"util\" }\nLEVEL = \"1\"\n";
     fn project(name: &str) -> Scratch {
         let s = Scratch::new(name);
-        s.root(&["util"], "");
+        s.root(&["util"], ENV);
         s.write("subrosa.lock", &util_lock(""));
         s.write("util/src/data", "answer");
         s.write("util/src/lib.rs", "pub const DATA: &[u8] = include_bytes!(\"data\");\n");
@@ -429,6 +432,9 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
             fs::metadata(restored).unwrap().modified().unwrap()
         );
     }
+    let other = project("team-env");
+    other.root(&["util"], &ENV.replace("\"1\"", "\"2\""));
+    assert!(output(&mut build(&other, &setting), 0).contains("\"compiled\":1,\"reused\":0"));
     output(&mut consumer.command(&["store", "verify"]), 0);
     let requests = log.lock().unwrap().len();
     assert!(output(&mut build(&consumer, &setting), 0).contains("\"compiled\":0,\"reused\":1"));

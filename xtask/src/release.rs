@@ -84,7 +84,7 @@ const CHECKS: &[Check] = &[
         name: "fuzz",
         jobs: &[(
             "x86_64-unknown-linux-gnu",
-            "family=c8a/cpu=16/ram=32/spot=false/env=rebased-ci",
+            "family=c8a/cpu=16/ram=32/volume=80gb/spot=false/env=rebased-ci",
             1,
         )],
         inputs: Inputs::Product(&["fuzz", "xtask/src/fuzz.rs"]),

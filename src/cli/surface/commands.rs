@@ -2518,8 +2518,7 @@ pub(super) const COMMANDS: &[Command] = &[
                     value: None,
                     values: &[],
                     repeatable: false,
-                    summary: "Keep outputs and records, and remove blobs and sources by age and budget, because CI \
-                              fetches them again",
+                    summary: "Keep only what the last builds used, so the store that a CI job saves does not grow",
                 }],
                 args: &[],
                 subcommands: &[],

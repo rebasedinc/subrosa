@@ -989,7 +989,7 @@ impl Store {
                 .flatten()
                 .take(65_536)
                 .flatten()
-                .filter_map(|entry| Some((head(&entry.path())?.1, entry.file_name())))
+                .filter_map(|entry| Some((head(&entry.path())?.2, entry.file_name())))
                 .collect();
             records.sort_unstable();
             records
@@ -1113,6 +1113,10 @@ pub(crate) const VIEWS: &str = "views-v1";
 /// demotion and `sr clean` take that directory in place of `target/` of the root.
 pub(crate) const TRIAL_OUT: &str = "out";
 
+/// The file beside the state of a workspace that marks a command whose state is lost, such as when another command saved
+/// first. No root holds the items of such a command, so the next sweep of `--ci` keeps each item.
+pub(crate) const UNSAVED: &str = "unsaved";
+
 /// The key, the invocation, and the record.
 fn decode_result(bytes: &[u8]) -> Option<(B3, B3, Recorded)> {
     let mut d = Decoder::new(record::open(bytes, RESULT)?);
@@ -1168,8 +1172,8 @@ fn drift(path: &Path) -> Option<Option<B3>> {
     d.rest().is_empty().then_some(drift)
 }
 
-/// The output directory and the invocation that the result record at `path` names, from its first 128 bytes.
-fn head(path: &Path) -> Option<(String, B3)> {
+/// The key, the output directory, and the invocation of the result record at `path`, from its first 128 bytes.
+fn head(path: &Path) -> Option<(B3, String, B3)> {
     let mut bytes = Vec::with_capacity(128);
     fs::File::open(path).ok()?.take(128).read_to_end(&mut bytes).ok()?;
     let [prefix @ .., current] = record::header(RESULT);
@@ -1178,9 +1182,7 @@ fn head(path: &Path) -> Option<(String, B3)> {
         return None;
     }
     let mut d = Decoder::new(rest);
-    d.digest()?;
-    let dir = d.str()?.to_owned();
-    Some((dir, d.digest()?))
+    Some((d.digest()?, d.str()?.to_owned(), d.digest()?))
 }
 
 /// An area of the notes of the store. A note holds a payload under a key, in place of the note before it. A note that

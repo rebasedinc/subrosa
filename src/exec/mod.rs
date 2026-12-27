@@ -450,12 +450,29 @@ impl Shared {
     }
 }
 
+/// What the last build of a request read when it failed ([`Cx::leave`]), so a sweep keeps each output that it used or
+/// made. A build that passes clears it.
+#[derive(Debug)]
+pub(crate) struct Attempt;
+
+impl Query for Attempt {
+    const NAME: &'static str = "Attempt";
+    const INPUT: bool = true;
+    type Key = <Built as Query>::Key;
+    type Value = ();
+
+    async fn compute(_: &mut Cx<'_>, _: &Self::Key) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
 impl Query for Built {
     const NAME: &'static str = "Built";
     type Key = (Root, Request, (Mode, PathBuf));
     type Value = Outcome;
 
-    async fn compute(cx: &mut Cx<'_>, (root, request, (mode, store)): &Self::Key) -> Result<Outcome, Failure> {
+    async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Outcome, Failure> {
+        let (root, request, (mode, store)) = key;
         report(cx, |report| report.fresh = true);
         let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
@@ -491,8 +508,11 @@ impl Query for Built {
             false => exec.docs.take().and_then(doc::Docs::ended),
         };
         let Some(docs) = docs.filter(|_| errors.is_empty()) else {
+            // With no memory for it, only a sweep of CI can cost the work of this build.
+            drop(cx.leave::<Attempt>(key).await);
             return Err(errors);
         };
+        cx.get::<Attempt>(key).await?;
         receipts(cx, &exec, previous.as_deref()).await;
         let named: Vec<(u32, Arc<Named>)> = (exec.done.iter().chain(&docs).enumerate())
             .filter(|(_, done)| done.as_ref().is_some_and(|done| done.diagnostics))

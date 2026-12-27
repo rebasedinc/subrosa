@@ -608,6 +608,14 @@ pub(crate) use persist;
 
 persist!(std::ops::Range<usize> { start, end });
 
+impl Persist for () {
+    fn encode(&self, _: &mut Writer<'_, impl Sink>) {}
+
+    fn decode(_: &mut Decoder<'_>) -> Option<Self> {
+        Some(())
+    }
+}
+
 impl Persist for bool {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
         e.bool(*self);

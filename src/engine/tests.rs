@@ -137,6 +137,44 @@ fn a_save_holds_only_the_kinds_that_its_load_takes() {
     });
 }
 
+/// `Final(i)`: `Sum(i)`, which each save keeps.
+struct Final;
+
+impl Query for Final {
+    const NAME: &'static str = "test-Final";
+    const KEPT: bool = true;
+    type Key = u64;
+    type Value = u64;
+
+    async fn compute(cx: &mut Cx<'_>, i: &u64) -> Result<u64, Failure> {
+        cx.get::<Sum>(i).await.map(|value| *value)
+    }
+}
+
+/// Contract: a request that no run reads in [`WINDOW`] revisions leaves the state, except the records of a query that
+/// keeps them, with each record that they read. A sweep of CI expires those too, and each fact that a run read in the
+/// window stays. Catches a store of CI that holds the outputs of a command which the jobs stopped running a year ago,
+/// and a sweep that removes the outputs of a command which each job runs. Oracle: by hand, the first revision reads
+/// the final value 0 and the sum 1, and each later one reads only the final value 2.
+#[test]
+fn a_request_that_no_run_reads_in_the_window_expires() {
+    let kinds = &[Kind::of::<Env>(), Kind::of::<Sum>(), Kind::of::<Final>()];
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let vars = env(&[("v0", "3"), ("v1", "5"), ("v2", "7")]);
+        let mut engine = Engine::new(runtime, vars.clone().into());
+        engine.get::<Final>(runtime, &0).await.unwrap();
+        engine.get::<Sum>(runtime, &1).await.unwrap();
+        for generation in 1..=u64::from(WINDOW) + 1 {
+            engine.get::<Final>(runtime, &2).await.unwrap();
+            let saved = engine.save(runtime, "test", generation, kinds).await.unwrap();
+            engine = load(runtime, saved, "test", kinds, vars.clone()).await.unwrap();
+        }
+        assert_eq!((engine.keys::<Final>(), engine.keys::<Sum>()), (vec![2, 0], vec![2, 0]));
+        engine.expire();
+        assert_eq!((engine.keys::<Final>(), engine.keys::<Sum>()), (vec![2], vec![2]));
+    });
+}
+
 /// Contract (differential test): the engine is saved and loaded after
 /// each edit. After any sequence of edits, a fact from this engine equals the
 /// same fact computed from nothing. Catches a dependency that is not recorded

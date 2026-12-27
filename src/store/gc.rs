@@ -784,8 +784,8 @@ pub(crate) struct Roots {
     pub(crate) idle: Vec<Idle>,
     /// The ID of each workspace whose `root` file names a project that exists.
     pub(crate) workspaces: FastSet<String>,
-    /// Whether the state of such a workspace did not read. Then each item that a root can hold is live, until the
-    /// workspace is [`IDLE`].
+    /// Whether the state of such a workspace did not read, or a sweep with `ci` cannot trust it. Then each item that a
+    /// root can hold is live, until the workspace is [`IDLE`].
     pub(crate) unread: bool,
     /// Whether the slots of each live root are live too.
     pub(crate) slots: bool,
@@ -1077,13 +1077,20 @@ struct Item {
 }
 
 impl Item {
-    fn expired(&self, rooted: bool, now: i64) -> bool {
-        self.gone || (!rooted && now.saturating_sub(self.changed) > self.class.age())
+    /// Whether a sweep takes the item also within the budget: no root holds it, and it is older than its class. With
+    /// `ci` it goes at any age, because a restore gives each file of the store a new change time. Notes, slots, and git
+    /// caches have no root, so each of them keeps its age.
+    fn expired(&self, (roots, ci): (&Roots, bool), rooted: bool, now: i64) -> bool {
+        let unused = ci
+            && (self.batched || matches!(self.class, Class::Staging | Class::Abandoned))
+            && !roots.unread
+            && !roots.items.contains_key(&self.name);
+        self.gone || unused || (!rooted && now.saturating_sub(self.changed) > self.class.age())
     }
 
     /// The newest last use of a root that holds the item, else its change time, and whether a root holds it. With
-    /// `ci`, no root holds a source or a blob. An invocation record also serves each output that no root holds, so its
-    /// change time counts too.
+    /// `ci`, the budget takes a source or a blob first, so no root counts for it. An invocation record also serves each
+    /// output that no root holds, so its change time counts too.
     fn used(&self, roots: &Roots, ci: bool) -> (i64, bool) {
         let free = ci && matches!(self.class, Class::Sources | Class::Blobs);
         let root = |name: &String| roots.items.get(name).copied().filter(|_| !free);
@@ -1525,7 +1532,7 @@ impl Scanning<'_> {
             let (path, name) = (out.join(&entry), format!("out/{entry}"));
             let changed = crate::sys::fs::metadata(&path).map_or(0, |metadata| metadata.changed());
             let gone = cut.contains(&name);
-            let live = (self.ci || self.rooted(&name) || self.fresh(changed)) && !gone;
+            let live = (self.rooted(&name) || self.fresh(changed)) && !gone;
             if live {
                 outputs.insert(name.clone());
             } else if !self.roots.items.contains_key(&name) {
@@ -1542,21 +1549,20 @@ impl Scanning<'_> {
         // record of a cut operation goes at once.
         let mut invocations = FastSet::default();
         let mut owners: FastMap<String, (Vec<String>, i64)> = FastMap::default();
+        let mut passes = FastMap::default();
         for entry in &listed {
-            let path = results.join(entry);
+            let (path, name) = (results.join(entry), format!("{}/{entry}", area_name(&results)));
             let head = super::head(&path);
             let gone = records.contains(entry);
-            let live = !gone && (self.ci || head.as_ref().is_some_and(|(dir, _)| outputs.contains(dir)));
-            self.scan.add(
-                &path,
-                format!("{}/{entry}", area_name(&results)),
-                Class::Outputs,
-                (!gone, live, gone),
-            );
-            if let (Some(item), Some((dir, invocation))) = (self.scan.items.last_mut(), head) {
+            let live = !gone && (self.rooted(&name) || head.as_ref().is_some_and(|(_, dir, _)| outputs.contains(dir)));
+            let at = self.scan.items.len();
+            self.scan.add(&path, name, Class::Outputs, (!gone, live, gone));
+            if let (Some(item), Some((result, dir, invocation))) = (self.scan.items.last_mut(), head) {
                 let key = invocation.hex().digits(super::NAME).to_owned();
                 if live {
                     invocations.insert(key.clone());
+                } else if self.ci && !gone && dir.is_empty() {
+                    passes.insert(result, (at, key.clone()));
                 }
                 let (dirs, newest) = owners.entry(key).or_default();
                 dirs.push(dir.clone());
@@ -1564,11 +1570,27 @@ impl Scanning<'_> {
                 item.owners.push(dir);
             }
         }
+        // A pass has no output, so no state holds it. The note of its test holds the 32 bytes of its key.
+        for area in [super::HISTORY_NOTES, super::LIST_NOTES] {
+            let notes = self.store.root.join(area);
+            for entry in self.scan.entries(&notes) {
+                if passes.is_empty() {
+                    break;
+                }
+                // A note that does not read gives its test no pass.
+                for key in fs::read(notes.join(entry)).unwrap_or_default().array_windows() {
+                    if let Some((at, invocation)) = passes.remove(&crate::digest::B3::from_bytes(*key)) {
+                        self.scan.items[at].live = true;
+                        invocations.insert(invocation);
+                    }
+                }
+            }
+        }
         let invoked = self.store.area("invocations", super::INVOCATION);
         for entry in self.scan.entries(&invoked) {
             let (path, name) = (invoked.join(&entry), format!("{}/{entry}", area_name(&invoked)));
             // A saved build can name an invocation even when it has no result record.
-            let live = self.ci || invocations.contains(&entry) || self.rooted(&name);
+            let live = invocations.contains(&entry) || self.rooted(&name);
             self.scan.add(&path, name, Class::Outputs, (true, live, false));
             // A lookup finds a result only through this record, so it goes after the newest one.
             if let (Some(item), Some((dirs, newest))) = (self.scan.items.last_mut(), owners.remove(&entry)) {
@@ -1624,10 +1646,7 @@ impl Scanning<'_> {
                     self.scan.add(&path, name, Class::Staging, (false, live, false));
                     continue;
                 }
-                let live = match class {
-                    Class::Outputs => self.ci || self.rooted(&name),
-                    _ => !self.ci && self.rooted(&name),
-                };
+                let live = (class == Class::Outputs || !self.ci) && self.rooted(&name);
                 // A `.last` file names the view of its workspace, and goes when no workspace holds it.
                 let (batched, gone) = (!entry.ends_with(".last"), gone.contains(&name));
                 self.scan.add(&path, name, class, (batched, live, gone));
@@ -1830,16 +1849,17 @@ impl Scanning<'_> {
             if self.workspaces.contains(workspace) {
                 for entry in self.scan.entries(&dir) {
                     let (path, name) = (dir.join(&entry), format!("state/{workspace}/{entry}"));
-                    // The state of another build of subrosa roots nothing.
+                    let held = self.roots.items.contains_key(name.trim_end_matches(".lock"));
+                    // The state of another build of subrosa roots nothing. The mark of a lost state ends with the sweep
+                    // of `--ci` that read it.
                     let (class, live) = match () {
                         () if temporary(&entry) => (Class::Staging, self.recent(&path)),
-                        () if entry.starts_with("state-") && self.roots.items.contains_key(&name) => {
-                            (Class::Logs, true)
-                        }
-                        () if entry.starts_with("state-") => (Class::Abandoned, false),
+                        () if entry == super::UNSAVED => (Class::Staging, false),
+                        () if entry.starts_with("state-") && !held => (Class::Abandoned, false),
                         () => (Class::Logs, true),
                     };
-                    self.scan.add(&path, name, class, (false, live, false));
+                    let gone = self.ci && entry == super::UNSAVED;
+                    self.scan.add(&path, name, class, (false, live, gone));
                 }
                 continue;
             }
@@ -1995,8 +2015,9 @@ impl Store {
     /// Runs one sweep: it removes the batches whose operations ended, then each item that no root holds and that is
     /// older than its class, then the items of the oldest use until the store is at most `target` bytes. Before an item
     /// that an idle root holds, each idle root of its use is demoted (disk spec D7). No live item goes. Records, notes,
-    /// slots, git caches, staging, and abandoned data go at once. Each other item goes in a new batch. The caller holds
-    /// the lock of the sweep, and no operation.
+    /// slots, git caches, staging, and abandoned data go at once. Each other item goes in a new batch. With `ci`, an item
+    /// goes when no root holds it, at any age, and the target takes only sources and blobs. The caller holds the lock of
+    /// the sweep, and no operation.
     pub(crate) fn sweep(
         &self,
         roots: &Roots,
@@ -2019,7 +2040,7 @@ impl Store {
         let working = scan.working(roots, ci, now);
         let removal = |item: &Item| {
             let (used, rooted) = item.used(roots, ci);
-            (item.live, !item.expired(rooted, now), used)
+            (item.live, !item.expired((roots, ci), rooted, now), used)
         };
         let order = scan.order(removal);
         #[cfg(target_os = "macos")]
@@ -2251,7 +2272,7 @@ impl Store {
                 (
                     item.class != Class::Staging,
                     item.live || rooted,
-                    !item.expired(rooted, now),
+                    !item.expired((roots, false), rooted, now),
                     used,
                 )
             });
@@ -2379,8 +2400,8 @@ impl Store {
             true => (ready.iter())
                 .filter(|name| name.starts_with(&results))
                 .filter_map(|name| Some((name, super::head(&self.root.join(name))?)))
-                .filter(|(_, (dir, _))| rooted(dir))
-                .flat_map(|(name, (_, invocation))| {
+                .filter(|(_, (_, dir, _))| rooted(dir))
+                .flat_map(|(name, (.., invocation))| {
                     [
                         name.clone(),
                         format!("{invocations}/{}", invocation.hex().digits(super::NAME)),

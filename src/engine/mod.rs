@@ -737,6 +737,25 @@ impl Cx<'_> {
         Ok(value)
     }
 
+    /// Gives the input `Q` at `key` each value that this computation read so far. A computation that fails saves no
+    /// value of its own, so the state holds what it read through `Q`, until a later run reads `Q`.
+    pub(crate) async fn leave<Q: Query<Value = ()>>(&mut self, key: &Q::Key) -> Result<(), Failure> {
+        let id = self.engine.node::<Q>(self.runtime, key)?;
+        let mut seen = model::BitSet::new(self.engine.records.len());
+        let read: Vec<NodeId> = (self.deps.iter().copied())
+            .filter(|&read| self.engine.records[read].valued() && seen.insert(read))
+            .collect();
+        publish(
+            self.engine,
+            self.runtime,
+            id,
+            Ok(()),
+            (&read, Vec::new(), None),
+            (false, None),
+        )
+        .await
+    }
+
     /// The value of the input `Q` at `key`, read again now and recorded as a dependency: for an input that this
     /// computation changed. A value that this run read before the change is stale, and the next run must compare with
     /// the new one. The run wrote the path of the input itself, so a later change of it is no change of another writer.
@@ -2077,10 +2096,10 @@ impl Engine {
     }
 
     /// Drops from the next save each record whose key, after the name of its query, starts with the encoding of one of
-    /// `prefixes`: the records of a request that no later read can use. Each record of a
-    /// query that keeps its records stays, with each record that it reads. A key encoding is prefix-free in each part,
-    /// so the prefix of a key tuple matches the keys that hold its parts first.
-    pub(crate) fn forget(&mut self, prefixes: &[impl Persist]) {
+    /// `prefixes`: the records of a request that no later read can use. A record that another one reads stays. A record
+    /// of a query that keeps its records goes only with `kept`. A key encoding is prefix-free in each part, so the
+    /// prefix of a key tuple matches the keys that hold its parts first.
+    pub(crate) fn forget(&mut self, prefixes: &[impl Persist], kept: bool) {
         if prefixes.is_empty() {
             return;
         }
@@ -2092,6 +2111,7 @@ impl Engine {
             })
             .collect();
         let forgotten: Vec<NodeId> = (self.records.iter_enumerated())
+            .filter(|(_, record)| kept || !self.kinds[usize::from(record.kind)].kept)
             .filter(|(_, record)| {
                 let mut d = Decoder::new(self.keys.resolve(record.key));
                 d.str().is_some() && prefixes.iter().any(|prefix| d.rest().starts_with(prefix))
@@ -2103,9 +2123,29 @@ impl Engine {
         }
     }
 
-    /// Which records a save keeps: each with a value that a run verified in the last
-    /// [`WINDOW`] revisions and that [`Engine::forget`] did not mark, or of a query that keeps its records, then each
-    /// record that a kept record reads, and only those whose dependencies it keeps. Each is of a kind that `table` writes. An unverified record keeps its last
+    /// Drops each value that no run verified in the last [`WINDOW`] revisions and that no newer value reads, also of a
+    /// query that keeps its records.
+    pub(crate) fn expire(&mut self) {
+        let mut newer = model::BitSet::new(self.records.len());
+        let mut reading: Vec<NodeId> = (self.records.iter_enumerated())
+            .filter(|(_, record)| (record.last()).is_some_and(|last| self.revision - last.verified_at < WINDOW))
+            .map(|(id, _)| id)
+            .collect();
+        while let Some(id) = reading.pop() {
+            if newer.insert(id)
+                && let Some(last) = self.records[id].last()
+            {
+                reading.extend_from_slice(&self.deps[last.deps.range()]);
+            }
+        }
+        for id in Id::range(self.records.len()).filter(|&id| !newer.contains(id)) {
+            self.records[id].value = Slot::Empty;
+        }
+    }
+
+    /// Which records a save keeps: each that [`Engine::forget`] did not mark, with a value that a run verified in the
+    /// last [`WINDOW`] revisions or of a query that keeps its records. Then each record that a kept record reads, and
+    /// only those whose dependencies it keeps. Each is of a kind that `table` writes. An unverified record keeps its last
     /// verified revision. A later run checks each change since that revision. Thus a build and a query of one workspace
     /// each keep the facts of the other, and a request that no run reads in the window leaves the state. A failed record
     /// counts as the record of its last value.
@@ -2116,9 +2156,8 @@ impl Engine {
         for record in self.records.iter() {
             cooperate(turn).await;
             kept.push(record.last().is_some_and(|last| {
-                let recent = (!record.forgotten && self.revision - last.verified_at < WINDOW)
-                    || self.kinds[usize::from(record.kind)].kept;
-                recent && known(record)
+                let recent = self.revision - last.verified_at < WINDOW || self.kinds[usize::from(record.kind)].kept;
+                !record.forgotten && recent && known(record)
             }));
         }
         // When every record stays, every dependency stays too.

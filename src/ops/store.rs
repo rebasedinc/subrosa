@@ -19,8 +19,9 @@ use crate::{
 static PASS: rt::Mutex<()> = rt::Mutex::new(());
 
 /// One sweep of the store that the machine keys of `request` name. It waits for a sweep that
-/// runs. With `ci`, each output and record stays, and each blob and source goes by its age and the budget. SR5001 when
-/// no store is configured, SR1016 for a budget key that does not read, and SR5002 when the store fails.
+/// runs. With `ci`, it keeps what the last builds of each workspace used, and the rest goes at any age. The budget then
+/// takes only blobs and sources. SR5001 when no store is configured, SR1016 for a budget key that does not read, and
+/// SR5002 when the store fails.
 pub async fn gc(runtime: &rt::Context, request: &Request<'_>, ci: bool) -> Answer<Swept> {
     let machine = match machine_of(runtime, request).await {
         Ok(machine) => machine,
@@ -57,7 +58,7 @@ pub async fn gc(runtime: &rt::Context, request: &Request<'_>, ci: bool) -> Answe
 
 /// Sweeps a store whose caller holds the sweep lock. The worker checks for an interrupt at each item.
 async fn sweep(runtime: &rt::Context, store: Store, budget: Budgets, env: &Variables, ci: bool) -> io::Result<Swept> {
-    let mut roots = roots(runtime, &store, env).await;
+    let mut roots = roots(runtime, &store, env, ci).await;
     let (filesystem, _) = crate::sys::fs::free(store.root())?;
     let target = move |_, working| budget.budget(filesystem, Some(working)) / 5 * 4;
     runtime
@@ -196,7 +197,7 @@ pub(super) async fn headroom(
         });
         let mut waiting = 0;
         if lost.await >= wanted / 4 && !crate::sys::fs::held(&store.gc("run")) {
-            let mut roots = roots(runtime, store, request.env).await;
+            let mut roots = roots(runtime, store, request.env, false).await;
             // The next compile of a live workspace writes its slots again.
             roots.slots = !below;
             let (held, short) = (store.clone(), wanted.saturating_mul(2).saturating_sub(left));
@@ -277,7 +278,7 @@ async fn evict(
             let asked = room.asked();
             if asked || due {
                 let target = (most / 10 * 9).min(estimate.saturating_sub(lacks));
-                let mut roots = roots(runtime, store, request.env).await;
+                let mut roots = roots(runtime, store, request.env, false).await;
                 // As in the sweep before a command: the next compile of a live workspace writes its slots again.
                 roots.slots = !asked && free >= budget.free(filesystem) / 4;
                 grown = store.growing();
@@ -324,7 +325,7 @@ pub async fn stats(runtime: &rt::Context, request: &Request<'_>) -> Answer<Stats
         return Answer::failed(vec![error.help("set the `store` key to a directory")]);
     };
     let store = Store::new(root);
-    let mut roots = roots(runtime, &store, request.env).await;
+    let mut roots = roots(runtime, &store, request.env, false).await;
     let filesystem = match crate::sys::fs::free(store.root()) {
         Ok((filesystem, _)) => filesystem,
         Err(error) => return Answer::failed(vec![failed(&error)]),
@@ -440,8 +441,9 @@ fn mismatched(mismatch: &Mismatch) -> Diagnostic {
 /// and each item that the last project file of its editor names. Then each component and file that such a view of a
 /// toolchain holds, with the last use of the view. The state file of each workspace that exists stays. A workspace whose
 /// activity lock a command holds is live, and keeps its items. Each other one is idle, also past 7 days, and a demotion
-/// can take it (disk spec D7).
-async fn roots(runtime: &rt::Context, store: &Store, env: &Variables) -> Roots {
+/// can take it (disk spec D7). With `ci`, each root holds its items as a live one does. Then each other item goes, so
+/// each item stays when no state can name what the last commands used ([`Roots::unread`]).
+async fn roots(runtime: &rt::Context, store: &Store, env: &Variables, ci: bool) -> Roots {
     let held = store.clone();
     let (workspaces, real) = runtime.blocking(0, move || held.workspaces()).await;
     let (mut roots, build) = (Roots::default(), crate::store::build());
@@ -460,18 +462,24 @@ async fn roots(runtime: &rt::Context, store: &Store, env: &Variables) -> Roots {
             .extend(store.item_at(real.as_deref(), &path).map(|state| (state, used)));
         let state = store.root().join("state").join(&id);
         roots.workspaces.insert(id);
-        let live = crate::store::active(&state);
-        if !live {
+        let active = crate::store::active(&state);
+        roots.unread |= ci && state.join(crate::store::UNSAVED).exists();
+        if !active {
             roots.idle.push(Idle { used, state, target });
         }
-        if !live && now.saturating_sub(used) > crate::store::IDLE {
+        if !active && now.saturating_sub(used) > crate::store::IDLE {
             continue;
         }
+        let live = active || ci;
         for name in held {
             roots.hold(name, used, live);
         }
         match load(runtime, &path, &build, env).await {
             Ok(Some(mut engine)) => {
+                if ci {
+                    // A CI job saves no `target/`, so no program there needs the outputs of an old build.
+                    engine.expire();
+                }
                 let watched = reached(runtime, &mut engine).await;
                 // A large state drops on a worker, off the root.
                 runtime.release(engine).await;
@@ -485,6 +493,9 @@ async fn roots(runtime: &rt::Context, store: &Store, env: &Variables) -> Roots {
             Err(()) => roots.unread = true,
         }
     }
+    // A command can stop before its build, in a new checkout, after an update of subrosa, or after a move of the store.
+    // The outputs in the store are then of builds that no state shows.
+    roots.unread |= ci && !roots.items.keys().any(|name| name.starts_with("out/"));
     // A view of a toolchain holds the components that its lock names, and their files.
     let areas = ["sysroots", "borrowed"].map(|area| format!("{}/{area}/", crate::store::TOOLCHAINS));
     let views: Vec<(PathBuf, i64, bool)> = (roots.items.iter())
@@ -528,13 +539,17 @@ fn strings(json: &[u8]) -> Vec<String> {
     found
 }
 
-/// A saved build names its invocations even when an impure action could publish no result record.
+/// Each path that the state `engine` names. A saved build names its invocations even when an impure action could publish
+/// no result record. It also names its outputs, because a later build that failed read other ones for the same actions.
 pub(super) async fn reached(runtime: &rt::Context, engine: &mut Engine) -> Vec<PathBuf> {
     let mut paths = engine.watched();
     for key in engine.keys::<crate::exec::Built>() {
         if let Some(build) = engine.saved::<crate::exec::Built>(runtime, &key).await {
             let store = Store::new(key.2.1);
-            paths.extend(build.done().map(|done| store.invocation_path(&done.invocation)));
+            for done in build.done().chain(build.docs.iter().flatten()) {
+                paths.push(store.invocation_path(&done.invocation));
+                paths.extend((!done.dir.is_empty()).then(|| store.path(&done.dir)));
+            }
         }
     }
     paths

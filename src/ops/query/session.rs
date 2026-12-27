@@ -1826,30 +1826,34 @@ impl Session {
         let writer = runtime
             .blocking(0, move || held.and_then(|()| StateWriter::take(target, seen)))
             .await;
+        // The workspace whose state this root took for its first run, with that state file.
+        let former = match &self.state {
+            State::Loaded(loaded) if *loaded != path => (self.storage.workspace(loaded)).map(|dir| (dir, loaded)),
+            _ => None,
+        };
         // Only the writer prepares a new state. A stale session still maintains the workspace location for sweeps.
         let pending = match writer {
             Ok(Some(writer)) => {
                 let superseded = crate::exec::superseded(&mut self.engine, runtime).await;
-                self.engine.forget(&superseded);
-                let bytes = self
-                    .engine
+                self.engine.forget(&superseded, false);
+                // No run of this root reads a build of the other one, so this state must not hold the outputs of it.
+                if let Some((dir, _)) = former {
+                    self.engine.forget(&[dir.to_path_buf()], true);
+                }
+                (self.engine)
                     .save(runtime, &self.storage.build, next, project::QUERIES)
                     .await
-                    .ok()?;
-                Some((writer, bytes))
+                    .ok()
+                    .map(|bytes| (writer, bytes))
             }
             Ok(None) => None,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
             Err(error) => return Some(unsaved(&path, &error, None)),
         };
         // The state of a former root that this root holds now is obsolete. The state of a workspace around
         // this one is not.
-        let obsolete = match &self.state {
-            State::Loaded(loaded) if *loaded != path && self.storage.inside(loaded, &root.dir) => {
-                Some((loaded.clone(), self.storage.seen(loaded)))
-            }
-            _ => None,
-        };
+        let obsolete = (former.filter(|(dir, _)| dir.starts_with(&root.dir)))
+            .map(|(_, loaded)| (loaded.clone(), self.storage.seen(loaded)));
         let store = self.storage.store.clone().unwrap_or_default();
         // The `root` file names the root of the workspace, so a sweep finds its state. The `out` file of a
         // trial names its output directory, which a demotion takes in place of `target/`.
@@ -1858,12 +1862,16 @@ impl Session {
         let size = pending.as_ref().map_or(0, |(_, bytes)| bytes.len());
         runtime
             .blocking(size, move || {
-                let saved = pending.is_some();
-                if let Some((writer, bytes)) = pending
-                    && let Err((error, remains)) = writer.replace(&bytes)
+                let written = pending.map(|(writer, bytes)| writer.replace(&bytes));
+                let saved = matches!(written, Some(Ok(())));
+                if !saved {
+                    // Without the mark, a sweep of CI can cost the work of this command.
+                    drop(fs::File::create(file.with_file_name(crate::store::UNSAVED)));
+                }
+                if let Some(Err((error, remains))) = written
+                    && error.kind() != io::ErrorKind::WouldBlock
                 {
-                    return (error.kind() != io::ErrorKind::WouldBlock)
-                        .then(|| unsaved(&path, &error, remains.as_deref()));
+                    return Some(unsaved(&path, &error, remains.as_deref()));
                 }
                 // A store with no cache directory tag costs only its copy in a backup.
                 crate::sys::fs::tag(&store).unwrap_or_default();

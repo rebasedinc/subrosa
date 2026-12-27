@@ -2038,6 +2038,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::Severity>(),
     Kind::of::<crate::exec::Sourced>(),
     Kind::of::<crate::exec::Built>(),
+    Kind::of::<crate::exec::Attempt>(),
     Kind::of::<crate::exec::Recall>(),
     Kind::of::<crate::exec::Retained>(),
     Kind::of::<crate::exec::Materialized>(),

@@ -75,9 +75,9 @@ impl Storage {
             .and_then(|(.., seen)| *seen)
     }
 
-    /// Whether the workspace of the candidate state file `path` is `root` or below it.
-    pub(super) fn inside(&self, path: &Path, root: &Path) -> bool {
-        (self.seen.iter()).any(|(seen, dir, _)| *seen == path && dir.starts_with(root))
+    /// The directory of the workspace of the candidate state file `path`.
+    pub(super) fn workspace(&self, path: &Path) -> Option<&Path> {
+        (self.seen.iter()).find_map(|(seen, dir, _)| (seen == path).then_some(&**dir))
     }
 }
 

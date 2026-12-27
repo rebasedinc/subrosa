@@ -1666,16 +1666,7 @@ fn a_workspace_that_no_command_used_for_7_days_holds_nothing() {
     let swept = scratch.sr(&["store", "gc", "--set", "store-size=0"]);
     assert_eq!(swept.status.code(), Some(0));
     assert_eq!(scratch.outputs(), Vec::<PathBuf>::new());
-    let state = scratch.0.join("store").join("state");
-    let states: Vec<PathBuf> = (fs::read_dir(&state).unwrap().flatten())
-        .flat_map(|dir| fs::read_dir(dir.path()).unwrap().flatten())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("state-"))
-        })
-        .collect();
-    assert_eq!(states.len(), 1);
+    assert_eq!(states(&scratch).len(), 1);
     assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
     let program = format!("app{}", std::env::consts::EXE_SUFFIX);
     let linked: Vec<_> = (scratch.outputs().iter())
@@ -1683,12 +1674,166 @@ fn a_workspace_that_no_command_used_for_7_days_holds_nothing() {
         .collect();
     let placed = fs::read(scratch.0.join("target/debug").join(&program)).unwrap();
     assert!(linked == [placed], "`target/` keeps the program of the removed outputs");
-    let root = (fs::read_dir(&state).unwrap().flatten())
-        .map(|dir| dir.path().join("root"))
-        .next()
-        .unwrap();
+    let root = state_of(&scratch, &scratch.0).join("root");
     let age = fs::metadata(root).unwrap().modified().unwrap().elapsed().unwrap();
     assert!(age < std::time::Duration::from_secs(3_600), "{age:?}");
+}
+
+/// The state file of each workspace of the store, without its lock.
+fn states(scratch: &Scratch) -> Vec<PathBuf> {
+    (fs::read_dir(scratch.0.join("store/state")).unwrap().flatten())
+        .flat_map(|dir| fs::read_dir(dir.path()).unwrap().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_none())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("state-"))
+        .collect()
+}
+
+/// Runs `sr store gc --ci`, as a CI job does before it saves the store.
+fn ci_sweep(scratch: &Scratch) {
+    assert_eq!(scratch.sr(&["store", "gc", "--ci"]).status.code(), Some(0));
+}
+
+/// Contract: `sr store gc --ci` keeps what the last builds of a workspace used, and removes each other output and record
+/// at any age. So the store that a CI job saves does not grow with each push, and the next job runs nothing again.
+/// Catches a sweep that keeps the outputs, the records, or the passes of earlier pushes, and a sweep that removes one
+/// that the last build used. It also catches a second workspace of the job that keeps them: one below the first that
+/// builds nothing, and whose first run starts from the state of the first. Oracle: the fixture, by hand. Each job tests
+/// and builds after an edit of `util`, so each one leaves the same number of outputs, results, and invocations as the
+/// first job. A second run of the last job compiles nothing, and it reuses the pass of each of the two cases.
+#[test]
+fn a_ci_sweep_keeps_only_what_the_last_builds_used() {
+    let scratch = Scratch::new("ci-sweep");
+    let push = |greeting: &str| {
+        let tests = "#[test]\nfn greets() {\n    assert!(!greet().is_empty());\n}\n\n#[test]\nfn adds() {\n    \
+                     assert_eq!(1 + 1, 2);\n}\n";
+        let text = format!("pub fn greet() -> &'static str {{\n    \"{greeting}\"\n}}\n\n{tests}");
+        scratch.write("util/src/lib.rs", &text);
+        age(&scratch.0.join("util"));
+    };
+    let two = worktree_two(&scratch);
+    let job = || {
+        let tested = scratch.sr(&["test", "--format", "json"]);
+        assert_eq!(tested.status.code(), Some(0));
+        let built = scratch.sr(&["build", "--format", "json"]);
+        assert_eq!(built.status.code(), Some(0));
+        let queried = scratch
+            .command(&["query", "toolchain"])
+            .current_dir(&two)
+            .output()
+            .unwrap();
+        assert_eq!(queried.status.code(), Some(0));
+        ci_sweep(&scratch);
+        String::from_utf8([tested.stdout, built.stdout].concat()).unwrap()
+    };
+    let held = || {
+        let mut held: Vec<(String, usize)> = (fs::read_dir(scratch.0.join("store")).unwrap().flatten())
+            .map(|area| (area.file_name().to_string_lossy().into_owned(), area.path()))
+            .filter(|(name, _)| ["out", "results", "invocations"].contains(&name.split('-').next().unwrap()))
+            .map(|(name, path)| (name, fs::read_dir(path).unwrap().count()))
+            .collect();
+        held.sort();
+        held
+    };
+    push("one");
+    job();
+    let first = held();
+    assert_eq!(first.len(), 3, "{first:?}");
+    for greeting in ["two", "three"] {
+        push(greeting);
+        job();
+        assert_eq!(held(), first, "after the push of `{greeting}`");
+    }
+    let again = job();
+    let ran = |record: &&str| Json::parse(record).get("compiled") != &Json::Number(0);
+    let builds = records(&again, "build");
+    assert_eq!(
+        (builds.len(), builds.iter().filter(|build| ran(build)).count()),
+        (2, 0),
+        "{again}"
+    );
+    let cases = records(&again, "case");
+    let reused = |case: &&str| Json::parse(case).get("reused") != &Json::Null;
+    assert_eq!(
+        (cases.len(), cases.iter().filter(|case| reused(case)).count()),
+        (2, 2),
+        "{again}"
+    );
+}
+
+/// Contract: after a build that fails, `sr store gc --ci` keeps what that build used or made, and what the last build
+/// that passed used. So the job that corrects the error compiles only the crate with the error. A next build that
+/// passes ends the claim of the failed one. Catches a sweep that removes the library that a failed build compiled, one
+/// that removes the outputs of the last build that passed, and a failed build that holds its outputs for good. Oracle:
+/// the fixture: `app` has the error, and `util` compiles before it.
+#[test]
+fn a_ci_sweep_after_a_failed_build_keeps_its_work() {
+    let scratch = Scratch::new("ci-failed");
+    let build = || {
+        let built = scratch.sr(&["check"]);
+        ci_sweep(&scratch);
+        (built.status.code(), summary(&built))
+    };
+    let counts = |ran, reused| (Some(0), format!("profile=dev · {ran} compiled, {reused} reused\n"));
+    let util = fs::read_to_string(scratch.0.join("util/src/lib.rs")).unwrap();
+    let app = fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap();
+    let edit = |count: u8, app: &str| {
+        scratch.write("util/src/lib.rs", &format!("{util}pub const EDIT: u8 = {count};\n"));
+        scratch.write("app/src/main.rs", app);
+    };
+    let wrong = "fn main() {\n    let _: u8 = util::greet();\n}\n";
+    edit(1, &app);
+    assert_eq!(build(), counts(2, 0));
+    let passed = scratch.outputs();
+    edit(2, wrong);
+    assert_eq!(build().0, Some(1));
+    edit(2, &app);
+    assert_eq!(build(), counts(1, 1), "the correction of `app`");
+    assert_eq!(
+        scratch.outputs().len(),
+        passed.len(),
+        "a build that passed holds only its own outputs"
+    );
+    edit(3, wrong);
+    assert_eq!(build().0, Some(1));
+    edit(2, &app);
+    assert_eq!(build(), counts(0, 2), "the last build that passed");
+}
+
+/// Contract: `sr store gc --ci` removes no output while the state of the workspace does not show the last build: the
+/// state of that build is lost, because another command saved its own first, or only another build of subrosa built
+/// there. The next build then compiles nothing. Such a loss holds for one sweep. Catches a sweep that removes the work of
+/// one of two commands that ran at one time, a sweep before the first build of an updated subrosa that empties the store,
+/// and a store that keeps each item for good after one lost state. Oracle: the test holds the lock of the state file, as
+/// a command that saves at that moment. It then names the state after another build of subrosa.
+#[test]
+fn a_ci_sweep_keeps_each_output_that_no_state_shows() {
+    let scratch = Scratch::new("ci-unsaved");
+    let build = || summary(&scratch.sr(&["build"]));
+    let none = "profile=dev · 0 compiled, 2 reused\n";
+    assert_eq!(build(), "profile=dev · 2 compiled, 0 reused\n");
+    let first = scratch.outputs();
+    let state = states(&scratch).pop().unwrap();
+    edit_util(&scratch.0);
+    {
+        let lock = fs::File::open(state.with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(build(), "profile=dev · 2 compiled, 0 reused\n");
+    }
+    ci_sweep(&scratch);
+    assert_eq!(build(), none, "after a lost state");
+    ci_sweep(&scratch);
+    let second = scratch.outputs();
+    assert_eq!(second.len(), first.len());
+    assert!(
+        second.iter().all(|dir| !first.contains(dir)),
+        "the first outputs stay: {second:?}"
+    );
+    fs::rename(&state, state.with_file_name("state-0000000000000000")).unwrap();
+    assert_eq!(scratch.sr(&["query", "toolchain"]).status.code(), Some(0));
+    ci_sweep(&scratch);
+    assert_eq!(scratch.outputs(), second);
+    assert_eq!(build(), none, "after an update of subrosa");
 }
 
 /// Contract: the estimate of the store at a close is the bytes of the last sweep and the

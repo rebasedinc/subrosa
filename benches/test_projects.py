@@ -11,6 +11,7 @@ from contextlib import redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
 
+from format import difference, layout, lost, shifted
 from migration import changed_files, policy_changes, same_errors
 from project_report import assigned, collect, label, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
@@ -368,8 +369,9 @@ error: 1 target failed:
 
     def test_published_results(self):
         """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, a hidden
-        difference, or a time in another unit makes a number wrong. So does the lost project of a second machine, or a number for
-        a tool that did not run. The owner must read each slowdown before the publication."""
+        difference, or a time in another unit makes a number wrong. So does the lost project or count of a second machine, or a
+        number for a tool that did not run. The owner must read each slowdown before the publication. A release with the same input
+        must not give `cargo fmt` more texts of `sr fmt` to change than the last one."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
             return {"tool": tool, "result": result, "tests": tests, "reason": reason}
@@ -413,6 +415,16 @@ error: 1 target failed:
                     "revision": "0b", "date": "2026-12-28", "machine": f"pull-request-{project}", "host": host,
                     "tools": {"sr": {"commands": ["sr ci"]}}, "defects": {project: ["a lint"]},
                     "rows": [{"project": project, "workflow": "no change", "metric": "time", "sr": [1000000], "sccache": sccache}]}))
+            layout = {}
+            for part in (1, 2):
+                layout[part] = root / f"results/format-{part}/format.json"
+                layout[part].parent.mkdir()
+                layout[part].write_text(json.dumps({
+                    "revision": "0b", "date": "2026-12-28", "machine": "format", "host": host, "revisions": {}, "files": 100 * part, "same": 90,
+                    "options": {"ignore": {"sr": 0, "cargo": part}, "hard_tabs": {"sr": 0, "cargo": 4}}, "capabilities": [{"name": "offline"}],
+                    "tools": {"cargo": {"version": "1.12.0", "groups": {"changes": 30}}}, "rows": [],
+                    "differences": [{"project": f"part {part}", "file": f"{number}.rs", "line": 7, "tool": "cargo", "group": "changes",
+                                     "before": "a, b", "after": None} for number in range(30)]}))
             (root / "archives").mkdir()
             program = tarfile.TarInfo("subrosa-linux/sr")
             program.size = 2
@@ -420,18 +432,24 @@ error: 1 target failed:
                 archive.addfile(program, io.BytesIO(b"sr"))
             with zipfile.ZipFile(root / "archives/subrosa-windows.zip", "w") as archive:
                 archive.writestr(zipfile.ZipInfo("subrosa-windows/sr.exe"), "sr 2")
+            release = root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://run", "now"
             with redirect_stdout(io.StringIO()) as printed:
-                publish(root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://run", "now")
+                publish(*release)
             self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\nspeed-linux-x64 is slower: ripgrep, cold build, disk\n",
                           printed.getvalue())
             found = json.loads((root / "out/report.json").read_text())
             self.assertEqual((root / "out/resolution.csv.gz").read_text(), "table")
             with gzip.open(root / "out/builds.jsonl.gz", "rt") as rows:
                 self.assertEqual(len(rows.readlines()), 8)
+            with gzip.open(root / "out/format.csv.gz", "rt") as rows:
+                self.assertEqual(rows.readlines()[::60], ["project,file,line,tool,group,before,after\n", 'part 2,29.rs,7,cargo,changes,"a, b",\n'])
+            layout[2].write_text(layout[2].read_text().replace('"changes": 30', '"changes": 31'))
+            with redirect_stdout(None), self.assertRaisesRegex(SystemExit, "changes 61 texts of `sr fmt`, and 60 of the last release"):
+                publish(*release)
         self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
         self.assertEqual(found["machines"], dict.fromkeys(
             ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64", "speed-linux-x64", "pull-request-ripgrep",
-             "pull-request-tokio"],
+             "pull-request-tokio", "format"],
             {"name": "c8a.8xlarge", "cpu": "AMD", "cores": 32, "memory": 65536, "os": "Linux 7"}))
         self.assertEqual(found["resolution"]["tools"], {"cargo": {"version": "1.101.0"} | counts})
         self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
@@ -459,11 +477,56 @@ error: 1 target failed:
             "defects": {"ripgrep": ["a lint"], "tokio": ["a lint"]},
             "rows": [{"machine": f"pull-request-{project}", "project": project, "workflow": "no change", "metric": "time", "sr": one,
                       "sccache": sccache} for project, sccache in (("ripgrep", None), ("tokio", five))]})
-        self.assertEqual([found[section] for section in ("format", "editor", "lint")], [None] * 3)
+        rows = found["format"].pop("differences")
+        self.assertEqual([(row["project"], row["file"]) for row in rows[29:31] + rows[49:]],
+                         [("part 1", "29.rs"), ("part 2", "0.rs"), ("part 2", "19.rs")])
+        self.assertEqual(found["format"], {
+            "revision": "0b", "date": "2026-12-28", "machine": "format", "revisions": {}, "files": 300, "same": 180, "rows": [],
+            "options": [{"name": "hard_tabs", "fails": {"sr": 0, "cargo": 8}}, {"name": "ignore", "fails": {"sr": 0, "cargo": 3}}],
+            "tools": {"cargo": {"version": "1.12.0", "groups": {"changes": 60}}}, "capabilities": [{"name": "offline"}],
+            "list": [{"name": "The 1,000 crates with the most downloads", "date": "2026-12-24"}]})
+        self.assertEqual([found[section] for section in ("editor", "lint")], [None] * 2)
         self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {
             "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",
             "sha256": "3d163a3e60f0f0ebb07cc77fa9cf79bc2e602ff2ced2e86af39d13a5d2bcb7e7"})
         self.assertEqual(found["supplyChain"]["advisories"], {"checked": "now", "open": 0})
+
+    def test_format_judge(self):
+        """The website says how many files `sr fmt` and `cargo fmt` damage. A lost or doubled word, code that becomes a comment, or
+        a changed string that the judge misses makes this wrong, and a normal form that it reads as a loss stops a correct release. A row
+        that stays when the block around it moves shows as code that a tool leaves alone, but the spaces in a string are data. A wrong line
+        leads the reader to other code."""
+        text = b'''#[derive(Clone)]
+#[derive(Copy)]
+struct A;
+extern "C" fn f() -> u8 {
+    /* the
+    sum */ one() + one()
+}
+const B: (char, &str) = ('b', "a
+  b \\
+c");
+'''
+        normal = b'''#[derive(Clone, Copy)]
+struct A;
+extern fn f() -> u8 {
+    /* the
+    sum */
+    one() + one()
+}
+const B: (char, &str) = ('b', "a
+  b \\
+    c");
+'''
+        row, string = "    sum */ one() + one()", 'const B: (char, &str) = (\'b\', "a'
+        for old, new, found in [(b"", b"", None), (b"sum", b"", (6, row, None)), (b" + one()", b"", (6, row, None)),
+                                (b"sum", b"sum sum", (None, "", "    sum sum */")),
+                                (b" */\n    one()", b" one() */", (6, row, "    sum one() */ + one()")),
+                                (b"'b'", b"", (8, string, None)), (b"\n  b", b"\nb", (8, string, string))]:
+            self.assertEqual(lost(text, normal.replace(old, new)), found)
+        self.assertEqual(difference(text, normal, normal.replace(b"one() +", b"one()\n        +")), (6, "    one() + one()", "    one()"))
+        self.assertEqual(shifted(b'/* a\n b */\n\nlet c = "\nd";\nm!(\n  e\n);'), b'/* a\n    b */\n\n   let c = "\nd";\n   m!(\n     e\n   );')
+        self.assertEqual(layout(b'f(\n  "a\n    b",\n  c)'), b'f(\n  "a\nb",\n  c)')
 
     def test_repeated_slowdown(self):
         """A release stops for a slowdown above 10% that a second of at most three runs repeats. One noisy run or the end of the time

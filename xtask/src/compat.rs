@@ -35,7 +35,8 @@ use crate::{
 
 const USAGE: &str = "usage: cargo xtask compat list [--count N]\n       cargo xtask compat build PROJECTS [--sr PATH]\n       \
                      cargo xtask compat pull-request (ripgrep | tokio) --sr PATH\n       \
-                     cargo xtask compat editor (ripgrep | tokio | uv)... --sr PATH";
+                     cargo xtask compat editor (ripgrep | tokio | uv)... --sr PATH\n       \
+                     cargo xtask compat format PROJECTS [tokio | uv | zed]... --sr PATH";
 
 /// The list of crates, under the root of the repository.
 const LIST: &str = "benches/compat/crates.txt";
@@ -54,7 +55,9 @@ const INDEX: &str = "https://index.crates.io/";
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args {
         [verb, rest @ ..] if verb == "list" => list(rest),
-        [verb, rest @ ..] if ["build", "editor", "pull-request"].contains(&verb.as_str()) => projects(verb, rest),
+        [verb, rest @ ..] if ["build", "editor", "format", "pull-request"].contains(&verb.as_str()) => {
+            projects(verb, rest)
+        }
         [verb, selector] if verb == "select" => selection(selector),
         [verb, name, version, dir] if verb == "unpack" => {
             let (name, version) = entry(name, version)?;
@@ -98,6 +101,7 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
         "benchmark" if args.is_empty() => return Err("give the path of an earlier sr, then --sr PATH".into()),
         "benchmark" => Some("speed.py"),
         "editor" => Some("editor.py"),
+        "format" => Some("format.py"),
         "pull-request" => Some("pull_request.py"),
         _ => None,
     };

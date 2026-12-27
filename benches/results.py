@@ -1,8 +1,9 @@
 """Write `report.json` for the website, from what the checks of a release left in `target/dist/results`.
 
 The file holds the counts, the ranges and the differences that a page lists. The page divides and formats. A value that no check
-measured is null. The complete rows go beside it, in `resolution.csv.gz` and `builds.jsonl.gz`.
+measured is null. The complete rows go beside it, in `resolution.csv.gz`, `builds.jsonl.gz` and `format.csv.gz`.
 """
+import csv
 import gzip
 import json
 import re
@@ -74,9 +75,30 @@ def ranges(machine, rows):
 
 
 def joined(one, other):
-    """The section of two machines. Each one can take some of the projects, so their lists and their tables go together."""
-    return {key: value + other[key] if type(value) is list else value | other[key] if type(value) is dict else value
-            for key, value in one.items()}
+    """The section of two machines. Each one takes some of the projects. So their counts add, and their lists and tables go together."""
+    if type(one) is dict:
+        return one | other | {key: joined(one[key], other[key]) for key in one.keys() & other.keys()}
+    return one + other if type(one) is int or type(one) is list and one != other else one
+
+
+def formats(section, out):
+    """Write each difference to `format.csv.gz`. A page shows the first 50 of each tool and group, and the option that fails most first."""
+    groups = {}
+    for row in section["differences"]:
+        groups.setdefault((row["tool"], row["group"]), []).append(row)
+    with gzip.open(out / "format.csv.gz", "wt", encoding="utf-8", newline="") as stream:
+        table = csv.DictWriter(stream, ("project", "file", "line", "tool", "group", "before", "after"))
+        table.writeheader()
+        table.writerows(section["differences"])
+    options = sorted(section["options"].items(), key=lambda option: (-max(option[1].values()), option[0]))
+    return section | {"differences": [row for group in groups.values() for row in group[:50]],
+                      "options": [{"name": name, "fails": fails} for name, fails in options]}
+
+
+def changes(section):
+    """What the comparison of the layout read, and the texts of `sr fmt` that `cargo fmt` changes."""
+    cargo = section["tools"]["cargo"]
+    return (section["list"], section["revisions"], cargo["version"]), cargo["groups"]["changes"]
 
 
 def size(path):
@@ -153,6 +175,8 @@ def main(results, archives, out, version, revision, last_version, last_revision,
             report["machines"][part["machine"]] = machine(part.pop("host"))
             part["rows"] = ranges(part["machine"], part["rows"])
         report[name] = reduce(joined, found) if found else None
+    if report["format"]:
+        report["format"] = formats(report["format"] | {"list": chosen}, out)
     report["supplyChain"] = {
         "files": [{"name": path.name, "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest(),
                    "builder": BUILDER} for path in files],
@@ -166,6 +190,10 @@ def main(results, archives, out, version, revision, last_version, last_revision,
         for line in run["slower"]:
             print(f"{name} is slower: {line}")
     file.write_text(json.dumps(report, separators=(",", ":")) + "\n", encoding="utf-8")
+    if report["format"] and last.get("format"):
+        (inputs, now), (old, before) = map(changes, (report["format"], last["format"]))
+        if inputs == old and now > before:
+            sys.exit(f"`cargo fmt` changes {now} texts of `sr fmt`, and {before} of the last release")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
         compiler_users(runtime, &store, request.env, &mut installs).await;
         let default = store.toolchains(inventory::default_area(&store).map_err(store_error)?);
         for entry in &mut installs {
-            if entry.manifest.is_some() && default.join(entry.path.file_name().unwrap_or_default()).is_file() {
+            if entry.managed && default.join(entry.path.file_name().unwrap_or_default()).is_file() {
                 entry.selected = Some("user default".to_owned());
                 entry.retained = true;
             }
@@ -45,7 +45,7 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
         if measure {
             let views = installs
                 .iter()
-                .filter(|entry| entry.manifest.is_some())
+                .filter(|entry| entry.managed)
                 .map(|entry| entry.path.clone())
                 .collect::<Vec<_>>();
             let sizes = runtime
@@ -55,11 +55,7 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
                 })
                 .await
                 .map_err(|error| vec![failed(&error)])?;
-            for (install, size) in installs
-                .iter_mut()
-                .filter(|install| install.manifest.is_some())
-                .zip(sizes)
-            {
+            for (install, size) in installs.iter_mut().filter(|install| install.managed).zip(sizes) {
                 if !install.retained {
                     install.reclaimable = size;
                 }
@@ -261,11 +257,11 @@ pub(crate) async fn change(
             )]);
         }
         let path = if plan {
-            toolchain::held(&store, (None, pin.manifest, &components))
+            toolchain::held(&store, (None, Some(pin.manifest), &components))
         } else {
             let view = session
                 .engine
-                .get::<toolchain::Sysroot>(runtime, &(None, pin.manifest, components))
+                .get::<toolchain::Sysroot>(runtime, &(None, Some(pin.manifest), components))
                 .await?;
             if matches!(action, Action::User(_)) {
                 let (view, pin) = ((*view).clone(), pin.clone());
@@ -414,7 +410,7 @@ pub(crate) async fn run(
             }
             let path = session
                 .engine
-                .get::<toolchain::Sysroot>(runtime, &(None, pin.manifest, components))
+                .get::<toolchain::Sysroot>(runtime, &(None, Some(pin.manifest), components))
                 .await?;
             let store = Store::new(session.store("run a Rust tool")?);
             guard = Some(inventory::running(&store, &path).map_err(store_error)?);
@@ -498,13 +494,13 @@ async fn clean(
         Cleanup::Remove(id, _) => *id,
     };
     let requested = |entry: &Installation| {
-        entry.manifest.is_some() && id.is_some_and(|id| entry.path.file_name().is_some_and(|name| name == id))
+        entry.managed && id.is_some_and(|id| entry.path.file_name().is_some_and(|name| name == id))
     };
     let mut result = Removal::default();
     let mut extra = Vec::new();
     let busy = store.busy().map_err(store_error)?;
     let retained = |entry: &Installation| {
-        if entry.manifest.is_none() {
+        if !entry.managed {
             Some("borrowed installation")
         } else if entry.retained {
             Some("kept for offline use")
@@ -571,13 +567,13 @@ async fn clean(
                     let digest = entry.manifest.ok_or_else(|| invalid("the installation is borrowed"))?;
                     let (components, files) = inventory::subset(&store, entry, remove).map_err(store_error)?;
                     extra = files;
-                    let path = toolchain::held(&store, (None, digest, &components));
+                    let path = toolchain::held(&store, (None, Some(digest), &components));
                     if !plan {
                         let mut engine = Engine::new(runtime, request.env.without_tokens());
                         engine.share(dir);
                         machine.net.offline = true;
                         machine.lend(&mut engine, request.env);
-                        let set = (None, digest, components);
+                        let set = (None, Some(digest), components);
                         engine.get::<toolchain::Sysroot>(runtime, &set).await?;
                     }
                     result.replacement = Some(path);
@@ -591,7 +587,7 @@ async fn clean(
     for entry in installs {
         let selected = id.is_none() || requested(&entry);
         let reason = retained(&entry);
-        if entry.manifest.is_some() {
+        if entry.managed {
             views.push(entry.path.clone());
             removing.push(selected && reason.is_none());
         }

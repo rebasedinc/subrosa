@@ -31,7 +31,7 @@ const MANIFEST: &[u8] = b"manifest-version = \"2\"\ndate = \"2026-10-15\"\n";
 fn keyed(store: &Path, components: Vec<Component>) -> <Sysroot as Query>::Key {
     let digest = Sha256::of(MANIFEST);
     Store::new(store.to_path_buf()).keep_manifest(digest, MANIFEST);
-    (None, digest, components)
+    (None, Some(digest), components)
 }
 
 /// The files that rustup writes in `lib/rustlib` for `components`, each as `(<name>, <archive>)` in the order of their

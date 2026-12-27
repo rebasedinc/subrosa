@@ -137,6 +137,8 @@ pub(crate) fn select(
 #[derive(Debug)]
 pub(crate) struct Installation {
     pub(crate) path: PathBuf,
+    /// Whether subrosa installed it. Another one is borrowed.
+    pub(crate) managed: bool,
     pub(crate) channel: String,
     pub(crate) release: String,
     pub(crate) host: String,
@@ -283,6 +285,7 @@ pub(crate) async fn inventory(
                         .is_dir()
                 }),
             path,
+            managed,
             channel,
             release,
             host,

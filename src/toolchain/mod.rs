@@ -43,7 +43,7 @@ use crate::{
     format::{
         lock, native,
         semver::Version,
-        state::{Decoder, Persist, Writer},
+        state::{Decoder, Persist, Writer, persist},
     },
     source::Location,
     store::Store,
@@ -280,7 +280,6 @@ async fn view(cx: &mut Cx<'_>, toolchain: &Toolchain, mut set: Vec<Component>) -
     if set.is_empty() {
         return Ok(toolchain.sysroot.clone());
     }
-    let manifest = toolchain.manifest.unwrap_or_else(|| Sha256::of(b""));
     set.sort_by_cached_key(Component::id);
     set.dedup();
     let base = match toolchain.origin {
@@ -295,7 +294,7 @@ async fn view(cx: &mut Cx<'_>, toolchain: &Toolchain, mut set: Vec<Component>) -
             Some((toolchain.sysroot.clone(), e.finish()))
         }
     };
-    Ok((*cx.get::<Sysroot>(&(base, manifest, set)).await?).clone())
+    Ok((*cx.get::<Sysroot>(&(base, toolchain.manifest, set)).await?).clone())
 }
 
 /// The workspace of the standard library in a sysroot, which `rust-src` holds.
@@ -598,7 +597,7 @@ pub(crate) async fn prepare(
     (manifest, components): (Sha256, &[Component]),
     counts: &crate::engine::Counts,
 ) -> Result<(), Failure> {
-    let (view, _) = install::view(runtime, (net, store, dist), (None, manifest, components), counts).await?;
+    let (view, _) = install::view(runtime, (net, store, dist), (None, Some(manifest), components), counts).await?;
     let rustc = view.join("bin").join(discover::RUSTC);
     let noted = crate::sys::fs::metadata(&rustc)
         .ok()
@@ -1073,41 +1072,13 @@ impl Query for Find {
     }
 }
 
-impl Persist for Selection {
-    fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
-        self.channel.encode(e);
-        e.option(self.pin.as_ref(), |e, pin| {
-            pin.channel.encode(e);
-            pin.release.encode(e);
-            pin.date.encode(e);
-            pin.commit.encode(e);
-            pin.manifest.encode(e);
-        });
-        self.std.encode(e);
-        self.components.encode(e);
-        self.rustup.encode(e);
-    }
-
-    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
-        let channel = Persist::decode(d)?;
-        let pin = d.option(|d| {
-            Some(lock::Toolchain {
-                channel: String::decode(d)?,
-                release: Version::decode(d)?,
-                date: String::decode(d)?,
-                commit: String::decode(d)?,
-                manifest: Persist::decode(d)?,
-            })
-        })?;
-        Some(Self {
-            channel,
-            pin,
-            std: Persist::decode(d)?,
-            components: Persist::decode(d)?,
-            rustup: Persist::decode(d)?,
-        })
-    }
-}
+persist!(Selection {
+    channel,
+    pin,
+    std,
+    components,
+    rustup
+});
 
 impl Persist for Origin {
     fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {

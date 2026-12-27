@@ -692,7 +692,7 @@ pub(super) async fn compiler_users(
         runtime.release(engine).await;
         for install in installs.iter_mut().filter(|install| paths.contains(&install.path)) {
             install.workspaces.push(workspace.root.clone());
-            if install.manifest.is_some() {
+            if install.managed {
                 install.last_use = install.last_use.max(Some(workspace.used));
             }
         }

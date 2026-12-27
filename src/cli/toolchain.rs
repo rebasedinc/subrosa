@@ -24,7 +24,7 @@ pub(super) async fn list(
         super::emit(stdout, b"No Rust installations found.\n");
     }
     for item in items {
-        let origin = if item.manifest.is_some() { "managed" } else { "borrowed" };
+        let origin = if item.managed { "managed" } else { "borrowed" };
         let last = item
             .last_use
             .map(|time| Datetime::utc(time.div_euclid(1_000_000_000)).to_string());
@@ -37,7 +37,7 @@ pub(super) async fn list(
                     stdout,
                     format_args!("{}  {}  {origin}  {}", item.channel, item.release, item.path.display()),
                 );
-                if item.manifest.is_some() {
+                if item.managed {
                     super::emit_line(
                         stdout,
                         format_args!("  id         {}", item.path.file_name().unwrap_or_default().display()),

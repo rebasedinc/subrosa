@@ -85,16 +85,17 @@ pub(crate) type Record = Vec<(String, Item)>;
 pub(crate) type Base = (PathBuf, B3);
 
 /// An installed component set's sysroot, keyed by the base that it completes, by the SHA-256 of its channel manifest, and
-/// by sorted component IDs. The store holds that manifest, because the set comes from it. The first requester creates its
-/// view. Missing components install concurrently. The engine computes one query at a time, so each
-/// install uses an [`install`] job instead of a query. One process makes each view, under its crash-released lock,
-/// and each other one waits for it. A new set makes a new view. A warm run checks its recorded file stamps.
+/// by sorted component IDs. The store holds that manifest, because the set comes from it. A base that is no distribution
+/// has none. The first requester creates its view. Missing components install concurrently. The engine computes one
+/// query at a time, so each install uses an [`install`] job instead of a query. One process makes each view, under its
+/// crash-released lock, and each other one waits for it. A new set makes a new view. A warm run checks its recorded file
+/// stamps.
 #[derive(Debug)]
 pub(crate) struct Sysroot;
 
 impl Query for Sysroot {
     const NAME: &'static str = "Sysroot";
-    type Key = (Option<Base>, Sha256, Vec<Component>);
+    type Key = (Option<Base>, Option<Sha256>, Vec<Component>);
     type Value = PathBuf;
 
     async fn compute(cx: &mut Cx<'_>, (base, manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
@@ -129,7 +130,7 @@ impl Query for Sysroot {
 pub(crate) async fn view(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
-    (base, manifest, components): (Option<&Base>, Sha256, &[Component]),
+    (base, manifest, components): (Option<&Base>, Option<Sha256>, &[Component]),
     counts: &Counts,
 ) -> Result<(PathBuf, Vec<PathBuf>), Failure> {
     let view = held(store, (base, manifest, components));
@@ -140,15 +141,15 @@ pub(crate) async fn view(
         .await
         .at(&view)
         .map_err(failed)?;
-    let missing = || {
+    let missing = |manifest: Sha256| {
         failed(io::Error::new(
             io::ErrorKind::NotFound,
             format!("the channel manifest {manifest} is missing"),
         ))
     };
-    let bytes = match base {
-        Some(_) => Vec::new(),
-        None => store.manifest(&manifest).ok_or_else(missing)?,
+    let bytes = match (base, manifest) {
+        (None, Some(manifest)) => store.manifest(&manifest).ok_or_else(|| missing(manifest))?,
+        _ => Vec::new(),
     };
     let ids: Vec<_> = components.iter().map(Component::id).collect();
     if let Some(lock) = &lock {
@@ -226,8 +227,12 @@ pub(crate) async fn view(
 
 /// The view directory for ID-sorted `components` of the channel manifest whose SHA-256 is `manifest`, on `base`, in
 /// `store`, held against each sweep. Uses `sysroots/`, or `borrowed/` with a base, and the first 32 hex digits of the
-/// BLAKE3 of the IDs, that SHA-256, and the base, one on each line.
-pub(crate) fn held(store: &Store, (base, manifest, components): (Option<&Base>, Sha256, &[Component])) -> PathBuf {
+/// BLAKE3 of the IDs, that SHA-256, and the base, one on each line. The SHA-256 of no bytes stands for no manifest.
+pub(crate) fn held(
+    store: &Store,
+    (base, manifest, components): (Option<&Base>, Option<Sha256>, &[Component]),
+) -> PathBuf {
+    let manifest = manifest.unwrap_or_else(|| Sha256::of(b""));
     let ids: Vec<String> = (components.iter().map(Component::id))
         .chain([manifest.to_string()])
         .chain(
@@ -336,7 +341,7 @@ pub(super) async fn toolchain(
     let (Some(pin), Some((_, set))) = (&selection.pin, (*cx.get::<Install>(selection).await?).clone()) else {
         return Ok(None);
     };
-    let view = (*cx.get::<Sysroot>(&(None, pin.manifest, set.clone())).await?).clone();
+    let view = (*cx.get::<Sysroot>(&(None, Some(pin.manifest), set.clone())).await?).clone();
     let located = Located {
         origin: Origin::Installed(discover::named(pin)),
         rustc: view.join("bin").join(discover::RUSTC),

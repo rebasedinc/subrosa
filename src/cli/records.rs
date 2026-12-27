@@ -2096,7 +2096,7 @@ pub(super) fn installation(
             w.string(text);
         }
         w.key("id");
-        if item.manifest.is_some() {
+        if item.managed {
             w.display(item.path.file_name().unwrap_or_default().display());
         } else {
             w.null();

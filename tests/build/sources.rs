@@ -950,6 +950,62 @@ fn main() {
     }
 }
 
+/// Contract: each action after a build script sees what the script left in the project: the text of a file, and the
+/// entries of a directory. A program that the script starts can write them too. On macOS no tracer enters `/bin/sh`, so
+/// no trace shows its writes. Catches a build that passes with the old text or the old entries, because it read them
+/// before the script ran. Catches also SR5032, which blames another program for a path that the script looked at before
+/// such a write, as for `git submodule` in the script of `libgit2-sys` (2026-12-27).
+/// Oracle: one line and one entry for each turn, by hand, as `cargo build` gives them.
+#[cfg(unix)]
+#[test]
+fn what_a_build_script_leaves_in_the_project_reaches_each_later_action() {
+    let itself = r#"fs::write("text", fs::read_to_string("text").unwrap_or_default() + "line\n").unwrap();
+    fs::create_dir_all("made").unwrap();
+    fs::write(std::path::Path::new("made").join(turn), "").unwrap();"#;
+    let shell = r#"let line = "echo line >> text && mkdir -p made && touch made/$0";
+    assert!(std::process::Command::new("/bin/sh").args(["-c", line, &turn]).status().unwrap().success());"#;
+    let look = r#"let _ = (fs::exists("made"), fs::read_dir("made").map(Iterator::count), fs::read("text"));"#;
+    for (name, writes) in [
+        ("leaves-itself", itself),
+        ("leaves-shell", shell),
+        ("leaves-look", &format!("{look}\n    {shell}")),
+    ] {
+        let scratch = Scratch::new(name);
+        let script = r#"use std::fs;
+
+fn main() {
+    println!("cargo::rerun-if-changed=turn");
+    let turn = fs::read_to_string("turn").unwrap();
+    WRITES
+}
+"#;
+        scratch.write("util/build.rs", &script.replace("WRITES", writes));
+        scratch.write(
+            "app/subrosa.toml",
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\n\n[build-deps]\nutil = true\n",
+        );
+        scratch.write(
+            "app/build.rs",
+            r#"fn main() {
+    let made = std::fs::read_dir("../util/made").unwrap().count();
+    println!("cargo::rustc-env=MADE={made}");
+}
+"#,
+        );
+        scratch.write(
+            "app/src/main.rs",
+            r#"fn main() {
+    print!("{} {}", include_str!("../../util/text").lines().count(), env!("MADE"));
+}
+"#,
+        );
+        for turn in 1..=3 {
+            scratch.write("util/turn", &turn.to_string());
+            assert_eq!(word_build(&scratch, &scratch.0).1, format!("{turn} {turn}"), "{name}");
+        }
+    }
+}
+
 /// Contract: a build that ends with success keeps no old text. A build script can write a source of another package while
 /// rustc compiles that package. The build then names the source (SR5012), and the next build compiles its new text.
 /// Catches a compile that keys the text after the script but holds the text from before it: each later build then keeps

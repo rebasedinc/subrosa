@@ -3257,7 +3257,10 @@ impl<'p> Exec<'p> {
                     Ok((observed, rendered, found, drifted)) => {
                         self.asked(cx, index, &observed.0);
                         let verified = drifted.is_none();
-                        self.drift.extend(drifted.map(|(path, moved)| (index, path, moved)));
+                        // A hidden write of the run can have moved it, so it shows no other writer.
+                        let shown = !miss.left.hidden;
+                        self.drift
+                            .extend(drifted.map(|(path, moved)| (index, path, moved && shown)));
                         if rejected {
                             if !verified || observed.1 != store::Purity::Tracked {
                                 return Stepped::Failed(index, Vec::new());

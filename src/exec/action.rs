@@ -162,8 +162,8 @@ pub(super) struct Exec<'p> {
     /// The places of each group of the root `[test]` that sets `threads`.
     pub(super) group_places: Arc<super::runner::Places>,
     pub(super) room: Arc<super::runner::Room>,
-    /// Each action whose input changed while it ran, with the path of that input, and whether the
-    /// input moved ([`Cx::changed`]).
+    /// Each action whose input changed while it ran, with the path of that input, and whether another writer can have
+    /// moved it: the input moved ([`Cx::changed`]), and the run hid no write.
     pub(super) drift: Vec<(usize, PathBuf, bool)>,
     /// The top of the checkout of the root ([`Exec::checkout`]), once a run of the build named a path.
     pub(super) checkout: std::cell::OnceCell<Option<PathBuf>>,
@@ -3697,8 +3697,9 @@ impl Exec<'_> {
         let (unit, run) = self.lowering.unit(index);
         let (Some(prefix), trace::Tracing::Ready(Some(tracer))) = (miss.trace.take(), &self.tracer) else {
             // With no trace, the script can have written each source.
+            miss.left.hidden = run && !self.others(index);
             if run {
-                cx.drop_ahead();
+                cx.compare_written(miss.left.hidden, &[]).await;
             }
             return Ok(None);
         };
@@ -3754,9 +3755,8 @@ impl Exec<'_> {
                 report.changed.get_or_insert(path);
             });
         }
-        if run && !trace.written.is_empty() {
-            cx.drop_ahead();
-        }
+        // The write rule keeps the code of others out of the sources.
+        miss.left.hidden = run && trace.hidden && !self.others(index);
         // A tree that the run declares must hold the same before and after it.
         let declared: Vec<PathBuf> = (miss.sets.iter().flat_map(|set| &set.paths))
             .filter(|(_, look)| *look == Look::Tree)
@@ -3780,19 +3780,7 @@ impl Exec<'_> {
             cx.wrote(&real)?;
             cx.wrote(&member)?;
             cx.wrote(&self.project.dir.join(name))?;
-            if !run {
-                continue;
-            }
-            // Keying read an input before the run left it, so the key of the run reads it again.
-            if trace.paths.binary_search(&(name.clone(), Look::Kind)).is_ok() {
-                cx.renew::<PathKind>(&path).await?;
-            }
-            if trace.paths.binary_search(&(name.clone(), Look::Entries)).is_ok()
-                && !declared.iter().any(|dir| path.starts_with(dir))
-            {
-                cx.renew::<DirEntries>(&path).await?;
-            }
-            if let (_, Ok(stat)) = cx.runtime().metadata(real.clone()).await {
+            if run && let (_, Ok(stat)) = cx.runtime().metadata(real.clone()).await {
                 miss.left.insert([path, real, member], &stat);
             }
         }
@@ -3801,6 +3789,10 @@ impl Exec<'_> {
             cx.linked(&trace::path(&self.root, name))?;
         }
         cx.renew_written(&miss.left).await?;
+        // Keying read an input before the run left it, so the key of the run and each later reader take it again.
+        if miss.left.hidden || run && !trace.written.is_empty() {
+            cx.compare_written(miss.left.hidden, &declared).await;
+        }
         Ok(Some(trace))
     }
 

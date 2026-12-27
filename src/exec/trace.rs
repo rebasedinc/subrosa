@@ -667,6 +667,8 @@ pub(super) struct Trace {
     moved: Option<(OsString, fs::Change)>,
     /// Whether a writer of the run changed an entry of a directory with no sample of the directory.
     unsampled: bool,
+    /// Whether the trace misses a program or an event of the run, so it can miss a write.
+    pub(super) hidden: bool,
     /// The state that each lookup keys for a later build.
     metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
     /// What the open of each read and of each listing gave ([`Opens`]).
@@ -2421,6 +2423,7 @@ impl Seen {
             metadata,
             moved,
             unsampled: self.unsampled,
+            hidden: self.unsampled && self.incomplete.is_some(),
             opens: (opens.into_iter())
                 .filter_map(|(path, held)| Some((path, held?)))
                 .collect(),

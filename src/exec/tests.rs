@@ -7557,7 +7557,8 @@ const PURITY: &[(&str, &str)] = &[
 /// `execl` started. The run of the build script of a member serves its workspace alone, since its process gets the
 /// path of its worktree. A start that fails changes nothing of that. A build script that starts a program without a record runs on each build. A path observed
 /// absent that exists afterward changes during execution. The run keeps no result record, and the build reports
-/// SR5012. Paths written by the run are not inputs and cause no such warning. A file that the run examined, and
+/// SR5012. It passes, because the program without a record can have made the path. Paths written by the run are not
+/// inputs and cause no such warning. A file that the run examined, and
 /// whose times a program with no record then moved, is such a write. Paths that remain absent do not change
 /// when their directory times change. A proc macro that connects to a socket and writes outside the store makes its
 /// compile result local. Only its workspace reuses that result. A compile is impure when dep-info names a file absent
@@ -7604,6 +7605,7 @@ fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
         .map(|warning| warning.message.as_str())
         .collect();
     assert_eq!(drift, ["`tool/../made` changed while the build script of `tool` ran"]);
+    assert!(cold.stale.is_none(), "{:?}", cold.stale);
     let (second, _) = scratch.build(&root);
     let store = scratch.store();
     let gap = if cfg!(target_os = "macos") {

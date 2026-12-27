@@ -380,6 +380,8 @@ pub(super) type DirRead = (Option<Stamp>, io::Result<Option<Entries>>);
 pub(crate) struct Writes {
     names: FastSet<PathBuf>,
     files: FastSet<(u64, u64)>,
+    /// Whether the process can have written more, which no record names.
+    pub(crate) hidden: bool,
 }
 
 impl Writes {

@@ -1022,10 +1022,9 @@ impl Cx<'_> {
         self.engine.wrote(path)
     }
 
-    /// Drops each reply from before a process of this run wrote sources. A reader can name such a source in another way
-    /// than the process, as through `..` or a link, so no path tells which replies are stale.
-    pub(crate) fn drop_ahead(&mut self) {
-        self.engine.drop_ahead();
+    /// Makes each later read of this run see what a process of it left ([`Engine::compare_written`]).
+    pub(crate) async fn compare_written(&mut self, hidden: bool, declared: &[PathBuf]) {
+        self.engine.compare_written(self.runtime, hidden, declared).await;
     }
 
     /// Each key at which the engine holds a value of `Q` ([`Engine::keys`]).
@@ -1375,14 +1374,46 @@ impl Engine {
         before
     }
 
-    /// Goes back to the revision before [`Engine::look_again`], in which each of `inputs` held its value.
+    /// Goes back to the revision before [`Engine::look_again`], which then holds the value of now of each of `inputs`.
     fn go_back(&mut self, (started, owned): (i64, Option<Ownership>), inputs: &[NodeId]) {
         self.revision -= 1;
         self.started = started;
         self.owned = owned.map_or_else(OnceCell::new, OnceCell::from);
         for &id in inputs {
-            self.records[id].verified_at = self.revision;
+            let record = &mut self.records[id];
+            record.verified_at = self.revision;
+            record.changed_at = record.changed_at.min(self.revision);
         }
+    }
+
+    /// Compares each of `inputs`, which this revision read, with the host again. A changed one takes its value of now, and
+    /// each reader of it counts as verified one revision earlier, so its next read sees the change.
+    async fn compare(&mut self, runtime: &rt::Context, inputs: &[NodeId]) {
+        let before = self.look_again(runtime, inputs).await;
+        let mut changed = Vec::new();
+        for &id in inputs {
+            // The next reader of an input that does not read now gets its failure.
+            let read = self.verify(runtime, id, None).await;
+            if read.is_err() || self.records[id].changed_at == self.revision {
+                changed.push(id);
+            }
+        }
+        self.go_back(before, inputs);
+        self.unverify_readers(&changed);
+    }
+
+    /// Compares each input that a process of this run can have changed after its read ([`Engine::compare`]). The process
+    /// can have changed each input at a path that it wrote, or beside one. With a `hidden` write, which no record names,
+    /// it can have changed each input. A listing at or below a directory of `declared` stays as the process found it.
+    async fn compare_written(&mut self, runtime: &rt::Context, hidden: bool, declared: &[PathBuf]) {
+        let mut inputs = self.inputs_read();
+        inputs.retain(|&id| {
+            let record = &self.records[id];
+            let listing = self.kinds[usize::from(record.kind)].name == inputs::DirEntries::NAME;
+            let kept = |path: PathBuf| declared.iter().any(|dir| path.starts_with(dir));
+            (hidden || self.rewrote(id)) && !(listing && self.path_of(record).is_some_and(kept))
+        });
+        self.compare(runtime, &inputs).await;
     }
 
     /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`

@@ -278,6 +278,8 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
 | Migration | `cargo xtask migrate github:tokio-rs/tokio` |
 | Resolution | `cargo xtask resolve-compare` |
 | Builds and tests | `cargo xtask compat build top:100` |
+| One pull request | `cargo xtask compat pull-request ripgrep --sr PATH` |
+| Language server | `cargo xtask compat editor ripgrep --sr PATH` |
 | Migration by an agent | `cargo xtask skill github:hyperium/hyper` |
 | Migration, resolution and builds on one selection | `cargo xtask projects top:100` |
 
@@ -294,6 +296,8 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
    Resolution needs a Unix host and reads all target tables. The commands require Python 3.11 or later.
    Project code can run during these checks. Use a disposable host for untrusted inputs.
 3. Read the report in the directory under `benchmark_results/projects/` that the command prints.
+   One pull request and Language server need Linux x64. They take the names in their help text and write their section of
+   `report.json` under `benchmark_results/`. Start the first one with `.github/run-with-memory --benchmark`.
 
 Open `summary.md` first. It shows coverage, outcomes and examples. The file `summary.json` records the exact inputs and evidence paths.
 The report omits empty diagnostic files. When a command makes more than one comparison, each one has a directory of its own.

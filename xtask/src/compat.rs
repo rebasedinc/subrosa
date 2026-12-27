@@ -33,7 +33,9 @@ use crate::{
     run::{self, named, root, write},
 };
 
-const USAGE: &str = "usage: cargo xtask compat list [--count N]\n       cargo xtask compat build PROJECTS [--sr PATH]";
+const USAGE: &str = "usage: cargo xtask compat list [--count N]\n       cargo xtask compat build PROJECTS [--sr PATH]\n       \
+                     cargo xtask compat pull-request (ripgrep | tokio) --sr PATH\n       \
+                     cargo xtask compat editor (ripgrep | tokio | uv)... --sr PATH";
 
 /// The list of crates, under the root of the repository.
 const LIST: &str = "benches/compat/crates.txt";
@@ -52,7 +54,7 @@ const INDEX: &str = "https://index.crates.io/";
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args {
         [verb, rest @ ..] if verb == "list" => list(rest),
-        [verb, rest @ ..] if verb == "build" => projects("build", rest),
+        [verb, rest @ ..] if ["build", "editor", "pull-request"].contains(&verb.as_str()) => projects(verb, rest),
         [verb, selector] if verb == "select" => selection(selector),
         [verb, name, version, dir] if verb == "unpack" => {
             let (name, version) = entry(name, version)?;
@@ -91,9 +93,18 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
             .envs(options.iter().map(|(name, value)| (name, value)));
         run::step(title, run::qualified(&mut command))
     };
+    // Each of these programs takes the names of its own projects.
+    let script = match operation {
+        "benchmark" if args.is_empty() => return Err("give the path of an earlier sr, then --sr PATH".into()),
+        "benchmark" => Some("speed.py"),
+        "editor" => Some("editor.py"),
+        "pull-request" => Some("pull_request.py"),
+        _ => None,
+    };
+    if let Some(script) = script {
+        return run(operation, script, &args);
+    }
     let selector = match *args {
-        [_, ..] if operation == "benchmark" => return run(operation, "speed.py", &args),
-        [] if operation == "benchmark" => return Err("give the path of an earlier sr, then --sr PATH".into()),
         [] if operation == "resolution" => "all",
         [selector] => selector,
         _ => return Err("give one project selection, such as pinned, top:100 or tokio,serde, then --sr PATH".into()),

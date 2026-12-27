@@ -74,6 +74,13 @@ Commands
                             Compare the builds and each test of Cargo and Subrosa. Use top:N, a list such as
                             tokio,serde@1.0.228, or the part K of N of the crates of `compat list` and the pinned
                             repositories (list:K/N)
+  compat pull-request (ripgrep | tokio) --sr PATH
+                            Compare the time, CPU time, disk space and cache of one pull request with `sr ci`, with the commands of
+                            Cargo, with cargo-nextest alone and with sccache. Start it on Linux x64 with
+                            .github/run-with-memory --benchmark
+  compat editor (ripgrep | tokio | uv)... --sr PATH
+                            Compare the answers, the time and the memory of `sr lsp`, rust-analyzer and Rust Glancer on Linux x64.
+                            A crash of `sr lsp`, or an answer that a new `sr lsp` does not give, fails
   projects PROJECTS         Run migration, resolution and build checks against one selection
   benchmark PREVIOUS [ripgrep | tokio] --sr PATH
                             Compare the time, CPU time, memory and disk space of two release versions of sr and of Cargo. A step

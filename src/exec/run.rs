@@ -736,7 +736,7 @@ const BUILDERS: &[Builder] = &[
     Builder {
         name: "sp1-build",
         kind: CrateKind::Bin,
-        target: Some("riscv32im-succinct-zkvm-elf"),
+        target: Some("riscv64im-succinct-zkvm-elf"),
         table: "build-deps",
         package: None,
         own: false,

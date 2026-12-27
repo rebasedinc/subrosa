@@ -10,12 +10,15 @@ import shutil
 import sys
 import tarfile
 import zipfile
+from functools import reduce
 from hashlib import sha256
 from itertools import groupby
 from pathlib import Path
 from statistics import median
 
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
+# Each comparison writes its section to a file with this name, with the samples in its rows.
+COMPARISONS = ("format", "editor", "pullRequest", "lint")
 
 
 def machine(host):
@@ -61,6 +64,19 @@ def spread(metric, samples):
     return {"low": low, "median": middle, "high": high, "runs": len(samples)}
 
 
+def ranges(machine, rows):
+    """The samples of each tool as a range. A tool without samples was not measured. The work of a command decides about a
+    release only, so no page shows it."""
+    return [{"machine": machine} | {key: spread(row["metric"], value) if type(value) is list else value for key, value in row.items()}
+            for row in rows if row["metric"] != "work"]
+
+
+def joined(one, other):
+    """The section of two machines. Each one can take some of the projects, so their lists and their tables go together."""
+    return {key: value + other[key] if type(value) is list else value | other[key] if type(value) is dict else value
+            for key, value in one.items()}
+
+
 def size(path):
     """The bytes of an archive and of the program in it."""
     name = path.name.removesuffix(".tar.gz").removesuffix(".zip")
@@ -74,9 +90,7 @@ def size(path):
 
 
 def performance(runs, files):
-    """The work of a command decides about a release only, so no page shows it."""
-    rows = [{"machine": name} | {key: value if type(value) is str else spread(row["metric"], value) for key, value in row.items()}
-            for name, run in runs.items() for row in run["rows"] if row["metric"] != "work"]
+    rows = [row for name, run in runs.items() for row in ranges(name, run["rows"])]
     machine, run = next(iter(runs.items()))
     return {"revision": run["revision"], "date": run["date"], "machine": machine, "rows": rows, "sizes": list(map(size, files))}
 
@@ -131,6 +145,12 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     report["machines"] |= {name: machine(run["host"]) for name, run in speeds.items()}
     files = [path for path in sorted(Path(archives).rglob("*")) if path.name.endswith((".tar.gz", ".zip"))]
     report["performance"] = performance(speeds, files)
+    for name in COMPARISONS:
+        found = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(results).rglob(f"{name}.json"))]
+        for part in found:
+            report["machines"][part["machine"]] = machine(part.pop("host"))
+            part["rows"] = ranges(part["machine"], part["rows"])
+        report[name] = reduce(joined, found) if found else None
     report["supplyChain"] = {
         "files": [{"name": path.name, "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest(),
                    "builder": BUILDER} for path in files],
@@ -138,8 +158,8 @@ def main(results, archives, out, version, revision, last_version, last_revision,
         "advisories": {"checked": checked, "open": 0}}
     file = out / "report.json"
     last = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
-    for section in ("resolution", "builds"):
-        counts(report[section], last.get(section) or {}, (section,))
+    for section in ("resolution", "builds", *COMPARISONS):
+        counts(report[section] or {}, last.get(section) or {}, (section,))
     for name, run in speeds.items():
         for line in run["slower"]:
             print(f"{name} is slower: {line}")

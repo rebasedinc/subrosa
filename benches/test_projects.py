@@ -368,7 +368,8 @@ error: 1 target failed:
 
     def test_published_results(self):
         """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, a hidden
-        difference, or a time in another unit makes a number wrong. The owner must read each slowdown before the publication."""
+        difference, or a time in another unit makes a number wrong. So does the lost project of a second machine, or a number for
+        a tool that did not run. The owner must read each slowdown before the publication."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
             return {"tool": tool, "result": result, "tests": tests, "reason": reason}
@@ -406,6 +407,12 @@ error: 1 target failed:
             (root / "results/z").mkdir()
             (root / "results/z/speed.json").write_text(json.dumps(speed | {
                 "slower": ["ripgrep, cold build, disk"], "rows": [build | {"previous": [1], "current": [2]}]}))
+            for project, sccache in (("ripgrep", None), ("tokio", [5000000])):
+                (root / "results" / project).mkdir()
+                (root / "results" / project / "pullRequest.json").write_text(json.dumps({
+                    "revision": "0b", "date": "2026-12-28", "machine": f"pull-request-{project}", "host": host,
+                    "tools": {"sr": {"commands": ["sr ci"]}}, "defects": {project: ["a lint"]},
+                    "rows": [{"project": project, "workflow": "no change", "metric": "time", "sr": [1000000], "sccache": sccache}]}))
             (root / "archives").mkdir()
             program = tarfile.TarInfo("subrosa-linux/sr")
             program.size = 2
@@ -423,7 +430,8 @@ error: 1 target failed:
                 self.assertEqual(len(rows.readlines()), 8)
         self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
         self.assertEqual(found["machines"], dict.fromkeys(
-            ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64", "speed-linux-x64"],
+            ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64", "speed-linux-x64", "pull-request-ripgrep",
+             "pull-request-tokio"],
             {"name": "c8a.8xlarge", "cpu": "AMD", "cores": 32, "memory": 65536, "os": "Linux 7"}))
         self.assertEqual(found["resolution"]["tools"], {"cargo": {"version": "1.101.0"} | counts})
         self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
@@ -444,6 +452,13 @@ error: 1 target failed:
                      build | {"machine": "speed-linux-x64", "previous": {"low": 1, "median": 1, "high": 1, "runs": 1},
                               "current": {"low": 2, "median": 2, "high": 2, "runs": 1}}],
             "sizes": [{"target": "linux", "archive": 10240, "executable": 2}, {"target": "windows", "archive": 146, "executable": 4}]})
+        one, five = ({"low": value, "median": value, "high": value, "runs": 1} for value in (1, 5))
+        self.assertEqual(found["pullRequest"], {
+            "revision": "0b", "date": "2026-12-28", "machine": "pull-request-ripgrep", "tools": {"sr": {"commands": ["sr ci"]}},
+            "defects": {"ripgrep": ["a lint"], "tokio": ["a lint"]},
+            "rows": [{"machine": f"pull-request-{project}", "project": project, "workflow": "no change", "metric": "time", "sr": one,
+                      "sccache": sccache} for project, sccache in (("ripgrep", None), ("tokio", five))]})
+        self.assertEqual([found[section] for section in ("format", "editor", "lint")], [None] * 3)
         self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {
             "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",
             "sha256": "3d163a3e60f0f0ebb07cc77fa9cf79bc2e602ff2ced2e86af39d13a5d2bcb7e7"})

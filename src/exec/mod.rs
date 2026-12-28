@@ -1414,8 +1414,11 @@ impl Exec<'_> {
                 Some(observed) => report.needs_sources().then(|| sources(observed)).flatten(),
                 None => self.bases.get(&index).cloned(),
             };
-            // A compile that shares the `OUT_DIR` of its script can start again, and then says the same again.
-            let again = recorded.is_none() && index < self.lowering.len() && self.shares_out_dir(index);
+            // A compile that shares the `OUT_DIR` of its script, or that lacks an entry of the root `[env]`, can start
+            // again, and then says the same again.
+            let again = recorded.is_none()
+                && index < self.lowering.len()
+                && (self.shares_out_dir(index) || !self.unasked(index).is_empty());
             if again || self.provisional(index) || recorded.is_some() && self.local_doc(index) {
                 self.deferred.borrow_mut().entry(index).or_default().push(Deferred {
                     reported: diagnostics.to_vec(),

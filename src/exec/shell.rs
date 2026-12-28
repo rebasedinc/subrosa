@@ -18,11 +18,12 @@
 //!   starts or loads gets none, because the tools of the host ask for one at each start ([`session`]). A script gets no
 //!   name that only macOS gives, because its libraries ask for one in the process of the script ([`macos`]).
 //!
-//! The build script of a dependency gets an entry of the root `[env]` in the same way: after a question for its name. So an
-//! entry that names a directory of the checkout binds only the scripts that read it, and a new value runs only these again.
-//! A shell, `make` or Perl takes its environment with no question. A script that starts such a program gets each entry
-//! ([`trace::TABLE`]), and starts again before that program runs. The names that a program reads with no question that the
-//! tracer sees go to each script ([`on_request`]).
+//! The build script of a dependency gets an entry of the root `[env]` in the same way: after a question for its name.
+//! So does the compile of a library of a dependency, whose macros and their programs ask. An entry that names a
+//! directory of the checkout then binds only the actions that read it, and a new value runs only these again. A shell,
+//! `make` or Perl takes its environment with no question. An action that starts such a program gets each entry
+//! ([`trace::TABLE`]), and a script starts again before that program runs. The names that a program reads with no
+//! question that the tracer sees go to each action ([`on_request`]).
 //!
 //! An observed set holds each name with the digest of its value, and never the value. A name with `=` at its end stands for
 //! the variable as subrosa alone gives it, which the shell never changes: one that a tool only read, or a credential that
@@ -144,9 +145,9 @@ fn listed(list: &[&str], name: &str) -> bool {
     })
 }
 
-/// Whether the build script of a dependency gets the entry `name` of the root `[env]` only after a question for it. A
+/// Whether an action of [`Exec::requests`] gets the entry `name` of the root `[env]` only after a question for it. A
 /// credential has its own rule. The loader, rustc, and a C toolchain also run where no record shows their questions, so
-/// each script gets each name that they read.
+/// each action gets each name that they read.
 fn on_request(name: &str) -> bool {
     const STARTS: &[&str] = &["DYLD_", "LD_", "RUST"];
     const ENDS: &[&str] = &["_DEPLOYMENT_TARGET", "_INCLUDE_PATH"];
@@ -204,6 +205,9 @@ pub(super) fn warnings<'w>(
     withheld.into_iter().map(warning).collect()
 }
 
+/// An entry of the root `[env]` by its name. The commit of a checkout with none has no value.
+pub(super) type Entry<'e> = (&'e OsStr, Option<&'e OsString>);
+
 /// What decides each variable of the process of one action.
 struct Environment<'e> {
     exec: &'e Exec<'e>,
@@ -212,7 +216,7 @@ struct Environment<'e> {
     run: bool,
     member: bool,
     /// Each entry of the root `[env]` that the action does not get ([`Exec::unasked`]).
-    unasked: Vec<&'e (OsString, OsString)>,
+    unasked: Vec<Entry<'e>>,
     tools: OnceCell<Vec<(String, Option<PathBuf>)>>,
     invocation: OnceCell<UnkeyedEnv>,
 }
@@ -222,13 +226,13 @@ impl<'e> Environment<'e> {
         self.invocation.get_or_init(|| self.exec.unkeyed_env(self.index))
     }
 
-    /// The entry `name` of the root `[env]` that the action does not get.
-    fn unasked(&self, name: &str) -> Option<&'e OsString> {
-        let same = |known: &OsString| known.to_str().is_some_and(|known| same_variable(known, name));
+    /// The value of the entry `name` of the root `[env]` that the action does not get.
+    fn unasked(&self, name: &str) -> Option<Value> {
+        let same = |known: &OsStr| known.to_str().is_some_and(|known| same_variable(known, name));
         self.unasked
             .iter()
             .find(|(known, _)| same(known))
-            .map(|(_, value)| value)
+            .map(|(_, value)| value.cloned())
     }
 
     /// The variable `name` as subrosa gives it, `Some(None)` when it leaves the variable unset, or `None` when it does not
@@ -247,9 +251,7 @@ impl<'e> Environment<'e> {
             .or_else(|| match self.run {
                 // A program that asks for no name can list each entry, so a new one runs the script of a dependency again.
                 true => (!self.member && name == trace::TABLE).then(|| {
-                    let names: Vec<_> = (self.exec.requested(self.index))
-                        .map(|(name, _)| name.as_os_str())
-                        .collect();
+                    let names: Vec<_> = self.exec.requested(self.index).map(|(name, _)| name).collect();
                     Some(names.join(OsStr::new("=")))
                 }),
                 false => {
@@ -288,7 +290,7 @@ impl<'e> Environment<'e> {
         match (self.own(name, !alone), self.unasked(name)) {
             (Some(value), _) => Ok(keyed(&value)),
             // The run of the set got the entry, and the next start gets it too ([`Exec::declared`]).
-            (None, Some(entry)) => Ok(keyed(&Some(entry.clone()))),
+            (None, Some(entry)) => Ok(keyed(&entry)),
             (None, None) if alone => Ok(None),
             (None, None) => Ok(*cx.get::<Shell>(known).await?),
         }
@@ -303,9 +305,9 @@ impl<'e> Environment<'e> {
             if wanted.iter().any(|known| same_variable(known, name)) {
                 continue;
             }
-            // The set of an earlier run names the table as a variable that its tools read.
-            if self.unasked(name).is_some() || self::name(name) == trace::TABLE && !self.unasked.is_empty() {
-                wanted.insert(self::name(name).to_owned());
+            // The table with no `=` at its end shows a program that asked for no name. With one, code listed the names.
+            if self.unasked(name).is_some() || name == trace::TABLE && !self.unasked.is_empty() {
+                wanted.insert(name.clone());
                 continue;
             }
             if self.own(name, !late).is_some() {
@@ -340,23 +342,38 @@ impl Exec<'_> {
         }
     }
 
-    /// Each entry of the root `[env]` that action `index`, the build script of a dependency, gets only after a question
-    /// ([`on_request`]). The key of its invocation holds none of them. So its result serves each checkout, and each value and
-    /// each project whose entries it does not read.
-    pub(super) fn requested(&self, index: usize) -> impl Iterator<Item = &(OsString, OsString)> {
+    /// Whether action `index` gets an entry of the root `[env]` only after a question: it runs the build script of a
+    /// dependency, or it compiles a library of one that can load a macro. A compile that links gets each entry, because
+    /// a question of its linker is none of its code.
+    pub(super) fn requests(&self, index: usize) -> bool {
         let (unit, run) = self.lowering.unit(index);
-        let dependency = run && !self.units.units[unit].member();
-        (self.entries.iter()).filter(move |(name, _)| dependency && name.to_str().is_some_and(on_request))
+        let library = || {
+            index < self.lowering.len()
+                && self.lowering.expands[unit]
+                && !crate::toolchain::lower::linked(&self.units.units[unit])
+        };
+        !self.units.units[unit].member() && (run || library())
     }
 
-    /// Whether the build script `index` gets each entry, because a program that it starts asks for no name.
+    /// Each entry of the root `[env]` that action `index` gets only after a question ([`Exec::requests`],
+    /// [`on_request`]). The key of its invocation holds none of them. So its result serves each checkout and each
+    /// commit, and each value and each project whose entries it does not read.
+    pub(super) fn requested(&self, index: usize) -> impl Iterator<Item = Entry<'_>> {
+        let (requests, run) = (self.requests(index), self.lowering.unit(index).1);
+        let entries = (self.entries.iter()).map(|(name, value)| (name.as_os_str(), Some(value)));
+        let revisions =
+            (self.revisions.iter().filter(move |_| !run)).map(|(name, value)| (OsStr::new(name), value.as_ref()));
+        (entries.chain(revisions)).filter(move |(name, _)| requests && name.to_str().is_some_and(on_request))
+    }
+
+    /// Whether action `index` gets each entry, because a program that it starts asks for no name.
     fn whole(&self, index: usize) -> bool {
         let wanted = self.wanted.borrow();
         wanted.get(&index).is_some_and(|wanted| wanted.contains(trace::TABLE))
     }
 
     /// Each entry of [`Exec::requested`] that action `index` does not get, because no code asked for it.
-    pub(super) fn unasked(&self, index: usize) -> Vec<&(OsString, OsString)> {
+    pub(super) fn unasked(&self, index: usize) -> Vec<Entry<'_>> {
         if self.whole(index) {
             return Vec::new();
         }
@@ -396,7 +413,7 @@ impl Exec<'_> {
                 && environment.own(name, true).is_none()
                 && environment.asked(name, false).is_some_and(|name| !name.ends_with('='))
         };
-        let table = (!environment.unasked.is_empty()).then(|| trace::TABLE.to_owned());
+        let table = (environment.run && !environment.unasked.is_empty()).then(|| trace::TABLE.to_owned());
         let entries = environment
             .unasked
             .iter()
@@ -460,11 +477,15 @@ impl Exec<'_> {
         trace: Option<&trace::Trace>,
         read: FastSet<String>,
     ) -> Result<Option<Vec<(String, Option<B3>)>>, Failure> {
+        let environment = self.environment(index);
         let traced = (trace.into_iter().flat_map(|trace| &trace.asked_by_code)).filter(|(name, _)| trace::keyed(name));
-        let asked: Vec<(&String, bool)> = (named.iter().map(|name| (name, false)))
+        // A program that a macro starts also asks for an entry, or it asks for no name.
+        let requests = self.requests(index);
+        let programs = (trace.into_iter().flat_map(|trace| &trace.variables))
+            .filter(|name| requests && *name == trace::TABLE || environment.unasked(name).is_some());
+        let asked: Vec<(&String, bool)> = (named.iter().chain(programs).map(|name| (name, false)))
             .chain(traced.map(|(name, late)| (name, *late)))
             .collect();
-        let environment = self.environment(index);
         if environment.lacks(cx, asked.iter().copied()) {
             return Ok(None);
         }

@@ -2253,11 +2253,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             *self.exec.spent.entry(index).or_default() += timing.0;
         }
         missing.extend(undefined(&emitted.rendered));
-        if !run
-            && self
-                .exec
-                .lacks(self.cx, index, missing.iter().map(|(name, late)| (name, *late)))
-        {
+        // A program that a macro starts can fail without an entry of the root `[env]`, and no record tells why. So a
+        // compile fails only after a start with each entry.
+        let failed = matches!(&ended, Ok(result) if matches!(result.status, Status::Exited(code) if code != 0));
+        let table = failed.then(|| (super::trace::TABLE.to_owned(), false));
+        let lacks = |names: &[(String, bool)]| {
+            let names = names.iter().map(|(name, late)| (name, *late));
+            self.exec.lacks(self.cx, index, names)
+        };
+        if !run && (lacks(&missing) || lacks(table.as_slice())) {
             self.again(index);
             return;
         }

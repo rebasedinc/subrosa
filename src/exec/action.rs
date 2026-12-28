@@ -1652,7 +1652,9 @@ impl Exec<'_> {
     /// The names that action `index` inherits, other than each entry that a build script gets only after a question
     /// ([`Exec::requested`]). Each action supplies its own temporary directory.
     pub(super) fn script_variables(&self, index: usize) -> impl Iterator<Item = &OsStr> {
-        let given = move |entry: &&(OsString, OsString)| !self.requested(index).any(|known| known == *entry);
+        let run = self.lowering.unit(index).1;
+        let given =
+            move |(name, _): &&(OsString, OsString)| !run || !self.requested(index).any(|(known, _)| known == name);
         self.host
             .iter()
             .chain(self.entries.iter().filter(given))
@@ -2037,13 +2039,13 @@ impl Exec<'_> {
     /// Whether the process of action `index` gets a path of the worktree: in a variable of its invocation, or in an
     /// entry of the root `[env]`. Code of the project, a build script or a proc macro, can take such a path from its
     /// whole environment with no read of a name, so its result serves this workspace alone. A package of the store
-    /// gets no such path from its invocation, and its build script gets an entry only when it asks for one
-    /// ([`Exec::unasked`]). So each project shares its result.
+    /// gets no such path from its invocation, and its build script and its libraries get an entry only when their code
+    /// asks for one ([`Exec::unasked`]). So each project shares its result.
     fn names_worktree(&self, index: usize) -> bool {
         let unasked = self.unasked(index);
+        let given = |name: &OsStr| !unasked.iter().any(|(known, _)| *known == name);
         !self.unkeyed_env(index).paths.is_empty()
-            || (self.entries.iter())
-                .any(|entry| Path::new(&entry.1).starts_with(&self.root) && !unasked.contains(&entry))
+            || (self.entries.iter()).any(|(name, value)| Path::new(value).starts_with(&self.root) && given(name))
     }
 
     /// Whether the result of action `index` can serve this workspace alone: the action runs code of the project, a
@@ -2161,10 +2163,10 @@ impl Exec<'_> {
     }
 
     /// The variables of the host and of the root `[env]` that the process of action `index` starts with, other than those
-    /// that a build script did not ask for ([`Exec::unasked`]). A compile also gets the commit of `HEAD`
-    /// ([`Exec::revisions`]). A script gets the variables that keep the time out of its archives and of its C code, unless
-    /// `[env]` or the shell sets them. The date is the first one that a ZIP archive can hold. The script of a member gets no
-    /// date, because it can show the time of the build to the users of the program.
+    /// that its code did not ask for ([`Exec::unasked`]). A compile also gets the commit of `HEAD`
+    /// ([`Exec::revisions`]). A script gets the variables that keep the time out of its archives and of its C code,
+    /// unless `[env]` or the shell sets them. The date is the first one that a ZIP archive can hold. The script of a
+    /// member gets no date, because it can show the time of the build to the users of the program.
     fn started(&self, index: usize) -> Vec<(OsString, OsString)> {
         const TIMES: [(&str, &str); 2] = [("ZERO_AR_DATE", "1"), ("SOURCE_DATE_EPOCH", "315532800")];
         let (unit, run) = self.lowering.unit(index);
@@ -2175,9 +2177,10 @@ impl Exec<'_> {
         };
         let times = TIMES[..times].iter().map(|&(name, value)| (name.into(), value.into()));
         let unasked = self.unasked(index);
-        let entries = self.entries.iter().filter(|entry| !unasked.contains(entry));
-        let revisions = (self.revisions.iter().filter(|_| !run))
-            .filter_map(|(name, value)| Some((OsString::from(name), value.clone()?)));
+        let given = |name: &OsStr| !unasked.iter().any(|(known, _)| *known == name);
+        let entries = self.entries.iter().filter(|(name, _)| given(name));
+        let revisions = (self.revisions.iter()).filter(|(name, _)| !run && given(OsStr::new(name)));
+        let revisions = revisions.filter_map(|(name, value)| Some((OsString::from(name), value.clone()?)));
         times
             .chain(self.host.iter().chain(entries).cloned())
             .chain(revisions)
@@ -3857,6 +3860,7 @@ impl Exec<'_> {
             (member, self.project.trial.is_some())
         });
         let component = self.known_backend(&self.names.read(), index);
+        let requests = self.requests(index);
         let scripts: Vec<PathBuf> = (self.scripts.borrow().iter())
             .filter(|other| run && **other != prefix)
             .cloned()
@@ -3871,6 +3875,7 @@ impl Exec<'_> {
                     true => trace::Scope::Action((&scripts, &real)),
                     false => trace::Scope::Compile {
                         backend: component.as_deref(),
+                        requests,
                         clippy: clippy.as_ref().map(|(member, trial)| (member.as_path(), *trial)),
                         #[cfg(windows)]
                         draft: draft.as_deref(),

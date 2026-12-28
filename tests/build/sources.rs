@@ -3942,6 +3942,96 @@ fn an_entry_of_env_binds_only_the_dependency_scripts_that_read_it() {
     fs::remove_file(&trace).unwrap();
 }
 
+/// Contract: the compile of a library of a dependency gets an entry of the root `[env]` when a macro, or a program that
+/// it starts, asks for the name. So an entry that names a directory of the checkout binds only the crates whose macros
+/// read it. A shell asks for no name, so a crate whose macro starts one gets each entry. Catches a second checkout that
+/// compiles each crate again whose macro starts `cargo`, as `proc-macro-crate` does for `borsh` and `frame-support`: 61
+/// crates of Polkadot. Catches the same after each commit, when an entry holds the commit. Also catches a macro that
+/// fails with no value or keeps the directory of the first checkout, and a shell that finds no value or keeps its
+/// result after a new entry. Oracle: the values and the crates that compile, by hand.
+#[test]
+fn an_entry_of_env_binds_only_the_dependency_crates_whose_macros_read_it() {
+    let scratch = Scratch::new("macro-entries");
+    let shell = match cfg!(windows) {
+        true => r#""cmd").args(["/C", "if defined PLACE (echo %PLACE%) else exit 1"]"#,
+        false => r#""sh").args(["-c", "[ $PLACE ] && echo $PLACE"]"#,
+    };
+    let macros = format!(
+        r#"use {{proc_macro::{{Literal, TokenStream, TokenTree}}, std::{{env, process::Command}}}};
+fn text(value: &str) -> TokenStream {{ TokenTree::from(Literal::string(value.trim_end())).into() }}
+fn said(command: &mut Command) -> TokenStream {{
+    let said = command.output().unwrap();
+    assert!(said.status.success());
+    text(&String::from_utf8(said.stdout).unwrap())
+}}
+#[proc_macro] pub fn plain(_: TokenStream) -> TokenStream {{
+    let manifest = env::var("CARGO_MANIFEST_DIR").unwrap() + "/Cargo.toml";
+    said(Command::new(env::var("CARGO").unwrap()).args(["locate-project", "--manifest-path", &manifest]));
+    text("found")
+}}
+#[proc_macro] pub fn asks(_: TokenStream) -> TokenStream {{ text(&env::var("PLACE").unwrap()) }}
+#[proc_macro] pub fn shell(_: TokenStream) -> TokenStream {{ said(Command::new({shell})) }}
+"#
+    );
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nedition = \"2021\"\n{more}");
+    scratch.write("up/words/Cargo.toml", &package("words", "\n[lib]\nproc-macro = true\n"));
+    scratch.write("up/words/src/lib.rs", &macros);
+    let names = ["plain", "asks", "shell"];
+    for name in names {
+        let manifest = package(name, "\n[dependencies]\nwords = { path = \"../words\" }\n");
+        scratch.write(&format!("up/{name}/Cargo.toml"), &manifest);
+        let text = format!("pub const WORD: &str = words::{name}!();\n");
+        scratch.write(&format!("up/{name}/src/lib.rs"), &text);
+    }
+    let up = scratch.0.join("up");
+    git::run(&up, &["init", "-q"]);
+    git::run(&up, &["add", "-A"]);
+    git::run(&up, &["commit", "-q", "-m", "one"]);
+    let deps = names.map(|name| format!("{name} = {{ git = \"{}\", branch = \"main\" }}\n", git::file_url(&up)));
+    scratch.write(
+        "app/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\n{}", deps.concat()),
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    print!(\"{}\\n{}\\n{}\", plain::WORD, asks::WORD, shell::WORD);\n}\n",
+    );
+    let trace = scratch.0.with_extension("trace.json");
+    let compiled = |dir: &Path| {
+        let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "run"]);
+        let ran = command.current_dir(dir).output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+        let said = String::from_utf8(ran.stdout).unwrap();
+        let said: Vec<&str> = said.split('\n').collect();
+        // A host can give the directory of the test two names, such as a short one on Windows.
+        let place = fs::canonicalize(said[1].strip_suffix("place").unwrap()).unwrap();
+        assert_eq!((said[0], place), ("found", fs::canonicalize(dir).unwrap()));
+        assert_eq!(said[2], said[1]);
+        let text = fs::read_to_string(&trace).unwrap();
+        names.map(|name| {
+            let action = format!("{{\"name\":\"{name}\",\"cat\":\"action\"");
+            (text.split(&action).skip(1)).any(|rest| rest.split('}').next().unwrap().ends_with("{\"reason\":\"ran\""))
+        })
+    };
+    let commit = || git::run(&scratch.0, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git::run(&scratch.0, &["init", "-q"]);
+    commit();
+    let entries = "\n[env]\nPLACE = { path = \"place\" }\n".to_owned();
+    scratch.root(&["app"], &entries);
+    assert_eq!(compiled(&scratch.0), [true, true, true]);
+    let entries = entries + "COMMIT = { git = \"revision\" }\n";
+    scratch.root(&["app"], &entries);
+    assert_eq!(compiled(&scratch.0), [true, false, true]);
+    let two = scratch.0.join("two");
+    super::store::copy_workspace(&scratch, &two, &["app/src/main.rs", "subrosa.lock"]);
+    assert_eq!(compiled(&two), [false, true, true]);
+    commit();
+    assert_eq!(compiled(&scratch.0), [false, false, true]);
+    scratch.root(&["app"], &(entries + "SOURCE_DATE_EPOCH = \"0\"\n"));
+    assert_eq!(compiled(&scratch.0), [true, false, true]);
+    fs::remove_file(&trace).unwrap();
+}
+
 /// Contract (the write rule): the `xcrun` that a build script of a dependency starts answers with no error, as under
 /// Cargo, and no other dependency chooses its answers. `xcrun` adds each new answer to a cache in the temporary directory
 /// of the user, which no `TMPDIR` moves and which the rule keeps read-only. So each script gets its own cache.

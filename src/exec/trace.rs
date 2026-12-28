@@ -884,6 +884,8 @@ pub(super) enum Scope<'a> {
     /// macro holds, so a second worktree shares the result.
     Compile {
         backend: Option<&'a Path>,
+        /// Whether it gets an entry of the root `[env]` only after a question ([`super::Exec::requests`]).
+        requests: bool,
         /// The member directory of a compile that runs Clippy, and whether it is a Cargo trial, which runs Clippy
         /// against the original manifests.
         clippy: Option<(&'a Path, bool)>,
@@ -989,7 +991,7 @@ pub(super) fn read(
         Scope::Candidate(.., source) | Scope::Compile { draft: source, .. } => *source,
         _ => None,
     };
-    let script = !scope.compiles() && !matches!(scope, Scope::Test(_));
+    let requests = matches!(scope, Scope::Action(_) | Scope::Compile { requests: true, .. });
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
     // subrosa gave, and each image that became the program of such a run with no end in its record.
     let (mut opened, mut closed, mut handed) = (Vec::new(), Vec::new(), Vec::new());
@@ -1099,7 +1101,7 @@ pub(super) fn read(
         // Self-named image records indicate starts through unobserved C-library calls, such as `/bin/sh` inside
         // `system`. No start event names the program, so its own record does.
         if token.contains(&b'~') && !record.program.is_empty() {
-            seen.started(record.program, (compile, script), &checkout);
+            seen.started(record.program, (compile, requests), &checkout);
         }
         // The tracer of this subrosa saw no start of the image, so the program of each image is an input of its run.
         if let Some(events) = seen.delegated.as_mut().filter(|_| !record.program.is_empty()) {
@@ -1319,7 +1321,7 @@ pub(super) fn read(
                     // its doctests.
                     let made = (skipped.iter()).any(|dir| after(start.program, dir.as_bytes()).is_some());
                     if !start.program.is_empty() && !made {
-                        seen.started(start.program, (compile, script), &checkout);
+                        seen.started(start.program, (compile, requests), &checkout);
                     }
                     let started = native::name(start.program);
                     let stem = started.as_deref().and_then(|name| Path::new(name).file_stem());
@@ -1953,12 +1955,17 @@ impl Seen {
     /// A process started `program`. Its bytes do not tell whether the host lets a run execute it, so a run that is no
     /// `compile` also keys that right (Unix). No record names a variable that the shell of a script reads. A script of the
     /// checkout is code of the project. It can use each variable of its compile, and its own path. A script of the host,
-    /// such as a `clang` of the Android NDK, can use an entry of the root `[env]`. So can each program that a build script
-    /// starts (`of_script`) and that asks for no name.
-    fn started(&mut self, program: &[u8], (compile, of_script): (bool, bool), checkout: &[u8]) {
+    /// such as a `clang` of the Android NDK, can use an entry of the root `[env]`. So can each program that asks for no
+    /// name, below an action that gets an entry only after a question (`requests`). A program that a macro of such a
+    /// compile starts can ask for a name that the root `[env]` gets later, so it counts as a list of the environment.
+    /// On Windows no call of the macro shows that.
+    fn started(&mut self, program: &[u8], (compile, requests): (bool, bool), checkout: &[u8]) {
         self.path(program, Look::Content);
-        if of_script && !names::names_variables(program) {
+        if requests && !names::names_variables(program) {
             self.variables.insert(TABLE.to_owned());
+        }
+        if requests && compile {
+            self.variables.insert(String::new());
         }
         if cfg!(unix) && !compile {
             let reply = (trace::Call::Executable, trace::Validation::Repeat, false);

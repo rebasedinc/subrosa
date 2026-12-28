@@ -39,10 +39,11 @@ fn a_failed_compile_shows_what_rustc_wrote_outside_its_diagnostics() {
         |code: u8| format!("`util` failed: it exited with code {code}. rustc wrote this outside its diagnostics:\n");
     let scratch = Scratch::new("ice");
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
-    scratch.write(
-        "subrosa.toml",
-        &format!("{root}\n[profile.dev]\nrustflags = [\"-Ztreat-err-as-bug=1\"]\n"),
-    );
+    // For a backtrace, rustc opens its symbols. On Windows that changes the time of a file of the toolchain, which the
+    // other tests share. So rustc writes none, and no report file.
+    let settings =
+        "\n[profile.dev]\nrustflags = [\"-Ztreat-err-as-bug=1\"]\n\n[env]\nRUST_BACKTRACE = \"0\"\nRUSTC_ICE = \"0\"\n";
+    scratch.write("subrosa.toml", &(root + settings));
     scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str {\n    1\n}\n");
     let output = scratch.sr(&["check", "--format", "json"]);
     assert_eq!(output.status.code(), Some(1));

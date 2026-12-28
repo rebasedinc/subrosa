@@ -6,7 +6,7 @@
 use std::{borrow::Cow, ops::Range, path::Path};
 
 use rsc_analysis::draft::{Called, Drafts};
-use rsc_syntax::{Kind, NodeKind, SyntaxTree};
+use rsc_syntax::{Element, Kind, NodeKind, SyntaxTree};
 
 use super::{
     Answer, Asked, Change, Changes, Facts, Open, Position, Symbol, declined, docs, drafts::Drawn, edit_of, fields,
@@ -106,18 +106,28 @@ impl Signature {
     }
 }
 
-/// The bytes of the item or of the variant of `tree` with its name at `name`, before its body, and whether it is a
-/// variant.
-fn head(tree: &SyntaxTree<'_>, name: &Range<usize>) -> Option<(Range<usize>, bool)> {
+/// The bytes of the item, the field or the variant of `tree` with its name at `name`, from its attributes to its body, its
+/// value or its `where` clause, and whether it is no item.
+pub(super) fn head(tree: &SyntaxTree<'_>, name: &Range<usize>) -> Option<(Range<usize>, bool)> {
     let node = (tree.root().descendants())
         .filter(|node| matches!(node.kind(), NodeKind::Item | NodeKind::Field))
         .filter(|node| node.range().start <= name.start && name.end <= node.range().end)
         .last()?;
-    let body = node.child_nodes().find(|child| child.kind() == NodeKind::Block);
-    let variant = node.kind() == NodeKind::Field;
-    let start = if variant { name.start } else { node.range().start };
-    let end = body.map_or_else(|| node.range().end, |body| body.range().start);
-    Some((start..end, variant))
+    let mut head: Option<Range<usize>> = None;
+    for part in node.children() {
+        let range = match part {
+            Element::Node(node) if node.kind() == NodeKind::Attribute => continue,
+            Element::Node(node) if matches!(node.kind(), NodeKind::Block | NodeKind::TokenTree | NodeKind::Where) => {
+                break;
+            }
+            Element::Node(node) => node.range(),
+            Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => continue,
+            Element::Token(Kind::Punct(b'{' | b';' | b'='), _) => break,
+            Element::Token(_, range) => range,
+        };
+        head = Some(head.map_or(range.start, |head| head.start)..range.end);
+    }
+    Some((head?, node.kind() == NodeKind::Field))
 }
 
 impl Facts {

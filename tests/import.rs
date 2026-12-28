@@ -2685,13 +2685,19 @@ fn exported_workspace(dir: &Path) {
                 .to_owned(),
         ),
         ("ws/util/src/lib.rs", "pub fn one() -> u8 {\n    1\n}\n".to_owned()),
-        ("ws/util/ui/wrong.rs", "fn main() {\n    let _: u8 = \"one\";\n}\n".to_owned()),
+        (
+            "ws/util/ui/wrong.rs",
+            "fn main() {\n    let _: u8 = \"one\";\n}\n".to_owned(),
+        ),
         (
             "ws/fixtures/probe/Cargo.toml",
             "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n".to_owned(),
         ),
         ("ws/fixtures/probe/src/lib.rs", String::new()),
-        ("registry/config.json", r#"{"dl":"crates/{crate}-{version}.crate"}"#.to_owned()),
+        (
+            "registry/config.json",
+            r#"{"dl":"crates/{crate}-{version}.crate"}"#.to_owned(),
+        ),
     ];
     write_files(dir, &fixture);
     // The index of subrosa and the local registry of Cargo hold the same archive.

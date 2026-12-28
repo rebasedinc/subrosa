@@ -2231,9 +2231,8 @@ pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
         explanation: "Save the file and wait for its check. Facts need rustc 1.100 or later. The first save or `sr query \
                       code` for a toolchain builds its fact collector one time, and a second check then gives the facts. \
                       The build downloads rustc-dev when the toolchain has none. A check with an error keeps the facts \
-                      that type checking gives. An unsaved edit inside one function body keeps the facts outside that \
-                      body, and the locals of that function resolve in the buffer. A name that the edit adds, a field \
-                      or method after the edit, and other unsaved changes get facts after their save.",
+                      that type checking gives. After an unsaved edit, hover and go to definition also read the open \
+                      text. Other requests for a name that the edit adds or can change get facts after its save.",
     },
     Code {
         code: "SR8101",

@@ -3,8 +3,8 @@
 //! no answer starts a compile. Before each answer, one engine verifies the inputs of those results again. The editor
 //! keeps that engine and the decoded results between requests, and decodes only a new result.
 //! In a document whose bytes differ from its saved file, the alignment of rsc maps each position to its saved name, and
-//! a name that an edit of an open document can change gets a declined answer ([`edit`]). A rename gives its edit after
-//! a compiler check of it ([`rename`]).
+//! the facts decline a name that an edit of an open document can change ([`edit`]). The type engine then gives its
+//! definition and its hover ([`drafts`]). A rename gives its edit after a compiler check of it ([`rename`]).
 
 use std::{
     borrow::Cow,
@@ -646,14 +646,41 @@ impl Facts {
         }
     }
 
-    /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open`. An edit inside one
-    /// function body keeps each answer outside that body, and rsc answers the local names of that function ([`Edit`]).
-    /// References, implementations and callers come from each member that can name the item.
+    /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open`: that of the facts
+    /// ([`Self::proved`]). The type engine gives a definition and a hover that the facts do not have ([`drafts`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::proved`], for a name that the type engine does not know.
+    pub(crate) async fn answer(
+        &mut self,
+        runtime: &rt::Context,
+        open: &[Open<'_>],
+        (file, at): (&Path, usize),
+        asked: Asked,
+    ) -> Result<Answer, Diagnostic> {
+        let answer = self.proved(runtime, open, (file, at), asked).await;
+        let lacks = match (asked, &answer) {
+            (Asked::Definition, Ok(Answer::Places(places))) => places.is_empty(),
+            (Asked::Hover, Ok(Answer::Hover(hover))) => hover.is_none(),
+            (Asked::Definition | Asked::Hover, Err(_)) => true,
+            _ => false,
+        };
+        let named = match lacks {
+            true => self.named(runtime, open, (file, at), asked).await,
+            false => None,
+        };
+        named.map_or(answer, Ok)
+    }
+
+    /// The answer of the facts to `asked` for the name that holds byte `at` of `file`, among the documents `open`. An edit
+    /// inside one function body keeps each answer outside that body, and rsc answers the local names of that function
+    /// ([`Edit`]). References, implementations and callers come from each member that can name the item.
     ///
     /// # Errors
     ///
     /// SR8302 declines a name that an edit of an open document can change, and a file that no current result holds.
-    pub(crate) async fn answer(
+    async fn proved(
         &mut self,
         runtime: &rt::Context,
         open: &[Open<'_>],
@@ -963,15 +990,10 @@ impl Facts {
                     answer => answer,
                 }
             }
+            // The type engine gives that type.
             Asked::Hover => {
-                let name = declared.name.clone();
-                let types = self.locals(runtime, drafts.0, (file, text), name.end).await;
-                let ty = types.into_iter().find(|(of, _)| *of == name).map(|(_, ty)| ty);
-                let ty = ty.ok_or_else(|| {
-                    declined("the type of this local is not known before a save").help("save the file, then ask again")
-                })?;
-                let shown = format!("```rust\nlet {}: {ty}\n```", text.get(name).unwrap_or_default());
-                Answer::Hover(named.and_then(place).map(|place| (place, shown)))
+                let unknown = declined("the type of this local is not known before a save");
+                return Err(unknown.help("save the file, then ask again"));
             }
             Asked::Type | Asked::Implementations | Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
         })
@@ -1180,18 +1202,12 @@ impl Facts {
                 let place = self.located(collected, binding.place);
                 let name = (self::text(runtime, &[], &place.file).await)
                     .and_then(|text| Some(text.get(place.range)?.to_owned()));
-                // A check with an error gives no type for a binding whose type holds the error.
-                let ty = if binding.ty.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", binding.ty)
-                };
-                return Ok(format!("```rust\nlet {}{ty}\n```", name.unwrap_or_default()));
+                return Ok(self::binding(&name.unwrap_or_default(), binding.ty));
             }
             Target::Definition(index) => collected.definitions().at(index),
         };
         let (holder, definition) = self.best(collected, definition);
-        let mut shown = None;
+        let item = (definition.kind, definition.path);
         if let Some(head) = definition.head.filter(|_| definition.kind != "module") {
             let place = self.located(holder, head);
             let Range { start, end } = place.range;
@@ -1202,43 +1218,11 @@ impl Facts {
             let (Some(Range { start, .. }), Some(Range { end, .. })) = (first, last) else {
                 return Err(declined("the edit changes this definition").help("save the file, then ask again"));
             };
-            shown = self::text(runtime, open, &place.file).await.and_then(|text| {
-                // A struct, an enum, a union or a variant shows its fields or variants, as rust-analyzer does.
-                let (kind, edition) = (definition.kind, self.edition(&place.file));
-                let end = (matches!(kind, "struct" | "enum" | "union" | "variant"))
-                    .then(|| fields(&text, end, kind, edition))
-                    .flatten()
-                    .unwrap_or(end);
-                let head = start..end;
-                // The fields of a tuple variant have attributes in the standard library, which its signature leaves out.
-                let variant = (kind == "variant")
-                    .then(|| Signature::of(&text, (head.start, head.clone()), (kind, ""), edition))
-                    .flatten();
-                let head = match variant {
-                    Some(variant) => variant.label.trim_start_matches("enum ::").to_owned(),
-                    None => text.get(head)?.replace("\r\n", "\n"),
-                };
-                let docs = docs(&text, start);
-                let docs = if docs.is_empty() {
-                    docs
-                } else {
-                    format!("\n\n---\n\n{docs}")
-                };
-                Some(format!("```rust\n{head}\n```{docs}"))
-            });
+            let text = self::text(runtime, open, &place.file).await;
+            let source = text.as_deref().map(|text| (text, start..end));
+            return Ok(shown(item, source, self.edition(&place.file)));
         }
-        let shown = shown.unwrap_or_else(|| {
-            let kind = if definition.kind == "module" {
-                "mod"
-            } else {
-                definition.kind
-            };
-            format!("```rust\n{kind} {}\n```", definition.name)
-        });
-        Ok(match definition.path.rsplit_once("::") {
-            Some((parent, _)) => format!("```rust\n{parent}\n```\n\n{shown}"),
-            None => shown,
-        })
+        Ok(shown(item, None, Edition::E2024))
     }
 
     /// The local definitions whose names hold the letters of `query` in order, in any case: an equal name first, then a
@@ -1424,6 +1408,51 @@ fn public(
         }
     }
     (externs, api, jobs)
+}
+
+/// The hover of a local. A check with an error gives no type for a local whose type holds the error.
+fn binding(name: &str, ty: &str) -> String {
+    let colon = if ty.is_empty() { "" } else { ": " };
+    format!("```rust\nlet {name}{colon}{ty}\n```")
+}
+
+/// The hover of the item `path` of `kind`: its parent path, then its head and its documentation from the text with that
+/// head of `source`. Without it, and for a module, the name stands for the head.
+fn shown((kind, path): (&str, &str), source: Option<(&str, Range<usize>)>, edition: Edition) -> String {
+    let headed = source
+        .filter(|_| kind != "module")
+        .and_then(|(text, Range { start, end })| {
+            // A struct, an enum, a union or a variant shows its fields or variants, as rust-analyzer does.
+            let end = (matches!(kind, "struct" | "enum" | "union" | "variant"))
+                .then(|| fields(text, end, kind, edition))
+                .flatten()
+                .unwrap_or(end);
+            // The fields of a tuple variant have attributes in the standard library, which its signature leaves out.
+            let variant = (kind == "variant")
+                .then(|| Signature::of(text, (start, start..end), (kind, ""), edition))
+                .flatten();
+            let head = match variant {
+                Some(variant) => variant.label.trim_start_matches("enum ::").to_owned(),
+                None => text.get(start..end)?.replace("\r\n", "\n"),
+            };
+            let docs = docs(text, start);
+            let docs = if docs.is_empty() {
+                docs
+            } else {
+                format!("\n\n---\n\n{docs}")
+            };
+            Some(format!("```rust\n{head}\n```{docs}"))
+        });
+    let (parent, name) = path.rsplit_once("::").unwrap_or(("", path));
+    let headed = headed.unwrap_or_else(|| {
+        let kind = if kind == "module" { "mod" } else { kind };
+        format!("```rust\n{kind} {name}\n```")
+    });
+    if parent.is_empty() {
+        headed
+    } else {
+        format!("```rust\n{parent}\n```\n\n{headed}")
+    }
 }
 
 /// The names of the path before the name at byte `at` of `text`.

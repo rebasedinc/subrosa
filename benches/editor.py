@@ -346,7 +346,7 @@ class Project:
                 path = chance.choice(list(self.texts))
                 server.change(path, mutate(chance, server.texts[path]))
             question()
-        # `sr lsp` declines a hover and a definition that an unsaved edit can change. So the last questions follow an undo of all edits.
+        # The last questions follow an undo of all edits, so each tool has the saved text again.
         for path, text in self.texts.items():
             server.change(path, text)
         question()

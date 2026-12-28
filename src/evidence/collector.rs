@@ -190,9 +190,9 @@ fn facts(tcx: TyCtxt<'_>) {
             // A query of another release can raise a fatal error. The toolchain then has no record.
             if let Ok(Ok(record)) = catch_fatal_errors(|| {
                 writer.record();
-                writer.store.export(0)
+                writer.export(|_| None)
             }) {
-                write(tcx, "types", &record);
+                write(tcx, "types", &record.types);
             }
         }
     } else {

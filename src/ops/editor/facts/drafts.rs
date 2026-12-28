@@ -1,7 +1,7 @@
 //! The answers that need the types of the open text, from the type engine of rsc: the names that complete a name
-//! ([`super::names`]), and the definitions of the type of a name. One thread has the definitions of the crate of the last
-//! document that asked. It reads each file without the code of its functions, so most edits change no definition, and a
-//! question gives new types only to the item around its cursor.
+//! ([`super::names`]), the definitions of the type of a name, and what a name names when the facts do not tell it. One
+//! thread has the definitions of the crate of the last document that asked. It reads each file without the code of its
+//! functions, so most edits change no definition, and a question gives new types only to the item around its cursor.
 
 use std::{
     borrow::Cow,
@@ -15,12 +15,16 @@ use std::{
 };
 
 use rsc_analysis::{
-    draft::{self, Defined, Draft, Drafts},
+    draft::{self, Defined, Draft, Drafts, Named, Spot, What},
     outline,
+    store::Kind as Of,
 };
 use rsc_syntax::{Kind, SyntaxTree};
 
-use super::{Asked, Changes, Definition, Facts, Known, Located, Open, Target, edit, edit_of, placed};
+use super::{
+    Answer, Asked, Changes, Definition, Facts, Known, Located, Open, Target, binding, edit, edit_of, name_start,
+    names::kind, opened, placed, shown, signature::head,
+};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
@@ -532,7 +536,9 @@ impl Facts {
         open: &[Open<'t>],
         defined: &Defined,
     ) -> Option<(Cow<'t, str>, Located)> {
-        let (file, at) = defined.place.as_ref()?;
+        let Some(Spot::Crate(file, at)) = &defined.place else {
+            return None;
+        };
         let file = self.thread.as_ref()?.code.file(&self.root, file);
         let text = super::text(runtime, open, &file).await?;
         let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
@@ -546,14 +552,86 @@ impl Facts {
     }
 
     /// The definition that has the path `path` in the engine and a kind of `kinds`, in the public names or in the facts.
+    /// Two impls of a type can give a path two definitions, and then nothing tells which one it is.
     pub(super) fn known(&self, path: &str, kinds: &[&str]) -> Option<(&Collected, u32)> {
         let path = self.thread.as_ref()?.path(path);
         let mut sources = self.api.values().map(|api| &**api).chain(self.collected());
         sources.find_map(|source| {
             let named = |held: Definition<'_>| held.path == path && kinds.contains(&held.kind);
-            let index = (0..).zip(source.definitions()).find(|(_, held)| named(*held))?.0;
-            Some((source, index))
+            let mut found = (0..).zip(source.definitions()).filter(|(_, held)| named(*held));
+            let (index, first) = found.next()?;
+            (found.all(|(_, other)| other.name_place == first.name_place)).then_some((source, index))
         })
+    }
+
+    /// The place of the name of `defined`, of a kind of `kinds`, in the open or saved text of its file. `None` when this
+    /// host does not have that file, or when an edit can change the place.
+    async fn place_of(
+        &self,
+        runtime: &rt::Context,
+        (open, changes): (&[Open<'_>], &Changes),
+        defined: &Defined,
+        kinds: &[&str],
+    ) -> Option<Located> {
+        let place = match self.written(runtime, open, defined).await {
+            Some((_, place)) => place,
+            None => {
+                let (collected, index) = self.known(&defined.path, kinds)?;
+                let (holder, held) = self.best(collected, collected.definitions().at(index));
+                placed(changes, self.located(holder, held.name_place?))?
+            }
+        };
+        // The code of a member can hold a value of a type without its name, so no member has the file of that type.
+        let held = self.files.contains_key(&place.file) || runtime.metadata(place.file.clone()).await.1.is_ok();
+        held.then_some(place)
+    }
+
+    /// The definition or the hover of the name at byte `at` of the open `file`, for a name that the facts do not tell.
+    /// `None` when the engine does not know it.
+    pub(super) async fn named(
+        &mut self,
+        runtime: &rt::Context,
+        open: &[Open<'_>],
+        (file, at): (&Path, usize),
+        asked: Asked,
+    ) -> Option<Answer> {
+        let text = opened(open, file);
+        let name = name_start(text.as_bytes(), at)..name_end(text, at);
+        if name.is_empty() || !self.exact((file, text)) {
+            return None;
+        }
+        let hover = matches!(asked, Asked::Hover);
+        let ask = move |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.named(drawn.0, hover);
+        let named = self
+            .drafted(runtime, open, (file, text), name.end..name.end, ask)
+            .await?;
+        let place = |range| Located::of(file.to_owned(), range, &Lines::of(text)?);
+        let mut changes = Changes::new();
+        self.drafts(runtime, open, &mut changes).await;
+        let text = match named {
+            Named::Local(local, _) if !hover => return Some(Answer::Places(vec![place(local)?])),
+            Named::Local(local, ty) => binding(text.get(local)?, &ty?),
+            Named::Item(defined, what) => {
+                let kinds = [Of::Other, Of::Impl].map(|holder| kind(what, holder));
+                if !hover {
+                    let place = self.place_of(runtime, (open, &changes), &defined, &kinds).await?;
+                    return Some(Answer::Places(vec![place]));
+                }
+                let own = self.written(runtime, open, &defined).await;
+                if let Some((text, place)) = own.filter(|_| what != What::Generic) {
+                    let edition = self.edition(&place.file);
+                    let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
+                    let head = head(&tree, &place.range)?.0;
+                    let path = self.thread.as_ref()?.path(&defined.path);
+                    shown((kinds[0], &path), Some((&text, head)), edition)
+                } else {
+                    let (collected, index) = self.known(&defined.path, &kinds)?;
+                    let item = Target::Definition(index);
+                    self.hover(runtime, (open, &changes), collected, item).await.ok()?
+                }
+            }
+        };
+        Some(Answer::Hover(Some((place(name)?, text))))
     }
 
     /// The definition of each type and trait in the type of the name at byte `at` of the open text `text` of `file`, the
@@ -608,21 +686,8 @@ impl Facts {
             .iter()
             .filter(|defined| !defined.path.starts_with("core::marker::"))
         {
-            let place = match self.written(runtime, open, defined).await {
-                Some((_, place)) => Some(place),
-                None => {
-                    let known = self.known(&defined.path, TYPES);
-                    let best = known.map(|(collected, index)| self.best(collected, collected.definitions().at(index)));
-                    let place = best.and_then(|(holder, held)| Some(self.located(holder, held.name_place?)));
-                    place.and_then(|place| placed(&changes, place))
-                }
-            };
-            // The code of a member can hold a value of a type without its name, so no member has the file of that type.
-            if let Some(place) = place.filter(|place| !places.contains(place))
-                && (self.files.contains_key(&place.file) || runtime.metadata(place.file.clone()).await.1.is_ok())
-            {
-                places.push(place);
-            }
+            let place = self.place_of(runtime, (open, &changes), defined, TYPES).await;
+            places.extend(place.filter(|place| !places.contains(place)));
         }
         Ok(places)
     }

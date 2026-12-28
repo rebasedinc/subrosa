@@ -1418,23 +1418,20 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 /// gets a declined answer with its reason (task 14a, V4). A place has the line and the column of the negotiated
 /// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1). An unsaved edit inside one
 /// function body keeps each answer outside that body, at its place in the edited bytes (D1). In the edited function,
-/// rsc answers each local name with its type, a path name after the changed bytes keeps its saved answer, and a field
-/// after them or a name in them declines (D1 step 2). Edits in several bodies and outside the bodies keep each answer that they
-/// cannot change, at its edited place. A name that an edit can change declines with its reason: a name in a changed
-/// item, a field after `.` and the type of a local after an edit outside the bodies, and each name after an edit of a
-/// glob import or of an attribute that adds impls (14a step 2). Each other open document declines the same names, and
-/// the reason names the edited document.
+/// rsc answers each local name with its type, a path name after the changed bytes keeps its saved answer, and the type
+/// engine answers a field after them and a name in them (D1 step 2). Edits in several bodies and outside the bodies keep
+/// each answer that they cannot change, at its edited place. The type engine also answers a name of a changed or a new
+/// item, and each name after an edit of an attribute that adds impls (14a step 2). A document of another package declines
+/// each name that such an edit or a glob import of its own can change, and gives the reason.
 /// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
 /// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
 /// `Self` that names no type, a field of a `Self` literal with no definition, a parameter of an `async fn` with no use, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
 /// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
-/// that are not saved, a place that an edit of a body does not move, an answer for an edit outside a body, a local of
-/// the buffer with no answer or a wrong one, a hover with a type that the edit can change, and a saved answer for a
-/// field whose receiver the edit can change. Catches a document with edits in two bodies or a new item that declines
-/// each name, a place that an edit before it does not move, an answer in an item whose signature changed, and an
-/// answer after a new glob import or a new derive. Catches an empty definition, a saved type of a local and a saved
-/// method in a document while another open document has an unsaved signature, and a decline of a name that this
-/// signature cannot change.
+/// that are not saved, a place that an edit of a body does not move, a local of the buffer or a new name with no answer
+/// or a wrong one, and a hover with a type that the edit can change. Catches a document with edits in two bodies or a new
+/// item that declines each name, a place that an edit before it does not move, and an answer after a new glob import of a
+/// library with a new derive. Catches an empty definition, a saved type of a local and a saved method in a document while another open
+/// document has an unsaved signature, and a decline of a name that this signature cannot change.
 /// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
 /// resolves to under the rules of the language.
 #[test]
@@ -1634,13 +1631,10 @@ fn a_saved_check_answers_navigation_and_hover() {
     let typed = server.call("textDocument/hover", &at(&lib, 7, 8));
     let shown = typed.get("result").get("contents").get("value").text();
     assert_eq!(shown, "```rust\nlet y: u8\n```");
-    // `self.x` moved into the new `let`, and the type of its receiver can change after the first changed byte.
-    refused(
-        &mut server,
-        "textDocument/definition",
-        at(&lib, 6, 21),
-        "the type of this receiver can change after the edit",
-    );
+    // `self.x` moved into the new `let`, and the type of its receiver can change after the first changed byte. So the type
+    // engine gives its field.
+    let moved = server.call("textDocument/definition", &at(&lib, 6, 21));
+    assert_eq!(moved.get("result"), field.get("result"));
     // A new statement before the code of `next`: each name after it keeps its saved answer.
     let edited = util.replacen("        Self { x", "        let z = 1;\r\n        Self { x", 1);
     server.notify("textDocument/didChange", &change(&lib, 3, &text(&edited)));
@@ -1674,7 +1668,7 @@ fn a_saved_check_answers_navigation_and_hover() {
         parameter.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 16, (12, 13))))
     );
-    // A new function after the last item. Its names are new, and the other names keep their answers.
+    // A new function after the last item. The type engine knows its names, and the other names keep their answers.
     let edited = format!("{util}pub fn triple(p: &Point) -> u8 {{\r\n    p.x * 3\r\n}}\r\n");
     server.notify("textDocument/didChange", &change(&lib, 5, &text(&edited)));
     let point = server.call("textDocument/definition", &at(&lib, 17, 4));
@@ -1687,18 +1681,36 @@ fn a_saved_check_answers_navigation_and_hover() {
         parameter.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 16, (12, 13))))
     );
-    refused(
-        &mut server,
-        "textDocument/definition",
-        at(&lib, 23, 8),
-        "this name is new since the save",
+    let new = server.call("textDocument/definition", &at(&lib, 23, 8));
+    assert_eq!(
+        new.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 23, (7, 13))))
+    );
+    let new = server.call("textDocument/hover", &at(&lib, 23, 8));
+    assert_eq!(
+        new.get("result").get("contents").get("value").text(),
+        "```rust\nutil\n```\n\n```rust\npub fn triple(p: &Point) -> u8\n```"
     );
     let member = server.call("textDocument/definition", &at(&lib, 6, 13));
     assert_eq!(member.get("result"), field.get("result"));
+    // A method of the standard library in a statement that nobody saved.
+    let edited = util.replacen("self.x * 2", "\"é😀\".to_owned().len() as u8", 1);
+    server.notify("textDocument/didChange", &change(&lib, 6, &text(&edited)));
+    let length = server.call("textDocument/hover", &at(&lib, 6, 25));
+    assert_eq!(
+        length
+            .get("result")
+            .get("contents")
+            .get("value")
+            .text()
+            .split("\n\n---")
+            .next(),
+        Some("```rust\nalloc::string::String\n```\n\n```rust\npub const fn len(&self) -> usize\n```")
+    );
     // An import before the first item and an edit in a body. Each place moves one line down, also the place that a
     // request from `main.rs` gets.
     let edited = format!("use std::fmt;\r\n{}", util.replacen("self.x * 2", "self.x * 4", 1));
-    server.notify("textDocument/didChange", &change(&lib, 6, &text(&edited)));
+    server.notify("textDocument/didChange", &change(&lib, 7, &text(&edited)));
     let point = server.call("textDocument/definition", &at(&lib, 18, 4));
     assert_eq!(
         point.get("result"),
@@ -1709,14 +1721,13 @@ fn a_saved_check_answers_navigation_and_hover() {
         made.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 17, (7, 11))))
     );
-    // A changed signature: the names in `make` decline, and a name in another item keeps its answer.
+    // A changed signature: the type engine answers a name of `make`, and a name in another item keeps its answer.
     let edited = util.replacen("pub fn make(x: u8)", "pub fn make(x: u16)", 1);
-    server.notify("textDocument/didChange", &change(&lib, 7, &text(&edited)));
-    refused(
-        &mut server,
-        "textDocument/definition",
-        at(&lib, 17, 4),
-        "the edit changes the item that holds this name",
+    server.notify("textDocument/didChange", &change(&lib, 8, &text(&edited)));
+    let point = server.call("textDocument/definition", &at(&lib, 17, 4));
+    assert_eq!(
+        point.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
     );
     let named_type = server.call("textDocument/definition", &at(&lib, 10, 9));
     assert_eq!(
@@ -1739,16 +1750,15 @@ fn a_saved_check_answers_navigation_and_hover() {
         wide.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 19, (17, 21))))
     );
-    // A derive on an existing struct adds impls, so each name of the document declines.
+    // A derive on an existing struct adds impls, so the type engine answers each name of the document.
     let edited = format!("#[derive(Clone)]\r\n{util}");
-    server.notify("textDocument/didChange", &change(&lib, 8, &text(&edited)));
-    refused(
-        &mut server,
-        "textDocument/definition",
-        at(&lib, 18, 4),
-        "an edit of an attribute can change each name of the document",
+    server.notify("textDocument/didChange", &change(&lib, 9, &text(&edited)));
+    let point = server.call("textDocument/definition", &at(&lib, 18, 4));
+    assert_eq!(
+        point.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 1, (11, 16))))
     );
-    // A glob import can bring any name.
+    // A glob import can bring any name, and no check has the new impls of the library.
     let edited = app.replacen("use util::make;", "use util::*;", 1);
     server.notify("textDocument/didChange", &change(&main, 2, &text(&edited)));
     refused(
@@ -3157,9 +3167,9 @@ fn main() {
 }
 
 /// Contract: an unsaved edit that only adds whole statements, imports or items keeps the answers of the code around it,
-/// also when the new statement has no `;` yet. A changed statement, a new local that takes the name of a later receiver,
-/// and a new method that a saved call can mean decline the answers that they can change. A hover shows the documentation
-/// of the open text.
+/// also when the new statement has no `;` yet. After a changed statement, a new local that takes the name of a later
+/// receiver, or a new method that a saved call can mean, a call has the method that the open text gives it. In another
+/// package, each such call declines. A hover shows the documentation of the open text.
 /// Catches a method or the type of a local that declines after each new line of its function, after a new import or after
 /// a new function, in its own document and in another one. Also catches the old target of a call whose receiver names a
 /// new local, and of a call that a new method can take, and the saved documentation in a hover.
@@ -3215,18 +3225,19 @@ fn an_edit_that_only_adds_code_keeps_the_answers() {
             "```rust\nutil::Square\n```\n\n```rust\npub fn area(&self) -> u32\n```\n\n---\n\nThe area."
         );
     }
-    // The text of each edit, the line of the last `area` in it, and the reason of its decline.
-    let receiver = "the type of this receiver can change after the edit";
+    // Edits that can change the receiver or the method of the last `area`.
     let circle = "pub struct Circle;\n\nimpl Circle {\n    pub fn area(&self) -> u32 {\n        3\n    }\n}\n";
-    let declined = [
-        (before("first + ", "let square = Square(1);"), 16, receiver),
-        (util.replacen("(count)", "(count + 1)", 1), 15, receiver),
-        (before("};", "    first"), 16, receiver),
-        (after(circle), 15, "the edit can change what this name means"),
+    let changing = [
+        (before("first + ", "let square = Square(1);"), 16, 3),
+        (util.replacen("(count)", "(count + 1)", 1), 15, 3),
+        (before("};", "    first"), 16, 3),
+        (before("first + ", "let square = Circle;") + circle, 16, 21),
+        (after(circle), 15, 3),
     ];
-    for (version, (text, line, reason)) in (8..).zip(&declined) {
+    for (version, (text, line, target)) in (8..).zip(&changing) {
         server.notify("textDocument/didChange", &changed(&lib, version, text));
-        refused(&mut server, "textDocument/definition", name(&lib, *line, 20), reason);
+        let found = server.call("textDocument/definition", &name(&lib, *line, 20));
+        assert_eq!(found.get("result"), &area(*target), "{text}");
     }
     // A new method `area` can take each call of a method with its name in the other document.
     let other = ["util", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR);

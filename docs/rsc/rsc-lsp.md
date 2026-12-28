@@ -53,10 +53,11 @@ rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). I
 
 ## Limits of the preview
 
-- Completion, signature help, type hints and go to type definition follow the text as you type. An edit in another
-  package counts after you save it.
-- Other navigation, the hover of an item and the hints of parameter names come from the last saved check. Until the next
-  save, a name that an unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
+- Completion, signature help, type hints, hover, go to definition and go to type definition follow the text as you
+  type. An edit in another package counts after you save it. So does a new name in the call of a macro that is not of the
+  standard library.
+- Other navigation and the hints of parameter names come from the last saved check. Until the next save, a name that an
+  unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
   Most new statements, imports and items change no other name. An edit of a macro, a module, a glob import or an
   attribute such as `derive` declines each name of the open files.
 - References, callers and implementations leave out a package that no check covered since its last change.

@@ -310,14 +310,14 @@ fn bundled() -> store::Store {
 
 /// The record of a library: a line with the names of its macros that Clippy reads as calls of `format_args!`, then its
 /// types. A type with too many levels leaves the crate without its types.
-pub(super) fn recorded(facts: &Crate<'_>, types: Option<Vec<u8>>) -> Vec<u8> {
+pub(super) fn recorded(facts: &Crate<'_>, types: Option<store::Record>) -> Vec<u8> {
     let macros: BTreeSet<String> = facts
         .files()
         .flat_map(|(_, tree)| format_macros(tree.source()))
         .collect();
     let mut record = macros.into_iter().collect::<Vec<_>>().join(" ").into_bytes();
     record.push(b'\n');
-    record.extend(types.unwrap_or_default());
+    record.extend(types.map(|types| types.types).unwrap_or_default());
     record
 }
 

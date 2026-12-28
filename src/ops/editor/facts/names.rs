@@ -308,9 +308,9 @@ fn spot(tree: &SyntaxTree<'_>, range: &Range<usize>) -> Spot {
     }
 }
 
-/// The kind name of the collector for what `offer` names.
-fn kind(offer: &Offer) -> &'static str {
-    match offer.what {
+/// The kind name of the collector for `what`, which a definition of the kind `holder` can hold.
+pub(super) fn kind(what: What, holder: Of) -> &'static str {
+    match what {
         What::Local => "local",
         What::Generic => "type-parameter",
         What::Crate => "crate",
@@ -323,7 +323,7 @@ fn kind(offer: &Offer) -> &'static str {
             Of::Enum => "enum",
             Of::Variant => "variant",
             Of::Field => "field",
-            Of::Fn if matches!(offer.holder, Of::Impl | Of::Trait) => "method",
+            Of::Fn if matches!(holder, Of::Impl | Of::Trait) => "method",
             Of::Fn => "function",
             Of::Const => "constant",
             Of::Static => "static",
@@ -424,7 +424,7 @@ impl Facts {
         let removed = self.removed(runtime, open, file).await;
         let names = names.into_iter().filter(|(offer, _)| !removed.contains(&offer.path));
         let names = names.map(|(offer, edits)| {
-            let kind = kind(&offer);
+            let kind = kind(offer.what, offer.holder);
             let place = |(at, added)| Some((lines.as_ref()?.point(u32::try_from(at).ok()?), added));
             let import = offer.import.map(|path| Import {
                 edits: edits.into_iter().filter_map(place).collect(),

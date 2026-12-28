@@ -577,16 +577,16 @@ pub(crate) async fn install(
     Ok(record)
 }
 
-/// Writes the record of the component `id` after its files. Each path of the component in the store.
+/// Writes the record of the component `id`. Each path of the component in the store. No install waits for the disk: the
+/// operation flushes these files behind the command, and after a crash a new boot reads each file again
+/// ([`matches_file`]). Windows flushed each file of an archive before its publication ([`archive::Writer`]).
 fn commit(store: &Store, id: &str, record: &Record) -> io::Result<Vec<PathBuf>> {
     let mut files: Vec<_> = blobs(store, record).map(|(path, ..)| path).collect();
-    files.sort_unstable();
-    files.dedup();
     let path = store.toolchains("components").join(id);
     store.hold_each(files.iter().chain([&path]).map(PathBuf::as_path));
-    crate::sys::fs::flush(store.root(), &files)?;
     store.write_component(id, |bytes| written(record, bytes)).at(&path)?;
-    crate::sys::fs::flush(store.root(), std::slice::from_ref(&path))?;
+    let flushed = files.iter().filter(|_| !cfg!(windows)).chain([&path]);
+    store.published(flushed.cloned().collect());
     files.push(path);
     Ok(files)
 }
@@ -1029,7 +1029,6 @@ fn build(
     let mut made = FastSet::default();
     crate::sys::fs::publish_directory(view, &staging, |temporary| {
         fs::create_dir(temporary).at(temporary)?;
-        let mut data = Vec::new();
         placements(records, |path, item| {
             let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
             if made.insert(parent.to_owned()) {
@@ -1040,9 +1039,7 @@ fn build(
             match item {
                 Item::File(executable, digest) => {
                     let source = files.join(file(digest, *executable));
-                    crate::sys::fs::place(&source, &target).at(&target)?;
-                    data.push(target);
-                    Ok(())
+                    crate::sys::fs::place(&source, &target).at(&target)
                 }
                 Item::Link(link) => archive::symlink(link, &target).at(&target),
             }
@@ -1052,13 +1049,12 @@ fn build(
         match (base, manifest) {
             (None, None) => Ok(()),
             (None, Some(manifest)) => rustup_files(&rustlib, (manifest, records), |path, bytes| {
-                fs::write(path, bytes).at(path)?;
-                data.push(path.to_owned());
-                Ok(())
+                fs::write(path, bytes).at(path)
             }),
             (Some(base), _) => {
                 let bin = temporary.join("bin");
                 fs::create_dir_all(&bin).at(&bin)?;
+                let mut copies = Vec::new();
                 parts(base, |path, own| {
                     let (source, target) = (base.join(path), temporary.join(path));
                     if fs::symlink_metadata(&target).is_ok() {
@@ -1068,13 +1064,14 @@ fn build(
                         return crate::sys::fs::relink(&source, &target, true).at(&target);
                     }
                     crate::sys::fs::copy(&source, &target).at(&target)?;
-                    data.push(target);
+                    copies.push(target);
                     Ok(())
-                })
+                })?;
+                copies.sort_unstable();
+                // A later check compares only the length of a copy.
+                crate::sys::fs::flush(store.root(), &copies)
             }
-        }?;
-        data.sort_unstable();
-        crate::sys::fs::flush(store.root(), &data)
+        }
     })
 }
 

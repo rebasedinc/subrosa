@@ -472,6 +472,35 @@ fn a_restart_repairs_the_component_and_its_published_view() {
     assert_eq!(origin::taken(&log), [download.clone(), download]);
 }
 
+/// Contract: an install waits for no disk, and the flush of its operation takes each file of it. Until that flush ends,
+/// the operation keeps its mark, so the next boot takes no state that names a file that a crash cut. Catches an install
+/// that no flush covers: after a crash, a warm build then runs a cut compiler. Oracle: a FIFO at the path of a stored
+/// file has a reader only while the flush opens it, and POSIX refuses a writer that does not wait before that.
+#[cfg(unix)]
+#[test]
+fn the_flush_of_an_operation_takes_each_file_of_its_install() {
+    use std::{os::unix::fs::OpenOptionsExt, process::Command, thread, time::Duration};
+
+    let scratch = Scratch::new("install-flush");
+    let store = Store::new(scratch.0.join("store"));
+    let operation = store.begin("install").unwrap();
+    let (url, _log) = served(Duration::ZERO);
+    let set = [named("rust-std", "a", "rust-std-a")];
+    sysroot(store.root(), &format!("{url}/dist"), &set);
+    let digest = crate::digest::B3::of(b"the standard library of a\n");
+    let blob = store.toolchains("files").join(super::file(&digest, false));
+    fs::remove_file(&blob).unwrap();
+    assert!(Command::new("mkfifo").arg(&blob).status().unwrap().success());
+    operation.end(&store, Vec::new(), true).unwrap();
+    let mut write = fs::File::options();
+    write.write(true).custom_flags(libc::O_NONBLOCK);
+    let read = (0..1000).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        write.open(&blob).is_ok()
+    });
+    assert!(read, "the flush opens the file");
+}
+
 /// Contract: archive SHA-256 mismatches and invalid tar cause SR2004. Diagnostics name the
 /// component and URL. Neither writes a record or a file. Catches a record written before the checksum holds, a file
 /// of a refused archive left in `files/`, and another code. Oracle: the install rules, and the tar of

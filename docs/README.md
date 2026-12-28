@@ -48,6 +48,7 @@ rsc is the Rust frontend of Subrosa. You run each part with a command of `sr`.
 - [Change a dependency](people/change-a-dependency.md)
 - [Trace a dependency](people/trace-a-dependency.md)
 - [Require a dependency audit](people/require-an-audit.md)
+- [Use a private advisory database](people/private-advisories.md)
 - [Check for unused dependencies](people/unused-dependencies.md)
 
 ## Tools and storage

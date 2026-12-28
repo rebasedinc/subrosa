@@ -29,3 +29,4 @@ On `SR6008`, run `sr lock` first. The lock misses a dependency that a manifest n
 On `SR6019`, restore the required advisory snapshot. A refresh keeps an explicit snapshot pin.
 
 Before you change a rule, [trace the dependency](trace-a-dependency.md).
+If your team writes its own advisories, [use a private advisory database](private-advisories.md).

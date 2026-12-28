@@ -554,7 +554,9 @@ pub(super) const CODES: &[Code] = &[
                       or `CARGO_NET_OFFLINE`, which the machine key `offline` holds. The `path` of a local toolchain \
                       in `rust-toolchain.toml` is the machine key `toolchains.<name>`. A source replacement is the \
                       machine key `index` or `registries.<name>.mirror`, and a vendored source becomes the root \
-                      `[vendor] dir` (SR3004). Add the line from the import report to the machine configuration.",
+                      `[vendor] dir` (SR3004). Add the line from the import report to the machine configuration. \
+                      For a private advisory database of `deny.toml`, follow \
+                      https://subrosa.sh/docs/private-advisories.",
     },
     Code {
         code: "SR3007",

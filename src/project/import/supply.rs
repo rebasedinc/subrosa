@@ -1293,7 +1293,8 @@ fn source_review(
         file,
         path,
         &format!(
-            "review the source `{url}` and its publisher key outside the checkout. Set `advisory-trust` and `advisory-dir`"
+            "sign the source `{url}` in a trusted job, and set `advisory-trust` and `advisory-dir` on each machine. \
+             See https://subrosa.sh/docs/private-advisories"
         ),
     ))
 }

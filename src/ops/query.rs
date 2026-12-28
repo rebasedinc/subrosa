@@ -40,7 +40,7 @@ use std::{
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{At, Counts, Engine, Value, inputs::Variables},
+    engine::{Counts, Engine, Value, inputs::Variables},
     format::{
         events::{self},
         state,
@@ -850,37 +850,6 @@ pub async fn run(
         Err(errors) => (Err(errors.clone()), Vec::new()),
     };
     (session.answer(runtime, found.ok().as_deref(), request.explain, result)).await
-}
-
-/// The count of the fuzz crates of the members of the project containing `request.start`, and of those with an input.
-/// Each corpus reads as the replay reads it. An input that the replay refuses (SR5064)
-/// counts, so that the replay gives that error.
-pub async fn fuzzed(runtime: &rt::Context, request: &Request<'_>) -> Answer<(usize, usize)> {
-    Session::found(runtime, request, async |session, root| {
-        corpora(session, runtime, root).await
-    })
-    .await
-}
-
-/// The count of [`fuzzed`] for the project at `root`.
-async fn corpora(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<(usize, usize), Vec<Diagnostic>> {
-    let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
-    let (mut crates, mut held) = (0, 0);
-    for package in members(&project, &[])? {
-        let dir = crate::sys::fs::slashed(&package.dir);
-        let fuzz: Vec<String> = (package.crates.iter())
-            .filter(|krate| krate.kind == project::CrateKind::Fuzz)
-            .map(|krate| project.names.read().text(krate.name).to_owned())
-            .collect();
-        for krate in fuzz {
-            let corpus = crate::exec::corpus(&root.dir, &dir, &krate);
-            let engine = &mut session.engine;
-            let (_, inputs) = crate::exec::inputs(&mut At { runtime, engine }, &corpus).await?;
-            crates += 1;
-            held += usize::from(!inputs.is_ok_and(|inputs| inputs.is_empty()));
-        }
-    }
-    Ok((crates, held))
 }
 
 /// The members of `project` that `names` selects, or each member when `names` is empty. SR4003 for a name of no member.

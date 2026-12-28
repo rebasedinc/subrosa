@@ -1781,15 +1781,11 @@ fn finished(
     };
     // Words that select no test fail the run: a typo in a name selects none. A run of no test
     // does not show it when the selection of `--since` leaves out a root that the words can take. A part of a test name
-    // takes each libtest binary and the doctests of each library, so with `--since` a typo in such a part can pass. A
-    // fuzz crate with no input is selected, and SR5063 says why it replays nothing.
+    // takes each libtest binary and the doctests of each library, so with `--since` a typo in such a part can pass.
     let [passed, failed, ignored, _, unstarted, omitted] = counts;
-    let inputless = ran_tests
-        .iter()
-        .any(|tested| tested.harness == Harness::Fuzz && tested.cases.is_empty());
     let unselected = (report.tests.as_ref())
         .and_then(|tests| tests.selector.as_ref())
-        .filter(|_| !run.left_out && !inputless && passed + failed + ignored + unstarted + omitted == 0);
+        .filter(|_| !run.left_out && passed + failed + ignored + unstarted + omitted == 0);
     match outcome {
         Ok(_) if has_failed_test => {
             let mut errors = failed_tests(&ran_tests, (counts, noun), (rebuilt, root), format);

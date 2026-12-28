@@ -66,6 +66,7 @@ impl Tested {
             slow: None,
             flaky: Vec::new(),
             unrecorded: false,
+            inputless: false,
             leaked: false,
             alone: Vec::new(),
             shared_process: false,
@@ -1031,15 +1032,14 @@ impl<'r> Launch<'r> {
             self.tested.cases = cases;
         } else if let Some(inputs) = self.inputs.take() {
             // The inputs of the corpus of a fuzz crate are its cases, which no process lists. A corpus with no input
-            // starts no process (SR5063), and neither does one with a name that is no UTF-8 (SR5064).
-            let inputs = inputs.unwrap_or_else(|name| {
+            // gives the empty input (SR5063). One with a name that is no UTF-8 starts no process (SR5064).
+            let mut inputs = inputs.map_err(|name| {
                 self.tested.status = Err(unnamed(&self.tested.named(), &name));
-                Vec::new()
-            });
-            if inputs.is_empty() {
                 self.tested.duration = rt::elapsed(started);
-                return Err(Done);
-            }
+                Done
+            })?;
+            self.tested.inputless = inputs.is_empty();
+            inputs.extend(self.tested.inputless.then(|| "empty input".to_owned()));
             self.tested.cases = inputs.into_iter().map(|name| (name, Case::Filtered)).collect();
         } else if listed && !unlisted {
             let mut list = self.spec.clone();

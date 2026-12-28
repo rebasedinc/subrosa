@@ -102,8 +102,6 @@ const NO_TARGET: &str = "`[toolchain] targets` names no target";
 const NO_MINIMUM: &str = "no member states `rust-version`, so no minimum compiler is known";
 /// Why `fuzz` has nothing to replay: no fuzz crate.
 const NO_FUZZ_CRATE: &str = "no member has a fuzz crate";
-/// Why `fuzz` has nothing to replay: no input.
-const NO_INPUT: &str = "no fuzz crate of a member has an input in its corpus";
 /// What each command of `sr ci` takes from it: the session of `sr ci`, with `--partition`, the shard
 /// that it runs, which keeps how the work of each of its items ended, and with `--run-bundle`, the file of
 /// the bundle and its bundle, whose run units run in place of a build of `sr test`.
@@ -392,15 +390,10 @@ pub(super) async fn ci(
                     }));
                 }
             }
-            // A required check with nothing to do is missing. A corpus that does not read keeps `fuzz`, so that its replay
-            // reports the error.
+            // A required check with nothing to do is missing.
             let mut missing: Vec<Missing> = Vec::new();
-            if required.contains(&"fuzz") {
-                missing.extend(match rt::boxed(|| query::fuzzed(runtime, &request)).await.result {
-                    Ok((0, _)) => Some(("fuzz", NO_FUZZ_CRATE)),
-                    Ok((_, 0)) => Some(("fuzz", NO_INPUT)),
-                    _ => None,
-                });
+            if declared.fuzz.is_empty() {
+                missing.push(("fuzz", NO_FUZZ_CRATE));
             }
             if declared.targets.is_empty() {
                 missing.push(("targets", NO_TARGET));

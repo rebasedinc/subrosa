@@ -1565,8 +1565,10 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5063",
         summary: "a fuzz crate with no input",
         explanation: "`sr test kind:fuzz` replays each input of `corpus/<crate>/` of each fuzz crate. The corpus of \
-                      the fuzz crate that the message names holds no file, so its replay starts no process. `cargo \
-                      fuzz init` makes git ignore `corpus/`, so a corpus can be local only. Add a representative input to the corpus and commit it. To exclude this crate, pass `!crate:<name>`.",
+                      the fuzz crate that the message names holds no file, so its replay runs only the empty input. \
+                      This finds a target that cannot start, and few other defects. `cargo fuzz init` makes git \
+                      ignore `corpus/`, so a corpus can be local only. Add a representative input to the corpus and \
+                      commit it. To exclude this crate, pass `!crate:<name>`.",
     },
     Code {
         code: "SR5064",

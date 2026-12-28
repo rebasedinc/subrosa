@@ -450,9 +450,9 @@ pub(super) struct Replay<'r> {
 const TIMED_OUT: i32 = 70;
 
 /// Replays the inputs `chosen` of the fuzz crate `tested` with `token` until `stop`, as `replay` says.
-/// Each case is an input of `corpus/<crate>/`, by its path from the package. One process takes the inputs whose
-/// paths fill [`ARGUMENTS`], in name order, and [`replay_lines`] gives each its outcome. A new process takes the inputs
-/// after one that failed.
+/// Each case is an input of `corpus/<crate>/`, by its path from the package, or the empty input, which is a blob of the
+/// store. One process takes the inputs whose paths fill [`ARGUMENTS`], in name order, and [`replay_lines`] gives each its
+/// outcome. A new process takes the inputs after one that failed.
 ///
 /// - The timeout of the run reaches libFuzzer as `-timeout`, its alarm for one input. A process that libFuzzer stopped
 ///   so gives SR5024 to the input that it ran. A batch of `n` inputs gets a deadline of `n + 2` timeouts, which no batch
@@ -471,9 +471,16 @@ pub(super) async fn replayed(
     tested: &mut Tested,
     chosen: Vec<usize>,
 ) -> (LaunchResult<()>, Duration) {
-    let paths: Vec<String> = (tested.cases.iter())
-        .map(|(name, _)| format!("corpus/{}/{name}", tested.krate))
-        .collect();
+    let paths: Vec<OsString> = if tested.inputless {
+        match empty(runtime, replay.blobs.clone()).await {
+            Ok(file) => vec![file.into_os_string()],
+            Err(error) => return (Err(Err(error)), Duration::ZERO),
+        }
+    } else {
+        (tested.cases.iter())
+            .map(|(name, _)| format!("corpus/{}/{name}", tested.krate).into())
+            .collect()
+    };
     let halted = || replay.halt.is_some_and(|halt| halt.load(Ordering::Relaxed));
     let total = replay.retries.saturating_add(1);
     let (mut slowest, mut stopped) = (Duration::ZERO, false);
@@ -499,7 +506,7 @@ pub(super) async fn replayed(
                 let timeouts = u64::try_from(batch.len()).unwrap_or(u64::MAX).saturating_add(2);
                 run.deadline = Some(Duration::from_secs(u64::from(*seconds).saturating_mul(timeouts)));
             }
-            run.args.extend(batch.iter().map(|&at| OsString::from(&paths[at])));
+            run.args.extend(batch.iter().map(|&at| paths[at].clone()));
             let lease = match admission.process((runtime, stop, token), "", &run.program, false).await {
                 Ok(lease) => lease,
                 Err(status) => return (Err(status), slowest),
@@ -514,7 +521,8 @@ pub(super) async fn replayed(
             (tested.leaked, tested.peak) = (tested.leaked | result.leaked, tested.peak.max(observed(&result)));
             tested.cpu = Some((tested.cpu.unwrap_or(0)).saturating_add(crate::sys::rt::micros(result.cpu)));
             stopped = matches!(result.status, Status::Cancelled | Status::CaptureFailed);
-            let given: Vec<&str> = batch.iter().map(|&at| paths[at].as_str()).collect();
+            // The path of the store can be no UTF-8. Its one input then takes the status of the process.
+            let given: Vec<&str> = batch.iter().map(|&at| paths[at].to_str().unwrap_or_default()).collect();
             let gave = replay_lines(&given, &result);
             let mut resumed = Vec::new();
             for (&at, &gave) in batch.iter().zip(&gave) {
@@ -575,6 +583,20 @@ pub(super) async fn replayed(
         .or_else(|| tested.alone.iter().find(|alone| failed(&alone.status)));
     tested.status = first.map_or(Ok(Status::Exited(0)), |alone| alone.status.clone());
     (Ok(()), slowest)
+}
+
+/// The file of the empty input: a blob, so no run leaves a file in the package. Every libFuzzer campaign starts with this
+/// input.
+async fn empty(
+    runtime: &rt::Context,
+    (store, operation): (Store, Option<Arc<Operation>>),
+) -> Result<PathBuf, Diagnostic> {
+    let write = move || {
+        let operation = operation.ok_or_else(|| std::io::Error::other("the run has no operation of the store"))?;
+        operation.blob(&store, &mut std::io::empty())
+    };
+    let blob = runtime.blocking(0, write).await;
+    blob.map(|(_, file)| file).map_err(|error| store_error(&error))
 }
 
 /// What the input at `at` of the replay `tested` gave in the process `result` that ended with it, which ran for

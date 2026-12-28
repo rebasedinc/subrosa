@@ -39,7 +39,7 @@ required = ["check", "test", "features", "targets", "doc"]
 | --- | --- |
 | `check` | An error or a denied lint in any crate, also a bench, an example or a fuzz crate |
 | `test` | A failed test |
-| `fuzz` | A failed input of a corpus |
+| `fuzz` | A failed input of a corpus, or of the empty input for a fuzz crate with no corpus |
 | `features` | An error in a feature set that the package declares |
 | `targets` | An error on a target of `[toolchain] targets` |
 | `msrv` | An error with the `rust-version` of a package |

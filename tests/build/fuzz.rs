@@ -942,12 +942,13 @@ pub(super) fn owned(lines: &[&str]) -> Vec<String> {
 /// past it fails with SR5024. A process that does not end after its last input fails with SR5024 at the deadline of its
 /// batch, and each input keeps its outcome. A retry runs each input that failed, and `--fail-fast` stops after the last
 /// attempt. One process takes the inputs whose paths fill 32,000 bytes. With `--no-capture`, the input that ends each
-/// process keeps its output. Each argument after `--` goes to each process. A fuzz crate with no input gives SR5063 and
-/// starts no process. Catches a fuzz crate in a default run, a lost resume after a crash, a lost output of a crash or a
+/// process keeps its output. Each argument after `--` goes to each process. A fuzz crate with no input replays an empty
+/// file, as a campaign of libFuzzer starts, and SR5063 says so. So the check `fuzz` of `sr ci` holds for a project with no
+/// tracked corpus. Catches a fuzz crate in a default run, a lost resume after a crash, a lost output of a crash or a
 /// timeout, a timeout of a batch in place of an input, a passed input that SR5024 names when its process does not end,
-/// a lost retry, a command line past the limit of Windows, and a silent skip of an empty corpus. Oracle: the lines of
-/// libFuzzer, which the fixture prints, and the inputs, by hand. Each path of 133 bytes
-/// takes 136 of the 32,000, so a process takes 235 of them.
+/// a lost retry, a command line past the limit of Windows, a silent skip of an empty corpus, and a check that passes a
+/// target that cannot start. Oracle: the lines of libFuzzer, which the fixture prints, and the inputs, by hand. Each path
+/// of 133 bytes takes 136 of the 32,000, so a process takes 235 of them.
 #[test]
 fn a_fuzz_crate_replays_each_input_of_its_corpus() {
     let corpus = [
@@ -972,6 +973,7 @@ fn a_fuzz_crate_replays_each_input_of_its_corpus() {
     // output of its own process.
     let replay = Replay::run(&scratch, &["test", "kind:fuzz"]);
     let replayed = owned(&[
+        "empty empty input passed",
         "parse a-seed passed",
         "parse b-crash failed",
         "parse c-seed passed",
@@ -1009,8 +1011,8 @@ fn a_fuzz_crate_replays_each_input_of_its_corpus() {
         alone.iter().all(|(_, digest)| digest.starts_with("b3:")) && alone[0].1 != alone[1].1,
         "{alone:?}"
     );
-    let empty = "the fuzz crate `empty` of `app` has no input in `corpus/empty/`, so `sr test` replays nothing |  | \
-                 commit an input to the corpus, or keep the crate out with `!crate:empty`";
+    let empty = "the fuzz crate `empty` of `app` has no input in `corpus/empty/`, so `sr test` replays only the empty \
+                 input |  | commit an input to the corpus";
     assert_eq!(
         (replay.texts.iter())
             .find(|(code, _)| code == "SR5063")
@@ -1019,6 +1021,7 @@ fn a_fuzz_crate_replays_each_input_of_its_corpus() {
     );
     let replay = Replay::run(&scratch, &["test", "kind:fuzz", "--failed"]);
     let failed = owned(&[
+        "empty empty input filtered",
         "parse a-seed filtered",
         "parse b-crash failed",
         "parse c-seed filtered",
@@ -1187,34 +1190,30 @@ fn a_fuzz_crate_replays_each_input_of_its_corpus() {
     let ends: Vec<String> = item_ends(&shard).into_iter().map(|(_, status)| status).collect();
     assert_eq!(ends, ["ran"; 5]);
     assert_eq!(obligations(&whole), ["test passed", "fuzz passed"]);
-    // With no input, `sr test kind:fuzz` passes with SR5063, and `fuzz` is missing in `sr ci` and in its plan.
+    // With no corpus, each crate replays the empty input, and `sr ci` and its plan hold `fuzz`.
     fs::remove_dir_all(scratch.0.join("app/corpus")).unwrap();
+    let (code, whole) = scratch.sr_in("whole", &["ci", "--format", "json"]);
+    let (_, planned) = scratch.sr_in("plans", &["ci", "--plan", "--format", "json"]);
+    assert_eq!(
+        (code, obligations(&whole), obligations(&planned)),
+        (
+            Some(0),
+            owned(&["test passed", "fuzz passed"]),
+            owned(&["test planned", "fuzz planned"])
+        )
+    );
+    // A target that fails on an empty file fails its replay.
+    scratch.write(
+        "app/fuzz/empty.rs",
+        "fn main() {\n    let input = std::env::args().nth(1).unwrap();\n    assert!(!std::fs::read(input).unwrap().is_empty());\n}\n",
+    );
     let replay = Replay::run(&scratch, &["test", "kind:fuzz"]);
     assert_eq!(
         (replay.code, replay.cases, replay.codes),
-        (Some(0), Vec::new(), owned(&["SR5063", "SR5063"]))
-    );
-    let (code, whole) = scratch.sr_in("whole", &["ci", "--format", "json"]);
-    let (_, planned) = scratch.sr_in("plans", &["ci", "--plan", "--format", "json"]);
-    let missing = "`fuzz` is missing: no fuzz crate of a member has an input in its corpus";
-    let notes: Vec<String> = (records(&whole, "diagnostic").into_iter().map(Json::parse))
-        .filter(|record| record.get("code").text() == "SR5030")
-        .flat_map(|record| {
-            record
-                .get("notes")
-                .texts()
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert_eq!(
-        (code, obligations(&whole), notes, obligations(&planned)),
         (
             Some(1),
-            owned(&["test passed", "fuzz missing"]),
-            owned(&[missing]),
-            owned(&["test planned", "fuzz missing"])
+            owned(&["empty empty input failed", "parse empty input passed"]),
+            owned(&["SR5017", "SR5063", "SR5063", "SR5077"])
         )
     );
 }

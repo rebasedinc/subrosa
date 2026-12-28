@@ -42,7 +42,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     engine::{
-        Cx, Failure, Query, Reads,
+        Cx, Failure, Query,
         inputs::{DirEntries, Drift, followed},
     },
     model::{Id, Interner, Sym, hash::FastMap},
@@ -456,6 +456,8 @@ pub struct Tested {
     pub flaky: Vec<(String, u32, u32)>,
     /// Whether `--failed` found no history of the run unit, so each of its cases ran.
     pub unrecorded: bool,
+    /// Whether the corpus of its fuzz crate holds no input, so its one case is the empty input.
+    pub inputless: bool,
     /// Whether a process of the run left a process running that the tree killed: a leak.
     pub leaked: bool,
     /// What each case that ran in a process of its own gave, in the order of `cases`.
@@ -790,16 +792,12 @@ impl Tested {
             .note("the comparison used the same seed and one test thread. The failure still counts")
             .help("check which state the earlier test sets. Make each test set up the state it needs")
         });
-        // A fuzz crate with no input replays nothing.
-        let inputless = (self.harness == Harness::Fuzz && self.cases.is_empty()).then(|| {
+        let inputless = self.inputless.then(|| {
             let message = format!(
-                "{named} has no input in `corpus/{}/`, so `sr test` replays nothing",
+                "{named} has no input in `corpus/{}/`, so `sr test` replays only the empty input",
                 self.krate
             );
-            Diagnostic::warning("SR5063", message).help(format!(
-                "commit an input to the corpus, or keep the crate out with `!crate:{}`",
-                self.krate
-            ))
+            Diagnostic::warning("SR5063", message).help("commit an input to the corpus")
         });
         flaky
             .chain(slow)
@@ -1090,8 +1088,8 @@ pub(super) fn runners(lowering: &Lowering, targets: &[TargetFlags], doctests: bo
 }
 
 /// The corpus of each fuzz crate of the run units `tests` of `units`, by its unit: whether its directory
-/// holds an entry, which a campaign reads, and its inputs, as [`inputs`] gives them to the replay. The listing is an
-/// input of the engine, so it starts no process.
+/// holds an entry, which a campaign reads, and its inputs ([`inputs`]). The listing is an input of the engine, so it
+/// starts no process.
 pub(super) async fn corpora(
     cx: &mut Cx<'_>,
     root: &Root,
@@ -1111,17 +1109,17 @@ pub(super) async fn corpora(
 
 /// The corpus of the fuzz crate `krate` of the package in `dir` below the root `root`: `corpus/<crate>/` of the
 /// package.
-pub(crate) fn corpus(root: &Path, dir: &str, krate: &str) -> PathBuf {
+pub(super) fn corpus(root: &Path, dir: &str, krate: &str) -> PathBuf {
     root.join(dir).join("corpus").join(krate)
 }
 
 /// Whether the corpus at `dir` holds an entry, then its inputs: the name of each file, in name order. A corpus that does
 /// not exist holds none. A name that is no UTF-8 is the error: a case has a UTF-8 name, and the lines of libFuzzer name
 /// each input.
-pub(crate) async fn inputs(r: &mut impl Reads, dir: &PathBuf) -> Result<(bool, Result<Vec<String>, String>), Failure> {
-    let (listed, mut files) = (r.get::<DirEntries>(dir).await?, Vec::new());
+async fn inputs(cx: &mut Cx<'_>, dir: &PathBuf) -> Result<(bool, Result<Vec<String>, String>), Failure> {
+    let (listed, mut files) = (cx.get::<DirEntries>(dir).await?, Vec::new());
     for entry in listed.iter().flatten() {
-        if followed(r, dir, entry).await? == EntryKind::File {
+        if followed(cx, dir, entry).await? == EntryKind::File {
             files.push(
                 (entry.name.to_str().map(str::to_owned)).ok_or_else(|| entry.name.to_string_lossy().into_owned()),
             );

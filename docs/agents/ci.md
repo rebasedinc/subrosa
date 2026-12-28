@@ -9,7 +9,7 @@ Run `sr --format json ci --locked` at the trusted workspace root. Require curren
   | --- | --- |
   | `check` | Each crate of each member with its default features: library, program, test, bench, example and fuzz crate |
   | `test` | The tests of each member with its default features |
-  | `fuzz` | A replay of each tracked corpus |
+  | `fuzz` | A replay of each tracked corpus, or of the empty input for a fuzz crate with none (`SR5063`) |
   | `features` | Each crate of a package other than a fuzz crate, in each set of its `[policy] features` |
   | `targets` | The libraries and programs of each package, on each target of `[toolchain] targets` |
   | `msrv` | Each package with a `rust-version`, on that compiler |

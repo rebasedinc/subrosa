@@ -960,9 +960,11 @@ fn a_build_makes_the_library_that_rust_does_not_publish() {
 }
 
 /// A program that a host program embeds holds the code of its entry point. With no entry point, the linker of a chip keeps
-/// no code and still passes. The build then fails, names the program and its target, and places nothing. Catches a pass
-/// with firmware that never starts, and a check that reads only the files in `target/`, where no embedded program
-/// is. Oracle: `bx lr` of the Arm architecture, `0x4770`, is the only instruction of an empty function.
+/// no code and still passes. The build then fails, names the program and its target, and places nothing. A lock domain can
+/// name the target and the profile of the program, and a build of it writes the file below these names. Catches a pass
+/// with firmware that never starts, a check that reads only the files in `target/`, where no embedded program is, and
+/// firmware in `target/debug`, where a program of the host has its place. Oracle: `bx lr` of the Arm architecture,
+/// `0x4770`, is the only instruction of an empty function.
 #[test]
 fn a_program_with_nothing_to_load_stops_the_build() {
     let scratch = Scratch::new("empty-program");
@@ -1000,6 +1002,12 @@ fn a_program_with_nothing_to_load_stops_the_build() {
         (Some(0), &b"true\n"[..]),
         "{passed:?}"
     );
+    let domain = format!("[domains.chip]\nmembers = [\"firm\"]\ntarget = \"{chip}\"\nprofile = \"release\"\n");
+    scratch.root(&["firm", "flasher"], &domain);
+    let built = scratch.sr(&["--set", &key, "build", "-p", "firm"]);
+    assert_eq!(built.status.code(), Some(0), "{built:?}");
+    let placed = |dir: &str| scratch.0.join("target").join(dir).join("firm").exists();
+    assert_eq!([placed(&format!("{chip}/release")), placed("debug")], [true, false]);
 }
 
 /// A glibc floor must exist for the requested architecture. A bad floor used to reach compiler discovery

@@ -159,6 +159,9 @@ impl Query for Materialized {
                 })
             }
         });
+        let outline = cx.get::<project::Load>(root).await?;
+        let toolchain = request.toolchain(cx, root).await?;
+        let requested = request.triple()?.unwrap_or(&toolchain.host);
         let mut crates = Vec::new();
         let scratch;
         {
@@ -177,7 +180,13 @@ impl Query for Materialized {
                 if done.artifacts.is_empty() {
                     continue;
                 }
-                let target = request.target.as_deref().filter(|_| u.role == Role::Target);
+                // A lock domain or a `[target]` entry can name the target and the profile of its crates.
+                let target = match names.text(u.triple) {
+                    _ if u.role == Role::Host => None,
+                    triple if triple == requested => request.target.as_deref(),
+                    triple => Some(triple),
+                };
+                let profile = outline.named(u.compiler).1.map_or(profile, String::as_str);
                 let mut dir = target_dir(&out, target, profile);
                 if u.kind == CrateKind::Example {
                     dir.push("examples");

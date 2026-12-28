@@ -63,6 +63,7 @@ profile = "release"
 ```
 
 Each crate that the program links takes both. An entry with no `target` takes that of the domain, also in `[build-deps]`.
+`sr build -p guest` writes the program to `target/riscv32im-unknown-none-elf/release/guest`.
 Such a target has no library for tests. Turn them off in `guest/subrosa.toml`:
 
 ```toml

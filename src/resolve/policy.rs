@@ -317,15 +317,13 @@ impl ResolveRequest {
     }
 
     /// Duplicate policy reports for `solution` at `now`. SR6004 warns about allowed duplicates unless a
-    /// `[policy.allow] duplicates` entry covers them. SR6005 reports entries naming absent buckets. An `imported`
-    /// entry from `sr import` instead warns when its Cargo lock duplicate disappears. Thus, version moves never fail
-    /// on that entry.
+    /// `[policy.allow] duplicates` entry covers them.
     pub(super) fn duplicates(&self, names: &Interner, solution: &Solution, now: i64) -> Vec<Diagnostic> {
         // The records of each name, a run: the solution sorts its records by name.
         let named = (solution.records()).chunk_by(|a, b| a.candidate().name == b.candidate().name);
         let bucket = |record: &Record| record.candidate().version.compat_bucket();
         let mut reports = Vec::new();
-        for run in named.clone() {
+        for run in named {
             let name = names.text(run[0].candidate().name);
             let pairs =
                 (run.iter().enumerate()).flat_map(|(at, a)| run[at + 1..].iter().map(move |b| (bucket(a), bucket(b))));
@@ -346,34 +344,6 @@ impl ResolveRequest {
             buckets.sort_unstable();
             buckets.dedup();
             reports.push(warning.help(consolidate(name, &buckets)));
-        }
-        for entry in &self.policy.allow {
-            let Scope::Package(package) = &entry.scope else {
-                continue;
-            };
-            if entry.rule != "duplicates" || entry.expires.is_some_and(|expires| expires <= now) {
-                continue;
-            }
-            let held: Vec<Bucket> = (named.clone())
-                .filter(|run| names.text(run[0].candidate().name) == package)
-                .flat_map(|run| run.iter().map(bucket))
-                .collect();
-            let missing: Vec<String> = (entry.buckets.iter())
-                .filter(|bucket| !held.contains(bucket))
-                .map(ToString::to_string)
-                .collect();
-            if !missing.is_empty() {
-                let message = format!(
-                    "the entry of `{package}` in `[policy.allow] duplicates` names a bucket that the solution does not \
-                     hold: {}",
-                    missing.join(", ")
-                );
-                let help = "remove the entry, or each bucket that the solution does not hold";
-                reports.push(match entry.imported() {
-                    true => Diagnostic::warning("SR6005", message).help(help),
-                    false => Diagnostic::error("SR6005", message).help(help),
-                });
-            }
         }
         reports
     }

@@ -1074,8 +1074,7 @@ impl Query for Plan {
         };
         domains.sort_unstable();
         domains.dedup();
-        let complete = domains.len() == outline.domains.len()
-            && outline.settings.patches.iter().any(|patch| patch.domain.is_none());
+        let complete = domains.len() == outline.domains.len() && resolve::needs_each_lock(&outline);
         let mut locks = Vec::new();
         for &domain in &domains {
             let key = (root.clone(), domain);
@@ -1086,7 +1085,7 @@ impl Query for Plan {
             }
         }
         if complete {
-            resolve::global_patches(&outline.settings, locks.iter().map(|lock| &**lock))?;
+            resolve::unmatched(&outline.settings, locks.iter().map(|lock| &**lock))?;
         }
         // The walk checks each edge that it reads. Without `--locked`, a broken lock
         // resolves again through `Locked`, and the plan walks again. A lock that comes back with the same records means

@@ -30,9 +30,9 @@ pub use lock::{
     Resolved, Solved, Update, Updated, file, holds, instant, lowest, unsolved,
 };
 pub(crate) use lock::{
-    CargoLock, Stable, ToolBindings, ToolDeclaration, ToolSolution, allowance, cargo_source, dist, duplicates,
-    global_patches, identity, identity_of, keeps_cargo_lock, pinned, published as published_toolchain, span, translate,
-    unbound,
+    CargoLock, Stable, ToolBindings, ToolDeclaration, ToolSolution, allowance, cargo_source, dist, duplicates, gone,
+    identity, identity_of, keeps_cargo_lock, needs_each_lock, pinned, published as published_toolchain, span,
+    translate, unbound, unmatched,
 };
 pub(crate) use lock::{UpdateEdits, Withdrawal, YankRequest, YankStatus};
 pub use policy::{Exclusion, Filter, Filtered};
@@ -528,7 +528,7 @@ pub struct Resolution {
     pub outcome: Result<Solution, Conflict>,
     /// What the solve did.
     pub stats: Stats,
-    /// The warnings of the filters and the policy (SR6002 to SR6004), and each error of the policy (SR6005).
+    /// The warnings of the filters and the policy (SR6002 to SR6004).
     pub diagnostics: Vec<Diagnostic>,
 }
 

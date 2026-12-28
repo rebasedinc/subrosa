@@ -1796,10 +1796,10 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR6005",
         summary: "an allowlist entry no longer matches",
-        explanation: "An entry of `[policy.allow] duplicates` names a bucket of its package that the solution does \
-                      not hold, so the duplicate that it allows is gone. The list only gets \
-                      shorter: remove the entry, or each bucket that the solution does not hold. An entry with \
-                      the reason `imported`, which `sr import` wrote, warns: the resolve goes on.",
+        explanation: "An entry of `[policy.allow] duplicates` names a bucket of its package that the solution of no \
+                      lock domain holds, so the duplicate that it allows is gone. The list only gets shorter: \
+                      remove the entry, or each bucket that no solution holds. An entry with the reason \
+                      `imported`, which `sr import` wrote, warns: the resolve goes on.",
     },
     Code {
         code: "SR6006",

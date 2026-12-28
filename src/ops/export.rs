@@ -149,7 +149,7 @@ pub(super) async fn rendered(
     for domain in 0..outline.domains.len() {
         locks.push(engine.get::<Replayed>(runtime, &(root.clone(), domain)).await?);
     }
-    crate::resolve::global_patches(&outline.settings, locks.iter().map(|lock| &**lock))?;
+    crate::resolve::unmatched(&outline.settings, locks.iter().map(|lock| &**lock))?;
     let sourced = engine.get::<view::Sourced>(runtime, root).await?;
     let view = view::read::read(&sourced).ok_or_else(view::read::unread)?;
     let profiles = profiles(engine.names(), &outline.settings).map_err(crate::engine::resource)?;

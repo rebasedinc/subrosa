@@ -1742,11 +1742,10 @@ fn the_validator_rejects_each_step_that_does_not_hold() {
 
 /// Contract: allowed duplicates warn (SR6004) under `warn`, and under `deny-public` without
 /// public edges. Warnings name each key requiring that package. An entry of `[policy.allow] duplicates` that names
-/// both buckets silences it, also under `deny`. An entry that names a bucket that the solution does not hold is an
-/// error (SR6005). An expired entry applies to nothing, and warns (SR6003). Catches silent duplicates, unsilenced
-/// warnings, accepted stale entries, and expired allowances. Oracle: the resolution scope, applied by hand.
+/// both buckets silences it, also under `deny`. An expired entry applies to nothing, and warns (SR6003). Catches silent
+/// duplicates, unsilenced warnings, and expired allowances. Oracle: the resolution scope, applied by hand.
 #[test]
-fn the_duplicate_policy_reports_each_duplicate_and_each_stale_entry() {
+fn the_duplicate_policy_reports_each_duplicate() {
     let lines: &[&str] = &["e 1.0.0", "e 2.0.0"];
     let both = "e = \"1\"\ne2 = { package = \"e\", version = \"2\" }\n";
     let allow = |buckets: &str, rest: &str| {
@@ -1777,23 +1776,14 @@ fn the_duplicate_policy_reports_each_duplicate_and_each_stale_entry() {
     );
     assert_eq!(reports(both, &allow("\"1\", \"2\"", "")).0, []);
     assert_eq!(reports(both, &allow("\"1\", \"2\"", "duplicates = \"deny\"\n")).0, []);
-    let stale = "the entry of `e` in `[policy.allow] duplicates` names a bucket that the solution does not hold: 3";
-    assert_eq!(
-        reports(both, &allow("\"1\", \"3\"", "")).0,
-        [warning.clone(), ("SR6005", stale.to_owned())]
-    );
     let expired = "the entry of `e` in `[policy.allow] duplicates` expired, so it applies to nothing";
     assert_eq!(
         reports(both, &format!("{}expires = 2026-10-17\n", allow("\"1\", \"2\"", ""))).0,
-        [("SR6003", expired.to_owned()), warning.clone()]
+        [("SR6003", expired.to_owned()), warning]
     );
     assert_eq!(
         reports(both, &format!("{}expires = 2027-01-01\n", allow("\"1\", \"2\"", ""))).0,
         []
-    );
-    assert_eq!(
-        reports(both, &format!("{}expires = 2026-01-01\n", allow("\"1\", \"3\"", ""))).0,
-        [("SR6003", expired.to_owned()), warning]
     );
 }
 

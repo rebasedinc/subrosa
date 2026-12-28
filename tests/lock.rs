@@ -3389,8 +3389,8 @@ fn an_import_keeps_the_versions_of_cargo_lock() {
     // An imported entry whose duplicate is gone warns, and the resolve goes on.
     scratch.write("project/subrosa.toml", &manifest.replace("alpha = \"2\"\n", ""));
     let gone = scratch.sr("registry", &["lock"]);
-    let warning = "warning[SR6005]: the entry of `alpha` in `[policy.allow] duplicates` names a bucket that the \
-                   solution does not hold: 2\n";
+    let warning = "warning[SR6005]: the entry of `alpha` in `[policy.allow] duplicates` names a bucket that no \
+                   solution holds: 2\n";
     assert_eq!(
         (
             gone.status.code(),
@@ -5037,8 +5037,8 @@ fn an_entry_that_matches_nothing_fails() {
     );
     let stale = scratch.sr("registry", &["lock"]);
     let stderr = text(&stale.stderr);
-    let message = "error[SR6005]: the entry of `alpha` in `[policy.allow] duplicates` names a bucket that the solution does \
-                   not hold: 2\n";
+    let message = "error[SR6005]: the entry of `alpha` in `[policy.allow] duplicates` names a bucket that no solution \
+                   holds: 2\n";
     assert_eq!(
         (stale.status.code(), stderr.starts_with(message)),
         (Some(1), true),
@@ -5059,6 +5059,61 @@ fn an_entry_that_matches_nothing_fails() {
     let lock = scratch.read("project/subrosa.lock");
     let allow = "allow = [\n { rule = \"duplicates\", package = \"alpha\", buckets = [\"1\", \"2\"] },\n]\n";
     assert!(lock.contains(allow), "{lock}");
+}
+
+/// Contract: an entry of `[policy.allow] duplicates` holds for each lock domain and each tool of the project. One
+/// solution can lack a bucket of the entry while another holds it. A bucket that no solution holds is SR6005, and no
+/// lock changes. An expired entry gives SR6003 instead. From an import, the entry warns one time, and the locks change.
+/// Catches a domain or a tool that fails on the allowed duplicate of another. Oracle: the fixture, read by hand.
+#[test]
+fn an_allowed_duplicate_holds_for_each_domain_and_tool() {
+    let scratch = Scratch::new("allow-domains", "");
+    for (member, deps) in [("app", "alpha = '2'\nbeta = '0.3'\n"), ("guest", "alpha = '1'\n")] {
+        let manifest = format!("[package]\nname = '{member}'\n\n[deps]\n{deps}");
+        scratch.write(&format!("project/{member}/subrosa.toml"), &manifest);
+        scratch.write(&format!("project/{member}/src/lib.rs"), "");
+    }
+    let lock = |entry: &str, args: &[&str]| {
+        scratch.write(
+            "project/subrosa.toml",
+            &format!(
+                "[workspace]\nmembers = ['app', 'guest']\n\n[domains.guest]\nmembers = ['guest']\n\n\
+                 [tools]\nalpha = '1'\n\n[[policy.allow.duplicates]]\npackage = 'alpha'\n{entry}\n"
+            ),
+        );
+        let run = scratch.sr("registry", args);
+        (run.status.code(), text(&run.stderr))
+    };
+    for args in [&["lock"][..], &["lock", "--locked"]] {
+        let (code, stderr) = lock("buckets = ['1', '2']\nreason = 'two lines'", args);
+        assert_eq!((code, stderr.contains("[SR60")), (Some(0), false), "{stderr}");
+    }
+    let locks = || ["project/subrosa.lock", "project/subrosa.guest.lock"].map(|file| scratch.read(file));
+    let held = locks();
+    let (code, stderr) = lock("buckets = ['1', '3']\nreason = 'two lines'", &["lock"]);
+    let stale =
+        "[SR6005]: the entry of `alpha` in `[policy.allow] duplicates` names a bucket that no solution holds: 3\n";
+    assert_eq!(
+        (code, stderr.starts_with(&format!("error{stale}"))),
+        (Some(1), true),
+        "{stderr}"
+    );
+    assert_eq!(locks(), held);
+    let (code, stderr) = lock(
+        "buckets = ['1', '3']\nreason = 'two lines'\nexpires = 2026-01-01",
+        &["lock"],
+    );
+    assert_eq!(
+        (code, stderr.contains("[SR6003]"), stderr.contains("[SR6005]")),
+        (Some(0), true, false),
+        "{stderr}"
+    );
+    let (code, stderr) = lock("buckets = ['1', '2', '3']\nreason = 'imported'", &["lock"]);
+    assert_eq!(
+        (code, stderr.matches(&format!("warning{stale}")).count()),
+        (Some(0), 1),
+        "{stderr}"
+    );
 }
 
 /// Contract: `default` takes the newest versions, also above `rust-version`. Named `msrv

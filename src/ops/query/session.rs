@@ -1494,7 +1494,7 @@ impl Session {
             self.engine.lend(report);
         }
         let (mut locks, mut errors) = (Vec::new(), Vec::new());
-        if update.is_none() && outline.domains.len() > 1 && !outline.settings.patches.is_empty() {
+        if update.is_none() && crate::resolve::needs_each_lock(&outline) {
             self.engine.lend(crate::resolve::UpdateEdits::default());
         }
         for (domain, named) in outline.domains.iter().enumerate() {
@@ -1557,8 +1557,7 @@ impl Session {
             }
         }
         if errors.is_empty()
-            && let Err(mut failed) =
-                crate::resolve::global_patches(&outline.settings, locks.iter().map(|(_, lock)| &**lock))
+            && let Err(mut failed) = crate::resolve::unmatched(&outline.settings, locks.iter().map(|(_, lock)| &**lock))
         {
             errors.append(&mut failed);
         }
@@ -1567,9 +1566,16 @@ impl Session {
         {
             self.publish(runtime, root, (edits.0, "domain lock"), None).await?;
         }
-        let report = self.resolved();
+        let mut report = self.resolved();
         if !errors.is_empty() {
             return Err(errors);
+        }
+        // The resolve of one domain of several does not see that an imported entry matches nothing.
+        if outline.domains.len() > 1
+            && let Some(last) = report.resolved.last_mut()
+        {
+            let locks = locks.iter().map(|(_, lock)| &**lock);
+            last.warnings.extend(crate::resolve::gone(&outline.settings, locks));
         }
         Ok(Locks { locks, report })
     }
@@ -1662,7 +1668,7 @@ impl Session {
         if !errors.is_empty() {
             return Err(errors);
         }
-        crate::resolve::global_patches(&outline.settings, locks.iter().map(|lock| &**lock))?;
+        crate::resolve::unmatched(&outline.settings, locks.iter().map(|lock| &**lock))?;
         Ok(drafts)
     }
 

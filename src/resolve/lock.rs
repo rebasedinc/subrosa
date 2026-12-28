@@ -764,6 +764,14 @@ async fn settled(
         &mut new,
         &cx.names().read(),
     )?;
+    // The lock of another domain can hold the buckets of an entry, so `unmatched` then reads all of them.
+    if outline.domains.len() == 1 {
+        let gone = gone(&outline.settings, std::iter::once(&new));
+        if gone.iter().any(|entry| entry.severity == Severity::Error) {
+            return Err(gone);
+        }
+        warnings.extend(gone);
+    }
     precise_update(update, &file, &new)?;
     stats += more;
     warnings.extend(said);
@@ -956,10 +964,6 @@ async fn solve_default<'e>(
             return Err(warnings.into_iter().chain([error]).collect());
         }
     };
-    // A policy entry that matches nothing (SR6005) is an error, as an unused patch is, so no lock is written.
-    if warnings.iter().any(|warning| warning.severity == Severity::Error) {
-        return Err(warnings);
-    }
     Ok((solution, warnings, stats))
 }
 
@@ -2114,11 +2118,7 @@ impl Query for CargoLock {
         if let Some(reads) = cx.lent::<crate::source::ImportReads>() {
             reads.reuse(*domain, &mut metadata);
         }
-        let (outcome, warnings, _) =
-            solve_for(cx, &mut metadata, &request, Arc::clone(&prefer), now, Some(fixed)).await?;
-        if warnings.iter().any(|warning| warning.severity == Severity::Error) {
-            return Err(warnings);
-        }
+        let (outcome, ..) = solve_for(cx, &mut metadata, &request, Arc::clone(&prefer), now, Some(fixed)).await?;
         let solution = outcome.map_err(|_| {
             vec![unsolved(
                 "Cargo.lock",
@@ -2963,23 +2963,64 @@ fn unused(patch: &Patch, domain: &str) -> Diagnostic {
         .help("remove the entry, or require the package that it replaces")
 }
 
-/// Only a complete collection of validated domain locks can disprove a global replacement.
-pub(crate) fn global_patches<'a>(
-    settings: &project::Settings,
-    locks: impl Iterator<Item = &'a Lock>,
-) -> Result<(), Failure> {
-    if !settings.patches.iter().any(|patch| patch.domain.is_none()) {
-        return Ok(());
+/// Each entry of `[policy.allow] duplicates` that names a bucket of its package that no solution of `locks` holds
+/// (SR6005), also not that of a tool. An entry that `sr import` wrote gives a warning, so a version that moves fails no
+/// resolve.
+pub(crate) fn gone<'a>(settings: &project::Settings, locks: impl Iterator<Item = &'a Lock>) -> Vec<Diagnostic> {
+    let now = instant();
+    let mut entries = (settings.allow.iter())
+        .filter(|entry| entry.rule == "duplicates" && entry.expires.is_none_or(|expires| now < expires))
+        .peekable();
+    if entries.peek().is_none() {
+        return Vec::new();
     }
-    let used: FastSet<_> = locks
-        .flat_map(|lock| lock.patch_use.iter().map(|(key, _)| key.as_str()))
+    let held: FastSet<_> = locks
+        .flat_map(|lock| (lock.records()).chain(lock.tools.iter().flat_map(|tool| &tool.packages)))
+        .filter_map(|package| identity_of(&package.identity))
+        .map(|(name, bucket, _)| (name, bucket))
         .collect();
-    let errors: Vec<_> = settings
-        .patches
-        .iter()
-        .filter(|patch| patch.domain.is_none() && !used.contains(patch.key()))
-        .map(|patch| unused(patch, "all"))
-        .collect();
+    entries
+        .filter_map(|entry| {
+            let (Scope::Package(package) | Scope::Registry(package)) = &entry.scope;
+            let missing: Vec<String> = (entry.buckets.iter())
+                .filter(|&&bucket| !held.contains(&(package.clone(), bucket)))
+                .map(ToString::to_string)
+                .collect();
+            let message = format!(
+                "the entry of `{package}` in `[policy.allow] duplicates` names a bucket that no solution holds: {}",
+                missing.join(", ")
+            );
+            let report = match entry.imported() {
+                true => Diagnostic::warning("SR6005", message),
+                false => Diagnostic::error("SR6005", message),
+            };
+            (!missing.is_empty()).then(|| report.help("remove the entry, or each bucket that no solution holds"))
+        })
+        .collect()
+}
+
+/// Whether the root manifest holds an entry that only the locks of all its domains can disprove (see [`unmatched`]).
+pub(crate) fn needs_each_lock(outline: &project::Outline) -> bool {
+    let settings = &outline.settings;
+    outline.domains.len() > 1
+        && (!settings.patches.is_empty() || settings.allow.iter().any(|entry| entry.rule == "duplicates"))
+}
+
+/// The errors of each entry of the root manifest that no domain uses: a replacement with no `domain` (SR6013), and an
+/// allowed duplicate (SR6005). Only a complete collection of validated domain locks can disprove one.
+pub(crate) fn unmatched<'a>(
+    settings: &project::Settings,
+    locks: impl Iterator<Item = &'a Lock> + Clone,
+) -> Result<(), Failure> {
+    let mut errors = gone(settings, locks.clone());
+    errors.retain(|entry| entry.severity == Severity::Error);
+    if settings.patches.iter().any(|patch| patch.domain.is_none()) {
+        let used: FastSet<_> = locks
+            .flat_map(|lock| lock.patch_use.iter().map(|(key, _)| key.as_str()))
+            .collect();
+        let unmet = (settings.patches.iter()).filter(|patch| patch.domain.is_none() && !used.contains(patch.key()));
+        errors.extend(unmet.map(|patch| unused(patch, "all")));
+    }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 

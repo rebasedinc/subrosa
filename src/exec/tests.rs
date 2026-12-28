@@ -5725,7 +5725,7 @@ const OFFLINE: &[(&str, &str)] = &[
     ("app/.sqlx/query.json", "Int4"),
 ];
 
-/// Contract (`working/specs/v0.1.md`: a file keys each field but its access time): each field of a native metadata reply
+/// Contract (a file keys each field but its access time): each field of a native metadata reply
 /// that a proc macro receives is an input of the compile that expands it. The macro emits the length of `app/data` and
 /// reads none of its bytes, with both default and dynamic standard-library linkage. Catches a compile that keys only
 /// the kind of a path, which reuses the compile and prints the old length. Oracle: the lengths of the two literal
@@ -5770,7 +5770,7 @@ pub fn length(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
     }
 }
 
-/// Contract (`working/specs/v0.1.md`: a file keys each field but its access time): a metadata reply that a dependency of a
+/// Contract (a file keys each field but its access time): a metadata reply that a dependency of a
 /// proc macro receives through a handle is an input of the expanding compile. The macro reads the bytes too.
 /// rustc names the file by its absolute path in dep-info. Catches a lost metadata reply that refuses an unchanged file,
 /// or reuses the old time after only the modification time changes. Oracle: the times that the test sets.
@@ -5834,7 +5834,7 @@ fn a_proc_macro_can_read_content_and_metadata_of_the_same_file() {
 }
 
 /// Contract: proc-macro reads through the C library are inputs to each expanding compile, and so is each field but the
-/// access time of the metadata that the macro receives (`working/specs/v0.1.md`). `sqlx::query!` reads offline data this
+/// access time of the metadata that the macro receives. `sqlx::query!` reads offline data this
 /// way. A change of the file compiles the crate again. The change back compiles it again too, and gives the earlier
 /// bytes: std reads the metadata of the file for the size of its buffer, so the new modification time is an input.
 ///

@@ -1,7 +1,7 @@
 //! subrosa: a Rust build and package manager.
 //!
 //! The library holds every capability. `src/main.rs` only gives the command
-//! line to [`cli`]. `ARCHITECTURE.md` tells where each concept lives.
+//! line to [`cli`].
 
 pub mod cli;
 pub mod diagnostic;

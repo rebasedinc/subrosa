@@ -1,11 +1,11 @@
-//! `sr report` gives the facts of a problem report and the link that files it (`working/specs/reporting.md`).
+//! `sr report` gives the facts of a problem report and the link that files it.
 
 use crate::support::{scratch, sr};
 
 /// The page of the problem form, before the report.
 const FORM: &str = "https://github.com/rebasedinc/subrosa/issues/new?template=problem.yml&report=";
 
-/// Contract (`working/specs/reporting.md`, promises 2 and 3): `sr report` prints one block of the typed fields of the
+/// Contract: `sr report` prints one block of the typed fields of the
 /// spec and the link of the problem form, which holds the same block. The block holds no path, argument, or
 /// environment value. Catches a field that leaks the working directory, a variable, or the raw argument, a field that
 /// the spec does not list, and a link that fills the form with other text than the developer read. The field list and

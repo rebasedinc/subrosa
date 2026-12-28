@@ -43,7 +43,7 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/release")
 }
 
-/// Contract (`working/specs/v0.1.md`, install): the host installer checks the signed checksum, the version, and the
+/// Contract (install): the host installer checks the signed checksum, the version, and the
 /// revision before it writes the executable. With no argument it takes the release that the directory holds. On
 /// Windows, each install runs in a console of code page 65001, as the GitHub runner sets, and another `tar` is first on
 /// `PATH`, as in Git Bash. Catches an installer that takes another version or another revision than the one asked, a
@@ -315,7 +315,7 @@ fn a_verified_release_recovers_an_ambiguous_installation_once() {
     }
 }
 
-/// Contract (`working/specs/v0.1.md`, install): with the URL of the releases of a GitHub repository, `sr self update`
+/// Contract (install): with the URL of the releases of a GitHub repository, `sr self update`
 /// takes the archive and its receipt of the latest release, and those of the release of a version that it names. Catches
 /// an update that asks GitHub for another path, which no release answers, so no public update works. Oracle: the
 /// paths of the release assets of GitHub, `latest/download/<file>` and `download/<tag>/<file>`, and the subrosa

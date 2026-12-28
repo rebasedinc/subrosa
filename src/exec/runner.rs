@@ -15,7 +15,7 @@ use draft::Draft;
 use fuzz::{Fuzzing, Replay, fuzzed, replayed};
 pub use history::History;
 use history::{Recorded, recorded};
-pub(crate) use history::{histories, last_runs};
+pub(crate) use history::{histories, last_runs, programs};
 pub(in crate::exec) use list::inventory;
 pub use list::{Panic, panicked};
 use list::{
@@ -489,6 +489,9 @@ pub struct Tested {
     /// SR5038 when the host refused a process of the run unit a write below the saved workspace of a draft. The draft
     /// then has no verdict.
     pub refused: Option<Diagnostic>,
+    /// Whether it ended before its first process, because a sweep removed its program. The build links the program, then
+    /// starts it again.
+    pub(super) unlinked: bool,
 }
 
 /// The entropy of the last run of a case, or of a run of one process, that ran traced with a seed.
@@ -1551,6 +1554,8 @@ pub(super) struct Described {
     pub(super) places: Vec<FinalFile>,
     /// Its binary, at its place in `target/`.
     pub(super) binary: Option<PathBuf>,
+    /// The digest of the content of its binary, when a sweep removed it ([`Exec::removed`]).
+    pub(super) removed: Option<B3>,
     /// Each test of its libtest binary that a `ui` crate replaces.
     pub(super) replaced: Vec<String>,
     /// The name of its one test, when the plan knows it (see [`RunUnit::name`]).
@@ -2176,8 +2181,12 @@ pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
 
 impl Exec<'_> {
     /// What the run unit `test` gave: `tested`, with SR5085 in place of its end when it is of another target and did not
-    /// start. Only a start shows whether a host runs that target, because its kernel can run it, or a handler there.
-    pub(super) fn ended(&self, test: usize, mut tested: Tested) -> Tested {
+    /// start. Only a start shows whether a host runs that target, because its kernel can run it, or a handler there. An
+    /// unlinked run unit needs its program from now on.
+    pub(super) fn ended(&mut self, test: usize, mut tested: Tested) -> Tested {
+        if tested.unlinked {
+            self.spared.insert(self.tests[test].unit(), None);
+        }
         let started = match &tested.status {
             Err(error) => error.code != "SR5004",
             // The start helper gives 127. rustdoc gives 101 and no case for doctests that do not start.
@@ -2222,8 +2231,11 @@ impl Exec<'_> {
     }
 }
 
-/// Records what the run unit `test` gave in the `Report`.
+/// Records what the run unit `test` gave in the `Report`. An unlinked one starts again and gives nothing yet.
 pub(super) fn keep(cx: &mut Cx<'_>, test: usize, tested: Tested) {
+    if tested.unlinked {
+        return;
+    }
     report(cx, |report| {
         if let Some(tests) = &mut report.tests {
             let tested = Arc::new(tested);

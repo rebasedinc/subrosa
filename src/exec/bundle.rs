@@ -986,6 +986,7 @@ impl Exec<'_> {
             },
             places: Vec::new(),
             binary: Some(binary),
+            removed: None,
             replaced: unit.replaced.clone(),
             one: (*harness == runner::Harness::Custom).then(|| unit.krate.clone()),
             identities: unit.identities.clone(),

@@ -61,7 +61,7 @@ pub use runner::{
     Alone, Blob, Campaign, Case, Class, Entropy, Fresh, Fuzz, Harness, History, Minimized, Panic, Skipped, Tested,
     Tests, panicked,
 };
-pub(crate) use runner::{Runs, chosen, histories, last_runs};
+pub(crate) use runner::{Runs, chosen, histories, last_runs, programs};
 pub(crate) use trace::{TRACED, probing};
 pub(crate) use verify::Repeated;
 pub use verify::{Verdict, Verified};
@@ -304,6 +304,8 @@ pub struct Report {
     pub(crate) room: Option<Arc<Room>>,
     /// What `sr test` asks of the run units, and what each one gave.
     pub tests: Option<Tests>,
+    /// Whether the command reads the file of each test program, also when each case has a pass to reuse.
+    pub(crate) programs: bool,
     /// The directory of the event logs of the workspace, when the command writes the log of the build.
     pub logs: Option<PathBuf>,
     /// The mark of the build in `logs`, which the scheduler takes when it runs, and the command ends at its log.
@@ -587,6 +589,20 @@ async fn execute(
 ) -> Result<Vec<Diagnostic>, Failure> {
     let from = runner::ran(cx);
     let mut errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
+    // A case needs a program that a sweep removed. The build links it, then starts its run unit again.
+    let whole = exec.done.iter().all(Option::is_some);
+    let needed = exec.spared.iter().filter(|(_, digest)| digest.is_none());
+    let needed: Vec<usize> = needed.map(|(&unit, _)| unit).collect();
+    for &unit in &needed {
+        exec.done[unit] = None;
+    }
+    let stopped = cx.lent::<Report>().is_some_and(|report| {
+        let mut ran = report.tests.iter().flat_map(|tests| &tests.ran);
+        report.fail_fast && ran.any(|(_, tested)| tested.failed())
+    });
+    if !needed.is_empty() && whole && errors.is_empty() && !stopped {
+        errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
+    }
     errors.extend(runner::refused(cx, from));
     // The doc state follows the last local step, in the same operation.
     if exec.docs.is_some()
@@ -1024,6 +1040,8 @@ async fn scope<'p>(
         revisions,
         runners: Vec::new(),
         done: (0..lowering.len()).map(|_| None).collect(),
+        sparing: request.tests && cx.lent::<Report>().is_some_and(|report| !report.programs),
+        spared: FastMap::default(),
         tests: Vec::new(),
         scheduled: Vec::new(),
         bundled: Vec::new(),

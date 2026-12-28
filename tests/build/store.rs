@@ -1799,6 +1799,104 @@ fn a_ci_sweep_keeps_only_what_the_last_builds_used() {
     );
 }
 
+/// Contract: `sr store gc --ci` removes a test program when the next CI job can reuse the pass of each of its tests. That
+/// job then compiles nothing and reuses each pass, and `sr store verify` accepts the store. A program stays when a test
+/// of it has no such pass: an ignored test, or on Linux each test of a job that a variable names, because its pass keys
+/// the whole environment. A test whose input changed links its program again and gives the outcome of now. That program
+/// then stays, so no later job links it again. Catches a saved store that holds each test program, a run that links a
+/// program only to reuse its passes, a pass that stands for a changed input, and a program that each job links again.
+/// Oracle: the fixture, by hand. `util` has one test that reads a file, and `app` has an ignored test.
+#[test]
+fn a_ci_sweep_removes_a_test_program_whose_passes_stand() {
+    let scratch = Scratch::new("ci-programs");
+    let data = |text: &str| {
+        scratch.write("util/data.txt", text);
+        age(&scratch.0.join("util"));
+    };
+    let reads = "#[test]\nfn reads() {\n    assert_eq!(std::fs::read_to_string(\"data.txt\").unwrap(), \"one\");\n}\n";
+    scratch.write("util/src/lib.rs", &format!("pub fn greet() {{}}\n\n{reads}"));
+    let tests = "#[test]\nfn passes() {}\n\n#[test]\n#[ignore]\nfn ignored() {}\n";
+    scratch.write(
+        "app/src/main.rs",
+        &format!("fn main() {{\n    util::greet();\n}}\n\n{tests}"),
+    );
+    data("one");
+    // The exit code, the count of the compiled units, and each case with its outcome, or `reused` for a reused pass.
+    let test = |job: Option<&str>| {
+        let mut command = scratch.command(&["test", "--format", "json"]);
+        command.envs(job.map(|job| ("GITHUB_RUN_ID", job)));
+        let output = command.output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let Json::Number(compiled) = *Json::parse(records(&text, "build")[0]).get("compiled") else {
+            panic!("{text}");
+        };
+        let mut cases: Vec<String> = (records(&text, "case").into_iter().map(Json::parse))
+            .map(|case| match case.get("reused") {
+                Json::Null => format!("{} {}", case.get("name").text(), case.get("outcome").text()),
+                _ => format!("{} reused", case.get("name").text()),
+            })
+            .collect();
+        cases.sort();
+        (output.status.code(), compiled, cases.join(", "))
+    };
+    let after = |code, compiled, cases: &str| (Some(code), compiled, cases.to_owned());
+    let programs = |krate: &str| {
+        let program = |file: fs::DirEntry| {
+            let name = file.file_name().into_string().unwrap();
+            let name = name.strip_suffix(std::env::consts::EXE_SUFFIX);
+            // The 16 digits of the unit follow the name of the crate.
+            name.and_then(|name| name.strip_prefix(krate))
+                .is_some_and(|id| id.starts_with('-') && id.len() == 17)
+        };
+        let holds = |dir: &&PathBuf| fs::read_dir(dir).unwrap().flatten().any(program);
+        scratch.outputs().iter().filter(holds).count()
+    };
+    assert_eq!(test(Some("1")).0, Some(0));
+    let named = scratch
+        .command(&["store", "gc", "--ci"])
+        .env("GITHUB_RUN_ID", "1")
+        .status();
+    assert_eq!(named.unwrap().code(), Some(0));
+    assert_eq!(test(Some("2")).1, 0, "the job after a named job");
+
+    assert_eq!(test(None).0, Some(0));
+    ci_sweep(&scratch);
+    assert_eq!((programs("util"), programs("app")), (0, 1));
+    assert_eq!(scratch.sr(&["store", "verify"]).status.code(), Some(0));
+    let reused = after(0, 0, "ignored ignored, passes reused, reads reused");
+    assert_eq!(test(None), reused);
+
+    data("two");
+    assert_eq!(test(None), after(1, 1, "ignored ignored, passes reused, reads failed"));
+    data("one");
+    assert_eq!(test(None), after(0, 0, "ignored ignored, passes reused, reads passed"));
+    ci_sweep(&scratch);
+    assert_eq!((programs("util"), programs("app")), (1, 1));
+    assert_eq!(test(None), reused);
+}
+
+/// Contract: `sr store gc --ci` returns after the flush of each command before it, so nothing changes the store while the
+/// job saves it. Catches a sweep that returns first: the flush then removes its mark, and `tar` fails on a file that is
+/// gone. Oracle: the test holds the lock of an operation that ended, as its flush does, and then removes its mark.
+#[test]
+fn a_ci_sweep_waits_for_each_flush() {
+    let scratch = Scratch::new("ci-flush");
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    ci_sweep(&scratch);
+    let mark = scratch.0.join("store/tmp/flush");
+    fs::create_dir_all(&mark).unwrap();
+    let lock = fs::File::create(mark.join("operation.lock")).unwrap();
+    lock.lock().unwrap();
+    fs::write(mark.join("ended"), "").unwrap();
+    let mut sweep = scratch.command(&["store", "gc", "--ci"]).spawn().unwrap();
+    // A sweep of this store takes a few milliseconds.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(sweep.try_wait().unwrap(), None, "the sweep ended before the flush");
+    fs::remove_dir_all(&mark).unwrap();
+    drop(lock);
+    assert_eq!(sweep.wait().unwrap().code(), Some(0));
+}
+
 /// Contract: after a build that fails, `sr store gc --ci` keeps what that build used or made, and what the last build
 /// that passed used. So the job that corrects the error compiles only the crate with the error. A next build that
 /// passes ends the claim of the failed one. Catches a sweep that removes the library that a failed build compiled, one

@@ -1,13 +1,17 @@
 //! The history of a run unit: the outcome and the time of each case in its last runs.
 
-use super::{Case, Tested, units, unmarked};
+use super::{Case, Harness, Tested, units, unmarked};
 use crate::{
     digest::B3,
-    exec::reuse::{Decision, Key, Reason},
+    exec::{
+        Outcome,
+        reuse::{self, Decision, Key, Reason},
+    },
     model::{Interner, hash::FastMap},
     plan::Units,
-    store::Store,
+    store::{self, Notes, Store},
 };
+use std::path::PathBuf;
 
 /// The key of the history note of each run unit of `plan`, in the order of [`units`], with the index of its unit
 /// (see [`RunUnit::history`](super::RunUnit::history)). `workspace` is the workspace ID of the root.
@@ -31,6 +35,70 @@ pub(super) fn recorded(store: &Store, keys: &[String], of: fn(&History) -> u64) 
         Some((of(&history), history.failed()))
     };
     keys.iter().map(last).collect()
+}
+
+/// A test program of a build, with what shows whether the next CI job needs its file ([`Program::unneeded`]).
+#[derive(Debug)]
+pub(crate) struct Program {
+    /// Its output directory, and the name of its file there.
+    pub(crate) dir: PathBuf,
+    file: String,
+    /// The keys that the record of its result can have.
+    keys: [B3; 2],
+    history: String,
+    store: Store,
+}
+
+/// Each test program of `built`, the build of `plan` in `store`. A `ui` case and a fuzz crate give none, and so does a
+/// unit that `built` does not hold, because `plan` can be newer.
+pub(crate) fn programs(
+    (plan, names): (&Units, &Interner),
+    (store, workspace): (&Store, &str),
+    built: &Outcome,
+) -> Vec<Program> {
+    (units(plan).into_iter())
+        .filter(|unit| matches!(unit.harness(plan), Harness::Libtest | Harness::Custom))
+        .filter_map(|unit| {
+            let done = built.actions.get(unit.unit())?.as_ref()?;
+            if done.run || done.unit != plan.units[unit.unit()].id {
+                return None;
+            }
+            let key = store::key(&done.invocation, &done.observed);
+            Some(Program {
+                dir: store.path(&done.dir),
+                file: done.artifacts.first()?.0.clone(),
+                keys: [key, store::local(&key, workspace)],
+                history: unit.history(plan, names, workspace),
+                store: store.clone(),
+            })
+        })
+        .collect()
+}
+
+impl Program {
+    /// The record of its result, when each of its tests has a pass that the next CI job can reuse. The passes key the
+    /// content of the program, so its digest stays in a note ([`Notes::Program`]). A program that a job linked again
+    /// after an earlier sweep has that note, and it stays: a test there had no pass. `named` says that a variable names
+    /// this job ([`reuse::stands`]).
+    pub(crate) fn unneeded(&self, named: bool) -> Option<PathBuf> {
+        let store = &self.store;
+        let key = self.keys.iter().find(|key| store.result_path(key).exists())?;
+        let noted = store.note(Notes::Program, &key.to_string()).is_some();
+        let file = self.dir.join(&self.file);
+        if file.exists() {
+            let history = History::read(&store.note(Notes::History, &self.history)?)?;
+            if noted || !history.passes()?.iter().all(|pass| reuse::stands(store, pass, named)) {
+                return None;
+            }
+            let digest = crate::sys::fs::digest(&file).ok()?;
+            store
+                .keep_note(Notes::Program, &key.to_string(), digest.as_bytes())
+                .ok()?;
+        } else if !noted {
+            return None;
+        }
+        Some(store.result_path(key))
+    }
 }
 
 /// The history note of a run unit: its last run, the step of its last run of one process, then the record of each case.
@@ -457,6 +525,18 @@ impl History {
             step,
             cases,
         })
+    }
+
+    /// The results that can stand for its cases in the next run of the same program. `None` when a case has none.
+    fn passes(&self) -> Option<Vec<B3>> {
+        let step = self.step.iter().map(|step| step.candidate(None));
+        let cases = self.cases.iter().map(|case| case.candidate(None, self.step.is_none()));
+        (step.chain(cases))
+            .map(|key| match key {
+                Ok(Key::Saved(key)) => Some(key),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the last outcome of its step or of a case is a failure.

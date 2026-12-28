@@ -1203,6 +1203,8 @@ pub(crate) enum Notes {
     History,
     /// Diagnostic names and fingerprints. Only a result record can supply a pass.
     Environment,
+    /// The digest of the content of a test program that a sweep of a CI store removed, under the key of its result.
+    Program,
 }
 
 impl Notes {
@@ -1215,12 +1217,14 @@ impl Notes {
             Self::List => (LIST_NOTES, crate::format::MAX_BYTES),
             Self::History => (HISTORY_NOTES, HISTORY_BOUND),
             Self::Environment => (ENVIRONMENT_NOTES, ENVIRONMENT_BOUND),
+            Self::Program => (crate::sys::fs::DIGEST_NOTES, 32),
         }
     }
 
     fn key(self, key: &str) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Fetch => format!("index-v{} {key}", INDEX.1).into(),
+            Self::Program => format!("program {key}").into(),
             Self::CargoLock | Self::Log | Self::List | Self::History | Self::Environment => key.into(),
         }
     }

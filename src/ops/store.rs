@@ -10,9 +10,23 @@ use super::query::{Answer, Request, machine_of, state_path};
 use crate::{
     diagnostic::{Diagnostic, bytes},
     engine::{Engine, inputs::Variables},
+    model::hash::{FastMap, FastSet},
     store::{Budgets, Cleaned, Idle, Mismatch, Roots, Stats, Store, Swept, Verified},
     sys::{process::startup, rt},
 };
+
+/// The longest wait of a sweep of a CI store for the flushes of the builds before it.
+const FLUSHES: Duration = Duration::from_secs(300);
+
+/// The variables that name one job of a CI service. A pass that keys its whole environment holds only in that job.
+const JOB: [&str; 6] = [
+    "BUILDKITE_BUILD_ID",
+    "BUILD_BUILDID",
+    "BUILD_NUMBER",
+    "CIRCLE_BUILD_NUM",
+    "CI_JOB_ID",
+    "GITHUB_RUN_ID",
+];
 
 /// Held while a pass of the evictor of this process runs ([`evict`]). The close of a command waits for it
 /// ([`collect`]).
@@ -20,8 +34,8 @@ static PASS: rt::Mutex<()> = rt::Mutex::new(());
 
 /// One sweep of the store that the machine keys of `request` name. It waits for a sweep that
 /// runs. With `ci`, it keeps what the last builds of each workspace used, and the rest goes at any age. The budget then
-/// takes only blobs and sources. SR5001 when no store is configured, SR1016 for a budget key that does not read, and
-/// SR5002 when the store fails.
+/// takes only blobs and sources. It first waits for each flush, so nothing changes the store that the job then saves.
+/// SR5001 when no store is configured, SR1016 for a budget key that does not read, and SR5002 when the store fails.
 pub async fn gc(runtime: &rt::Context, request: &Request<'_>, ci: bool) -> Answer<Swept> {
     let machine = match machine_of(runtime, request).await {
         Ok(machine) => machine,
@@ -32,6 +46,9 @@ pub async fn gc(runtime: &rt::Context, request: &Request<'_>, ci: bool) -> Answe
         return Answer::failed(vec![error.help("set the `store` key to a directory")]);
     };
     let store = Store::new(root);
+    if ci && let Err(error) = flushed(&store).await {
+        return Answer::failed(vec![failed(&error)]);
+    }
     let endpoint = std::env::var_os(startup::VARIABLE);
     let held = store.clone();
     let run = runtime
@@ -54,6 +71,18 @@ pub async fn gc(runtime: &rt::Context, request: &Request<'_>, ci: bool) -> Answe
             .await
             .map_err(|error| vec![failed(&error)]),
     )
+}
+
+/// Waits for the flush of each operation of `store` that ended, at most [`FLUSHES`].
+async fn flushed(store: &Store) -> io::Result<()> {
+    let deadline = Instant::now() + FLUSHES;
+    while !store.operations(true)?.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        rt::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(())
 }
 
 /// Sweeps a store whose caller holds the sweep lock. The worker checks for an interrupt at each item.
@@ -441,13 +470,16 @@ fn mismatched(mismatch: &Mismatch) -> Diagnostic {
 /// and each item that the last project file of its editor names. Then each component and file that such a view of a
 /// toolchain holds, with the last use of the view. The state file of each workspace that exists stays. A workspace whose
 /// activity lock a command holds is live, and keeps its items. Each other one is idle, also past 7 days, and a demotion
-/// can take it (disk spec D7). With `ci`, each root holds its items as a live one does. Then each other item goes, so
-/// each item stays when no state can name what the last commands used ([`Roots::unread`]).
+/// can take it (disk spec D7). With `ci`, each root holds its items as a live one does, but the test programs that the
+/// next job does not need ([`unneeded`]). Then each other item goes, so each item stays when no state can name what the
+/// last commands used ([`Roots::unread`]).
 async fn roots(runtime: &rt::Context, store: &Store, env: &Variables, ci: bool) -> Roots {
     let held = store.clone();
     let (workspaces, real) = runtime.blocking(0, move || held.workspaces()).await;
     let (mut roots, build) = (Roots::default(), crate::store::build());
     let now = crate::sys::fs::nanos(std::time::SystemTime::now());
+    let named = JOB.iter().any(|name| env.vars.contains_key(*name));
+    let mut unshown = ci;
     for Workspace {
         id,
         root,
@@ -461,7 +493,7 @@ async fn roots(runtime: &rt::Context, store: &Store, env: &Variables, ci: bool) 
             .items
             .extend(store.item_at(real.as_deref(), &path).map(|state| (state, used)));
         let state = store.root().join("state").join(&id);
-        roots.workspaces.insert(id);
+        roots.workspaces.insert(id.clone());
         let active = crate::store::active(&state);
         roots.unread |= ci && state.join(crate::store::UNSAVED).exists();
         if !active {
@@ -476,16 +508,22 @@ async fn roots(runtime: &rt::Context, store: &Store, env: &Variables, ci: bool) 
         }
         match load(runtime, &path, &build, env).await {
             Ok(Some(mut engine)) => {
+                let mut programs = FastMap::default();
                 if ci {
                     // A CI job saves no `target/`, so no program there needs the outputs of an old build.
                     engine.expire();
+                    programs = unneeded(runtime, &mut engine, &id, named).await;
                 }
                 let watched = reached(runtime, &mut engine).await;
                 // A large state drops on a worker, off the root.
                 runtime.release(engine).await;
-                for name in watched.iter().filter_map(|path| store.item_at(real.as_deref(), path)) {
+                let item = |path: &PathBuf| store.item_at(real.as_deref(), path);
+                let gone: FastSet<String> = programs.keys().filter_map(item).collect();
+                let kept = watched.iter().chain(programs.values()).filter_map(item);
+                for name in kept.filter(|name| !gone.contains(name)) {
                     roots.hold(name, used, live);
                 }
+                unshown &= gone.is_empty();
             }
             // A workspace with no state of this build of subrosa roots nothing of it.
             Ok(None) => {}
@@ -495,7 +533,7 @@ async fn roots(runtime: &rt::Context, store: &Store, env: &Variables, ci: bool) 
     }
     // A command can stop before its build, in a new checkout, after an update of subrosa, or after a move of the store.
     // The outputs in the store are then of builds that no state shows.
-    roots.unread |= ci && !roots.items.keys().any(|name| name.starts_with("out/"));
+    roots.unread |= unshown && !roots.items.keys().any(|name| name.starts_with("out/"));
     // A view of a toolchain holds the components that its lock names, and their files.
     let areas = ["sysroots", "borrowed"].map(|area| format!("{}/{area}/", crate::store::TOOLCHAINS));
     let views: Vec<(PathBuf, i64, bool)> = (roots.items.iter())
@@ -537,6 +575,41 @@ fn strings(json: &[u8]) -> Vec<String> {
         }
     }
     found
+}
+
+/// The output directory of each test program that the next CI job does not need, with the record of its result
+/// ([`crate::exec::Program`]). Each saved build of `engine` must do without the program, as only that of `sr test` can.
+async fn unneeded(
+    runtime: &rt::Context,
+    engine: &mut Engine,
+    workspace: &str,
+    named: bool,
+) -> FastMap<PathBuf, PathBuf> {
+    let (mut programs, mut needed) = (FastMap::default(), FastSet::default());
+    for key in engine.keys::<crate::exec::Built>() {
+        let Some(build) = engine.saved::<crate::exec::Built>(runtime, &key).await else {
+            continue;
+        };
+        let (root, request, (mode, store)) = &key;
+        let store = Store::new(store.clone());
+        let plan = crate::plan::Plan::key(root, request, *mode);
+        let plan = match request.tests {
+            true => engine.saved::<crate::plan::Plan>(runtime, &plan).await,
+            false => None,
+        };
+        let tests = plan.map_or_else(Vec::new, |plan| {
+            crate::exec::programs((&plan, &engine.names().read()), (&store, workspace), &build)
+        });
+        let dirs = build.done().map(|done| store.path(&done.dir));
+        needed.extend(dirs.filter(|dir| !tests.iter().any(|test| test.dir == *dir)));
+        for test in tests {
+            programs.entry(test.dir.clone()).or_insert(test);
+        }
+    }
+    let programs = (programs.into_iter())
+        .filter(|(dir, _)| !needed.contains(dir))
+        .map(|(dir, test)| runtime.blocking(usize::MAX, move || Some((dir, test.unneeded(named)?))));
+    rt::all(programs.collect()).await.into_iter().flatten().collect()
 }
 
 /// Each path that the state `engine` names. A saved build names its invocations even when an impure action could publish

@@ -959,6 +959,7 @@ impl Session {
             mode == crate::toolchain::Mode::Build || tests.is_some() || plan.tests,
         )
         .await?;
+        let programs = (tests.as_ref()).is_some_and(|tests| tests.bundle.is_some() || !tests.coverage.is_empty());
         // The build of a bundle runs no test: each run unit gives its record after the build. That of `--no-run` runs
         // no test and gives no record.
         let (tests, bundling) = match tests {
@@ -983,6 +984,7 @@ impl Session {
             fail_fast,
             feed,
             tests,
+            programs: programs || request.verify_reuse,
             editor_buffer: self
                 .engine
                 .candidate

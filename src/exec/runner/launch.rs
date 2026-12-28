@@ -82,6 +82,7 @@ impl Tested {
             input: None,
             minimized: None,
             refused: None,
+            unlinked: false,
         }
     }
 }
@@ -158,6 +159,7 @@ impl Exec<'_> {
         let run_unit = self.tests[test];
         let u = &self.units.units[run_unit.unit()];
         let harness = run_unit.harness(self.units);
+        let removed = self.removed_program(run_unit.unit());
         let declared = self.runners.iter().find(|runner| runner.triple == u.triple);
         let runner = declared.map(|runner| (self.starter(&runner.program), runner.args.clone()));
         let (spec, places, binary) = match run_unit {
@@ -176,7 +178,8 @@ impl Exec<'_> {
                     let (done, name) = main(bin.index())?;
                     Some((done, name, self.exe(&names, bin), Holder::User))
                 });
-                let own = main(unit).map(|(done, name)| (done, name, binary.clone(), Holder::Subrosa));
+                let own = main(unit).filter(|_| removed.is_none());
+                let own = own.map(|(done, name)| (done, name, binary.clone(), Holder::Subrosa));
                 let places: Vec<FinalFile> = (own.into_iter().chain(finals))
                     .flat_map(|(done, name, path, holder)| FinalFile::of(done, name, path, holder))
                     .chain(self.artifacts(unit))
@@ -253,6 +256,7 @@ impl Exec<'_> {
             places,
             fingerprint: (binary.as_ref()).and_then(|binary| self.fingerprint(&names, unit, binary)),
             binary,
+            removed,
             replaced,
             one: run_unit.name(self.units, &names).map(str::to_owned),
             identities,
@@ -459,6 +463,8 @@ struct Launch<'r> {
     places: Vec<FinalFile>,
     fixtures: Vec<(Arc<Fixture>, FinalFile)>,
     binary: Option<PathBuf>,
+    /// The digest of the content of a binary that a sweep removed. Only a run that reuses each case can do without it.
+    removed: Option<B3>,
     project: Option<(PathBuf, String)>,
     fingerprint: Option<(PathBuf, String)>,
     scratch: Option<PathBuf>,
@@ -535,6 +541,7 @@ impl<'r> Launch<'r> {
             run,
             places,
             binary,
+            removed,
             replaced,
             one,
             identities,
@@ -689,6 +696,7 @@ impl<'r> Launch<'r> {
             places,
             fixtures,
             binary,
+            removed,
             project,
             fingerprint,
             scratch,
@@ -898,7 +906,10 @@ impl<'r> Launch<'r> {
         let Some((binary, runner)) = self.identified.take() else {
             return Ok(None);
         };
-        let binary = self.program_digest(binary, started).await?;
+        let binary = match self.removed {
+            Some(digest) => digest,
+            None => self.program_digest(binary, started).await?,
+        };
         let runner = match runner {
             Some((program, args)) => Some(runner_identity(self.program_digest(program, started).await?, &args)),
             None => None,
@@ -925,8 +936,15 @@ impl<'r> Launch<'r> {
         }
     }
 
+    /// Ends the run of a binary that a sweep removed, before its first process ([`Tested::unlinked`]).
+    fn linked(&mut self) -> Result<(), Done> {
+        self.tested.unlinked = self.removed.is_some();
+        if self.tested.unlinked { Err(Done) } else { Ok(()) }
+    }
+
     /// Takes a machine grant before a list or a body can start its first process.
     async fn admit(&mut self, slot: &mut TestSlot, listed: bool, started: Instant) -> Result<(), Done> {
+        self.linked()?;
         if !slot.process {
             let (send, mut receive) = rt::channel();
             self.ready.borrow_mut().push(Ready {
@@ -1280,6 +1298,7 @@ impl<'r> Launch<'r> {
 
     /// Request a tracer only for a process that needs new evidence.
     async fn tracer(&mut self, listed: bool, started: Instant) -> Result<Option<reuse::Traced>, Done> {
+        self.linked()?;
         let (send, mut receive) = rt::channel();
         self.requests.borrow_mut().push((self.test, send));
         let mut tracer = receive.next().await.ok_or_else(|| {
@@ -1372,6 +1391,10 @@ impl<'r> Launch<'r> {
         self.tested.decisions = vec![self.tested.decision.clone(); cases.len()];
         if self.verifying {
             checked.verified = vec![None; cases.len()];
+        }
+        // A run that starts again gives the line of each reused case then.
+        if (verdicts.iter()).any(|(_, verdict)| !matches!(verdict, Verdict::Reuse(_))) {
+            self.linked()?;
         }
         let mut running = Vec::new();
         for ((at, first), (decision, verdict)) in std::mem::take(&mut chosen.chosen).into_iter().zip(keys).zip(verdicts)
@@ -1605,6 +1628,7 @@ impl<'r> Launch<'r> {
         earlier: Option<&History>,
         started: Instant,
     ) -> Result<(Grant, Option<(OwnedSemaphorePermit, usize)>), Done> {
+        self.linked()?;
         let cases = match self.harness {
             Harness::Fuzz => Some(1),
             _ if listed.unlisted => earlier.map(|earlier| earlier.cases.len()),

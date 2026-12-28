@@ -398,7 +398,7 @@ impl Store {
         if sweep.batches.is_empty() {
             return Ok(false);
         }
-        let held = self.operations()?;
+        let held = self.operations(false)?;
         Ok((sweep.batches.iter()).any(|batch| batch.operations.iter().all(|id| !held.contains(id))))
     }
 
@@ -906,7 +906,7 @@ impl Store {
 
     /// A command that already runs can start to use any component before it releases its operation lock.
     pub(crate) fn busy(&self) -> io::Result<bool> {
-        Ok(!self.operations()?.is_empty())
+        Ok(!self.operations(false)?.is_empty())
     }
 
     /// The caller holds the collection lock. Publish one batch so later readers can take it back.
@@ -2122,7 +2122,8 @@ impl Store {
     /// and that `waits` selects. An operation that begins before the batch is in the record does not read the batch. So
     /// the list is made again after that. The first list protects the names when this process ends between the two.
     fn add_batch(&self, scanned: u64, names: Vec<String>, waits: impl Fn(&String) -> bool) -> io::Result<()> {
-        let running = || -> io::Result<Vec<String>> { Ok(self.operations()?.into_iter().filter(&waits).collect()) };
+        let running =
+            || -> io::Result<Vec<String>> { Ok(self.operations(false)?.into_iter().filter(&waits).collect()) };
         let operations = running()?;
         self.change_sweep(|sweep| {
             sweep.batches.push(Batch {
@@ -2170,7 +2171,7 @@ impl Store {
             _ => None,
         };
         // The live set: what a live operation wrote, a slot that a lock holds, and what this process took.
-        let begun = self.operations()?.iter().filter_map(|id| began(id)).min();
+        let begun = self.operations(false)?.iter().filter_map(|id| began(id)).min();
         let mut pins = PINS.lock();
         let held = taken(&mut TAKEN.lock(), &self.root).clone();
         drop(pins);
@@ -2312,7 +2313,7 @@ impl Store {
     }
 
     fn scan(&self, roots: &Roots, now: i64, ci: bool, credits: bool) -> io::Result<Scan> {
-        let held = self.operations()?;
+        let held = self.operations(false)?;
         // A mark of an earlier boot whose lock is free names an operation that a crash can have cut. Each record of it
         // goes at once, and each output directory that such a record names goes in a batch, before the mark.
         let dead = (entries(&self.root.join("tmp"))?.into_iter())
@@ -2364,11 +2365,12 @@ impl Store {
         Ok(scan)
     }
 
-    /// The ID of each operation whose lock a process holds, but an operation that ended, whose lock only its flush holds.
-    fn operations(&self) -> io::Result<Vec<String>> {
+    /// The ID of each operation whose lock a process holds: those that run, or with `ended` those whose lock only their
+    /// flush holds.
+    pub(crate) fn operations(&self, ended: bool) -> io::Result<Vec<String>> {
         let tmp = self.root.join("tmp");
         Ok((entries(&tmp)?.into_iter())
-            .filter(|id| !tmp.join(id).join(crate::sys::fs::ENDED).exists())
+            .filter(|id| tmp.join(id).join(crate::sys::fs::ENDED).exists() == ended)
             .filter(|id| crate::sys::fs::held(&tmp.join(id).join("operation")))
             .collect())
     }
@@ -2377,7 +2379,7 @@ impl Store {
     /// into the trash in one rename under the lock of the sweep record, the receipt of a tree before its tree. Then the
     /// trash goes. An item that does not move stays, and `swept` names it, so the next sweep tries it again.
     fn complete(&self, roots: &Roots, (deadline, ci): (Option<Instant>, bool), swept: &mut Swept) -> io::Result<()> {
-        let (held, now) = (self.operations()?, crate::sys::fs::nanos(SystemTime::now()));
+        let (held, now) = (self.operations(false)?, crate::sys::fs::nanos(SystemTime::now()));
         let trash = self.gc("trash").join(now.to_string());
         let receipts = area_name(&self.area("receipts", super::RECEIPT));
         let [results, invocations] = [("results", super::RESULT), ("invocations", super::INVOCATION)]

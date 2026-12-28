@@ -23,7 +23,8 @@ use crate::{
     engine::{
         Cx, Failure, Mark, Moment, Query,
         inputs::{
-            Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes, kind_value,
+            Digest, DirEntries, Drift, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes,
+            kind_value,
         },
     },
     evidence::collected::Collected,
@@ -113,6 +114,11 @@ pub(super) struct Exec<'p> {
     /// The runner of each target whose `[target]` entry names one.
     pub(super) runners: Vec<super::runner::Runner>,
     pub(super) done: Vec<Option<Done>>,
+    /// Whether the command can do without the file of a test program whose cases each have a pass to reuse.
+    pub(super) sparing: bool,
+    /// Each test program that a sweep of a CI store removed, by its unit: the digest of its content, or `None` once a
+    /// case needs it ([`Exec::removed`]).
+    pub(super) spared: FastMap<usize, Option<B3>>,
     /// Each run unit of the plan, when the operation runs tests.
     pub(super) tests: Vec<super::runner::RunUnit>,
     /// What the scheduler reads of each run unit of `tests`, in their order, or of `bundled`.
@@ -979,7 +985,7 @@ impl Exec<'_> {
                         .map_err(|error| vec![store_error(&error)])?;
                     self.written.extend(path);
                 }
-                if let Some(recall) = recall {
+                if let Some(recall) = recall.filter(|_| self.removed_program(index).is_none()) {
                     let result = (&reused.done, reused.key, reused.tree);
                     self.remember(cx, recall, result, (&set.env, now.env), since).await?;
                 }
@@ -2342,7 +2348,8 @@ impl Exec<'_> {
             let path = self.store.path(&recorded.dir).join(name);
             super::materialize::verified_tool(cx, &path, *digest).await?;
         }
-        if !self.kept(cx, &key, &recorded, false).await? {
+        let removed = self.removed(cx, (index, &key), &recorded.dir).await?;
+        if !removed && !self.kept(cx, &key, &recorded, false).await? {
             if access == Access::Build {
                 let store = self.store.clone();
                 cx.runtime().blocking(0, move || store.forget(&key)).await;
@@ -2351,7 +2358,7 @@ impl Exec<'_> {
         }
         // A final file can be a hard link in `target/` (`sys::fs::share`). A write through the link changed the file of
         // the store, so its output goes, and the action runs again.
-        if access != Access::Read && self.rewritten(cx, &recorded, false).await? {
+        if !removed && access != Access::Read && self.rewritten(cx, &recorded, false).await? {
             if access == Access::Cached {
                 return Ok(None);
             }
@@ -2479,6 +2486,36 @@ impl Exec<'_> {
             };
         }
         Ok(rewritten)
+    }
+
+    /// Whether a sweep of a CI store removed `dir`, the output directory of the test program `index`, and no case needs
+    /// the program ([`super::programs`]). `key` is that of its result. The outcome then holds only in this command,
+    /// because a case of the next one can need the program.
+    async fn removed(&mut self, cx: &mut Cx<'_>, (index, key): (usize, &B3), dir: &str) -> Result<bool, Failure> {
+        let test = self.units.units.get(index).is_some_and(crate::plan::Unit::test_binary);
+        let dir = self.store.path(dir);
+        if !self.sparing
+            || !test
+            || self.spared.get(&index) == Some(&None)
+            || cx.get::<DirEntries>(&dir).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let (store, key) = (self.store.clone(), key.to_string());
+        let note = cx
+            .runtime()
+            .blocking(0, move || store.note(store::Notes::Program, &key));
+        let Some(digest) = note.await.and_then(|note| note.try_into().ok()) else {
+            return Ok(false);
+        };
+        self.spared.insert(index, Some(B3::from_bytes(digest)));
+        cx.get::<Drift>(&dir).await?;
+        Ok(true)
+    }
+
+    /// The digest of the content of the test program `unit`, when a sweep removed it and no case needs it.
+    pub(super) fn removed_program(&self, unit: usize) -> Option<B3> {
+        self.spared.get(&unit).copied().flatten()
     }
 
     /// Reads `recorded` for `key` as outcome inputs: the output directory, each other one that the record names, and

@@ -282,6 +282,16 @@ fn invocation(first: B3, reason: Reason) -> B3 {
     e.finish()
 }
 
+/// Whether the result `key` is a pass that the next CI job can reuse. A pass that keys the whole environment holds in no
+/// other job when `named`, a variable that names this job, is there.
+pub(super) fn stands(store: &Store, key: &B3, named: bool) -> bool {
+    store.read_result(key).ok().flatten().is_some_and(|record| {
+        let whole = matches!(record.observed.env.as_slice(), [(name, _)] if name == ENVIRONMENT);
+        let pass = matches!(&record.purity, Purity::Local(id) if id == Purity::WORKSPACE);
+        record.dir.is_empty() && pass && !(named && whole)
+    })
+}
+
 /// Check the published key before reading any path named by a stored result.
 fn saved(
     store: &Store,

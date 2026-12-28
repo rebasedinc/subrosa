@@ -510,6 +510,15 @@ pub struct Entropy {
     /// Whether an image of its last process requested entropy that the tracer did not serve, so the seed does not fix
     /// each byte of it.
     pub host: bool,
+    /// Whether an image of its last process took bytes that the seed fixes.
+    pub drawn: bool,
+}
+
+impl Entropy {
+    /// The seed that the history keeps. A pass that took no random data has none, because it stands for each seed.
+    fn kept(self, failed: bool) -> Option<u64> {
+        (self.drawn || failed).then_some(self.seed)
+    }
 }
 
 /// What one case gave in a process of its own. An input of a replay holds the process that

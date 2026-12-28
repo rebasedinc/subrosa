@@ -3999,10 +3999,17 @@ unsafe fn original<F: Copy>(at: usize) -> F {
 /// its image over them (`entropy.rs`), so each error and each count stays that of the host. Else the record marks the
 /// request.
 fn given(data: *mut u8, len: usize) {
+    if len == 0 {
+        return;
+    }
     let stream = ACTIVE.load(Acquire).then(|| state().stream.as_ref()).flatten();
+    // The first bytes of the stream make the seed an input of the run, as a read of the variable of its key.
+    static DRAWN: AtomicBool = AtomicBool::new(false);
     // SAFETY: the host wrote `len` bytes at `data`, which its caller owns and no other reference holds.
-    if len > 0 && !entropy::serve(stream, unsafe { core::slice::from_raw_parts_mut(data.cast(), len) }) {
+    if !entropy::serve(stream, unsafe { core::slice::from_raw_parts_mut(data.cast(), len) }) {
         record::mark(record::ENTROPY);
+    } else if !DRAWN.swap(true, Relaxed) {
+        event(b'E', b"SUBROSA_TRACE_ENTROPY");
     }
 }
 

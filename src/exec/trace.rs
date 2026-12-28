@@ -61,7 +61,7 @@ pub(super) const TABLE: &str = "[env]";
 
 /// The variable of the key of the entropy of a test run (`tracer/src/entropy.rs`). Its value is the entropy of the run,
 /// which the seed of a reused pass names, so it stays out of each observed set.
-const ENTROPY: &str = "SUBROSA_TRACE_ENTROPY";
+pub(super) const ENTROPY: &str = "SUBROSA_TRACE_ENTROPY";
 
 /// The entropy of a test run: the seed of the run, and the name of its case. Each request of
 /// the run for system entropy takes the bytes of the stream of its process under the key of both. So one seed repeats

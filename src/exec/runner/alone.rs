@@ -764,17 +764,17 @@ async fn attempts_alone(
         if let (Some((traced, first)), Some((records, _)), false) = (traced, run, stopped) {
             let passed = ran.case == Case::Passed && ran.flaky.is_none() && matches!(ran.status, Ok(Status::Exited(0)));
             let micros = crate::sys::rt::micros(ran.duration);
-            let (keyed, host, why) = keyed(
+            let (keyed, entropy, why) = keyed(
                 (runtime, &store, lone.inputs),
                 (traced, first, records),
                 (passed, micros, ran.leaked, verified.map(|(origin, _)| origin.key)),
-                (started, temporary),
+                (started, temporary, seed),
             )
             .await;
             ran.why = Some(why);
             ran.key = keyed.as_ref().ok().map(|(key, _)| *key);
             fresh = Some(keyed.map(|(_, observed)| observed));
-            ran.entropy = seed.map(|seed| Entropy { seed, failed, host });
+            ran.entropy = entropy.map(|entropy| Entropy { failed, ..entropy });
         }
         if let Some((origin, was)) = verified.filter(|_| !stopped) {
             let differed = differed.then(|| Differed {
@@ -955,12 +955,8 @@ impl Tree {
         let (tree, why, observed) = match (&self.trace, self.last, &self.temporary, ended) {
             (Some((traced, first, _)), Some((records, seed, started)), Some(temporary), Some(_)) => {
                 let held = (traced, *first, records);
-                let (keyed, host, why) = keyed((runtime, store, inputs), held, ran, (started, temporary)).await;
-                let entropy = seed.map(|seed| Entropy {
-                    seed,
-                    failed: None,
-                    host,
-                });
+                let (keyed, entropy, why) =
+                    keyed((runtime, store, inputs), held, ran, (started, temporary, seed)).await;
                 let key = keyed.as_ref().ok().map(|(key, _)| *key);
                 ((key, entropy), why, keyed.map(|(_, observed)| observed))
             }
@@ -1010,15 +1006,22 @@ pub(super) async fn start(
     result
 }
 
-/// Only a result with complete input evidence can enter the result store. Else this says why.
+/// Only a result with complete input evidence can enter the result store. Else this says why. Also gives the entropy of
+/// the run.
 async fn keyed(
     (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
     (traced, first, records): (&reuse::Traced, B3, Records),
     (passed, micros, leaked, verifying): (bool, u64, bool, Option<B3>),
-    (started, temporary): (i64, &Path),
-) -> (Result<(B3, Observed), Why>, bool, Why) {
-    let trace = observed_tree(runtime, traced, records, (started, temporary)).await;
-    let host = trace.entropy;
+    (started, temporary, seed): (i64, &Path, Option<u64>),
+) -> (Result<(B3, Observed), Why>, Option<Entropy>, Why) {
+    let mut trace = observed_tree(runtime, traced, records, (started, temporary)).await;
+    let drawn = trace.variables.remove(trace::ENTROPY);
+    let entropy = seed.map(|seed| Entropy {
+        seed,
+        failed: None,
+        host: trace.entropy,
+        drawn,
+    });
     let why = match traced.forced {
         Some(policy) => (policy, None),
         None => reuse::why(&trace, leaked).unwrap_or((Reason::Eligible, None)),
@@ -1026,14 +1029,14 @@ async fn keyed(
     match why.0 {
         Reason::Eligible => {}
         Reason::Clock | Reason::Entropy if passed => {}
-        _ => return (Err(why.clone()), host, why),
+        _ => return (Err(why.clone()), entropy, why),
     }
     let held = (runtime, store, &traced.operation);
     let key = inputs
         .record(held, (first, trace, verifying), (started, micros, passed, why.0))
         .await;
     let why = key.as_ref().err().cloned().unwrap_or(why);
-    (key, host, why)
+    (key, entropy, why)
 }
 
 /// SR5069: the case `unit` ran out of memory with no more room alone, at the peak `peak` in bytes: at the action

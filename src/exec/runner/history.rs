@@ -130,7 +130,7 @@ pub struct History {
 pub(super) struct Step {
     /// The result or the launch of its process tree.
     key: Key,
-    /// The seed of the entropy of its last process.
+    /// The seed of the entropy of its last process ([`Entropy::kept`](super::Entropy)).
     pub(super) seed: Option<u64>,
     /// Whether it failed: its last process did not exit with 0, or a case failed.
     pub(super) failed: bool,
@@ -164,7 +164,8 @@ fn candidate(
         return Err(Reason::Failure);
     }
     let key = key.ok_or(Reason::NoResult)?;
-    if matches!(key, Key::Saved(_)) && seed.is_some() && seed != saved {
+    // A run that took no random data has no seed, and stands for each one.
+    if matches!(key, Key::Saved(_)) && seed.zip(saved).is_some_and(|(seed, saved)| seed != saved) {
         return Err(Reason::Seed);
     }
     Ok(key.clone())
@@ -184,7 +185,7 @@ pub(super) struct Recorded {
     pub(super) peak: Option<u64>,
     /// Only a saved result binds observed inputs. A launch alone cannot establish flakiness or coverage.
     key: Option<Key>,
-    /// The seed of the entropy of its last run.
+    /// The seed of the entropy of its last run ([`Entropy::kept`](super::Entropy)).
     pub(super) seed: Option<u64>,
     /// Whether it ran on the grant of its run (`true`) or on a grant of its group (`false`), when it ran in processes of
     /// its own.
@@ -329,7 +330,7 @@ impl History {
             } else {
                 tested.tree.1
             }
-            .map(|entropy| entropy.seed);
+            .and_then(|entropy| entropy.kept(recorded.outcome == Case::Failed));
             let twice = before.is_some_and(|before| before.unsteady(key.as_ref(), recorded.outcome));
             Recorded {
                 flaky: twice || tested.flaky.iter().any(|(flaky, ..)| *flaky == recorded.name),
@@ -351,7 +352,7 @@ impl History {
             Step {
                 flaky: !tested.flaky.is_empty() || before.is_some_and(|step| step.flaky || step.failed != failed),
                 key,
-                seed: tested.tree.1.map(|entropy| entropy.seed),
+                seed: tested.tree.1.and_then(|entropy| entropy.kept(failed)),
                 failed,
             }
         };

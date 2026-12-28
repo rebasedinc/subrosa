@@ -297,6 +297,26 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     );
 }
 
+/// Contract: `--seed` with another value runs only the tests that took random data, and a pass of each other test stands
+/// for each seed. Catches a scheduled job that looks for new random cases and runs the whole suite. Oracle: the fixture,
+/// by hand: one of its two cases makes a `RandomState`.
+#[test]
+fn another_seed_runs_only_the_cases_that_take_random_data() {
+    let cases = "#[test]\nfn plain() {}\n\n#[test]\nfn random() {\n    let _ = std::hash::RandomState::new();\n}\n";
+    for (supervised, scratch) in traced_cases("test-reuse-seed", cases) {
+        for (seed, passes) in [("1", &[][..]), ("2", &["plain"]), ("2", &["plain", "random"])] {
+            let output = scratch.sr(&["--format", "json", "test", "--seed", seed]);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(0), "{text}");
+            let reused: Vec<String> = (records(&text, "case").into_iter().map(Json::parse))
+                .filter(|case| *case.get("reused") != Json::Null)
+                .map(|case| case.get("name").text().to_owned())
+                .collect();
+            assert_eq!(reused, passes, "supervised {supervised}, seed {seed}: {text}");
+        }
+    }
+}
+
 /// The seed of a test run. Each traced run of a case gets a new seed, and the command that SR5077 gives for its
 /// failure names it. An explicit seed applies on the first run too.
 /// `sr test --failed` gives a failed case the seed of its last run. The case prints the hash of a `HashMap` seed, which
@@ -3742,6 +3762,7 @@ fn explain(scratch: &Scratch, name: &str) -> Json {
 
 const CONDITIONAL: &str = r#"#[test]
 fn conditional() {
+    let _ = std::hash::RandomState::new();
     if std::fs::read("mode").unwrap() == b"clock" {
         let _ = std::time::SystemTime::now();
     }

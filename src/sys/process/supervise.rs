@@ -1096,6 +1096,11 @@ impl Record {
             _ if bytes.is_empty() => (0, 0),
             _ => (0, -libc::EFAULT),
         };
+        // As the tracer, which names the variable of the key once the image took bytes of the stream. At the start of a
+        // static program, `malloc` of glibc takes 8 bytes with this flag for a check of its own, and no test sees them.
+        if val > 0 && (val, flags) != (8, libc::GRND_NONBLOCK) {
+            self.once(b"ESUBROSA_TRACE_ENTROPY\0".to_vec());
+        }
         Some(libc::seccomp_notif_resp {
             id: notification.id,
             val,

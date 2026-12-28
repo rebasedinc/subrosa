@@ -84,3 +84,18 @@ wasm32v1-none = "none"
 ```
 
 This package is checked on `wasm32v1-none` with no feature, and on no other target.
+
+## Try new random cases on a schedule
+
+A saved pass keeps the random data of its test, so a routine run tries no new case. Give a scheduled job a new seed:
+
+```yaml
+- uses: rebasedinc/subrosa-action@0fd560ffa7ed429b6e816a6c69b67245d3f88355 # v0.3.0
+  with:
+    run: test --locked --seed ${{ github.run_id }}
+```
+
+Only the tests that took random data from the system run again. A failure gives the command that repeats it with its seed.
+
+The seed fixes each byte that a test asks of the system, such as the keys of a `HashMap`.
+It fixes no clock, no order of threads and no random number of the processor.

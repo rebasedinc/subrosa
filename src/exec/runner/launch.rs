@@ -1603,6 +1603,7 @@ impl<'r> Launch<'r> {
                 seed,
                 failed: None,
                 host: false,
+                drawn: true,
             })
         };
         match verdict {

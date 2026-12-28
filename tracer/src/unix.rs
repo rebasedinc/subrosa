@@ -5288,7 +5288,13 @@ fn draw(out: *mut u8, len: usize) -> bool {
     }
     // SAFETY: the caller owns these writable bytes. The C buffer can contain uninitialized storage.
     let out = unsafe { core::slice::from_raw_parts_mut(out.cast(), len) };
-    entropy::serve(state.stream.as_ref(), out)
+    let served = entropy::serve(state.stream.as_ref(), out);
+    // The first bytes of the stream make the seed an input of the run, as a read of the variable of its key.
+    static DRAWN: AtomicBool = AtomicBool::new(false);
+    if served && !DRAWN.swap(true, Relaxed) {
+        name_event(b'E', ENTROPY);
+    }
+    served
 }
 
 /// `hash` with the bytes of `text` (FNV-1a).

@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cargo::export;
+
 use crate::{
     digest::B3,
     engine::{
@@ -19,7 +21,8 @@ use crate::{
     },
     format::{
         json::{Writer, line},
-        lock::Lock,
+        lock::{self, Lock},
+        toml,
     },
     model::{Interner, Sym, hash::FastMap},
     project::{
@@ -33,7 +36,7 @@ use crate::{
     },
     store::{self, Look, Node},
     sys::fs::slashed,
-    toolchain::{Basis, Origin, Toolchain},
+    toolchain::{Basis, Origin, Toolchain, Unpublished},
 };
 
 /// The schema of each view.
@@ -189,8 +192,8 @@ impl Query for Export {
     type Value = Vec<(String, B3)>;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Vec<(String, B3)>, Failure> {
-        let files = exported(cx, root, cargo::export::files).await??;
-        let digest = |(path, text): (String, String)| (path, cargo::export::digest(text.as_bytes()));
+        let files = exported(cx, root, export::files).await??;
+        let digest = |(path, text): (String, String)| (path, export::digest(text.as_bytes()));
         Ok(files.into_iter().map(digest).collect())
     }
 }
@@ -205,7 +208,7 @@ impl Query for Export {
 pub(crate) async fn exported<T>(
     reads: &mut impl Reads,
     root: &Root,
-    render: impl FnOnce(&read::View, &cargo::export::Inputs<'_>) -> T,
+    render: impl FnOnce(&read::View, &export::Inputs<'_>) -> T,
 ) -> Result<T, Failure> {
     let outline = reads.get::<Load>(root).await?;
     let test = reads.get::<project::TestTable>(root).await?;
@@ -214,13 +217,47 @@ pub(crate) async fn exported<T>(
         locks.push(reads.get::<Replayed>(&(root.clone(), domain)).await?);
     }
     let view = read::read(&reads.get::<Sourced>(root).await?).ok_or_else(read::unread)?;
-    let profiles = cargo::export::profiles(reads.names(), &outline.settings).map_err(crate::engine::resource)?;
+    let profiles = export::profiles(reads.names(), &outline.settings).map_err(crate::engine::resource)?;
     let held = held(reads, root).await?;
     let locks = locks.iter().map(|lock| &**lock);
-    Ok(render(
-        &view,
-        &cargo::export::Inputs::of(&reads.names().read(), &outline, &test, (&profiles, &held), locks),
-    ))
+    let targets = {
+        let names = reads.names().read();
+        let inputs = export::Inputs::of(&names, &outline, &test, (&profiles, &held, &[]), locks.clone());
+        export::targets(&export::built(&view, &inputs), &inputs)
+    };
+    let build = locks.clone().next().and_then(|lock| lock.build.as_deref());
+    let unpublished = unpublished(reads, root, build, targets).await?;
+    let names = reads.names().read();
+    let inputs = export::Inputs::of(&names, &outline, &test, (&profiles, &held, &unpublished), locks);
+    Ok(render(&view, &inputs))
+}
+
+/// Each target of `targets` with no standard library in the toolchain `build` of the lock. A channel of no dist has no
+/// such record, and each target stays.
+///
+/// An export with no network can lack the channel manifest. That is no error, because an export needs no toolchain. The
+/// `rust-toolchain.toml` of the project then keeps the targets that it names and gets no other, so a check with no
+/// network accepts the file of an export with one. With no such file, each target stays.
+async fn unpublished(
+    reads: &mut impl Reads,
+    root: &Root,
+    build: Option<&lock::Toolchain>,
+    targets: Vec<String>,
+) -> Result<Vec<String>, Failure> {
+    let Some(build) = build.filter(|_| !targets.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let key = (build.clone(), targets);
+    if let Ok(unpublished) = reads.get::<Unpublished>(&key).await {
+        return Ok((*unpublished).clone());
+    }
+    let Some(file) = reads.read(&root.dir.join("rust-toolchain.toml")).await? else {
+        return Ok(Vec::new());
+    };
+    let file = String::from_utf8_lossy(&file);
+    let (_, mut targets) = key;
+    targets.retain(|target| !file.contains(&toml::quote(target)));
+    Ok(targets)
 }
 
 /// What the resolved view reads of a project, but the trees of the store: its outline, its toolchain unless the view

@@ -36,6 +36,7 @@ fn export_files<const N: usize>(
         solutions: false,
         release: None,
         held: &held,
+        unpublished: &[],
     };
     let mut files = export(view, &inputs, &[]).unwrap().files;
     paths.map(|name| {
@@ -216,6 +217,7 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
         solutions: true,
         release: None,
         held: &HeldLock::default(),
+        unpublished: &[],
     };
     let export = export(&view, &inputs, &[]).unwrap();
     let file = |wanted: &str| &export.files.iter().find(|(path, _)| path == wanted).unwrap().1;
@@ -370,6 +372,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             solutions: false,
             release: crate::resolve::release(channel),
             held: &HeldLock::default(),
+            unpublished: &[],
         };
         let export = export(&view, &inputs, &manifests).unwrap();
         let file = |wanted: &str| &export.files.iter().find(|(path, _)| path == wanted).unwrap().1;
@@ -473,6 +476,7 @@ fn a_project_with_no_cargo_form_gives_sr3014_and_no_file() {
         solutions: false,
         release: None,
         held: &HeldLock::default(),
+        unpublished: &[],
     };
     let errors = |view: &str| -> Vec<(&str, String)> {
         (export(&read(view).unwrap(), &inputs, &[]).unwrap_err().into_iter())
@@ -709,6 +713,7 @@ fn the_export_binds_the_edge_of_a_record_to_a_member() {
         solutions: false,
         release: None,
         held: &held,
+        unpublished: &[],
     };
     let files = export(&view, &inputs, &[]).unwrap().files;
     let lock = files.into_iter().find(|(path, _)| path == "Cargo.lock").unwrap().1;
@@ -808,6 +813,7 @@ fn the_export_leaves_a_cargo_fuzz_workspace_to_its_own_files() {
         solutions: false,
         release: None,
         held: &held,
+        unpublished: &[],
     };
     let files = export(&view, &inputs, &[]).unwrap().files;
     let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
@@ -848,6 +854,7 @@ fn the_export_keeps_a_cargo_fuzz_member_of_the_root_workspace() {
         solutions: false,
         release: None,
         held: &held,
+        unpublished: &[],
     };
     let exported = export(&view, &inputs, &[]).unwrap();
     // The `[[bin]]` stays, so no line says that the export leaves it out. Its `deps` go to each crate of the package.

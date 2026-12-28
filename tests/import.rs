@@ -3150,6 +3150,67 @@ fn an_export_takes_the_locked_release_and_reads_no_installed_toolchain() {
     );
 }
 
+/// Contract: `rust-toolchain.toml` names the target of a built file only when the locked channel manifest has a standard
+/// library for it, because rustup refuses a toolchain with another target. An export that cannot read the manifest keeps
+/// the targets that the file names, so the check of the right file passes with no network. With no such file, it names
+/// each target. The next export that reads the manifest corrects the file. Catches an export that names each target, one
+/// that fails with no manifest, and a check that then refuses the right file. Oracle: the channel manifest of
+/// `nightly-2026-12-05` on static.rust-lang.org, which has a `rust-std` for `x86_64-unknown-none` and none for
+/// `bpfel-unknown-none`.
+#[test]
+fn an_exported_toolchain_names_only_a_target_that_the_dist_has() {
+    let dir = scratch::Scratch::new("export-targets").unwrap();
+    let ws = dir.join("ws");
+    let nightly = "2026-10-15/channel-rust-nightly.toml";
+    let library = format!(
+        "\n[pkg.rust-std.target.x86_64-unknown-none]\navailable = true\nurl = \"https://static.rust-lang.org/std.tar.gz\"\n\
+         hash = \"{}\"\n",
+        "a".repeat(64)
+    );
+    let manifest = fs::read_to_string(fixture_dist().join(nightly)).unwrap() + &library;
+    let digest = subrosa::digest::Sha256::of(manifest.as_bytes()).hex();
+    let digest = format!("{}  channel-rust-nightly.toml\n", digest.digits(64));
+    let app = "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"boot\", \"probe\"]\n\n\
+               [toolchain]\nchannel = \"nightly-2026-10-15\"\n\n[deps]\n\
+               boot = { artifact = \"bin\", target = \"x86_64-unknown-none\" }\n\
+               probe = { artifact = \"bin\", target = \"bpfel-unknown-none\" }\n";
+    write_files(
+        &dir,
+        &[
+            (&format!("dist/{nightly}"), manifest.as_str()),
+            (&format!("dist/{nightly}.sha256"), &digest),
+            ("ws/subrosa.toml", app),
+            ("ws/src/lib.rs", ""),
+            ("ws/boot/subrosa.toml", "[package]\nname = \"boot\"\n"),
+            ("ws/boot/src/main.rs", "fn main() {}\n"),
+            ("ws/probe/subrosa.toml", "[package]\nname = \"probe\"\n"),
+            ("ws/probe/src/main.rs", "fn main() {}\n"),
+        ],
+    );
+    let dist = format!("dist={}", dir.join("dist").display());
+    let exported = |keys: &[&str]| {
+        let (code, stderr) = bare(&dir, keys, &["export"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let file = fs::read_to_string(ws.join("rust-toolchain.toml")).unwrap();
+        file.split_once("\ntargets = ").unwrap().1.to_owned()
+    };
+    let (one, both) = (
+        "[\"x86_64-unknown-none\"]\n",
+        "[\"x86_64-unknown-none\", \"bpfel-unknown-none\"]\n",
+    );
+    assert_eq!(bare(&dir, &[&dist], &["lock"]).0, Some(0));
+    assert_eq!(exported(&[]), one);
+    git::run(&ws, &["init", "-q"]);
+    git::run(&ws, &["add", "-A"]);
+    // The store held the manifest.
+    fs::remove_dir_all(dir.join("store")).unwrap();
+    let equal = "Finished export check · 5 files, each equal to its export\n";
+    assert_eq!(bare(&dir, &[], &["export", "--check"]), (Some(0), equal.to_owned()));
+    fs::remove_file(ws.join("rust-toolchain.toml")).unwrap();
+    assert_eq!(exported(&[]), both);
+    assert_eq!(exported(&[&dist]), one);
+}
+
 /// Runs `sr` in `<dir>/ws` with the machine keys `keys`, no dist, no index, and the store `<dir>/store`.
 fn bare(dir: &Path, keys: &[&str], args: &[&str]) -> (Option<i32>, String) {
     let store = format!("store={}", dir.join("store").display());

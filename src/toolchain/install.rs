@@ -449,6 +449,23 @@ pub(super) async fn published(
         .collect()
 }
 
+/// Each target of the key with no standard library in the channel manifest of its lock record.
+#[derive(Debug)]
+pub(crate) struct Unpublished;
+
+impl Query for Unpublished {
+    const NAME: &'static str = "Unpublished";
+    type Key = (lock::Toolchain, Vec<String>);
+    type Value = Vec<String>;
+
+    async fn compute(cx: &mut Cx<'_>, (pin, targets): &Self::Key) -> Result<Vec<String>, Failure> {
+        let wanted: Vec<_> = targets.iter().map(|target| ("rust-std", target.as_str())).collect();
+        let found = published(cx, pin, &wanted).await?;
+        let lacking = targets.iter().zip(found).filter(|(_, found)| found.is_none());
+        Ok(lacking.map(|(target, _)| target.clone()).collect())
+    }
+}
+
 /// The host triple of each toolchain that subrosa installs: the triple that this subrosa runs
 /// on, as rustup detects it. `None` on a host of no dist. A host that runs a bundle names itself so too.
 pub(crate) fn host() -> Option<String> {

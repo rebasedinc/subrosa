@@ -58,17 +58,20 @@ pub(crate) struct Inputs<'i> {
     /// it binds the packages of the export, each short git `rev` of it, and with `[toolchain] targets` each of its
     /// packages that only the lock rule of Cargo needs.
     pub(crate) held: &'i HeldLock,
+    /// Each target of [`targets`] with no standard library in the dist. rustup refuses a toolchain with such a target, so
+    /// `rust-toolchain.toml` leaves it out.
+    pub(crate) unpublished: &'i [String],
 }
 
 impl<'i> Inputs<'i> {
     /// The inputs of the export of the project of `outline`, with its root `[test]`, the profiles `profiles` of its root
-    /// settings, and the lock of each of its domains, the default domain first. The export reads no toolchain and no
-    /// channel manifest.
+    /// settings, the held `Cargo.lock`, the unpublished targets, and the lock of each of its domains, the default domain
+    /// first. It reads no toolchain.
     pub(crate) fn of<'l>(
         names: &'i Interner,
         outline: &'i Outline,
         test: &'i TestSettings,
-        (profiles, held): (&'i [Resolved], &'i HeldLock),
+        (profiles, held, unpublished): (&'i [Resolved], &'i HeldLock, &'i [String]),
         locks: impl IntoIterator<Item = &'l Lock>,
     ) -> Self {
         let locks: Vec<&Lock> = locks.into_iter().collect();
@@ -84,6 +87,7 @@ impl<'i> Inputs<'i> {
                 .map(|build| build.release.clone())
                 .or_else(|| crate::resolve::release(channel?)),
             held,
+            unpublished,
         }
     }
 
@@ -222,7 +226,7 @@ pub(crate) fn export(
 /// feature keeps no item of an entry that left. Cargo knows no target of a domain, so the entry of a built file names it.
 /// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
 /// lock again.
-fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
+pub(crate) fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
     let lookup = Lookup::of(view);
     let differs = |package: &'v Package| {
         package.member
@@ -434,6 +438,34 @@ fn short<'v>(view: Cow<'v, View>, held: &HeldLock) -> Cow<'v, View> {
     Cow::Owned(view)
 }
 
+/// The target of each built file that `view`, the view of the files ([`built`]), names beside `[toolchain] std`. rustup
+/// installs the standard library of each. No dist holds that of a custom toolchain or of a target with its own compiler:
+/// rustup would ask for it in each command of Cargo, and fail with no network.
+pub(crate) fn targets(view: &View, inputs: &Inputs<'_>) -> Vec<String> {
+    let custom = |dep: &&Dep| {
+        let domain = inputs.domain(view, &dep.target);
+        let named = domain.and_then(|domain| domain.toolchain.as_ref());
+        (inputs.settings.toolchains.iter()).any(|(name, _)| Some(name) == named)
+    };
+    let vendor = |triple: &String| {
+        let entry = |entry: &TargetFlags| entry.toolchain.is_some() && entry.condition.to_string() == *triple;
+        inputs.settings.targets.iter().any(entry)
+    };
+    let std = (inputs.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.std);
+    let deps = (view.packages.iter())
+        .filter(|package| package.member)
+        .flat_map(|package| &package.deps)
+        .filter(|dep| !custom(dep));
+    let mut targets = Vec::new();
+    for target in deps.filter_map(|dep| dep.artifact.as_ref()?.target.as_ref()) {
+        let named = matches!(target.as_str(), "host" | "target") || std.contains(target) || targets.contains(target);
+        if !named && !vendor(target) && !inputs.unpublished.contains(target) {
+            targets.push(target.clone());
+        }
+    }
+    targets
+}
+
 /// Each file of the export of `view` with `inputs`, by its path from the root, in path order, with its text. It gives
 /// no line of an item that the export leaves out.
 ///
@@ -532,28 +564,7 @@ impl<'v> Form<'v> {
                     "{HEADER}[toolchain]\nchannel = {}\n",
                     toml::quote(toolchain.channel.as_ref()?)
                 );
-                // rustup installs the standard library of the target of each built file too. No dist holds that of a custom
-                // toolchain: rustup would ask for it in each command of Cargo, and fail with no network.
-                let mut targets = toolchain.std.clone();
-                let custom = |dep: &&Dep| {
-                    let domain = inputs.domain(view, &dep.target);
-                    let named = domain.and_then(|domain| domain.toolchain.as_ref());
-                    (inputs.settings.toolchains.iter()).any(|(name, _)| Some(name) == named)
-                };
-                let vendor = |triple: &String| {
-                    let entry =
-                        |entry: &TargetFlags| entry.toolchain.is_some() && entry.condition.to_string() == *triple;
-                    inputs.settings.targets.iter().any(entry)
-                };
-                let deps = (view.packages.iter())
-                    .filter(|package| package.member)
-                    .flat_map(|package| &package.deps)
-                    .filter(|dep| !custom(dep));
-                for target in deps.filter_map(|dep| dep.artifact.as_ref()?.target.as_ref()) {
-                    if !matches!(target.as_str(), "host" | "target") && !vendor(target) && !targets.contains(target) {
-                        targets.push(target.clone());
-                    }
-                }
+                let targets = [&toolchain.std[..], &targets(view, inputs)].concat();
                 for (key, items) in [("components", &toolchain.components), ("targets", &targets)] {
                     if !items.is_empty() {
                         writeln!(text, "{key} = {}", toml::string_array(items)).unwrap_or_default();

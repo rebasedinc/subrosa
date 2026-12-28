@@ -23,6 +23,9 @@ A dependency with `artifact` needs a nightly Cargo.
 | Nightly | Complete, with `artifact`, `target` and `lib`. Cargo needs `bindeps = true` below `[unstable]` in `.cargo/config.toml`, also in each project that depends on this one (`SR3004`). |
 | Stable or beta | Only its library, for an entry with `lib = true`. `SR3012` gives the manifest and line of each dependency that loses its built files. |
 
+`rust-toolchain.toml` names the target of each built file that has a standard library in the locked channel manifest.
+rustup refuses a toolchain with another target. When the export cannot read that manifest offline, the file keeps the targets that it names.
+
 No toolchain gets the built files of the same package or of a procedural macro (`SR3012`).
 Cargo refuses a package that names one dependency by two names. The export keeps the first name and leaves out each other entry (`SR3012`).
 An optional entry stays. Cargo refuses a build that activates it beside another name of the package (`SR3004`).

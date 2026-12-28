@@ -5,6 +5,8 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::HANDLE;
 
 /// The SID by which the write rule of Windows names `name` (`sys::process`): `S-1-5-21-` and the first 16 bytes of the
 /// BLAKE3 of `name`, which no account of a host has. Do not use a capability SID (`S-1-15-3-`):
@@ -155,12 +157,27 @@ pub(crate) fn grant_compiler(
     Ok(())
 }
 
+/// Runs [`add`] again while the list grows under it. Windows reads the size of the list, and then the list, also in a
+/// write. This error says only that the list grew between the two, because another compile added its entry. Each writer
+/// of one object adds the same entry, so no write loses an entry of another one. The bound is 16 calls.
+#[cfg(windows)]
+fn access(handle: HANDLE, kind: i32, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
+    let grew = Some(windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.cast_signed());
+    for _ in 1..16 {
+        match add(handle, kind, entries) {
+            Err(error) if error.raw_os_error() == grew => {}
+            added => return added,
+        }
+    }
+    add(handle, kind, entries)
+}
+
 /// Adds each access rule unless the first SID already has its entry.
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "Windows calls")]
-fn access(handle: windows_sys::Win32::Foundation::HANDLE, kind: i32, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
+fn add(handle: HANDLE, kind: i32, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
     use windows_sys::Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, HLOCAL, LocalFree},
+        Foundation::{HLOCAL, LocalFree},
         Security::{
             ACE_HEADER, ACL,
             Authorization::{
@@ -175,27 +192,20 @@ fn access(handle: windows_sys::Win32::Foundation::HANDLE, kind: i32, entries: &[
     };
     let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
     let (mut dacl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (std::ptr::null_mut(), std::ptr::null_mut());
-    // The call reads the size of the DACL, and then the DACL. This error says only that the DACL grew between the two,
-    // because another compile added its entry. A failed call gives no descriptor to free. The bound is 16 calls.
-    let mut code = ERROR_INSUFFICIENT_BUFFER;
-    for _ in 0..16 {
-        // SAFETY: the caller keeps the handle open. The call allocates the descriptor, which owns the DACL.
-        code = unsafe {
-            GetSecurityInfo(
-                handle,
-                kind,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &raw mut dacl,
-                std::ptr::null_mut(),
-                &raw mut descriptor,
-            )
-        };
-        if code != ERROR_INSUFFICIENT_BUFFER {
-            break;
-        }
-    }
+    // SAFETY: the caller keeps the handle open. The call allocates the descriptor, which owns the DACL. A failed call
+    // gives no descriptor to free.
+    let code = unsafe {
+        GetSecurityInfo(
+            handle,
+            kind,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut dacl,
+            std::ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
     if code != 0 {
         return Err(failed(code));
     }

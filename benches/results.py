@@ -36,7 +36,7 @@ def resolution(item, graphs):
     same = {key: item[key] for key in ("crates", "noDependencies", "against", "popular", "differences")}
     # Of the crates whose graphs differ, how many give the same result of each test with both graphs.
     equal, other = graphs.get("tests equal", 0), graphs.get("tests differ", 0) + graphs.get("cargo works, sr fails", 0)
-    return {"index": index, "tools": tools, "tested": {"crates": equal + other, "same": equal}, "cases": []} | same
+    return {"index": index, "tools": tools, "tested": {"crates": equal + other, "same": equal}} | same
 
 
 def builds(rows, versions):
@@ -59,7 +59,7 @@ def builds(rows, versions):
         # Two tools that build a crate can still differ in a test. Without tests of Cargo, the reason only says why none ran.
         if len({row["result"] for row in group.values()}) > 1 or (row["reason"] and group["cargo"]["tests"]):
             differences.append({"crate": name} | row)
-    return {"platforms": platforms, "differences": differences, "projects": projects, "capabilities": []}
+    return {"platforms": platforms, "differences": differences, "projects": projects}
 
 
 def spread(metric, samples):

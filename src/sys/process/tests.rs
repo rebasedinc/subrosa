@@ -1736,11 +1736,15 @@ fn a_replaced_program_waits_for_a_writer() {
 
 /// Contract: the kernel decides which file is a program. A file that it refuses, such as the test binary of another
 /// target, does not start. Catches the shell of `execvp`, which runs such a file as a script and can end with success.
-/// Oracle: `execve(2)`, which gives `ENOEXEC` for a file of no known format.
+/// Oracle: `execve(2)`, which gives `ENOEXEC` for a file of no known format. Another test of the process can register a
+/// start helper, which reports the refusal in its own way.
 #[cfg(unix)]
 #[test]
 fn a_file_that_the_kernel_refuses_does_not_start() {
     use std::os::unix::fs::PermissionsExt;
+    if !crate::alone::alone("sys::process::tests::a_file_that_the_kernel_refuses_does_not_start") {
+        return;
+    }
     let dir = crate::scratch::Scratch::new("process-refused").unwrap();
     let file = dir.join("module.wasm");
     fs::write(&file, "exit 0\n").unwrap();

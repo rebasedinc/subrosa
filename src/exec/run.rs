@@ -207,6 +207,12 @@ impl Exec<'_> {
         let named = !declared.is_empty();
         let seen = (self.observe_run(cx, index, miss, (&said, named, env), trace)).await?;
         said.found.private = self.kept_copy(cx, index, miss, wrote).await?;
+        // A run that starts again leaves no output for a note to name.
+        #[cfg(target_os = "linux")]
+        if let Some([new, kept]) = miss.programs.take() {
+            let keep = move || super::programs::keep(&new, &kept);
+            cx.runtime().blocking(0, keep).await;
+        }
         Ok(Some((seen, said)))
     }
 

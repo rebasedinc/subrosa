@@ -441,6 +441,9 @@ pub(super) struct Miss {
     pub(super) relative_out: Option<PathBuf>,
     /// The prefix of the records of the trace of its run.
     pub(super) trace: Option<PathBuf>,
+    /// The notes of the compilers of this run of a build script, and their place when it ends well (`programs.rs`).
+    #[cfg(target_os = "linux")]
+    pub(super) programs: Option<[PathBuf; 2]>,
     /// Both the editor and the compiler trace must verify the same protected read.
     #[cfg(windows)]
     pub(super) draft: Option<Arc<process::DraftSource>>,
@@ -1449,6 +1452,8 @@ impl Exec<'_> {
                 slot: None,
                 relative_out: None,
                 trace: None,
+                #[cfg(target_os = "linux")]
+                programs: None,
                 #[cfg(windows)]
                 draft: None,
                 workspace: self.workspace.clone(),
@@ -2507,7 +2512,7 @@ impl Exec<'_> {
     }
 
     /// Whether a sweep of a CI store removed `dir`, the output directory of the test program `index`, and no case needs
-    /// the program ([`super::programs`]). `key` is that of its result. The outcome then holds only in this command,
+    /// the program ([`super::programs()`]). `key` is that of its result. The outcome then holds only in this command,
     /// because a case of the next one can need the program.
     async fn removed(&mut self, cx: &mut Cx<'_>, (index, key): (usize, &B3), dir: &str) -> Result<bool, Failure> {
         let test = self.units.units.get(index).is_some_and(crate::plan::Unit::test_binary);
@@ -3060,6 +3065,22 @@ impl Exec<'_> {
             }
             if run && !self.others(index) {
                 self.scripts.borrow_mut().push(prefix.clone());
+            }
+            // A C file of a package of the store never changes, and it compiles in the time that its note costs. A draft
+            // keeps no result, and a second run proves the first one.
+            #[cfg(target_os = "linux")]
+            if let Some((_, own)) = &made
+                && self.candidate.is_none()
+                && !self.again.contains_key(&index)
+            {
+                let package = self.package_at(&names, unit, None, &out);
+                let kept = super::programs::notes(&self.store.path(""), &package, &env);
+                let new = prefix.with_extension("programs");
+                let member = self.units.units[unit].member();
+                if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
+                    settings.push(("SUBROSA_TRACE_PROGRAMS".into(), value));
+                    miss.programs = Some([new, kept]);
+                }
             }
             miss.trace = Some(prefix);
             Some(observation)

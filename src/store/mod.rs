@@ -1111,6 +1111,9 @@ const HISTORY_BOUND: usize = 16 << 20;
 
 const BLOBS: &str = "blobs-v1";
 
+/// The notes of the results of the compilers that build scripts start (`src/exec/programs.rs`).
+pub(crate) const PROGRAMS: &str = "programs-v1";
+
 pub(crate) const VIEWS: &str = "views-v1";
 
 /// The file beside the state of a workspace that names the output directory of a trial (overview §3.3, "Trial"). A

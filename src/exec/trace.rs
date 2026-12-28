@@ -50,6 +50,8 @@ pub(crate) const TRACED: bool = !LIBRARY.is_empty();
 
 /// The directories of the store in which the runs make their files.
 pub(super) const RUNS: [&str; 2] = ["out", "tmp"];
+/// The one directory of a sysroot that a path can embed ([`prefixes`]).
+const RUSTLIB: &str = "lib/rustlib/";
 
 /// The variables that name the temporary directory: each traced run gets that of its operation, which stays out of each
 /// observed set.
@@ -117,6 +119,31 @@ pub(super) struct Tracer {
 impl Tracer {
     pub(super) fn library(&self) -> &Path {
         &self.library
+    }
+
+    /// The lines of the store and of the sysroots, and the other prefixes. The trace of a compiler that a build script
+    /// starts leaves out only the others (`programs.rs`).
+    #[cfg(target_os = "linux")]
+    pub(super) fn parts(&self) -> (&str, &str) {
+        let own = |line: &String| line.strip_suffix(RUSTLIB).unwrap_or(line).len() + 1;
+        self.prefixes.split_at(self.embedded.iter().map(own).sum())
+    }
+
+    /// The tracer of a compiler that a build script starts, with the library and the prefixes `outside` of the tracer of
+    /// the script. The records at `prefix`, and the other files beside them, are no input.
+    #[cfg(target_os = "linux")]
+    pub(super) fn nested(library: &Path, outside: &str, prefix: &Path) -> Self {
+        Self {
+            library: library.to_owned(),
+            prefixes: outside.to_owned(),
+            runs: prefix.parent().map(sources).unwrap_or_default().join("\n"),
+            embedded: Vec::new(),
+            entered: None,
+            sdk: false,
+            path: FastSet::default(),
+            programs: FastSet::default(),
+            budget: rt::Budget::records(),
+        }
     }
 
     /// Configure the observer separately from the program's environment. The observer records writes under the private
@@ -557,7 +584,7 @@ fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, String, Vec<String>)
         spelled(sysroot, &mut lines);
     }
     let embedded = (lines[..stores].iter().cloned())
-        .chain(lines[stores..].iter().map(|line| format!("{line}lib/rustlib/")))
+        .chain(lines[stores..].iter().map(|line| format!("{line}{RUSTLIB}")))
         .collect();
     if cfg!(unix) {
         for path in ["/dev", "/proc", "/sys"] {
@@ -854,6 +881,10 @@ pub(super) enum Scope<'a> {
     },
     /// A test, and whether rustdoc compiles and starts it ([`Asked::place`]).
     Test(bool),
+    /// A compiler that a build script starts (`programs.rs`). It keys as a compile does. Each path that it wrote is a
+    /// part of its result, so no write keeps the result in the workspace.
+    #[cfg(target_os = "linux")]
+    Program,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
@@ -899,7 +930,15 @@ impl Scope<'_> {
 
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
     fn compiles(&self) -> bool {
-        matches!(self, Self::Compile { .. } | Self::Candidate(_, _, _, (true, _), ..))
+        matches!(self, Self::Compile { .. } | Self::Candidate(_, _, _, (true, _), ..)) || self.program()
+    }
+
+    /// Whether the run is one of a compiler that a build script starts.
+    fn program(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(self, Self::Program);
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 }
 
@@ -983,6 +1022,8 @@ pub(super) fn read(
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
                     Scope::Action(_) | Scope::Test(_) => None,
+                    #[cfg(target_os = "linux")]
+                    Scope::Program => None,
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
@@ -1197,7 +1238,7 @@ pub(super) fn read(
                         if made == Some(trace::Made::Link) {
                             seen.links.insert(path.clone());
                         }
-                        if seen.local.is_none() && !seen.written.contains_key(&path) {
+                        if seen.local.is_none() && !scope.program() && !seen.written.contains_key(&path) {
                             seen.outside.push((program.clone(), path.clone()));
                         }
                         let directory = made == Some(trace::Made::Directory);
@@ -1524,7 +1565,7 @@ fn arguments(args: &[&[u8]]) -> Vec<String> {
 }
 
 /// Whether the file `program` is a script, whose first line names its interpreter.
-fn script(program: &[u8]) -> bool {
+pub(super) fn script(program: &[u8]) -> bool {
     let mut start = [0; 2];
     let file = native::name(program).and_then(|path| std::fs::File::open(&*path).ok());
     file.is_some_and(|mut file| file.read_exact(&mut start).is_ok()) && start == *b"#!"

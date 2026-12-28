@@ -248,6 +248,9 @@ const DOCUMENT: &[u8] = b"SUBROSA_TRACE_DOCUMENT";
 const LACKED: &[u8] = b"SUBROSA_TRACE_LACKED";
 /// The variable of the key of the entropy of a test run (`entropy.rs`).
 const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
+/// The variable of the settings with which subrosa starts in the place of a compiler ([`compiles`]).
+#[cfg(target_os = "linux")]
+const PROGRAMS: &[u8] = b"SUBROSA_TRACE_PROGRAMS";
 
 // The calls that this library makes and does not take the place of.
 #[cfg_attr(target_os = "linux", link(name = "c"))]
@@ -339,6 +342,8 @@ struct State {
     supervisor: Text<PATH>,
     #[cfg(target_os = "linux")]
     confined: Text<PATH>,
+    #[cfg(target_os = "linux")]
+    programs: Text<PATH>,
     entropy: Text<96>,
     /// The stream of the entropy of the image, or none: the image serves no request.
     stream: Option<entropy::Stream>,
@@ -363,6 +368,8 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     supervisor: Text::new(),
     #[cfg(target_os = "linux")]
     confined: Text::new(),
+    #[cfg(target_os = "linux")]
+    programs: Text::new(),
     entropy: Text::new(),
     stream: None,
     package: 0,
@@ -761,6 +768,8 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
             SUPERVISOR => state.supervisor.push(value),
             #[cfg(target_os = "linux")]
             CONFINED => state.confined.push(value),
+            #[cfg(target_os = "linux")]
+            PROGRAMS => state.programs.push(value),
             ENTROPY => state.entropy.push(value),
             LOADER => {
                 loader = state.token.as_bytes() == b"0";
@@ -2726,8 +2735,6 @@ impl Start {
                     scratch,
                 });
             }
-            #[cfg(target_os = "linux")]
-            let route = None;
             #[cfg(target_os = "macos")]
             let route = match foreign(&program) {
                 true if launcher(state, &program) => {
@@ -2783,6 +2790,24 @@ impl Start {
             unsafe { *list.add(at) = entry };
             // SAFETY: the last slot terminates the array.
             unsafe { *list.add(end) = ptr::null() };
+            #[cfg(target_os = "linux")]
+            let route = if found
+                && !state.supervisor.as_bytes().is_empty()
+                && preload.is_none_or(|(_, value)| value.is_empty())
+                && !record::OWN.load(Relaxed)
+                && compiles(state.programs.as_bytes(), program.as_bytes(), argv)
+            {
+                let head = [
+                    c"--sr-program".as_ptr(),
+                    state.programs.as_ptr(),
+                    state.preload.as_ptr(),
+                    link,
+                    scratch.text(&[program.as_bytes()])?,
+                ];
+                Some(routed(state, &head, argv, &mut scratch)?)
+            } else {
+                None
+            };
             Some(Self {
                 token,
                 program,
@@ -2990,6 +3015,31 @@ fn supervisor(
         scratch.text(&[program.as_bytes()])?,
     ];
     routed(state, &head, argv, scratch)
+}
+
+/// Whether `program` with `argv` compiles a source whose saved result subrosa can put in place (`src/exec/programs.rs`).
+/// Its name can hold a target and a version, as `x86_64-linux-gnu-g++-13` does. A C compiler counts when the first line
+/// of `settings` says so. The output directory, which is the second line, then holds only the C files that test it.
+#[cfg(target_os = "linux")]
+fn compiles(settings: &[u8], program: &[u8], argv: *const *const c_char) -> bool {
+    let mut settings = settings.split(|&byte| byte == b'\n');
+    let (Some(kind), Some(own)) = (settings.next(), settings.next()) else {
+        return false;
+    };
+    let version = |byte: &&u8| matches!(byte, b'0'..=b'9' | b'.' | b'-');
+    let end = program.len() - program.iter().rev().take_while(version).count();
+    let named = match program[..end].rsplit(|&byte| matches!(byte, b'/' | b'-')).next() {
+        Some(b"c++" | b"g++" | b"clang++" | b"nvcc") => true,
+        Some(b"cc" | b"gcc" | b"clang") => !kind.is_empty(),
+        _ => false,
+    };
+    let kept = |arg: *const c_char| {
+        // SAFETY: each entry names a C string that lives for the call.
+        let arg = unsafe { CStr::from_ptr(arg) };
+        let mut path = Text::new();
+        !arg.to_bytes().ends_with(b".c") || absolute(AT_FDCWD, arg, &mut path) && !path.as_bytes().starts_with(own)
+    };
+    named && strings(argv).any(|arg| arg == b"-c") && entries(argv).all(kept)
 }
 
 /// What the tracer reads of the ELF images of the host (Linux): the program headers, the notes, and the mode of a

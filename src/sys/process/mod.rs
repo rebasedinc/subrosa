@@ -54,6 +54,8 @@ use tokio::{
 pub(crate) use unix::direct;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::exclude_start;
+#[cfg(target_os = "linux")]
+pub(crate) use unix::prepare;
 #[cfg(unix)]
 use unix::{Tree, spool};
 #[cfg(windows)]

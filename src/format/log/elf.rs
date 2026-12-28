@@ -77,6 +77,29 @@ pub fn architectures(file: &mut (impl Read + Seek), len: u64) -> Result<(&'stati
     Ok((single, None))
 }
 
+/// Whether a section of the object of a 64-bit host is compressed, so no search finds a name in it.
+///
+/// # Errors
+///
+/// Refuse another format, and a table of sections that does not read or whose length is not in the header.
+#[cfg(target_os = "linux")]
+pub(crate) fn compressed(file: &mut (impl Read + Seek)) -> Result<bool, Broken> {
+    const COMPRESSED: u64 = 0x800;
+    let header = read::<64>(file, 0)?;
+    let (table, size) = (long(&header, 40)?, u16::from_le_bytes(field(&header, 58)?));
+    let count = u16::from_le_bytes(field(&header, 60)?);
+    if !header.starts_with(b"\x7fELF\x02\x01") || count == 0 {
+        return Err(INVALID);
+    }
+    for section in 0..u64::from(count) {
+        let at = table.checked_add(section * u64::from(size) + 8).ok_or(INVALID)?;
+        if u64::from_le_bytes(read(file, at)?) & COMPRESSED != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a linked program has something to load. With no entry point, a linker can drop each section and still write
 /// a segment with its own headers and `.eh_frame`, and one with the dynamic table. Only code, or data in another
 /// segment, is of the program. A relocatable object passes, because its loader reads sections. So does each other

@@ -402,7 +402,7 @@ pub(super) fn starter(
 
 /// The only injected loader entry names a link in the private report directory. Each image uses
 /// its own link name for its record token. All images read the same settings, including after exec.
-pub(super) fn prepare(observer: &super::Observation, original: Option<&OsStr>) -> io::Result<Option<OsString>> {
+pub(crate) fn prepare(observer: &super::Observation, original: Option<&OsStr>) -> io::Result<Option<OsString>> {
     let mut path = observer.prefix.as_os_str().to_owned();
     // The loader cannot quote its separators. Leave this run without a record in that case.
     if path

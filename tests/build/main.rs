@@ -19,6 +19,8 @@ mod lint;
 mod lsp;
 mod output;
 mod place;
+#[cfg(target_os = "linux")]
+mod programs;
 mod publish;
 mod reuse;
 mod run;

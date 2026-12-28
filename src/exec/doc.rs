@@ -1729,6 +1729,8 @@ impl Exec<'_> {
             slot: None,
             relative_out: None,
             trace: None,
+            #[cfg(target_os = "linux")]
+            programs: None,
             #[cfg(windows)]
             draft: None,
             workspace: self.workspace.clone(),

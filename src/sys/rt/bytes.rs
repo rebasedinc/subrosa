@@ -65,6 +65,13 @@ impl Budget {
         }
         Ok(())
     }
+    /// The budget of a process that only reads the records of one run.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn records() -> Self {
+        const BYTES: usize = 256 << 20;
+        Self::class(&Account::new(BYTES, 0), BYTES, "trace", false)
+    }
+
     /// A class with its own sublimit inside `account`.
     pub(super) fn class(account: &Arc<Account>, bytes: usize, name: &'static str, optional: bool) -> Self {
         Self(Arc::new(Limit {

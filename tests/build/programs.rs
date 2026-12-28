@@ -1,0 +1,169 @@
+//! The saved results of the compilers that a build script starts.
+
+use super::Scratch;
+use super::pinned;
+use super::sources::{registry_line, registry_tree};
+use std::fs;
+use std::process::Command;
+
+/// A compiler. The object holds the ID of its process, the path of the object, the source, and the header beside it. So
+/// each object shows whether its compiler ran again. It takes longer than the shortest run that subrosa notes.
+const COMPILER: &str = r#"#include <stdio.h>
+#include <unistd.h>
+
+static void copy(const char *path, FILE *to) {
+    char text[64];
+    FILE *from = fopen(path, "r");
+    fwrite(text, 1, fread(text, 1, sizeof text, from), to);
+    fclose(from);
+}
+
+int main(int argc, char **argv) {
+    FILE *object = fopen(argv[4], "w");
+    fprintf(object, "%d %s ", (int)getpid(), argv[4]);
+    copy(argv[2], object);
+    copy("c/shared.h", object);
+    fprintf(object, "\n");
+    usleep(30000);
+    printf("made %s\n", argv[4]);
+    return argc == 5 ? fclose(object) : 1;
+}
+"#;
+
+/// The build script makes the compiler `gcc` and the compiler `c++`, and compiles each source of `c/`: a `.c` file with
+/// the first, a `.cc` file with the second. It names an object as the crate `cc` does, by a hash of the directory of the
+/// source.
+const SCRIPT: &str = r#"use std::{env, fs, hash::{DefaultHasher, Hash, Hasher}, process::Command};
+
+fn main() {
+    println!("cargo::rerun-if-changed=c\ncargo::rerun-if-env-changed=AGAIN");
+    let out = env::var("OUT_DIR").unwrap();
+    let mut hasher = DefaultHasher::new();
+    env::current_dir().unwrap().hash(&mut hasher);
+    let hash = format!("{:016x}", hasher.finish());
+    let tools = ["gcc", "c++"].map(|name| format!("{out}/{name}"));
+    assert!(Command::new("cc").args(["compiler.c", "-o", &tools[0]]).status().unwrap().success());
+    fs::copy(&tools[0], &tools[1]).unwrap();
+    let mut text = format!("{out}/{hash}-\n");
+    for part in ["a", "b"] {
+        let c = fs::exists(format!("c/{part}.c")).unwrap();
+        let (tool, source) = (&tools[usize::from(!c)], format!("c/{part}.{}", if c { "c" } else { "cc" }));
+        let object = format!("{out}/{hash}-{part}.o");
+        let ran = Command::new(tool).args(["-c", &source, "-o", &object]).output().unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), format!("made {object}\n"));
+        text += &fs::read_to_string(&object).unwrap();
+    }
+    fs::write(format!("{out}/objects"), text).unwrap();
+}
+"#;
+
+/// Writes the package `dir`, whose script compiles `c/a.cc` and the source `b`.
+fn package(scratch: &Scratch, dir: &str, b: &str) {
+    scratch.write(&format!("{dir}/build.rs"), SCRIPT);
+    scratch.write(&format!("{dir}/compiler.c"), COMPILER);
+    for (name, text) in [("a.cc", "a1"), (b, "b1"), ("shared.h", "h1")] {
+        scratch.write(&format!("{dir}/c/{name}"), text);
+    }
+}
+
+/// Runs `app`, which prints the objects of its script. Gives the start of the path of each object, and the process that
+/// made each one. `texts` holds the source and the header of each object, by hand.
+fn made(app: &std::path::Path, texts: [&str; 2]) -> (String, [String; 2]) {
+    let ran = Command::new(app).output().unwrap();
+    let printed = String::from_utf8(ran.stdout).unwrap();
+    let lines: Vec<&str> = printed.lines().collect();
+    let [out, a, b] = lines[..] else { panic!("{printed}") };
+    let process = |line: &str, part: &str, text: &str| {
+        let (process, rest) = line.split_once(' ').unwrap();
+        assert_eq!(rest, format!("{out}{part}.o {text}"));
+        process.to_owned()
+    };
+    (out.to_owned(), [process(a, "a", texts[0]), process(b, "b", texts[1])])
+}
+
+/// Contract: after an edit, a build script of the workspace compiles again only the C and C++ sources that changed, and
+/// each output is that of a clean build. A changed source and a changed header compile again, and so does a source whose
+/// earlier object is damaged or gone. Catches a script that compiles each source again (each edit of a project with C++
+/// parts), an old object after an edit of a header, an object with the output directory of an earlier run, and an object
+/// with other bytes than its compiler wrote. Oracle: the compiler of the fixture writes the ID of its process and what it
+/// read, so the ID of an object changes only when the compiler ran again.
+#[test]
+fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
+    let scratch = Scratch::new("programs");
+    package(&scratch, "app", "b.c");
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    print!(\"{}\", include_str!(concat!(env!(\"OUT_DIR\"), \"/objects\")));\n}\n",
+    );
+    let app = scratch.0.join("target/debug/app");
+    let build = |edits: &[(&str, &str)], texts| {
+        for (name, text) in edits {
+            scratch.write(&format!("app/c/{name}"), text);
+        }
+        assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+        made(&app, texts)
+    };
+    let (_, [a1, b1]) = build(&[], ["a1h1", "b1h1"]);
+    let (_, [a2, b2]) = build(&[("a.cc", "a2")], ["a2h1", "b1h1"]);
+    assert_ne!(a2, a1);
+    assert_eq!(b2, b1);
+    let (_, [a3, b3]) = build(&[("b.c", "b2")], ["a2h1", "b2h1"]);
+    assert_eq!(a3, a2);
+    assert_ne!(b3, b2);
+    let (out, [a4, b4]) = build(&[("shared.h", "h2")], ["a2h2", "b2h2"]);
+    assert!(a4 != a3 && b4 != b3, "{a4} {b4}");
+    // The objects of the last run are the source of the next one.
+    let object = |part: &str| format!("{out}{part}.o");
+    fs::remove_file(object("a")).unwrap();
+    fs::write(object("a"), "damaged").unwrap();
+    fs::remove_file(object("b")).unwrap();
+    let (_, [a5, b5]) = build(&[("unused.h", "")], ["a2h2", "b2h2"]);
+    assert!(a5 != a4 && b5 != b4, "{a5} {b5}");
+}
+
+/// Contract: a build script of a registry package that runs again compiles no unchanged C++ source again. The script runs
+/// on a private copy of its package, so each path differs between two runs. Catches an update of Rust or of a variable
+/// that compiles a large C++ library again, and an object with a path of an earlier run. Oracle: that of
+/// [`an_edit_compiles_only_the_changed_part_of_a_build_script`].
+#[test]
+fn a_build_script_of_a_package_that_runs_again_compiles_nothing_again() {
+    let scratch = Scratch::new("package-programs");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let pin = pinned::channel();
+    scratch.write(
+        "one/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nmid = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+    );
+    scratch.write("one/src/main.rs", "fn main() {\n    print!(\"{}\", mid::OBJECTS);\n}\n");
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/3/m/mid", &registry_line("mid", "", '8'));
+    let mid = registry_tree("mid", '8');
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+    );
+    scratch.write(
+        &format!("{mid}/src/lib.rs"),
+        "pub const OBJECTS: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/objects\"));\n",
+    );
+    package(&scratch, &mid, "b.cc");
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let build = |again: &str| {
+        let mut command = scratch.command(&["build", "--set", &index]);
+        let built = command
+            .current_dir(scratch.0.join("one"))
+            .env("AGAIN", again)
+            .output()
+            .unwrap();
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        made(&scratch.0.join("one/target/debug/app"), ["a1h1", "b1h1"])
+    };
+    let ((first, made_first), (second, made_second)) = (build("1"), build("2"));
+    assert_ne!(first, second);
+    assert_eq!(made_first, made_second);
+}

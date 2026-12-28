@@ -1679,6 +1679,7 @@ impl Scanning<'_> {
             (super::HISTORY_NOTES, Class::Outputs),
             (super::LAUNCH_NOTES, Class::Outputs),
             (super::ENVIRONMENT_NOTES, Class::Outputs),
+            (super::PROGRAMS, Class::Outputs),
         ] {
             let dir = self.store.root.join(area);
             for entry in self.scan.entries(&dir) {
@@ -1974,6 +1975,7 @@ impl Scanning<'_> {
             super::HISTORY_NOTES,
             super::LAUNCH_NOTES,
             super::ENVIRONMENT_NOTES,
+            super::PROGRAMS,
         ];
         let kept = ["CACHEDIR.TAG", super::EMPTY, super::LOG_NOTES];
         let mut replaced = Vec::new();

@@ -72,6 +72,14 @@ kind = "bin"
 test = false
 ```
 
+A crate that the program links can need a `cfg`, such as the backend of `getrandom`.
+Put it on the entry of that crate in `guest/subrosa.toml`. Each build of the program then takes it:
+
+```toml
+[deps]
+getrandom = { version = "0.3", cfg = ['getrandom_backend="custom"'] }
+```
+
 ## Build the program with another compiler
 
 A program such as a code generator can need a nightly compiler while your project stays on stable.

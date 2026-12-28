@@ -13,10 +13,11 @@ Run `sr --format json audit` to check a native workspace or supported Cargo poli
 ## Enforce in a native workspace
 
 To enforce policy before execution or reuse, add `"supply-chain"` to the root `[policy] required`. Preserve existing checks.
-`[policy.supply-chain] scope` defaults to `"plans"`. Use `"full-lock"` for all locked packages.
+`[policy.supply-chain] scope` defaults to `"plans"`. Use `"full-lock"` for each locked package that a build can have.
+A lock also holds the packages below a condition that no target meets, such as `cfg(any())`. Only Cargo Vet rules apply to them.
 
 `build-scripts` permits named packages. Omit it to permit all. An empty list permits none.
-`build-scripts-workspace` defaults to true. Package bans can also affect resolution.
+`build-scripts-workspace` defaults to true. The resolver applies package bans and feature rules to the same packages.
 A standalone audit does not enforce policy on a later Cargo trial.
 
 ## Decide

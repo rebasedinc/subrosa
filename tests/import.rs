@@ -6836,6 +6836,97 @@ fn import_keeps_the_full_lock_audit_without_a_cargo_policy() {
     assert!(err.contains("2 packages · full lock · audit only"), "{err}");
 }
 
+/// Contract: an imported policy judges the graph that cargo-deny judges. `kit` names `bond` below `cfg(any())`, and also as
+/// an optional dependency whose feature is off, as `zerocopy` names its derive crate. It names `spare` only as
+/// `spare?/std`. Only the tests and the Windows code of `app` use `leaf` without `kit`. Catches the refusal of a package
+/// that no build has, and of one through a parent that the graph does not hold.
+/// Oracle: cargo-deny 0.22.3 passes the first policy, and refuses `leaf` alone for the other two.
+#[test]
+fn an_imported_policy_judges_the_graph_of_cargo_deny() {
+    let package = |name: &str, license: &str, rest: &str| {
+        format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2024'\nlicense='{license}'\n{rest}")
+    };
+    let locked =
+        |name: &str, deps: &str| format!("[[package]]\nname='{name}'\nversion='1.0.0'\ndependencies=[{deps}]\n");
+    let lock = [
+        ("app", "'kit','leaf'"),
+        ("bond", ""),
+        ("kit", "'bond','leaf','spare'"),
+        ("leaf", ""),
+        ("spare", ""),
+    ]
+    .map(|(name, deps)| locked(name, deps));
+    let linux = "targets=['x86_64-unknown-linux-gnu']\n";
+    for (name, targets, wrapper, refused) in [
+        ("judged-linux", linux, "kit", false),
+        ("judged-wrapper", linux, "other", true),
+        ("judged-each", "", "kit", true),
+    ] {
+        let dir = scratch::Scratch::new(name).unwrap();
+        let ws = dir.join("ws");
+        write_files(
+            &ws,
+            &[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers=['app']\nexclude=['vendor']\nresolver='3'\n",
+                ),
+                (
+                    "rust-toolchain.toml",
+                    &format!("[toolchain]\nchannel='{}'\n", pinned::channel()),
+                ),
+                ("Cargo.lock", &format!("version=4\n{}", lock.concat())),
+                (
+                    "app/Cargo.toml",
+                    &package(
+                        "app",
+                        "MIT",
+                        "[dependencies]\nkit={path='../vendor/kit',features=['std']}\n\
+                         [dev-dependencies]\nleaf.path='../vendor/leaf'\n\
+                         [target.'cfg(windows)'.dependencies]\nleaf.path='../vendor/leaf'\n",
+                    ),
+                ),
+                ("app/src/lib.rs", ""),
+                (
+                    "vendor/kit/Cargo.toml",
+                    &package(
+                        "kit",
+                        "MIT",
+                        "[dependencies]\nbond={path='../bond',optional=true}\nleaf.path='../leaf'\n\
+                         spare={path='../spare',optional=true}\n[target.'cfg(any())'.dependencies]\nbond.path='../bond'\n\
+                         [features]\nderive=['dep:bond']\nstd=['spare?/std']\n",
+                    ),
+                ),
+                ("vendor/kit/src/lib.rs", ""),
+                ("vendor/bond/Cargo.toml", &package("bond", "ISC", "")),
+                ("vendor/bond/src/lib.rs", ""),
+                ("vendor/leaf/Cargo.toml", &package("leaf", "MIT", "")),
+                ("vendor/leaf/src/lib.rs", ""),
+                (
+                    "vendor/spare/Cargo.toml",
+                    &package("spare", "ISC", "[features]\nstd=[]\n"),
+                ),
+                ("vendor/spare/src/lib.rs", ""),
+                (
+                    "deny.toml",
+                    &format!(
+                        "[graph]\n{targets}exclude-dev=true\n[licenses]\nallow=['MIT']\n\
+                         [bans]\ndeny=['bond','spare',{{crate='leaf',wrappers=['{wrapper}']}}]\n"
+                    ),
+                ),
+            ],
+        );
+        let (code, _, err) = native(&dir, &["import", "--offline"]);
+        assert_eq!(code, Some(0), "{err}");
+        fs::write(ws.join("subrosa.toml"), with_advisories(&ws)).unwrap();
+        let (code, _, err) = native(&dir, &["audit", "--offline"]);
+        let errors: Vec<_> = err.lines().filter(|line| line.starts_with("error")).collect();
+        let leaf = "error[SR6020]: package `leaf 1.0.0` violates `denied-package`";
+        let expected = if refused { vec![leaf] } else { Vec::new() };
+        assert_eq!((code, errors), (Some(i32::from(refused)), expected), "{name}: {err}");
+    }
+}
+
 /// Import preserves each package license, wrapper restriction, and feature rule. Unsupported settings name each leaf.
 #[test]
 fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {

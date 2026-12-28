@@ -2856,6 +2856,7 @@ fn direct(names: &mut Interner, roots: &[(String, String)], deny: bool) -> Resol
             allow: Vec::new(),
             msrv: Some((Version::new(1, 80, 0), 0)),
             toolchain: None,
+            judged: Vec::new(),
         },
         targets: Vec::new(),
         registries: Vec::new(),

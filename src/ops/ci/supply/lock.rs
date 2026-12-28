@@ -3,10 +3,11 @@ mod scan;
 use crate::{
     diagnostic::Diagnostic,
     digest::Sha256,
-    engine::{Cx, Failure, Query},
+    engine::{Cx, Failure, Query, Value},
     format::{lock, semver::Version, state::persist},
+    model::Interner,
     plan,
-    project::{self, DepClass, Root, Source},
+    project::{self, Dep, DepClass, Package, Root, Source},
     resolve, source, store, toolchain,
     vcs::Revision,
 };
@@ -55,9 +56,15 @@ fn invalid(why: String) -> Failure {
 }
 
 #[derive(Clone, Copy)]
-struct Edge {
+struct Edge<'a> {
     child: usize,
     role: DepClass,
+    /// The entry of the manifest. A lock can hold an edge that no entry explains.
+    dep: Option<&'a Dep>,
+    /// Whether the graph of the policy has it. A lock also holds the dependencies below `cfg(any())`, and a lock of Cargo
+    /// those that only a weak feature names.
+    built: bool,
+    /// Whether a target of the policy has it too, and the policy does not leave out its class.
     selected: bool,
 }
 
@@ -153,9 +160,8 @@ impl Graph {
                 .filter_map(|m| member_ids.get(&m.name).map(|&id| (id, &m.deps))),
         );
         for (id, deps) in deps {
-            self.items[id]
-                .children
-                .extend(deps.iter().filter_map(|dep| by_id.get(dep.as_str()).copied()));
+            let children = deps.iter().filter_map(|dep| by_id.get(dep.as_str()).copied());
+            self.items[id].children.extend(children);
         }
         Ok(())
     }
@@ -274,62 +280,157 @@ impl Graph {
         Ok(())
     }
 
-    fn filter(&mut self, edges: &[Vec<Edge>], policy: &project::supply::Supply, unpublished: &BTreeSet<usize>) {
-        // A second path can keep an excluded root or one of its dependencies in scope.
-        let reachable = |filtered: bool, omit: Option<DepClass>| {
-            let mut seen = vec![false; self.items.len()];
-            let mut stack = Vec::new();
-            for (id, item) in self.items.iter().enumerate() {
-                if item.entry.member && !(filtered && (unpublished.contains(&id) || item.entry.excluded)) {
-                    seen[id] = true;
-                    stack.push(id);
+    /// The dependencies of each package. A lock names a package one time, also when an optional entry and one below
+    /// `cfg(any())` ask for it, so only the features tell whether a build has it. A member has each of its features.
+    fn edges<'a>(
+        &self,
+        packages: &'a [Option<Value<Package>>],
+        policy: &project::supply::Supply,
+        targets: &[toolchain::Facts],
+        names: &Interner,
+    ) -> Vec<Vec<Edge<'a>>> {
+        let mut edges = vec![Vec::new(); packages.len()];
+        for (id, package) in packages.iter().enumerate() {
+            let Some(package) = package else { continue };
+            let (item, edges) = (&self.items[id], &mut edges[id]);
+            // Cargo locks the test dependencies of a member alone.
+            for dep in (package.deps.iter()).filter(|dep| item.entry.member || dep.class != DepClass::Test) {
+                let (name, req) = match &dep.target {
+                    project::Target::Member(id) => (names.text(*id), None),
+                    project::Target::External(req) => (names.text(req.name), req.version.as_ref()),
+                    project::Target::Crate(_) => continue,
+                };
+                let when = dep.spec().condition();
+                let selected = when.is_none_or(|when| project::supply::judges(targets, when))
+                    && !(policy.exclude_dev && dep.class == DepClass::Test);
+                let built = selected || !policy.graph_filter() && when.is_none_or(|when| !when.never());
+                edges.extend(item.children.iter().filter_map(|&child| {
+                    let e = &self.items[child].entry;
+                    (e.name == name && req.is_none_or(|r| r.matches(&e.version))).then_some(Edge {
+                        child,
+                        role: dep.class,
+                        dep: Some(dep),
+                        built,
+                        selected,
+                    })
+                }));
+            }
+            for &child in &item.children {
+                if !edges.iter().any(|edge| edge.child == child) {
+                    edges.push(Edge {
+                        child,
+                        role: DepClass::Normal,
+                        dep: None,
+                        built: true,
+                        selected: true,
+                    });
                 }
             }
+        }
+        // The features that each package has, once an edge leads to it.
+        let mut on: Vec<Option<BTreeSet<&str>>> = vec![None; packages.len()];
+        let mut pending = BTreeSet::new();
+        for (id, package) in packages.iter().enumerate() {
+            if let Some(package) = package.as_ref().filter(|_| self.items[id].entry.member) {
+                on[id] = Some(
+                    package
+                        .features
+                        .iter()
+                        .map(|feature| names.text(feature.name))
+                        .collect(),
+                );
+                pending.insert(id);
+            }
+        }
+        let mut added = vec![Vec::new(); packages.len()];
+        // A package enters again only with a new feature.
+        while let Some(id) = pending.pop_first() {
+            let (Some(package), Some(features)) = (&packages[id], &mut on[id]) else {
+                continue;
+            };
+            added[id] = turn_on(package, features, names);
+            for edge in edges[id].iter().filter(|edge| edge.built && edge.on(&added[id], names)) {
+                let held = on[edge.child].as_ref().map(BTreeSet::len);
+                let features = on[edge.child].get_or_insert_default();
+                if let Some(dep) = edge.dep {
+                    let spec = dep.spec();
+                    features.extend(spec.features.iter().map(|&feature| names.text(feature)));
+                    features.extend(spec.default_features.then_some("default"));
+                    features.extend(added[id].iter().filter_map(|entry| match *entry {
+                        project::Entry::Weak(name, feature) if name == names.text(dep.name) => Some(feature),
+                        _ => None,
+                    }));
+                }
+                if held != Some(features.len()) {
+                    pending.insert(edge.child);
+                }
+            }
+        }
+        for (edges, added) in edges.iter_mut().zip(&added) {
+            for edge in edges {
+                let on = edge.on(added, names);
+                (edge.built, edge.selected) = (edge.built && on, edge.selected && on);
+            }
+        }
+        edges
+    }
+
+    /// Marks each package outside the graph that the policy judges, and gives the parents of each package. A package in
+    /// that graph has only the parents that the graph holds.
+    fn filter(
+        &mut self,
+        edges: &[Vec<Edge<'_>>],
+        roots: &[bool],
+        policy: &project::supply::Supply,
+        unpublished: &BTreeSet<usize>,
+    ) -> Vec<BTreeSet<String>> {
+        let entry = |id: usize| &self.items[id].entry;
+        let reachable = |follows: &dyn Fn(&Edge<'_>) -> bool| {
+            // A locked package that no other one names is required too.
+            let root = |id: usize| (entry(id).member || roots[id]) && !unpublished.contains(&id) && !entry(id).excluded;
+            let mut seen: Vec<bool> = (0..edges.len()).map(root).collect();
+            let mut stack: Vec<usize> = (0..edges.len()).filter(|&id| seen[id]).collect();
             // Each package enters the stack once, even in a development cycle.
             while let Some(parent) = stack.pop() {
-                for &Edge {
-                    child,
-                    role: class,
-                    selected,
-                } in &edges[parent]
-                {
-                    if seen[child]
-                        || Some(class) == omit
-                        || filtered
-                            && (!selected
-                                || self.items[child].entry.excluded
-                                || class == DepClass::Test && (policy.exclude_dev || !self.items[parent].entry.member))
-                    {
-                        continue;
+                for edge in &edges[parent] {
+                    if !seen[edge.child] && !entry(edge.child).excluded && follows(edge) {
+                        seen[edge.child] = true;
+                        stack.push(edge.child);
                     }
-                    seen[child] = true;
-                    stack.push(child);
                 }
             }
             seen
         };
-        let all = reachable(false, None);
-        let scope = policy.graph_filter().then(|| reachable(true, None));
-        let normal = (policy.license_exclude_dev || policy.duplicates_exclude_dev)
-            .then(|| reachable(true, Some(DepClass::Test)));
-        let runtime = policy
-            .license_exclude_build
-            .then(|| reachable(true, Some(DepClass::Build)));
-        for (i, item) in self.items.iter_mut().enumerate() {
-            // An unclassified locked package is still required.
-            if all[i] {
-                item.entry.excluded |= scope.as_ref().is_some_and(|seen| !seen[i]);
-                let dev_only = normal.as_ref().is_some_and(|reach| !reach[i]);
-                item.entry.skip_duplicates = policy.duplicates_exclude_dev && dev_only;
-                item.entry.skip_license =
-                    (policy.license_exclude_dev && dev_only) || runtime.as_ref().is_some_and(|reach| !reach[i]);
+        // A second path can keep an excluded root or one of its dependencies in scope.
+        let scope = reachable(&|edge| edge.built);
+        let without = |class: DepClass| reachable(&|edge| edge.role != class && edge.selected);
+        let normal = (policy.license_exclude_dev || policy.duplicates_exclude_dev).then(|| without(DepClass::Test));
+        let runtime = policy.license_exclude_build.then(|| without(DepClass::Build));
+        let mut parents = vec![BTreeSet::new(); edges.len()];
+        for (parent, edges) in edges.iter().enumerate() {
+            for edge in edges {
+                if !scope[edge.child] || scope[parent] && edge.built {
+                    parents[edge.child].insert(entry(parent).name.clone());
+                }
             }
         }
+        for (i, item) in self.items.iter_mut().enumerate() {
+            item.entry.excluded |= !scope[i];
+            let dev_only = normal.as_ref().is_some_and(|reach| !reach[i]);
+            item.entry.skip_duplicates |= policy.duplicates_exclude_dev && dev_only;
+            item.entry.skip_license =
+                (policy.license_exclude_dev && dev_only) || runtime.as_ref().is_some_and(|reach| !reach[i]);
+        }
+        parents
     }
 
-    fn vet(&mut self, edges: &[Vec<Edge>], audits: &crate::format::vet::Audits) -> Result<(), Failure> {
+    fn vet(
+        &mut self,
+        edges: &[Vec<Edge<'_>>],
+        roots: &[bool],
+        audits: &crate::format::vet::Audits,
+    ) -> Result<(), Failure> {
         use crate::format::vet::{DEPLOY, Origin, RUN};
-        let mut roots = vec![true; self.items.len()];
         let mut required = vec![None; self.items.len()];
         let mut pending = BTreeSet::new();
         let policies: Vec<_> = self
@@ -337,13 +438,6 @@ impl Graph {
             .iter()
             .map(|i| audits.policy(&i.entry.name, &i.entry.version))
             .collect();
-        for (id, children) in edges.iter().enumerate() {
-            for &Edge { child, role, .. } in children {
-                if role != DepClass::Test || self.items[id].entry.member {
-                    roots[child] = false;
-                }
-            }
-        }
         // Seed the roots and all workspace dev edges. A package can gain at most 64 criteria.
         for (i, item) in self.items.iter().enumerate() {
             if roots[i] || item.entry.member {
@@ -357,9 +451,6 @@ impl Graph {
             let policy = policies[id];
             for &Edge { child, role, .. } in &edges[id] {
                 let criteria = if role == DepClass::Test {
-                    if !self.items[id].entry.member {
-                        continue;
-                    }
                     policy.and_then(|p| p.dev).unwrap_or(RUN)
                 } else if let Some(mask) = policy.and_then(|p| p.criteria).or(required[id]) {
                     mask
@@ -419,213 +510,135 @@ impl Graph {
         policy: &project::supply::Supply,
         registries: &[(String, String)],
     ) -> Result<Vec<Entry>, Failure> {
-        let mut parents = vec![BTreeSet::new(); self.items.len()];
         for item in &mut self.items {
             item.children.sort_unstable();
             item.children.dedup();
-            for &child in &item.children {
-                parents[child].insert(item.entry.name.clone());
+        }
+        let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
+        let patches = policy.check_patches();
+        let selection = cx.get::<project::Selected>(root).await?;
+        let targets = policy.judged(cx, &super::compiler(&selection)).await?;
+        let mut packages = vec![None; self.items.len()];
+        let mut unpublished = BTreeSet::new();
+        let mut scripts = BTreeMap::new();
+        for i in 0..self.items.len() {
+            let item = &mut self.items[i];
+            let e = &item.entry;
+            item.entry.excluded = policy.graph_exclude.iter().any(|(name, v, url)| {
+                if &e.name != name || v.as_ref().is_some_and(|value| value != &e.version) {
+                    return false;
+                }
+                match (&e.source, url) {
+                    (Source::Registry(id), None) => id.as_ref() == source::CRATES_IO,
+                    (Source::Registry(id), Some(url)) => {
+                        if id.as_ref() == source::CRATES_IO {
+                            url == "https://github.com/rust-lang/crates.io-index"
+                        } else {
+                            project::registry(registries, id).trim_start_matches("sparse+") == url
+                        }
+                    }
+                    (Source::Git { url: git, .. }, Some(url)) => git == url,
+                    (Source::Git { .. }, None) => false,
+                    (Source::Path(_), None) => true,
+                    (Source::Path(dir), Some(url)) => url
+                        .strip_prefix("file://")
+                        .is_some_and(|path| root.dir.join(dir) == std::path::Path::new(path)),
+                }
+            });
+            if policy.scan.is_none() && item.children.is_empty() && !(policy.exclude_unpublished && item.entry.member) {
+                continue;
+            }
+            let e = &item.entry;
+            let package = match &e.source {
+                Source::Path(_) if e.member => {
+                    cx.get::<project::Resolve>(&(root.clone(), e.dir.clone().into()))
+                        .await?
+                }
+                Source::Path(_) => {
+                    cx.get::<project::Dependency>(&(root.dir.clone(), e.dir.clone().into()))
+                        .await?
+                }
+                _ => cx.get::<source::Acquired>(&e.dir).await?,
+            };
+            if policy.scan.is_some() {
+                for unit in &package.crates {
+                    if unit.kind == project::CrateKind::Build {
+                        scripts.insert(i, Some(cx.names().read().text(unit.path).to_owned()));
+                    } else if unit.kind == project::CrateKind::ProcMacro {
+                        scripts.entry(i).or_insert(None);
+                    }
+                }
+            }
+            if e.member && policy.exclude_unpublished && package.publish.as_ref().is_some_and(Vec::is_empty) {
+                unpublished.insert(i);
+            }
+            packages[i] = Some(package);
+        }
+        let edges = {
+            let names = cx.names().read();
+            let edges = self.edges(&packages, policy, &targets, &names);
+            for (i, edge) in edges
+                .iter()
+                .enumerate()
+                .flat_map(|(i, edges)| edges.iter().map(move |edge| (i, edge)))
+            {
+                let (Some(dep), Some(package)) = (edge.dep.filter(|_| edge.selected), &packages[i]) else {
+                    continue;
+                };
+                let e = &mut self.items[edge.child].entry;
+                if patches
+                    && let project::Target::External(req) = &dep.target
+                    && let Some(req) = &req.version
+                    && matches!(e.source, Source::Registry(_))
+                    && (policy.exceptions.iter()).any(|ex| ex.package == "*" || ex.package == e.name)
+                {
+                    e.constraints.push(req.clone());
+                }
+                let e = &mut self.items[i].entry;
+                if wildcards
+                    && !matches!(e.source, Source::Git { .. })
+                    && super::wildcard_target(dep, package, policy).is_some()
+                {
+                    e.wildcards.push(names.text(dep.name).to_owned());
+                }
+            }
+            edges
+        };
+        let mut roots = vec![true; edges.len()];
+        for edge in edges.iter().flatten() {
+            roots[edge.child] = false;
+        }
+        if policy.cargo_vet {
+            let audits = project::import::vet(cx, &root.dir)
+                .await?
+                .map_err(|why| vec![Diagnostic::error("SR6023", why)])?;
+            self.vet(&edges, &roots, &audits)?;
+        }
+        let parents = self.filter(&edges, &roots, policy, &unpublished);
+        if let Some(scan) = &policy.scan {
+            let mut pending: Vec<_> = scripts.keys().copied().collect();
+            let mut seen = vec![false; self.items.len()];
+            // Each selected package extends the scan at most once.
+            while let Some(id) = pending.pop() {
+                let e = &mut self.items[id].entry;
+                if e.excluded || std::mem::replace(&mut seen[id], true) {
+                    continue;
+                }
+                if scan.dependencies {
+                    pending.extend(edges[id].iter().filter(|edge| edge.selected).map(|edge| edge.child));
+                }
+                if !e.member || policy.build_scripts_workspace {
+                    e.scan = Some(scan::files(cx, root, e, scan, scripts.get(&id).and_then(Option::as_deref)).await?);
+                }
             }
         }
         // A Cargo lock includes dependencies for every target. Only declared target edges can extend a subtree waiver.
-        let trees = policy
-            .skip_duplicates
-            .iter()
-            .any(|rule| rule.depth.is_some_and(|d| d > 1));
-        let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
-        let filter = policy.scan.is_some()
-            || policy.graph_filter()
-            || policy.cargo_vet
-            || policy.license_exclude_dev
-            || policy.duplicates_exclude_dev
-            || policy.license_exclude_build;
-        let patches = policy.check_patches();
-        if filter || patches || wildcards || (trees && !policy.targets.is_empty()) {
-            let mut edges = if filter {
-                vec![Vec::new(); self.items.len()]
-            } else {
-                Vec::new()
-            };
-            let mut unpublished = BTreeSet::new();
-            let mut targets = Vec::new();
-            if !policy.targets.is_empty() {
-                let selection = cx.get::<project::Selected>(root).await?;
-                let selection = super::compiler(&selection);
-                for target in &policy.targets {
-                    let mut facts = (*cx
-                        .get::<toolchain::Target>(&(selection.clone(), target.clone(), None))
-                        .await?)
-                        .clone();
-                    let configured = policy.target_features.iter().find(|(name, _)| name == target);
-                    if let Some((_, features)) = configured {
-                        facts.cfg.retain(|(name, _)| name != "target_feature");
-                        facts.cfg.extend(
-                            features
-                                .iter()
-                                .map(|feature| ("target_feature".to_owned(), Some(feature.clone()))),
-                        );
-                    }
-                    targets.push((facts, configured.is_some()));
-                }
-            }
-            let mut scripts = BTreeMap::new();
-            for i in 0..self.items.len() {
-                let item = &mut self.items[i];
-                let e = &item.entry;
-                item.entry.excluded = policy.graph_exclude.iter().any(|(name, v, url)| {
-                    if &e.name != name || v.as_ref().is_some_and(|value| value != &e.version) {
-                        return false;
-                    }
-                    match (&e.source, url) {
-                        (Source::Registry(id), None) => id.as_ref() == source::CRATES_IO,
-                        (Source::Registry(id), Some(url)) => {
-                            if id.as_ref() == source::CRATES_IO {
-                                url == "https://github.com/rust-lang/crates.io-index"
-                            } else {
-                                project::registry(registries, id).trim_start_matches("sparse+") == url
-                            }
-                        }
-                        (Source::Git { url: git, .. }, Some(url)) => git == url,
-                        (Source::Git { .. }, None) => false,
-                        (Source::Path(_), None) => true,
-                        (Source::Path(dir), Some(url)) => url
-                            .strip_prefix("file://")
-                            .is_some_and(|path| root.dir.join(dir) == std::path::Path::new(path)),
-                    }
-                });
-                if policy.scan.is_none()
-                    && item.children.is_empty()
-                    && !(policy.exclude_unpublished && item.entry.member)
-                {
-                    continue;
-                }
-                let e = &item.entry;
-                let package = match &e.source {
-                    Source::Path(_) if e.member => {
-                        cx.get::<project::Resolve>(&(root.clone(), e.dir.clone().into()))
-                            .await?
-                    }
-                    Source::Path(_) => {
-                        cx.get::<project::Dependency>(&(root.dir.clone(), e.dir.clone().into()))
-                            .await?
-                    }
-                    _ => cx.get::<source::Acquired>(&e.dir).await?,
-                };
-                if policy.scan.is_some() {
-                    for unit in &package.crates {
-                        if unit.kind == project::CrateKind::Build {
-                            scripts.insert(i, Some(cx.names().read().text(unit.path).to_owned()));
-                        } else if unit.kind == project::CrateKind::ProcMacro {
-                            scripts.entry(i).or_insert(None);
-                        }
-                    }
-                }
-                if e.member && policy.exclude_unpublished && package.publish.as_ref().is_some_and(Vec::is_empty) {
-                    unpublished.insert(i);
-                }
-                let inspect_wildcards = wildcards && !matches!(e.source, Source::Git { .. });
-                let children = std::mem::take(&mut self.items[i].children);
-                let names = cx.names().read();
-                let mut admitted = BTreeSet::new();
-                for dep in &package.deps {
-                    let selected = match dep.spec().condition() {
-                        Some(when) if when.never() => continue,
-                        Some(when) if !targets.is_empty() => targets.iter().any(|(facts, configured)| {
-                            // Cargo Deny sets only the platform and the listed CPU features.
-                            if *configured {
-                                facts.holds(when, &|_, _| false)
-                            } else {
-                                facts.admits(when) == Some(true)
-                            }
-                        }),
-                        _ => true,
-                    };
-                    if !selected && !filter {
-                        continue;
-                    }
-                    let (name, req) = match &dep.target {
-                        project::Target::Member(id) => (names.text(*id), None),
-                        project::Target::External(req) => (names.text(req.name), req.version.as_ref()),
-                        project::Target::Crate(_) => continue,
-                    };
-                    let mut linked = false;
-                    for &child in &children {
-                        let e = &self.items[child].entry;
-                        if e.name == name && req.is_none_or(|r| r.matches(&e.version)) {
-                            if filter {
-                                edges[i].push(Edge {
-                                    child,
-                                    role: dep.class,
-                                    selected,
-                                });
-                            }
-                            if selected {
-                                if patches
-                                    && let Some(req) = req
-                                    && matches!(e.source, Source::Registry(_))
-                                    && policy
-                                        .exceptions
-                                        .iter()
-                                        .any(|ex| ex.package == "*" || ex.package == name)
-                                {
-                                    self.items[child].entry.constraints.push(req.clone());
-                                }
-                                admitted.insert(child);
-                                linked = true;
-                            }
-                        }
-                    }
-                    if inspect_wildcards && linked && super::wildcard_target(dep, &package, policy).is_some() {
-                        self.items[i].entry.wildcards.push(names.text(dep.name).to_owned());
-                    }
-                }
-                self.items[i].children = admitted.into_iter().collect();
-            }
-            if policy.cargo_vet {
-                let audits = project::import::vet(cx, &root.dir)
-                    .await?
-                    .map_err(|why| vec![Diagnostic::error("SR6023", why)])?;
-                self.vet(&edges, &audits)?;
-            }
-            if policy.graph_filter()
-                || policy.license_exclude_dev
-                || policy.duplicates_exclude_dev
-                || policy.license_exclude_build
-            {
-                self.filter(&edges, policy, &unpublished);
-            }
-            if let Some(scan) = &policy.scan {
-                let mut pending: Vec<_> = scripts.keys().copied().collect();
-                let mut seen = vec![false; self.items.len()];
-                // Each selected package extends the scan at most once.
-                while let Some(id) = pending.pop() {
-                    let e = &mut self.items[id].entry;
-                    if e.excluded || std::mem::replace(&mut seen[id], true) {
-                        continue;
-                    }
-                    if scan.dependencies {
-                        pending.extend(
-                            edges[id]
-                                .iter()
-                                .filter(|edge| {
-                                    edge.selected && (edge.role != DepClass::Test || e.member && !policy.exclude_dev)
-                                })
-                                .map(|edge| edge.child),
-                        );
-                    }
-                    if !e.member || policy.build_scripts_workspace {
-                        e.scan =
-                            Some(scan::files(cx, root, e, scan, scripts.get(&id).and_then(Option::as_deref)).await?);
-                    }
-                }
-            }
-        }
         let skipped = super::exempt(
             &policy.skip_duplicates,
             self.items
                 .iter()
                 .map(|i| (i.entry.name.as_str(), Some(&i.entry.version))),
-            |i| self.items[i].children.iter().copied(),
+            |i| edges[i].iter().filter(|edge| edge.selected).map(|edge| edge.child),
         );
         Ok(self
             .items
@@ -638,6 +651,36 @@ impl Graph {
                 ..item.entry
             })
             .collect())
+    }
+}
+
+impl Edge<'_> {
+    /// Whether the entries `added` of the features of its package turn it on.
+    fn on(&self, added: &[project::Entry<&str>], names: &Interner) -> bool {
+        self.dep
+            .is_none_or(|dep| !dep.spec().optional || added.contains(&project::Entry::Dep(names.text(dep.name))))
+    }
+}
+
+/// Adds the features of `package` that the features `on` turn on, and gives the entries of each one.
+fn turn_on<'a>(package: &Package, on: &mut BTreeSet<&'a str>, names: &'a Interner) -> Vec<project::Entry<&'a str>> {
+    use project::Entry::{Dep, Feature, Implied};
+    // Each round but the last adds a feature.
+    loop {
+        let entries: Vec<_> = (package.features.iter())
+            .filter(|feature| on.contains(names.text(feature.name)))
+            .flat_map(|feature| feature.entries(names))
+            .collect();
+        let optional = |name| (package.deps.iter()).any(|dep| dep.spec().optional && names.text(dep.name) == name);
+        let held = on.len();
+        on.extend(entries.iter().filter_map(|entry| match *entry {
+            Feature(name) => Some(name),
+            Implied(name) if !optional(name) || entries.contains(&Dep(name)) => Some(name),
+            _ => None,
+        }));
+        if on.len() == held {
+            return entries;
+        }
     }
 }
 
@@ -684,9 +727,18 @@ async fn cargo_paths(
             pending.insert(path.clone());
         }
     }
-    for dir in outline.members(workspace).iter() {
+    let members = outline.members(workspace);
+    for dir in members.iter() {
         let package = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
         paths(cx, &package, &mut pending);
+    }
+    // A local package of the native lock can name one that only a weak feature turns on.
+    for dir in locals.values().map(std::path::Path::new) {
+        if !members.iter().any(|member| member == dir) {
+            let key = (root.dir.clone(), dir.to_path_buf());
+            let package = cx.get::<project::Dependency>(&key).await?;
+            paths(cx, &package, &mut pending);
+        }
     }
     while let Some(dir) = pending.pop_first() {
         let package = cx

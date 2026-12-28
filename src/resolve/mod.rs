@@ -158,6 +158,8 @@ pub struct Policy {
     pub(crate) denied: Vec<Denied>,
     /// Restrictions on features that a dependency requests, with the last expiry that can exempt each rule.
     pub(crate) features: Vec<(crate::project::supply::Features, i64)>,
+    /// The targets that the bans and the restrictions judge. Empty for each target.
+    pub(crate) judged: Vec<crate::toolchain::Facts>,
     /// `[policy.allow]`: each entry, in source order.
     pub allow: Vec<Allowance>,
     /// The MSRV bound of an `msrv` solution, with the first member that declares it. Each member holds its own
@@ -412,6 +414,42 @@ impl Prefer {
         self.edges.get(&edge).map_or(&[], Vec::as_slice)
     }
 
+    /// Prefers each version of `solution`, a solution of `request`, and the bucket of each of its edges. They take the
+    /// place of what a read lock holds for them.
+    fn keep(&mut self, request: &ResolveRequest, solution: &Solution) {
+        let package = |at: u32| {
+            let candidate = solution.records()[at as usize].candidate();
+            (
+                candidate.source.clone(),
+                candidate.name,
+                candidate.version.compat_bucket(),
+            )
+        };
+        let mut kept = Self::default();
+        for (at, record) in (0..).zip(solution.records()) {
+            let (source, name, _) = package(at);
+            kept.insert(source, name, record.candidate().version.clone());
+            for &(_, to) in record.edges() {
+                kept.bind(Some(package(at)), package(to), None);
+            }
+        }
+        for (requirement, to) in request.requirements.iter().zip(solution.requirements()) {
+            if let (project::Target::External(written), &Some(to)) = (&requirement.dep.target, to) {
+                kept.bind(None, package(to), written.version.clone());
+            }
+        }
+        for (package, versions) in kept.versions {
+            let held = self.versions.entry(package).or_default();
+            held.retain(|held| {
+                versions
+                    .iter()
+                    .all(|version| version.compat_bucket() != held.compat_bucket())
+            });
+            held.extend(versions);
+        }
+        self.edges.extend(kept.edges);
+    }
+
     /// Keeps `revision` for the git source `source`, which a read lock holds, so its reference resolves no more.
     pub fn revision(&mut self, source: Source, revision: Revision) {
         self.revisions.insert(source, revision);
@@ -522,11 +560,46 @@ impl From<Diagnostic> for Stop {
 /// Solves `request` against `index` at `now`, in Unix epoch seconds. Retains versions from
 /// `prefer` where possible. The validator checks the answer, so a solution or a conflict that it gives holds.
 ///
+/// The bans and the restrictions of the supply-chain policy judge the packages that a build can have, and a lock holds
+/// more: Cargo locks a dependency below `cfg(any())` too. So the first solve applies them to the part of the graph that
+/// a judged target has. The second solve adds the other packages and keeps the versions of the first. Where one of these
+/// packages moves a kept version, the audit judges the version that the lock then holds.
+///
 /// # Errors
 ///
 /// A [`Stop`]. An answer that the validator rejects is SR9001. A conflict is no error: it is the outcome of the
 /// resolution.
 pub fn resolve(
+    request: &ResolveRequest,
+    names: &Names,
+    mut index: impl Index,
+    now: i64,
+    prefer: &Prefer,
+) -> Result<Resolution, Stop> {
+    if request.policy.denied.is_empty() && request.policy.features.is_empty() {
+        return checked(request, names, index, now, prefer);
+    }
+    let mut part = request.clone();
+    let mut judged = policy::Judged::new(&mut index, &request.policy);
+    for requirement in &mut part.requirements {
+        judged.strike(&mut requirement.dep);
+    }
+    let first = checked(&part, names, &mut judged, now, prefer)?;
+    let solution = match &first.outcome {
+        Ok(solution) if judged.struck => solution,
+        _ => return Ok(first),
+    };
+    let mut prefer = prefer.clone();
+    prefer.keep(&part, solution);
+    let mut whole = request.clone();
+    (whole.policy.denied, whole.policy.features) = Default::default();
+    let mut second = checked(&whole, names, index, now, &prefer)?;
+    second.stats += first.stats;
+    Ok(second)
+}
+
+/// One solve of `request`, and the check of its answer.
+fn checked(
     request: &ResolveRequest,
     names: &Names,
     index: impl Index,
@@ -703,6 +776,7 @@ impl Persist for Policy {
         self.allow.encode(e);
         self.denied.encode(e);
         self.features.encode(e);
+        self.judged.encode(e);
         self.msrv.encode(e);
     }
 
@@ -713,6 +787,7 @@ impl Persist for Policy {
             allow: Persist::decode(d)?,
             denied: Persist::decode(d)?,
             features: Persist::decode(d)?,
+            judged: Persist::decode(d)?,
             msrv: Persist::decode(d)?,
             toolchain: None,
         })

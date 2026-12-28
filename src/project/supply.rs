@@ -3,11 +3,14 @@
 use super::manifest::{ManifestKey, has, key};
 use crate::{
     digest::{B3, Sha256},
+    engine::{Cx, Failure},
     format::{
+        cfg::Condition,
         semver::VersionReq,
         state::persist,
         toml::{self, Document, Table, Value},
     },
+    toolchain,
 };
 
 /// Rules that apply to each required target and feature context.
@@ -657,6 +660,33 @@ impl Supply {
             || !self.graph_exclude.is_empty()
             || !self.target_features.is_empty()
     }
+
+    /// The facts of each target of the policy, with the CPU features that the policy lists for it.
+    pub(crate) async fn judged(
+        &self,
+        cx: &mut Cx<'_>,
+        selection: &toolchain::Selection,
+    ) -> Result<Vec<toolchain::Facts>, Failure> {
+        let mut targets = Vec::with_capacity(self.targets.len());
+        for target in &self.targets {
+            let mut facts = toolchain::probed(cx, selection, target, None).await?;
+            if let Some((_, features)) = self.target_features.iter().find(|(name, _)| name == target) {
+                facts.cfg.retain(|(name, _)| name != "target_feature");
+                let features = features.iter().map(|feature| Some(feature.clone()));
+                facts
+                    .cfg
+                    .extend(features.map(|feature| ("target_feature".to_owned(), feature)));
+            }
+            targets.push(facts);
+        }
+        Ok(targets)
+    }
+}
+
+/// Whether one of `targets`, or with none any target, can have a dependency with the condition `when`. No build passes a
+/// custom cfg, as in cargo-deny.
+pub(crate) fn judges(targets: &[toolchain::Facts], when: &Condition) -> bool {
+    !when.never() && (targets.is_empty() || targets.iter().any(|facts| facts.holds(when, &|_, _| false)))
 }
 
 type Exclusion = (String, Option<crate::format::semver::Version>, Option<String>);

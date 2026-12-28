@@ -47,10 +47,15 @@ impl Query for Request {
         };
         let mut denied = Vec::new();
         let mut features = Vec::new();
+        let mut judged = Vec::new();
         if let Some(policy) = &settings.supply
             && (!policy.denied.is_empty() || !policy.features.is_empty())
             && project::import::native_policy(cx, root, settings).await?
         {
+            // As the audit judges them. A target that rustc does not know leaves each target judged, and the audit reports it.
+            if !policy.full_lock || policy.graph_filter() {
+                judged = policy.judged(cx, &selection).await.unwrap_or_default();
+            }
             // A scoped exception leaves the linked-context check to decide its dependents.
             let after = |package: &str, rule: &str| {
                 policy
@@ -90,6 +95,7 @@ impl Query for Request {
             policy: Policy {
                 denied,
                 features,
+                judged,
                 // An entry of the invariant of unused dependencies is no input of a resolve, so no lock holds it.
                 allow: (settings.allow.iter())
                     .filter(|entry| entry.rule != "unused-dependencies")

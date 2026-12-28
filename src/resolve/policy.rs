@@ -1,12 +1,14 @@
 //! Resolve filters. Describes versions removed by policy and root `[patch]` for one package,
-//! before the solver reads them.
+//! before the solver reads them. Also the part of the graph that the supply-chain rules judge.
 
-use super::{Candidate, Key, Logged, Policy, Prefer, Record, ResolveRequest, Solution};
+use std::sync::Arc;
+
+use super::{Candidate, Index, Key, Logged, Policy, Prefer, Record, ResolveRequest, Solution, Versions, Written};
 use crate::{
     diagnostic::Diagnostic,
     format::semver::{Bucket, Version, VersionReq},
-    model::{Interner, Sym},
-    project::{Patch, Scope, Source, Target},
+    model::{Interner, Sym, hash::FastMap},
+    project::{Dep, Patch, Scope, Source, Target, supply},
 };
 
 /// A filter that removes a candidate.
@@ -420,6 +422,7 @@ impl Policy {
             min_publish_age,
             denied: Vec::new(),
             features: Vec::new(),
+            judged: Vec::new(),
             allow: Vec::new(),
             msrv: None,
             toolchain: None,
@@ -455,6 +458,73 @@ impl Policy {
                 Diagnostic::warning("SR6003", message).help("remove it, or move its `expires` date")
             })
             .collect()
+    }
+}
+
+/// The part of a graph that a target of the supply-chain rules can have. An edge that no such target has binds a member,
+/// so it asks for no package. It keeps its place, so each fact of a conflict still names its edge in the whole graph.
+pub(super) struct Judged<'a, I> {
+    index: I,
+    policy: &'a Policy,
+    records: FastMap<(Source, Sym), Arc<Versions>>,
+    /// Whether no judged target has an edge with the condition, by its text.
+    conditions: FastMap<String, bool>,
+    /// Whether an edge left the graph.
+    pub(super) struck: bool,
+}
+
+impl<'a, I> Judged<'a, I> {
+    pub(super) fn new(index: I, policy: &'a Policy) -> Self {
+        Self {
+            index,
+            policy,
+            records: FastMap::default(),
+            conditions: FastMap::default(),
+            struck: false,
+        }
+    }
+
+    fn spare(&mut self, dep: &Dep) -> bool {
+        let spec = dep.spec();
+        let (Some(when), Some(text)) = (spec.condition(), spec.target_key()) else {
+            return false;
+        };
+        if let Some(&spare) = self.conditions.get(text) {
+            return spare;
+        }
+        let spare = !supply::judges(&self.policy.judged, when);
+        self.conditions.insert(text.to_owned(), spare);
+        spare
+    }
+
+    pub(super) fn strike(&mut self, dep: &mut Dep) {
+        if self.spare(dep) {
+            dep.target = Target::Member(dep.name);
+            self.struck = true;
+        }
+    }
+}
+
+impl<I: Index> Index for Judged<'_, I> {
+    fn versions(&mut self, source: &Source, name: Sym) -> Result<Arc<Versions>, Diagnostic> {
+        let key = (source.clone(), name);
+        if let Some(held) = self.records.get(&key) {
+            return Ok(Arc::clone(held));
+        }
+        let mut versions = self.index.versions(source, name)?;
+        if (versions.candidates().iter().flat_map(|candidate| &candidate.deps)).any(|dep| self.spare(dep)) {
+            let mut candidates = versions.candidates().to_vec();
+            for dep in candidates.iter_mut().flat_map(|candidate| &mut candidate.deps) {
+                self.strike(dep);
+            }
+            versions = Arc::new(Versions::new(candidates));
+        }
+        self.records.insert(key, Arc::clone(&versions));
+        Ok(versions)
+    }
+
+    fn want(&mut self, written: Written<'_>) {
+        self.index.want(written);
     }
 }
 

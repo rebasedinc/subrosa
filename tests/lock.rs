@@ -4712,6 +4712,79 @@ fn the_solver_respects_the_features_and_dependents_of_a_linked_release() {
     );
 }
 
+/// Contract: the supply rules judge the packages that a build can have, as cargo-deny does. A lock holds more: Cargo also
+/// locks a dependency below `cfg(any())`, and one that only a weak feature names. Catches a passing Cargo policy that
+/// stops `sr lock` or `sr export`, a rule that no longer moves a judged package, and a lock that moves it back.
+/// Oracle: the verdict of cargo-deny 0.22.3 for each graph, and the versions of the fixture by hand.
+#[test]
+fn the_supply_rules_judge_only_what_a_build_can_have() {
+    let scratch = Scratch::new("supply-judged", "");
+    let alpha = scratch.read("registry/al/ph/alpha");
+    let alpha = alpha.replace("\"features\":{}", "\"features\":{\"native\":[]}");
+    scratch.write("registry/al/ph/alpha", &alpha);
+    let beta = scratch.read("registry/be/ta/beta");
+    let beta = beta.replace("\"features\":[]", "\"features\":[\"native\"]");
+    let lock = |when: &str, deps: &str, policy: &str| {
+        let target = format!("\"target\":\"{when}\"");
+        scratch.write("registry/be/ta/beta", &beta.replace("\"target\":null", &target));
+        let manifest = format!(
+            "[toolchain]\nchannel='{}'\n[package]\nname='app'\n[deps]\n{deps}\n[policy.supply-chain]\n{policy}\n",
+            pinned::channel()
+        );
+        scratch.write("project/subrosa.toml", &manifest);
+        let held = scratch.0.join("project/subrosa.lock");
+        if held.exists() {
+            fs::remove_file(held).unwrap();
+        }
+        let output = scratch.sr("registry", &["lock"]);
+        (output.status.code(), text(&output.stderr))
+    };
+    let linux = "targets=['x86_64-unknown-linux-gnu']";
+    let both = "targets=['x86_64-unknown-linux-gnu','x86_64-pc-windows-msvc']";
+    for rule in [
+        "deny=[{package='alpha',reason='team decision'}]",
+        "features=[{package='alpha',deny=['native']}]",
+    ] {
+        for (when, targets, passes) in [
+            ("cfg(any())", "", true),
+            ("cfg(windows)", "", false),
+            ("cfg(windows)", linux, true),
+            ("cfg(windows)", both, false),
+        ] {
+            let (code, stderr) = lock(when, "beta='0.3'", &format!("{targets}\n{rule}"));
+            assert_eq!(code, Some(i32::from(!passes)), "{when} {targets} {rule}: {stderr}");
+            assert_eq!(stderr.contains("the project supply-chain policy"), !passes, "{stderr}");
+            if passes {
+                let held = scratch.read("project/subrosa.lock");
+                assert!(held.contains("[package.\"alpha 1\"]\nversion = \"1.1.0\""), "{held}");
+            }
+        }
+    }
+    // `app` has `alpha`, so the rule moves it. The edge of `beta` that no build has takes that version too.
+    let deny = "deny=[{package='alpha',version='=1.1.0',reason='team decision'}]";
+    let (code, stderr) = lock("cfg(any())", "alpha='1'\nbeta='0.3'", deny);
+    assert_eq!(code, Some(0), "{stderr}");
+    let held = scratch.read("project/subrosa.lock");
+    assert!(held.contains("[package.\"alpha 1\"]\nversion = \"1.0.0\""), "{held}");
+    // `gamma` names `alpha` only as `alpha?/native`, so `Cargo.lock` alone holds it.
+    let gamma = scratch.read("registry/ga/mm/gamma");
+    let edge = r#"{"name":"alpha","req":"^1","features":[],"optional":true,"default_features":true}"#;
+    let gamma = (gamma.replace("\"deps\":[]", &format!("\"deps\":[{edge}]")))
+        .replace("\"features\":{}", "\"features\":{\"default\":[\"alpha?/native\"]}");
+    scratch.write("registry/ga/mm/gamma", &gamma);
+    scratch.write("project/src/lib.rs", "");
+    let (code, stderr) = lock(
+        "cfg(any())",
+        "gamma='1'",
+        "deny=[{package='alpha',reason='team decision'}]",
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!scratch.read("project/subrosa.lock").contains("alpha"));
+    let exported = scratch.sr("registry", &["export"]);
+    assert_eq!(exported.status.code(), Some(0), "{}", text(&exported.stderr));
+    assert!(scratch.read("project/Cargo.lock").contains("name = \"alpha\""));
+}
+
 /// Contract: unsatisfiable resolution gives SR6010 and writes no lock. Labels the manifest requirement
 /// key, reports proof steps as notes, and gives solve-proved fixes as help. Catches a report with no label, no proof,
 /// or no fix, and a conflict that writes a lock. Oracle: the fixture, whose `beta` has 0.3.0 and 0.3.1, and the

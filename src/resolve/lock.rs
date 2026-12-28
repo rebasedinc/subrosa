@@ -2058,7 +2058,9 @@ impl Query for CargoLock {
         let native = cx.get::<Replayed>(key).await?;
         let outline = cx.get::<project::Load>(root).await?;
         let request = cx.get::<Request>(key).await?;
-        let request = bounded(&request, native.build.as_ref().map(|pin| &pin.release));
+        let mut request = bounded(&request, native.build.as_ref().map(|pin| &pin.release));
+        // The rules judged the native lock. No build has the packages that only `Cargo.lock` adds.
+        (request.policy.denied, request.policy.features) = Default::default();
         let file = outline.domains[*domain].cargo_lock();
         let prior = cx.read(&root.dir.join(&file)).await?;
         let previous = match prior.as_deref() {

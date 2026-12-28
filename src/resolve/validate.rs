@@ -529,13 +529,12 @@ impl<'a, I: Index> Validator<'a, I> {
         let request = check.validator.request;
         let mut requirements = Vec::with_capacity(request.requirements.len());
         for requirement in &request.requirements {
-            let (.., features, default) =
-                want(&requirement.dep).ok_or_else(|| broken("a requirement of no package"))?;
+            let spec = requirement.dep.spec();
             requirements.push(check.bind(
                 (None, request.roots[requirement.member as usize].name),
                 &requirement.dep,
-                features,
-                default,
+                &spec.features,
+                spec.default_features,
             )?);
         }
         check.settle()?;

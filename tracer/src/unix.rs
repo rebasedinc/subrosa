@@ -380,7 +380,34 @@ fn load(env: *const *const c_char) {
         // SAFETY: only this thread writes the state, and no thread reads it before the status changes.
         let traced = start(unsafe { &mut *STATE.0.get() }, env);
         STATUS.store(if traced { TRACING } else { OFF }, Release);
+        libraries();
     }
+}
+
+/// Records each library that the loader mapped for the program, as [`loading`] records that of a `dlopen`. The loader
+/// opened these files before the image traced. The libraries of the system stay out, so an update of the system keeps
+/// each result. The library of a tracer stays out too: its link has a new name in each run.
+fn libraries() {
+    /// The directories of the system that hold its libraries.
+    const SYSTEM: &[&[u8]] = if cfg!(target_os = "macos") {
+        &[b"/usr/lib/", b"/System/"]
+    } else {
+        &[b"/lib/", b"/lib64/", b"/usr/lib/", b"/usr/lib64/"]
+    };
+    let each = |name: *const c_char| {
+        // SAFETY: the loader gives the name of each object, which ends with a NUL byte.
+        let path = unsafe { CStr::from_ptr(name) }.to_bytes();
+        // The vDSO of Linux has a name with no directory.
+        if path.contains(&b'/') && !SYSTEM.iter().any(|dir| path.starts_with(dir)) && bootstrap(path).is_none() {
+            path_event(b'R', AT_FDCWD, name);
+        }
+    };
+    #[cfg(target_os = "linux")]
+    elf::libraries(each);
+    // The first image is the program.
+    #[cfg(target_os = "macos")]
+    // SAFETY: the two calls have no precondition, and no image unloads while the first initializers run.
+    (1..unsafe { _dyld_image_count() }).for_each(|index| each(unsafe { _dyld_get_image_name(index) }));
 }
 
 // glibc passes its startup vector directly. Its libc may not yet have published environ.
@@ -2895,6 +2922,17 @@ mod elf {
         }
         // SAFETY: `pass` takes the closure, which reads only the objects that the loader gives it.
         unsafe { dl_iterate_phdr(pass::<F>, (&raw mut each).cast()) };
+    }
+
+    /// Gives `each` the name of each loaded object other than the program, which comes first.
+    pub(super) fn libraries(each: impl Fn(*const c_char)) {
+        let mut program = true;
+        walk(|info| {
+            if !core::mem::take(&mut program) {
+                each(info.name);
+            }
+            false
+        });
     }
 
     /// Adds the code of each object of the start to `code`, keeps those objects ([`Kept`]), and returns their count.

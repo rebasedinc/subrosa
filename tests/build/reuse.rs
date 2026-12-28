@@ -15,7 +15,7 @@ use std::fs;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::process::Command;
 
 /// The cases of the fixture of [`a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case`]: each of the
@@ -2165,6 +2165,55 @@ fn a_case_runs_again_after_a_change_of_an_extended_attribute() {
         tag(&data, c"user.new", "");
         assert_eq!(failed(&scratch), cases[1..7], "{supervised}");
     }
+}
+
+/// Contract (the reuse of a test case): a shared library that the loader maps for the program of a case is an input of
+/// the case. Catches a stale pass: the loader opens the library before the tracer runs, so the trace had no event of it,
+/// and a library that changed in its place kept the pass. The link reads another copy, so no other input changes. Oracle:
+/// the case asserts the value that the library gives before the change, so it must fail after it.
+#[cfg(unix)]
+#[test]
+fn a_case_runs_again_after_a_change_of_a_library_that_its_loader_maps() {
+    let case = r#"unsafe extern "C" {
+    safe fn value() -> i32;
+}
+
+#[test]
+fn seven() {
+    assert_eq!(value(), 7);
+}
+"#;
+    let scratch = reuse_cases("test-reuse-loader", case);
+    let name = if cfg!(target_os = "macos") {
+        "-Wl,-install_name,@rpath/libvalue.so"
+    } else {
+        "-Wl,-soname,libvalue.so"
+    };
+    let library = |dir: &str, value: i32| {
+        scratch.write("value.c", &format!("int value(void) {{ return {value}; }}\n"));
+        let file = scratch.0.join(dir).join("libvalue.so");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut cc = Command::new("cc");
+        cc.args(["-shared", "-fPIC", name, "value.c", "-o"]).arg(&file);
+        let built = cc.current_dir(&scratch.0).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        file
+    };
+    let (linked, loaded) = (library("linked", 7), library("loaded", 7));
+    scratch.write(
+        "util/build.rs",
+        &format!(
+            "fn main() {{\n    println!(\"cargo::rustc-link-arg-tests={}\");\n    \
+             println!(\"cargo::rustc-link-arg-tests=-Wl,-rpath,{}\");\n}}\n",
+            linked.display(),
+            loaded.parent().unwrap().display()
+        ),
+    );
+    age(&scratch.0);
+    let run = |reused| vec![("seven".to_owned(), reused)];
+    assert_eq!(reuses(&scratch, &[]), [run(false), run(true)]);
+    library("loaded", 9);
+    assert_eq!(failed(&scratch), ["seven"]);
 }
 
 /// The names of the cases that fail in the next run of `sr test`.

@@ -5,7 +5,7 @@ use super::{APART, Line, Text, legacy, line, row_line, words};
 use crate::{
     format::{
         cfg::{self, Condition},
-        toml::{Document, Node, Table, Value, key, quote},
+        toml::{Document, Node, Table, Value, key, quote, string_array},
     },
     project::{
         GLOBAL_CFG,
@@ -562,7 +562,8 @@ pub(super) fn profiles_text(
                     &mut packages[at].2
                 }
             };
-            if !lines.lines().any(|held| held.split(" = ").next() == Some(leaf)) {
+            let native = if leaf == "codegen-backend" { "rustflags" } else { leaf };
+            if !lines.lines().any(|held| held.split(" = ").next() == Some(native)) {
                 // The key of Cargo: in `profile.<name>`, in its table `build-override` or `package.<spec>`, if any.
                 let mut cargo = vec!["profile", name];
                 match table.map(|table| table.strip_prefix("package.").ok_or(table)) {
@@ -572,7 +573,7 @@ pub(super) fn profiles_text(
                 }
                 cargo.push(leaf);
                 lines.item(&cargo);
-                writeln!(lines, "{leaf} = {value}").unwrap_or_default();
+                writeln!(lines, "{native} = {value}").unwrap_or_default();
             }
         }
         let mut classes = text.part();
@@ -745,6 +746,7 @@ fn native(setting: &str, value: &Setting) -> Option<String> {
         ("strip", Setting::Text(strip)) if strip == "symbols" => Some("true".to_owned()),
         ("overflow-checks" | "debug-assertions", Setting::Flag(flag)) => Some(flag.to_string()),
         ("inherits", Setting::Text(parent)) => Some(quote(parent)),
+        ("codegen-backend", Setting::Text(name)) => Some(string_array([format!("-Zcodegen-backend={name}")])),
         _ => None,
     }
 }

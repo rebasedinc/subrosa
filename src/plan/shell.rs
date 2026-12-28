@@ -32,7 +32,8 @@ const CHILD: [&str; 6] = [
 ];
 
 /// The keys of a profile of Cargo that change only the speed or the output of a build.
-const PROFILE: [&str; 9] = [
+const PROFILE: [&str; 10] = [
+    "codegen-backend",
     "codegen-units",
     "debug",
     "incremental",

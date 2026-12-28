@@ -579,6 +579,7 @@ pub(super) fn read(relative: &Path, bytes: &[u8]) -> Result<CargoManifest, Failu
         ..CargoManifest::default()
     };
     let mut allowed = vec![
+        "cargo-features",
         "package",
         "lib",
         "bin",
@@ -606,6 +607,8 @@ pub(super) fn read(relative: &Path, bytes: &[u8]) -> Result<CargoManifest, Failu
     for (key, node) in known {
         let name = &*key.name;
         match name {
+            // Each key that a feature of Cargo unlocks has its own row in `import::table`.
+            "cargo-features" => {}
             "package" => read.package(node),
             "lib" => read.target(node, CrateKind::Lib, "lib"),
             "bin" | "test" | "bench" | "example" => {

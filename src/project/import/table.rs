@@ -747,6 +747,7 @@ pub(crate) const CARGO: &[Row] = &[
         Later("keep Cargo for the builds that need it"),
         "subrosa builds no `std` from source",
     ),
+    speed(Config("unstable.codegen-backend"), Lowered, NO_VALUE),
     speed(
         Config("unstable.feature-unification"),
         Lowered,
@@ -844,11 +845,7 @@ pub(crate) const CARGO: &[Row] = &[
     row(Manifest("bin.required-features"), Lowered, NO_VALUE),
     row(Manifest("bin.test"), Lowered, NO_VALUE),
     row(Manifest("build-dependencies.<name>"), Lowered, NO_VALUE),
-    row(
-        Manifest("cargo-features"),
-        Unsupported,
-        "subrosa takes no unstable feature of Cargo",
-    ),
+    row(Manifest("cargo-features"), Lowered, NO_VALUE),
     row(Manifest("dependencies.<name>.artifact"), Lowered, NO_VALUE),
     row(Manifest("dependencies.<name>.branch"), Lowered, NO_VALUE),
     row(Manifest("dependencies.<name>.default-features"), Lowered, NO_VALUE),
@@ -942,6 +939,7 @@ pub(crate) const CARGO: &[Row] = &[
         Lowered,
         "`[profile.<name>.host]` holds the settings of each build script, proc macro, and input of one",
     ),
+    row(Manifest("profile.<name>.codegen-backend"), Lowered, PROFILE),
     row(Manifest("profile.<name>.codegen-units"), Lowered, PROFILE),
     row(Manifest("profile.<name>.debug"), Lowered, PROFILE),
     row(Manifest("profile.<name>.debug-assertions"), Lowered, PROFILE),

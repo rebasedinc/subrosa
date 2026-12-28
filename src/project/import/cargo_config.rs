@@ -253,6 +253,8 @@ pub(super) fn registries_text(document: &Document<'_>, used: &[String], text: &m
                         "the import takes feature unification from the configuration of the workspace root",
                     );
                 }
+                // It only lets a profile select a backend.
+                (["unstable", "codegen-backend"], _) => {}
                 (["registries", name], _) if !lines.project && !used.iter().any(|used| used == name) => {}
                 (["alias", _], value) if let Some(row) = table::config(&path) => {
                     lines.alias(&path, row, words(document, value));

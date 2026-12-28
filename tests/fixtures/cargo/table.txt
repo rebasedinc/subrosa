@@ -185,6 +185,7 @@ config term.verbose SR3008 term.verbose = true
 config unstable.<name> SR3002 unstable.gitoxide = true
 config unstable.bindeps SR3008 unstable.bindeps = true
 config unstable.build-std SR3003 unstable.build-std = ["std"]
+config unstable.codegen-backend - unstable.codegen-backend = true\nprofile.dev.codegen-backend = "cranelift" => [profile.dev]\nrustflags = ["-Zcodegen-backend=cranelift"]
 config unstable.feature-unification - unstable.feature-unification = true
 config unstable.gc SR3008 unstable.gc = true
 variable BROWSER - BROWSER=firefox
@@ -223,7 +224,7 @@ manifest bin.plugin SR3002 bin = [{ name = "x", path = "src/x.rs", plugin = true
 manifest bin.required-features - bin = [{ name = "x", path = "src/x.rs", required-features = ["f"] }]\nfeatures.f = [] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\nrequires = ["f"]
 manifest bin.test - bin = [{ name = "x", path = "src/x.rs", test = false }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\ntest = false
 manifest build-dependencies.<name> - build-dependencies.b = { path = "b" } => [build-deps]\nb = { path = "b" }
-manifest cargo-features SR3002 cargo-features = ["test-dummy-unstable"]
+manifest cargo-features - cargo-features = ["codegen-backend"]
 manifest dependencies.<name>.artifact - dependencies.b = { path = "b", artifact = "bin" }
 manifest dependencies.<name>.branch - dependencies.g = { git = "https://example.com/g", branch = "main" } => g = { git = "https://example.com/g", branch = "main" }
 manifest dependencies.<name>.default-features - dependencies.b = { path = "b", default-features = false } => b = { path = "b", default-features = false }
@@ -297,6 +298,8 @@ manifest package.workspace SR3008 package.workspace = "."
 manifest patch.<source>.<name> SR3003 patch."https://example.com/r".b = { path = "b" }
 manifest patch.crates-io.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b", from = "crates-io", domain = "default" }
 manifest profile.<name>.build-override - profile.release.build-override = { opt-level = 2 } => [profile.release.host]\nopt-level = 2
+manifest profile.<name>.codegen-backend - profile.dev.codegen-backend = "cranelift" => [profile.dev]\nrustflags = ["-Zcodegen-backend=cranelift"]
+manifest profile.<name>.codegen-backend - profile.dev.package.b.codegen-backend = "llvm" => [profile.dev.packages.b]\nrustflags = ["-Zcodegen-backend=llvm"]
 manifest profile.<name>.codegen-units - profile.release.codegen-units = 4 => [profile.release]\ncodegen-units = 4
 manifest profile.<name>.debug - profile.release.debug = 0 => [profile.release]\ndebug = "none"
 manifest profile.<name>.debug - profile.release.debug = 1 => [profile.release]\ndebug = "limited"

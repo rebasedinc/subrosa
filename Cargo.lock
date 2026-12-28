@@ -55,8 +55,8 @@ dependencies = [
 
 [[package]]
 name = "rsasync"
-version = "0.1.0-alpha.3"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#290be6225308d6c5b04162dfb550e7eea324e8ae"
+version = "0.1.0"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#fadf97f466bef74ffbad87ffaf0cd79eab04e3ac"
 dependencies = [
  "rssocket",
  "rstypes",
@@ -104,21 +104,21 @@ source = "git+https://github.com/rebasedinc/rsc?branch=main#7ad0a6264112b8241eb9
 
 [[package]]
 name = "rscodec"
-version = "0.3.0"
-source = "git+https://github.com/loadingalias/rscodec?branch=main#ffbbee083a1dcfdc1302f459eba75bded5d82aa7"
+version = "0.4.0"
+source = "git+https://github.com/loadingalias/rscodec?branch=main#bc57508fe59aa42326b73abb3611b91a68e8d836"
 dependencies = [
  "rscrypto",
 ]
 
 [[package]]
 name = "rscrypto"
-version = "0.15.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
+version = "0.16.1"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#a1386ba06868317096021d3705e0c23e4bac52bf"
 
 [[package]]
 name = "rscrypto-rustls"
-version = "0.3.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
+version = "0.4.1"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#a1386ba06868317096021d3705e0c23e4bac52bf"
 dependencies = [
  "rscrypto",
  "rustls",
@@ -130,7 +130,7 @@ dependencies = [
 [[package]]
 name = "rsnetwork"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsnetwork?branch=main#9b2ba200b3fc0e582391234a21a75883defb9958"
+source = "git+https://github.com/loadingalias/rsnetwork?branch=main#68ed91d498f8cbd4a341da0bc5d8e95c301228c8"
 dependencies = [
  "rscodec",
  "rscrypto",
@@ -139,13 +139,13 @@ dependencies = [
 
 [[package]]
 name = "rssocket"
-version = "0.1.0-alpha.3"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#290be6225308d6c5b04162dfb550e7eea324e8ae"
+version = "0.1.0"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#fadf97f466bef74ffbad87ffaf0cd79eab04e3ac"
 
 [[package]]
 name = "rstypes"
-version = "0.1.0-alpha.3"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#290be6225308d6c5b04162dfb550e7eea324e8ae"
+version = "0.1.0"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#fadf97f466bef74ffbad87ffaf0cd79eab04e3ac"
 
 [[package]]
 name = "rustls"

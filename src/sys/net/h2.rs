@@ -9,7 +9,7 @@
 use std::mem;
 
 use rsnetwork::{
-    buffer::{Backing, Buffer as _, Lease},
+    buffer::{Buffer as _, Lease},
     drive::{Progress, TurnLimits},
     h2::{self, Limits, Message, Role, Settings, frame::ErrorCode},
     hpack::FieldLine,
@@ -161,11 +161,7 @@ impl Connection {
             value,
             never_indexed: !INDEXED.contains(&name),
         });
-        // A line grows by less than 32 bytes, and each frame of 16 KiB has a header of 9.
-        let text: usize = fields.iter().map(|(name, value)| name.len() + value.len() + 32).sum();
-        let region = Backing::from(Vec::with_capacity(text + text / 1_024 + 64));
-        let out = &mut self.queues.outbound;
-        let stream = self.engine.open(out, lines, body.is_none(), region)?;
+        let stream = self.engine.open(&mut self.queues.outbound, lines, body.is_none())?;
         self.queues.drain();
         self.requests.push(Request {
             id,

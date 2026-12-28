@@ -32,7 +32,7 @@ registry-advisories-only = true
 git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rscodec", "https://github.com/loadingalias/rsnetwork", "https://github.com/rebasedinc/rsc"]
 exceptions = [
   { package = "libfuzzer-sys", version = "=0.4.13", rule = "license:NCSA", reason = "Only the fuzz workspace builds LLVM libFuzzer.", expires = 2027-07-01 },
-  { package = "rscrypto", version = "=0.15.0", rule = "license:ISC", reason = "The release LICENSE includes the ISC notice for the ChaCha20-Poly1305 assembly in rscrypto.", expires = 2027-07-01 },
+  { package = "rscrypto", version = "=0.16.1", rule = "license:ISC", reason = "The release LICENSE includes the ISC notice for the ChaCha20-Poly1305 assembly in rscrypto.", expires = 2027-07-01 },
   { package = "rustls-webpki", version = "=0.104.0-alpha.8", rule = "license:ISC", reason = "Rustls uses WebPKI to validate certificates.", expires = 2027-07-01 },
   { package = "untrusted", version = "=0.9.0", rule = "license:ISC", reason = "WebPKI reads certificate data with untrusted.", expires = 2027-07-01 },
   { package = "subtle", version = "=2.6.1", rule = "license:BSD-3-Clause", reason = "Rustls uses constant-time comparisons.", expires = 2027-07-01 },
@@ -235,9 +235,8 @@ libc = { version = "=0.2.191", when = "cfg(unix)" }
 signal-hook-registry = { version = "=1.4.8", when = "cfg(unix)" }
 windows-sys = { version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" }
 
-# rsnetwork takes rscodec and rscrypto from crates.io. One copy of each links into `sr`.
+# rscodec and rsnetwork take rscrypto from crates.io. One copy links into `sr`.
 [patch]
-rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main", from = "crates-io" }
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", from = "crates-io" }
 
 [crates.sr]

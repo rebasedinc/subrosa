@@ -5,12 +5,10 @@ duplicates = "deny-public"
 min-publish-age = "1 week"
 
 [patch]
-rscodec = { from = "crates-io", git = "https://github.com/loadingalias/rscodec", branch = "main" }
 rscrypto = { from = "crates-io", git = "https://github.com/loadingalias/rscrypto", branch = "main" }
 
 [patch-use]
-rscodec = "`rsnetwork` requires `rscodec =0.3.0` from `crates-io` and selects `rscodec 0.3.0 (git https://github.com/loadingalias/rscodec branch main)`"
-rscrypto = "`rsnetwork` requires `rscrypto ^0.15.0` from `crates-io` and selects `rscrypto 0.15.0 (git https://github.com/loadingalias/rscrypto branch main)`"
+rscrypto = "`rsnetwork` requires `rscrypto ^0.16.1` from `crates-io` and selects `rscrypto 0.16.1 (git https://github.com/loadingalias/rscrypto branch main)`"
 
 [member.subrosa-fuzz]
 dir = "fuzz"
@@ -127,8 +125,8 @@ version = "6.0.0"
 sha256 = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
-version = "0.1.0-alpha.3"
-revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
+version = "0.1.0"
+revision = "sha1:fadf97f466bef74ffbad87ffaf0cd79eab04e3ac"
 deps = [
  "rssocket",
  "rstypes",
@@ -174,20 +172,20 @@ version = "0.1.0"
 revision = "sha1:7ad0a6264112b8241eb9da8e303489a138fc0368"
 dir = "crates/rsc-syntax"
 
-[package."rscodec 0.3 (git https://github.com/loadingalias/rscodec branch main)"]
-version = "0.3.0"
-revision = "sha1:ffbbee083a1dcfdc1302f459eba75bded5d82aa7"
+[package."rscodec 0.4 (git https://github.com/loadingalias/rscodec branch main)"]
+version = "0.4.0"
+revision = "sha1:bc57508fe59aa42326b73abb3611b91a68e8d836"
 deps = [
  "rscrypto",
 ]
 
-[package."rscrypto 0.15 (git https://github.com/loadingalias/rscrypto branch main)"]
-version = "0.15.0"
-revision = "sha1:82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
+[package."rscrypto 0.16 (git https://github.com/loadingalias/rscrypto branch main)"]
+version = "0.16.1"
+revision = "sha1:a1386ba06868317096021d3705e0c23e4bac52bf"
 
-[package."rscrypto-rustls 0.3 (git https://github.com/loadingalias/rscrypto branch main)"]
-version = "0.3.0"
-revision = "sha1:82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
+[package."rscrypto-rustls 0.4 (git https://github.com/loadingalias/rscrypto branch main)"]
+version = "0.4.1"
+revision = "sha1:a1386ba06868317096021d3705e0c23e4bac52bf"
 dir = "rscrypto-rustls"
 deps = [
  "rscrypto",
@@ -199,7 +197,7 @@ deps = [
 
 [package."rsnetwork 0.1 (git https://github.com/loadingalias/rsnetwork branch main)"]
 version = "0.1.0-alpha.2"
-revision = "sha1:9b2ba200b3fc0e582391234a21a75883defb9958"
+revision = "sha1:68ed91d498f8cbd4a341da0bc5d8e95c301228c8"
 deps = [
  "rscodec",
  "rscrypto",
@@ -207,13 +205,13 @@ deps = [
 ]
 
 [package."rssocket 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
-version = "0.1.0-alpha.3"
-revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
+version = "0.1.0"
+revision = "sha1:fadf97f466bef74ffbad87ffaf0cd79eab04e3ac"
 dir = "rssocket"
 
 [package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
-version = "0.1.0-alpha.3"
-revision = "sha1:290be6225308d6c5b04162dfb550e7eea324e8ae"
+version = "0.1.0"
+revision = "sha1:fadf97f466bef74ffbad87ffaf0cd79eab04e3ac"
 dir = "rstypes"
 
 [package."rustls 0.24"]

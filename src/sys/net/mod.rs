@@ -21,7 +21,7 @@ use rsnetwork::{
     drive::{self, Ecn, Endpoint, Inbound, Outbound, Received},
 };
 
-/// The memory of a connection: its tables, and the one head that it reads at a time.
+/// The memory of a connection: its tables, the one head that it reads at a time, and a long head that it sends.
 const MEMORY: NonZeroU64 = NonZeroU64::new(1 << 20).expect("the budget of a connection is positive");
 
 /// The regions that each queue of an engine holds. Each call of an engine empties both queues.

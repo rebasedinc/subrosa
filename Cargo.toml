@@ -225,7 +225,6 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [patch.crates-io]
-rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main" }
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main" }
 
 [profile.dev]

@@ -21,7 +21,6 @@ semver = "=1.0.28"
 subrosa = { path = ".." }
 
 [patch.crates-io]
-rscodec = { git = "https://github.com/loadingalias/rscodec", branch = "main" }
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main" }
 
 [features]

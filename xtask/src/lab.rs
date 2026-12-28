@@ -295,6 +295,9 @@ pub(crate) fn sr_command(sr: &Path, dir: &Path, (store, toolchain): (&Path, &[St
     let mut command = Command::new(sr);
     bench::plain(&mut command)
         .env_remove("RUSTUP_TOOLCHAIN")
+        // Only Cargo runs a wrapper. `sr` warns of each variable that a build script reads and does not get.
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("SUBROSA_JOBS")
         .env("CARGO_HOME", store.with_added_extension("cargo-home"))
         .arg("--set")

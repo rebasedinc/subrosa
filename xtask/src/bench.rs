@@ -641,11 +641,7 @@ pub(crate) fn host_json() -> String {
         let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
         field(&mut w, "memory", meminfo.lines().next().unwrap_or_default());
     }
-    field(
-        &mut w,
-        "rustc_wrapper",
-        "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
-    );
+    field(&mut w, "rustc_wrapper", "disabled for every measured command");
     // The pin of this repository. Each Cargo record names the toolchain it ran
     // on.
     field(&mut w, "rustc", &run::probe("rustc", &["-vV"]).unwrap_or_default());

@@ -99,7 +99,7 @@ const CHECKS: &[Check] = &[
             ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm", 4),
             ("aarch64-apple-darwin", "macos-latest", 1),
         ],
-        inputs: Inputs::Product(&["xtask/src/soak.rs"]),
+        inputs: Inputs::Product(&["xtask/src/lab.rs", "xtask/src/soak.rs"]),
         command: r#"case "$TARGET" in *darwin) size=128MiB ;; *) size=1GiB ;; esac
 export SUBROSA_STORE_SIZE=$size XDG_STATE_HOME="$PWD/results"
 .github/run-with-memory cargo xtask soak --project semver --seed "$SEED" --hours 0.25 --least 40 \

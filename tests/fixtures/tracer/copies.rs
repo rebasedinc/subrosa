@@ -2,7 +2,7 @@
 //! `dl_iterate_phdr` of glibc takes while the main thread copies the process. The copy then acts, and must end.
 //!
 //! Arguments: the kind of the copy (`fork` or `clone3`), its action (`chdir`, `procfs`, or `exec`), and a library that
-//! the process loads first.
+//! the process loads first. A copy that acts with `exec` first calls that library.
 
 use std::{
     env,
@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn chdir(path: *const c_char) -> c_int;
     fn dl_iterate_phdr(each: Each, data: *mut c_void) -> c_int;
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
     fn execv(path: *const c_char, arguments: *const *const c_char) -> c_int;
     fn fork() -> c_int;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
@@ -53,10 +54,14 @@ fn main() {
     const RTLD_NOW: c_int = 2;
 
     let arguments: Vec<String> = env::args().collect();
-    if let Some(library) = arguments.get(3) {
+    let variables = arguments.get(3).map(|library| {
         let library = CString::new(library.as_str()).unwrap();
-        assert!(!unsafe { dlopen(library.as_ptr(), RTLD_NOW) }.is_null());
-    }
+        let library = unsafe { dlopen(library.as_ptr(), RTLD_NOW) };
+        assert!(!library.is_null());
+        let variables = unsafe { dlsym(library, c"variables".as_ptr()) };
+        assert!(!variables.is_null());
+        unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> usize>(variables) }
+    });
     // The tracer finds the next definitions of `open`, `execv` and `syscall` here. So the main thread waits for no lock,
     // and the copy waits only in its action.
     assert!(unsafe { open(c"/dev/null".as_ptr(), 0) } >= 0);
@@ -75,7 +80,10 @@ fn main() {
         let done = match arguments[2].as_str() {
             "chdir" => unsafe { chdir(c"/".as_ptr()) == 0 },
             "procfs" => unsafe { open(c"/proc/self/cwd".as_ptr(), 0) >= 0 },
-            _ => run(c"/bin/true") == 0,
+            _ => {
+                std::hint::black_box(variables.map(|variables| variables()));
+                run(c"/bin/true") == 0
+            }
         };
         unsafe { _exit(c_int::from(!done)) }
     }

@@ -536,8 +536,8 @@ pub(crate) fn directory_page(
     Some(valid)
 }
 
-/// Code that the image loaded after its start can list its environment. A variable with an empty name stands for each
-/// one.
+/// Code that the image loaded after its start listed its environment, or can list it with no call that the tracer sees.
+/// A variable with an empty name stands for each one.
 pub(crate) fn listed() {
     mark(LOADED);
     push([b"e\0"]);

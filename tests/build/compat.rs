@@ -316,6 +316,58 @@ fn an_answer_of_cargo_is_an_input() {
     assert_eq!(summary(&worktree), "profile=dev · 1 compiled, 2 reused\n");
 }
 
+/// Contract: a compile whose proc macro reads no environment gives its result to each worktree, also when the macro has
+/// code that reads one (Linux with glibc). The environment holds the path of the worktree. So a compile whose macro lists
+/// it, changes it, or starts a process compiles again in a second worktree. Catches each result kept in one worktree for
+/// the import of `environ` alone, as for `num_enum` and `borsh`, and a listing that the tracer does not see. Also catches a
+/// macro that does not find a variable that it set, and one whose child gets another environment. Oracle: the cases of
+/// the macro, by hand.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_proc_macro_that_reads_no_environment_shares_its_result() {
+    let library = r#"use std::{env, os::unix::process::CommandExt, process::Command};
+
+#[proc_macro]
+pub fn case(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let set = || env::vars_os().any(|(name, value)| name == "CASE" && value == "set");
+    assert!(match input.to_string().as_str() {
+        "lists" => !set(),
+        "changes" => {
+            unsafe { env::set_var("CASE", "set") };
+            set()
+        }
+        "starts" => {
+            let mut shell = Command::new("sh");
+            // The closure makes std copy the process and write the new environment into its variable.
+            unsafe { shell.pre_exec(|| Ok(())) };
+            shell.args(["-c", "test $CASE = set"]).env("CASE", "set").status().unwrap().success()
+        }
+        _ => true,
+    });
+    proc_macro::TokenStream::new()
+}
+"#;
+    let worktrees = [Scratch::new("environ"), Scratch::new("environ-two")];
+    let cases = ["quiet", "lists", "changes", "starts"];
+    for dir in &worktrees {
+        dir.root(&["mac", "quiet", "lists", "changes", "starts"], "");
+        dir.write(
+            "mac/subrosa.toml",
+            "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+        );
+        dir.write("mac/src/lib.rs", library);
+        for case in cases {
+            let manifest = format!("[package]\nname = \"{case}\"\n\n[deps]\nmac = true\n");
+            dir.write(&format!("{case}/subrosa.toml"), &manifest);
+            dir.write(&format!("{case}/src/lib.rs"), &format!("mac::case!({case});\n"));
+        }
+    }
+    let [one, two] = worktrees.each_ref();
+    assert_eq!(summary(&one.sr(&["build"])), "profile=dev · 5 compiled, 0 reused\n");
+    let second = one.command(&["build"]).current_dir(&two.0).output().unwrap();
+    assert_eq!(summary(&second), "profile=dev · 3 compiled, 2 reused\n");
+}
+
 /// Contract: proc macros read package `Cargo.toml` and workspace `Cargo.lock` located through `$CARGO locate-project
 /// --workspace`. Like `proc-macro-crate`, they receive generated files even beside stale manifests. A new member
 /// changes both files, so it compiles the crate that expands the macro again, and `sr why rebuild` names the file. In

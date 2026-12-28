@@ -1322,6 +1322,14 @@ fn environment() -> *const *const c_char {
     }
 }
 
+/// The environment that a program gets from `execv` or `execvp`.
+fn inherited() -> *const *const c_char {
+    #[cfg(target_os = "linux")]
+    return elf::inherited();
+    #[cfg(target_os = "macos")]
+    environment()
+}
+
 fn errno_location() -> *mut c_int {
     // SAFETY: the location of `errno` is valid in each thread.
     unsafe {
@@ -2958,9 +2966,12 @@ fn supervisor(
 mod elf {
     use core::{
         cell::UnsafeCell,
-        ffi::{CStr, c_char, c_int, c_void},
+        ffi::{CStr, c_char, c_int, c_long, c_void},
         ptr,
-        sync::atomic::Ordering::Acquire,
+        sync::atomic::{
+            AtomicPtr, AtomicUsize,
+            Ordering::{AcqRel, Acquire, Relaxed, Release},
+        },
     };
 
     use super::record;
@@ -2980,7 +2991,9 @@ mod elf {
     const STAT: c_int = 0;
 
     unsafe extern "C" {
+        fn mprotect(address: *mut c_void, len: usize, protection: c_int) -> c_int;
         fn pread(fd: c_int, buffer: *mut c_void, count: usize, offset: i64) -> isize;
+        fn pwrite(fd: c_int, buffer: *const c_void, count: usize, offset: i64) -> isize;
     }
 
     /// Reads `into.len()` bytes at `offset` of the file `fd`. `false` when fewer come.
@@ -3042,9 +3055,12 @@ mod elf {
 
     const PT_LOAD: u32 = 1;
     const PT_DYNAMIC: u32 = 2;
+    const PT_GNU_RELRO: u32 = 0x6474_e552;
     const DT_HASH: u64 = 4;
     const DT_STRTAB: u64 = 5;
     const DT_SYMTAB: u64 = 6;
+    const DT_RELA: u64 = 7;
+    const DT_RELASZ: u64 = 8;
     const DT_DEBUG: u64 = 21;
     const DT_GNU_HASH: u64 = 0x6fff_fef5;
     const DT_VERSYM: u64 = 0x6fff_fff0;
@@ -3310,16 +3326,28 @@ mod elf {
     const DT_NEEDED: u64 = 1;
 
     /// Records what can reach an object that the image loaded after its first `start` objects with no event of its own.
-    /// One that imports a name of [`ENVIRON`] can list the environment. One that needs a library outside the C runtime
-    /// ([`RUNTIME`]) gives its name. The code of such a library can be code of the start, as the standard library of
-    /// rustc is for a proc macro with `-C prefer-dynamic`, which `late` does not tell apart. An object with no name and
-    /// a process that cannot read its objects ([`rest`]) set [`record::UNATTRIBUTED`].
+    /// One that imports a name of [`ENVIRON`] can list the environment, unless the import names the page ([`watched`]),
+    /// which tells whether an object did. One that needs a library outside the C runtime ([`RUNTIME`]) gives its name.
+    /// The code of such a library can be code of the start, as the standard library of rustc is for a proc macro with
+    /// `-C prefer-dynamic`, which `late` does not tell apart. An object with no name and a process that cannot read its
+    /// objects ([`rest`]) set [`record::UNATTRIBUTED`].
     pub(crate) fn unseen(start: usize) {
+        let page = PAGE.load(Acquire);
+        if page > NONE && touched(page) != Some(false) {
+            record::listed();
+        }
         let read = rest(start, |object| {
             // SAFETY: the object is loaded, so it maps its dynamic section and the tables that it names.
             match unsafe { lists(object.base, object.dynamic) } {
                 Some(false) => {}
-                Some(true) => record::listed(),
+                // SAFETY: as above, and the loader set each word of its table.
+                Some(true) => unsafe {
+                    imports(object, |word| {
+                        if *word != page {
+                            record::listed();
+                        }
+                    });
+                },
                 None if object.name.is_null() => record::mark(record::UNATTRIBUTED),
                 // SAFETY: a loaded object keeps its name, which ends with a NUL byte.
                 None => super::push([b"j", unsafe { CStr::from_ptr(object.name) }.to_bytes_with_nul()]),
@@ -3331,6 +3359,193 @@ mod elf {
         }
     }
 
+    /// The page of the environment of each object that the image loads after its start. Its first word is the variable of
+    /// those objects, and a copy of the array of the C library follows. 0 stands for no load yet, and [`NONE`] for a host
+    /// or an image with no page. An object imports the variable also when it can only start a process, as a proc macro
+    /// with `Command` does. So the kernel tells whether the image touched the page ([`touched`]).
+    static PAGE: AtomicUsize = AtomicUsize::new(0);
+    const NONE: usize = 1;
+    /// The array of the C library that the page names.
+    static ARRAY: AtomicUsize = AtomicUsize::new(0);
+    /// The loads that run, and the count of the objects that the last load left.
+    static LOADING: AtomicUsize = AtomicUsize::new(0);
+    static PASSED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Runs `open`, which loads a library, and points each import of `environ` of the new objects to the page. An
+    /// initializer runs inside the load, before that. So the variable of the C library names the array of the page then.
+    pub(crate) fn watched(open: impl FnOnce() -> *mut c_void) -> *mut c_void {
+        let page = match PAGE.compare_exchange(0, NONE, AcqRel, Acquire) {
+            Ok(_) => {
+                let page = page().unwrap_or(NONE);
+                PAGE.store(page, Release);
+                page
+            }
+            Err(page) => page,
+        };
+        if page == NONE {
+            return open();
+        }
+        let copy: *mut *const c_char = ptr::with_exposed_provenance_mut(page + 8);
+        // SAFETY: the C library defines the variable. A thread that reads it gets one of the two arrays.
+        let variable = unsafe { AtomicPtr::from_ptr((&raw mut super::environ).cast::<*mut *const c_char>()) };
+        LOADING.fetch_add(1, AcqRel);
+        variable.store(copy, Release);
+        let library = open();
+        if LOADING.fetch_sub(1, AcqRel) == 1 {
+            let array = ptr::with_exposed_provenance_mut(ARRAY.load(Acquire));
+            // A `setenv` during the load made another array, which stays.
+            _ = variable.compare_exchange(copy, array, AcqRel, Relaxed);
+        }
+        let (mut count, passed) = (0, PASSED.load(Acquire).max(super::START.load(Relaxed)));
+        walk(|info| {
+            count += 1;
+            let object = info.object();
+            // SAFETY: the object is loaded, so it maps its dynamic section and the tables that it names.
+            if count > passed && object.dynamic != 0 && unsafe { lists(object.base, object.dynamic) } == Some(true) {
+                let len = page_size();
+                let down = |at: usize| at & !(len - 1);
+                // The loader makes no part of a page read-only.
+                let fixed = |at: usize| {
+                    info.headers().iter().any(|header| {
+                        let start = info.base.wrapping_add(size(header, 16));
+                        word(header, 0) == PT_GNU_RELRO && (start..down(start + size(header, 40))).contains(&at)
+                    })
+                };
+                // SAFETY: as above. The loader made each fixed word of the table read-only after it set it.
+                unsafe {
+                    imports(&object, |word| {
+                        let start = ptr::with_exposed_provenance_mut(down(word.addr()));
+                        let fixed = fixed(word.addr());
+                        if !fixed || mprotect(start, len, super::PROT_READ_WRITE) == 0 {
+                            *word = page;
+                            if fixed {
+                                mprotect(start, len, PROT_READ);
+                            }
+                        }
+                    });
+                }
+            }
+            false
+        });
+        PASSED.store(count, Release);
+        library
+    }
+
+    const PROT_READ: c_int = 1;
+
+    fn page_size() -> usize {
+        const AT_PAGESZ: core::ffi::c_ulong = 6;
+        // SAFETY: `getauxval` has no precondition.
+        usize::try_from(unsafe { super::getauxval(AT_PAGESZ) }).unwrap_or(4096)
+    }
+
+    /// Makes the page: a private map of a file, which the process maps in when it touches it. Its lock keeps it there
+    /// under memory pressure. `None` for musl, which has no proof of it, for an array that the page does not hold, and for
+    /// a kernel that refuses a call or does not tell what the process touched.
+    fn page() -> Option<usize> {
+        #[cfg(target_arch = "x86_64")]
+        const CALLS: [c_long; 2] = [319, 325];
+        #[cfg(target_arch = "aarch64")]
+        const CALLS: [c_long; 2] = [279, 284];
+        const MFD_CLOEXEC: usize = 1;
+        const MLOCK_ONFAULT: usize = 1;
+        const MAP_PRIVATE: c_int = 2;
+        type Syscall = unsafe extern "C" fn(c_long, ...) -> c_long;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: each caller gives the arguments of the kernel call `number`.
+        let kernel = |number, [a, b, c]: [usize; 3]| unsafe {
+            super::call(&NEXT, c"syscall", -1, |next: Syscall| next(number, a, b, c))
+        };
+        // SAFETY: the C library defines the variable.
+        let array = unsafe { super::environ };
+        let (len, bytes) = (page_size(), (super::entries(array).count() + 1) * 8);
+        if cfg!(subrosa_musl) || array.is_null() || bytes + 8 > len {
+            return None;
+        }
+        let file = c_int::try_from(kernel(CALLS[0], [c"environ".as_ptr().addr(), MFD_CLOEXEC, 0])).ok()?;
+        if file < 0 {
+            return None;
+        }
+        // SAFETY: `array` holds `bytes` bytes, and the map is of the file that this function made.
+        let page = unsafe {
+            let written = pwrite(file, (&raw const array).cast(), 8, 0) == 8
+                && usize::try_from(pwrite(file, array.cast(), bytes, 8)) == Ok(bytes);
+            let page = super::mmap(ptr::null_mut(), len, super::PROT_READ_WRITE, MAP_PRIVATE, file, 0);
+            super::real::close(file);
+            if !written || page.addr() == usize::MAX {
+                return None;
+            }
+            page.expose_provenance()
+        };
+        ARRAY.store(array.expose_provenance(), Release);
+        let locked = kernel(CALLS[1], [page, len, MLOCK_ONFAULT]) == 0;
+        (locked && touched(page) == Some(false) && touched((&raw const len).addr()) == Some(true)).then_some(page)
+    }
+
+    /// Whether the process touched the page of memory at `at`: its entry of the kernel is present, or it names a page that
+    /// moves. `None` when the kernel does not tell.
+    fn touched(at: usize) -> Option<bool> {
+        // SAFETY: the path ends with a NUL byte.
+        let file = unsafe { super::real::open(c"/proc/self/pagemap".as_ptr(), super::O_CLOEXEC, 0) };
+        if file < 0 {
+            return None;
+        }
+        let mut entry = [0; 8];
+        let told = read(file, &mut entry, (at / page_size() * 8) as u64);
+        // SAFETY: this function opened the file.
+        unsafe { super::real::close(file) };
+        told.then(|| long(&entry, 0) >> 62 != 0)
+    }
+
+    /// The environment that `execv` and `execvp` give. The child of a fork can write it into the variable of its library
+    /// first, as `Command` of std does, and the C library then has the array from before.
+    pub(crate) fn inherited() -> *const *const c_char {
+        let page = PAGE.load(Acquire);
+        // SAFETY: the C library defines the variable.
+        let array = unsafe { super::environ };
+        if page > NONE && array.addr() == ARRAY.load(Acquire) && touched(page) == Some(true) {
+            // SAFETY: the first word of the page is the variable of the later objects.
+            return unsafe { *ptr::with_exposed_provenance::<*const *const c_char>(page) };
+        }
+        array
+    }
+
+    /// The C library changed the environment, and can have moved its array. The page takes the array, which touches it.
+    pub(crate) fn moved() {
+        let page = PAGE.load(Acquire);
+        if page > NONE {
+            // SAFETY: as in `inherited`.
+            unsafe {
+                ARRAY.store(super::environ.expose_provenance(), Release);
+                *ptr::with_exposed_provenance_mut(page) = super::environ;
+            }
+        }
+    }
+
+    /// Gives `each` each word of `object` that the loader set to the address of a name of [`ENVIRON`].
+    ///
+    /// # Safety
+    ///
+    /// The object maps its dynamic section, and each table that the section names.
+    unsafe fn imports(object: &Object, mut each: impl FnMut(*mut usize)) {
+        // SAFETY: the caller gives the object.
+        let Some(tables) = (unsafe { tables(object.base, object.dynamic) }) else {
+            return;
+        };
+        // SAFETY: the table of the relocations holds `relocations.1` bytes.
+        for relocation in unsafe { at(tables.relocations.0, tables.relocations.1) }
+            .as_chunks::<24>()
+            .0
+        {
+            let index = word(relocation, 12) as usize;
+            if index != 0 && tables.environ(index) {
+                each(ptr::with_exposed_provenance_mut(
+                    object.base.wrapping_add(size(relocation, 0)),
+                ));
+            }
+        }
+    }
+
     /// Whether the loaded object at `base` with the dynamic section `dynamic` imports a name of [`ENVIRON`]. `None` for
     /// one that needs a library outside the C runtime, or that has no GNU hash table.
     ///
@@ -3338,50 +3553,77 @@ mod elf {
     ///
     /// The object maps its dynamic section at `dynamic`, and each table that the section names.
     unsafe fn lists(base: usize, dynamic: usize) -> Option<bool> {
-        // SAFETY: the caller gives the section.
-        let entries = unsafe { section(dynamic) };
-        let [mut strings, mut symbols, mut table] = [0; 3];
-        for entry in entries {
-            // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
-            let value = size(entry, 8);
-            let value = if value < base { value.wrapping_add(base) } else { value };
-            match long(entry, 0) {
-                DT_STRTAB => strings = value,
-                DT_SYMTAB => symbols = value,
-                DT_GNU_HASH => table = value,
-                _ => {}
-            }
-        }
-        if strings == 0 || symbols == 0 || table == 0 {
-            return None;
-        }
-        // Whether the name at `text` of the string table starts with `start`.
-        let starts = |text: usize, start: &[u8]| {
-            (start.iter().enumerate()).all(|(at, &byte)| {
-                // SAFETY: each name of the string table ends with a NUL byte, so the comparison stops at the first byte
-                // that differs, at the latest at that NUL byte.
-                let found = unsafe { self::at(text + at, 1) };
-                found == [byte]
-            })
-        };
+        // SAFETY: the caller gives the object.
+        let (tables, entries) = unsafe { (tables(base, dynamic)?, section(dynamic)) };
         // The value of a needed library is an offset in the string table, which no loader changes.
         if (entries.iter().filter(|entry| long(*entry, 0) == DT_NEEDED))
-            .any(|entry| !RUNTIME.iter().any(|runtime| starts(strings + size(entry, 8), runtime)))
+            .any(|entry| !RUNTIME.iter().any(|runtime| tables.starts(size(entry, 8), runtime)))
         {
             return None;
         }
         // The GNU hash table holds each defined symbol from its first index on. Each symbol before it is undefined: an
         // import.
         // SAFETY: the table starts with its four words.
-        let first = word(unsafe { at(table, 16) }, 4) as usize;
-        Some((1..first).any(|index| {
-            // SAFETY: the symbol table holds each symbol below the first of the hash table.
-            let symbol = unsafe { at(symbols + SYMBOL * index, SYMBOL) };
-            symbol[6..8] == [0, 0]
-                && ENVIRON
-                    .iter()
-                    .any(|name| starts(strings + word(symbol, 0) as usize, name))
-        }))
+        let first = word(unsafe { at(tables.hash, 16) }, 4) as usize;
+        Some((1..first).any(|index| tables.environ(index)))
+    }
+
+    /// The addresses of the tables of a loaded object: its strings, its symbols, its GNU hash table, and its relocations
+    /// with their bytes.
+    struct Tables {
+        strings: usize,
+        symbols: usize,
+        hash: usize,
+        relocations: (usize, usize),
+    }
+
+    /// The tables of the loaded object at `base` with the dynamic section `dynamic`. `None` for one with no GNU hash
+    /// table.
+    ///
+    /// # Safety
+    ///
+    /// The object maps its dynamic section at `dynamic`, and each table that the section names.
+    unsafe fn tables(base: usize, dynamic: usize) -> Option<Tables> {
+        let [mut strings, mut symbols, mut hash, mut relocations, mut bytes] = [0; 5];
+        // SAFETY: the caller gives the section.
+        for entry in unsafe { section(dynamic) } {
+            // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
+            let value = size(entry, 8);
+            let address = if value < base { value.wrapping_add(base) } else { value };
+            match long(entry, 0) {
+                DT_STRTAB => strings = address,
+                DT_SYMTAB => symbols = address,
+                DT_GNU_HASH => hash = address,
+                DT_RELA => relocations = address,
+                DT_RELASZ => bytes = value,
+                _ => {}
+            }
+        }
+        (strings != 0 && symbols != 0 && hash != 0).then_some(Tables {
+            strings,
+            symbols,
+            hash,
+            relocations: (relocations, if relocations == 0 { 0 } else { bytes }),
+        })
+    }
+
+    impl Tables {
+        /// Whether the name at `text` of the string table starts with `start`.
+        fn starts(&self, text: usize, start: &[u8]) -> bool {
+            (start.iter().enumerate()).all(|(at, &byte)| {
+                // SAFETY: each name of the string table ends with a NUL byte, so the comparison stops at the first byte
+                // that differs, at the latest at that NUL byte.
+                let found = unsafe { self::at(self.strings + text + at, 1) };
+                found == [byte]
+            })
+        }
+
+        /// Whether the symbol `index` is an import of a name of [`ENVIRON`].
+        fn environ(&self, index: usize) -> bool {
+            // SAFETY: each caller takes the index from a table of the object, and the symbol table holds it.
+            let symbol = unsafe { at(self.symbols + SYMBOL * index, SYMBOL) };
+            symbol[6..8] == [0, 0] && ENVIRON.iter().any(|name| self.starts(word(symbol, 0) as usize, name))
+        }
     }
 
     /// The entries of the dynamic section at `dynamic`, without the null entry that ends them.
@@ -3403,6 +3645,9 @@ mod elf {
     ///
     /// The object maps the bytes, and keeps them while the slice lives.
     unsafe fn at<'a>(address: usize, len: usize) -> &'a [u8] {
+        if len == 0 {
+            return &[];
+        }
         // SAFETY: as the caller gives.
         unsafe { core::slice::from_raw_parts(ptr::with_exposed_provenance(address), len) }
     }
@@ -5606,7 +5851,7 @@ unsafe extern "C" fn execve(path: *const c_char, argv: *const *const c_char, env
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn execv(path: *const c_char, argv: *const *const c_char) -> c_int {
     // SAFETY: the caller keeps the contract of `execv`, and the process environment is a terminated vector.
-    replace(path, argv, environment(), false, |path, argv, env| unsafe {
+    replace(path, argv, inherited(), false, |path, argv, env| unsafe {
         real::execve(path, argv, env)
     })
 }
@@ -5615,7 +5860,7 @@ unsafe extern "C" fn execv(path: *const c_char, argv: *const *const c_char) -> c
 #[unsafe(no_mangle)]
 unsafe extern "C" fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int {
     // SAFETY: the caller keeps the contract of `execvp`, and the process environment is a terminated vector.
-    replace(file, argv, environment(), true, |file, argv, env| unsafe {
+    replace(file, argv, inherited(), true, |file, argv, env| unsafe {
         real::execvpe(file, argv, env)
     })
 }
@@ -5699,14 +5944,26 @@ unsafe extern "C" fn _Exit(status: c_int) -> ! {
 
 // Libraries. The loader maps each library of `dlopen` through calls that it makes itself, which no hook sees.
 
+/// The next `dlopen`, or null and the library that [`loading`] loaded.
+#[repr(C)]
+struct Loading {
+    next: *const c_void,
+    library: *mut c_void,
+}
+
 /// Records what `dlopen` loads for `name` with `flags`, before the load. A path names its library. Loader-searched
 /// names cause gaps unless the library is already loaded. Includes names without `/` and macOS `@rpath`,
-/// `@loader_path`, or `@executable_path` prefixes. Gives the next `dlopen`.
-unsafe extern "C" fn loading(name: *const c_char, flags: c_int) -> *const c_void {
+/// `@loader_path`, or `@executable_path` prefixes. On Linux it loads a path itself (`elf::watched`), unless the path
+/// names a directory of the caller (`$ORIGIN`).
+unsafe extern "C" fn loading(name: *const c_char, flags: c_int) -> Loading {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let jump = |next| Loading {
+        next,
+        library: ptr::null_mut(),
+    };
     // SAFETY: the type is that of `dlopen`.
     let Some(open) = (unsafe { next::<Dlopen>(&NEXT, c"dlopen") }) else {
-        return loads_nothing as *const c_void;
+        return jump(loads_nothing as *const c_void);
     };
     if !name.is_null() && flags & RTLD_NOLOAD == 0 && tracing().is_some() {
         // SAFETY: the name ends with a NUL byte.
@@ -5714,6 +5971,14 @@ unsafe extern "C" fn loading(name: *const c_char, flags: c_int) -> *const c_void
         LOADS.store(true, Relaxed);
         if bytes.contains(&b'/') && !(cfg!(target_os = "macos") && bytes.first() == Some(&b'@')) {
             path_event(b'R', AT_FDCWD, name);
+            #[cfg(target_os = "linux")]
+            if !bytes.contains(&b'$') {
+                return Loading {
+                    next: ptr::null(),
+                    // SAFETY: the caller keeps the contract of `dlopen`.
+                    library: elf::watched(|| unsafe { open(name, flags) }),
+                };
+            }
         } else {
             // SAFETY: a load with `RTLD_NOLOAD` only finds a library that the process has.
             let found = unsafe { open(name, RTLD_LAZY | RTLD_NOLOAD) };
@@ -5725,7 +5990,7 @@ unsafe extern "C" fn loading(name: *const c_char, flags: c_int) -> *const c_void
             }
         }
     }
-    open as *const c_void
+    jump(open as *const c_void)
 }
 
 /// The next `dlclose`. Before glibc 2.34 it is in `libdl.so.2`, which only a process that calls `dlopen` needs.
@@ -5749,7 +6014,9 @@ unsafe extern "C" fn loads_nothing(_: *const c_char, _: c_int) -> *mut c_void {
 }
 
 // The loader searches the paths of the image that calls `dlopen`, which it finds from the address that the call returns
-// to. So each shim records the load with `loading`, then jumps to the next `dlopen`, and keeps that address.
+// to. So each shim records the load with `loading`, then jumps to the next `dlopen`, and keeps that address. For a path,
+// the loader takes only a `DT_RPATH` of that image from it, for the libraries that the new one needs. `loading` can load
+// a path without it.
 
 #[cfg(target_arch = "x86_64")]
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
@@ -5763,7 +6030,12 @@ unsafe extern "C" fn dlopen() {
         "add rsp, 8",
         "pop rsi",
         "pop rdi",
+        "test rax, rax",
+        "jz 2f",
         "jmp rax",
+        "2:",
+        "mov rax, rdx",
+        "ret",
         loading = sym loading,
     );
 }
@@ -5778,9 +6050,14 @@ unsafe extern "C" fn dlopen() {
         "stp x0, x1, [sp, #16]",
         "bl {loading}",
         "mov x16, x0",
+        "mov x17, x1",
         "ldp x0, x1, [sp, #16]",
         "ldp x29, x30, [sp], #32",
+        "cbz x16, 2f",
         "br x16",
+        "2:",
+        "mov x0, x17",
+        "ret",
         loading = sym loading,
     );
 }
@@ -6065,6 +6342,32 @@ mod glibc {
         made, mode, real::Open, record, recvfrom, recvmmsg, recvmsg, removed, reopened, replace, scanned, served_open,
         set_errno, socket, stat_call, stat_flags, stat_relative, stat_result, tracing,
     };
+
+    /// The calls that change the environment, which can move its array ([`super::elf::moved`]).
+    macro_rules! changes {
+        ($($name:ident($($argument:ident: $type:ty),*);)+) => {
+            $(#[unsafe(no_mangle)]
+            unsafe extern "C" fn $name($($argument: $type),*) -> c_int {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                const NAME: &CStr = match CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()) {
+                    Ok(name) => name,
+                    Err(_) => panic!(),
+                };
+                // SAFETY: the type is that of the function, and the caller keeps its contract.
+                let result = unsafe {
+                    call(&NEXT, NAME, -1, |next: unsafe extern "C" fn($($type),*) -> c_int| next($($argument),*))
+                };
+                super::elf::moved();
+                result
+            })+
+        };
+    }
+    changes! {
+        setenv(name: *const c_char, value: *const c_char, replace: c_int);
+        unsetenv(name: *const c_char);
+        putenv(text: *mut c_char);
+        clearenv();
+    }
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
     type AtFlags = unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int;

@@ -7321,12 +7321,13 @@ fn a_test_run_takes_its_entropy_from_the_stream_of_its_seed() {
 }
 
 /// Contract (`tracer/src/unix.rs`): between a copy of a process and its exec, no hook waits for a lock of the loader.
-/// The record keeps what the copy asked, and what the libraries that the image loaded can read. The fixture
+/// The record keeps what the copy asked, and what the libraries that the image loaded read. The fixture
 /// `tests/fixtures/tracer/copies.rs` copies itself while a thread holds that lock. No thread releases the lock in the
 /// copy, so a hook that takes it there never returns. Catches three walks of the loaded objects in a copy: the lookup of
 /// the next definition (`chdir`), the check for later objects (`procfs`), and the scan of those before an exec (`exec`).
 /// Also catches a scan that a copy leaves out, or that marks each library. The child of a `clone3` runs no handler of a
-/// fork, and writes into the record of the image. Oracle: the text of the two libraries, of which one reads `environ`.
+/// fork, and writes into the record of the image. Oracle: the text of the two libraries, of which one lists the
+/// environment when the copy calls it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_copy_of_a_process_waits_for_no_lock_of_the_loader() {

@@ -11,7 +11,7 @@ use crate::{
     exec::{
         Feed,
         action::Stop,
-        reuse::{self, Decision, Origin, Reason},
+        reuse::{self, Decision, Origin, Reason, Why},
         trace,
     },
     model::hash::FastSet,
@@ -97,16 +97,16 @@ impl Lone<'_> {
     fn ended(&self, at: usize, ran: Ran, decision: Option<&Decision>) -> One {
         let settings = self.of(at);
         let decision = decision.cloned().map(|mut decision| {
-            if let Some(reason) = ran.reason.filter(|_| ran.flaky.is_none()) {
-                decision.result = reason;
+            if let Some(why) = ran.why.filter(|_| ran.flaky.is_none()) {
+                decision.end(why);
                 if ran.key.is_none() && ran.case == Case::Passed && matches!(ran.status, Ok(Status::Exited(0))) {
                     decision.launch = self.firsts[at];
                 }
             }
             let left = history::left(ran.key, ran.case, &decision, self.records[at]);
-            let unsteady = |before: &Recorded| ran.case == Case::Passed && before.unsteady(left, ran.case);
+            let unsteady = |before: &Recorded| ran.case == Case::Passed && before.unsteady(left.as_ref(), ran.case);
             if ran.flaky.is_some() || self.records[at].is_some_and(unsteady) {
-                decision.result = Reason::Flaky;
+                decision.end((Reason::Flaky, None));
             }
             decision
         });
@@ -543,7 +543,7 @@ pub(super) struct Ran {
     leaked: bool,
     /// The full key of its last run, when that run was traced and its trace can key it.
     key: Option<B3>,
-    reason: Option<Reason>,
+    why: Option<Why>,
     entropy: Option<Entropy>,
     status: Result<Status, Diagnostic>,
     duration: Duration,
@@ -562,7 +562,7 @@ impl Ran {
             flaky: None,
             leaked: false,
             key: None,
-            reason: None,
+            why: None,
             entropy: None,
             status,
             duration: Duration::ZERO,
@@ -764,14 +764,14 @@ async fn attempts_alone(
         if let (Some((traced, first)), Some((records, _)), false) = (traced, run, stopped) {
             let passed = ran.case == Case::Passed && ran.flaky.is_none() && matches!(ran.status, Ok(Status::Exited(0)));
             let micros = crate::sys::rt::micros(ran.duration);
-            let (keyed, host, reason) = keyed(
+            let (keyed, host, why) = keyed(
                 (runtime, &store, lone.inputs),
                 (traced, first, records),
                 (passed, micros, ran.leaked, verified.map(|(origin, _)| origin.key)),
                 (started, temporary),
             )
             .await;
-            ran.reason = Some(reason);
+            ran.why = Some(why);
             ran.key = keyed.as_ref().ok().map(|(key, _)| *key);
             fresh = Some(keyed.map(|(_, observed)| observed));
             ran.entropy = seed.map(|seed| Entropy { seed, failed, host });
@@ -784,9 +784,9 @@ async fn attempts_alone(
                     Fresh::Failed
                 },
                 inputs: fresh
-                    .unwrap_or(Err(Reason::Untraced))
+                    .unwrap_or(Err((Reason::Untraced, None)))
                     .map(|now| reuse::differences(was, &now))
-                    .map_err(|reason| reason.label().to_owned()),
+                    .map_err(reuse::said),
                 first: earlier.unwrap_or_else(|error| {
                     ran.status = Err(error);
                     [None, None]
@@ -869,7 +869,7 @@ impl Verifying {
     /// does each case of a first process that ended with another status than 0 while no case failed: the pass of the
     /// record ended with 0. A case with no line of the fresh run differed too, and fails. Then the record goes, so that
     /// it grants no later reuse.
-    pub(super) async fn end(self, runtime: &rt::Context, fresh: Result<Observed, Reason>, tested: &mut Tested) {
+    pub(super) async fn end(self, runtime: &rt::Context, fresh: Result<Observed, Why>, tested: &mut Tested) {
         let Self {
             origin,
             observed,
@@ -878,9 +878,7 @@ impl Verifying {
             earlier,
             ended,
         } = self;
-        let inputs = fresh
-            .map(|now| reuse::differences(&observed, &now))
-            .map_err(|reason| reason.label().to_owned());
+        let inputs = (fresh.map(|now| reuse::differences(&observed, &now))).map_err(reuse::said);
         // The status of the last process decides before a failed keep of the first output takes its place.
         let clean = matches!(tested.status, Ok(Status::Exited(0)));
         let first = earlier.unwrap_or_else(|error| {
@@ -949,23 +947,23 @@ impl Tree {
         ended: Option<Status>,
     ) -> (
         (Option<B3>, Option<Entropy>),
-        Reason,
-        Result<Observed, Reason>,
+        Why,
+        Result<Observed, Why>,
         Option<PathBuf>,
     ) {
-        let (tree, reason, observed) = match (&self.trace, self.last, &self.temporary, ended) {
+        let (tree, why, observed) = match (&self.trace, self.last, &self.temporary, ended) {
             (Some((traced, first, _)), Some((records, seed, started)), Some(temporary), Some(_)) => {
                 let held = (traced, *first, records);
-                let (keyed, host, reason) = keyed((runtime, store, inputs), held, ran, (started, temporary)).await;
+                let (keyed, host, why) = keyed((runtime, store, inputs), held, ran, (started, temporary)).await;
                 let entropy = seed.map(|seed| Entropy {
                     seed,
                     failed: None,
                     host,
                 });
                 let key = keyed.as_ref().ok().map(|(key, _)| *key);
-                ((key, entropy), reason, keyed.map(|(_, observed)| observed))
+                ((key, entropy), why, keyed.map(|(_, observed)| observed))
             }
-            _ => ((None, None), Reason::Untraced, Err(Reason::Untraced)),
+            _ => ((None, None), (Reason::Untraced, None), Err((Reason::Untraced, None))),
         };
         let kept = match self.temporary {
             Some(temporary) => {
@@ -974,7 +972,7 @@ impl Tree {
             }
             None => None,
         };
-        (tree, reason, observed, kept)
+        (tree, why, observed, kept)
     }
 }
 
@@ -1011,30 +1009,30 @@ pub(super) async fn start(
     result
 }
 
-/// Only a result with complete input evidence can enter the result store.
+/// Only a result with complete input evidence can enter the result store. Else this says why.
 async fn keyed(
     (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
     (traced, first, records): (&reuse::Traced, B3, Records),
     (passed, micros, leaked, verifying): (bool, u64, bool, Option<B3>),
     (started, temporary): (i64, &Path),
-) -> (Result<(B3, Observed), Reason>, bool, Reason) {
+) -> (Result<(B3, Observed), Why>, bool, Why) {
     let trace = observed_tree(runtime, traced, records, (started, temporary)).await;
     let host = trace.entropy;
-    if let Some(policy) = traced.forced {
-        return (Err(policy), host, policy);
-    }
-    let reason = reuse::reason(&trace, leaked).unwrap_or(Reason::Eligible);
-    match reason {
+    let why = match traced.forced {
+        Some(policy) => (policy, None),
+        None => reuse::why(&trace, leaked).unwrap_or((Reason::Eligible, None)),
+    };
+    match why.0 {
         Reason::Eligible => {}
         Reason::Clock | Reason::Entropy if passed => {}
-        _ => return (Err(reason), host, reason),
+        _ => return (Err(why.clone()), host, why),
     }
     let held = (runtime, store, &traced.operation);
     let key = inputs
-        .record(held, (first, trace, verifying), (started, micros, passed, reason))
+        .record(held, (first, trace, verifying), (started, micros, passed, why.0))
         .await;
-    let reason = key.as_ref().err().copied().unwrap_or(reason);
-    (key, host, reason)
+    let why = key.as_ref().err().cloned().unwrap_or(why);
+    (key, host, why)
 }
 
 /// SR5069: the case `unit` ran out of memory with no more room alone, at the peak `peak` in bytes: at the action
@@ -1164,7 +1162,7 @@ pub(super) async fn compare(
         let (status, expected) = if pair { (0, Case::Passed) } else { (101, Case::Failed) };
         if result.status != Status::Exited(status)
             || result.memory.oom
-            || reuse::reason(&trace, result.leaked).is_some()
+            || reuse::why(&trace, result.leaked).is_some()
             || !outcomes(&mut cases, &result)
             || cases.iter().any(|(_, outcome)| *outcome != expected)
         {

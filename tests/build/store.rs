@@ -2486,7 +2486,7 @@ fn sr_clean_drops_the_roots_of_its_workspace() {
 const PLACED: usize = if cfg!(windows) { 2 } else { 1 };
 
 /// The entries of `target/debug/deps/` of the workspace at `root`, where a test binary runs, by name.
-fn deps(root: &Path) -> Vec<String> {
+pub(super) fn deps(root: &Path) -> Vec<String> {
     let mut names: Vec<String> = (fs::read_dir(root.join("target/debug/deps"))
         .into_iter()
         .flatten()

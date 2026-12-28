@@ -605,6 +605,11 @@ impl CaseReport<'_> {
             Case::Passed => self.decision.result,
         }
     }
+
+    /// What ended the reuse of its pass. It says nothing about a failure.
+    pub(crate) fn cause(&self) -> Option<&str> {
+        (self.decision.cause.as_deref()).filter(|_| self.outcome == Case::Passed)
+    }
 }
 
 impl Tested {
@@ -1929,7 +1934,8 @@ async fn remember(
             continue;
         };
         if *outcome == Case::Passed && line.flaky() {
-            tested.decisions.get_mut(at).unwrap_or(&mut tested.decision).result = Reason::Flaky;
+            let decision = tested.decisions.get_mut(at).unwrap_or(&mut tested.decision);
+            decision.end((Reason::Flaky, None));
         }
     }
     let payload = history.bytes();

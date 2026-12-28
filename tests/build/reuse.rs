@@ -8,6 +8,7 @@ use super::json::Json;
 use super::link_dir;
 use super::pinned;
 use super::records;
+use super::store::deps;
 use std::fs;
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -227,7 +228,7 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     // The note holds its key, its payload, then the BLAKE3 of both. A case of the payload starts 63 bytes before its
     // name with its outcome (0 passed, 1 failed), then its flags, whose bit 0 marks it flaky.
     let named = [&11_u32.to_le_bytes()[..], b"reads_input"].concat();
-    let (note, at) = (fs::read_dir(scratch.0.join("store/history-v5")).unwrap().flatten())
+    let (note, at) = (fs::read_dir(scratch.0.join("store/history-v6")).unwrap().flatten())
         .find_map(|entry| {
             let at = fs::read(entry.path())
                 .unwrap()
@@ -2560,6 +2561,14 @@ fn changing() {
             let decision = case.get("reuse");
             assert_eq!(*case.get("reused"), Json::Null, "{text}");
             assert_eq!(decision.get("result").text(), result, "{text}");
+            // A run with no trace keeps the cause of the last one. A failure and a saved pass have none.
+            let program = &deps(&scratch.0)[0];
+            let cause = match result {
+                "external-write" => format!("`{program}` wrote `util/outside`"),
+                "external-socket" | "untraced" => format!("`{program}` opened a socket"),
+                _ => String::new(),
+            };
+            assert_eq!(decision.get("cause").text(), cause, "{text}");
             if matches!(result, "untraced" | "failed") {
                 assert_eq!(decision.get("execution").text(), "untraced", "{text}");
                 assert_eq!(decision.get("recorded").text(), "external-socket", "{text}");
@@ -3038,7 +3047,8 @@ fn a_case_that_kills_and_waits_for_its_child_reuses_the_pass() {
     assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
 }
 
-/// An empty process group does not cover a live child in another group. Its unfinished trace must exclude reuse.
+/// An empty process group does not cover a live child in another group. Its unfinished trace must exclude reuse, and
+/// `sr why reuse` names the program. With only the reason, a user cannot find which program to wait for.
 #[cfg(unix)]
 #[test]
 fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
@@ -3050,7 +3060,16 @@ fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(explain(&scratch, "parent").get("result").text(), "incomplete-trace");
+    let why = explain(&scratch, "parent");
+    assert_eq!(why.get("result").text(), "incomplete-trace");
+    let cause = format!("`{}` ended before its record", deps(&scratch.0)[0]);
+    assert_eq!(why.get("cause").text(), cause);
+    let human = scratch.sr(&["why", "reuse", "test:parent"]);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.ends_with(&format!("Incomplete trace\n  Cause      {cause}\n")),
+        "{text}"
+    );
 }
 
 /// A cleared environment reaches the system program exactly. A system program without
@@ -3248,7 +3267,7 @@ fn a_changed_fixture_restores_reuse_and_verification_without_a_new_binary() {
     assert_eq!(run(&[]), reused);
     // History stores the 32-byte result key 44 bytes before the case name.
     let path = scratch.0.join("store");
-    let files = fs::read_dir(path.join("history-v5")).unwrap();
+    let files = fs::read_dir(path.join("history-v6")).unwrap();
     let (history, note) = files
         .map(|entry| entry.unwrap().path())
         .map(|path| (path.clone(), fs::read(path).unwrap()))
@@ -3389,7 +3408,7 @@ fn a_clock_a_listener_and_a_child_have_independent_decisions() {
         explain(&scratch, "reads_clock").get("previous").text(),
         "realtime-clock"
     );
-    fs::remove_dir_all(scratch.0.join("store/history-v5")).unwrap();
+    fs::remove_dir_all(scratch.0.join("store/history-v6")).unwrap();
     assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
 }
 

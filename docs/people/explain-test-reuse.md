@@ -5,6 +5,7 @@ Inspect the last recorded test run before another terminal replaces it.
 1. In the same workspace, run `sr why reuse`. Look for a group of tests with the same changed inputs.
 2. For one test, run `sr why reuse test:NAME`. Replace `NAME` with the exact test name.
    Read `Previous` to see why the test ran. Read `Result` to see if Subrosa can reuse the result.
+   `Cause` names the program, path or address that prevents reuse.
 3. For environment changes, look for added, removed or changed variable names. Subrosa never prints their values here.
 
 On Linux, tests can read the whole environment. A changed variable can invalidate a pass even when the code stays the same.

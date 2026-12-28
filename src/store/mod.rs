@@ -1098,7 +1098,7 @@ const LOG_NOTES: &str = "logs-v1";
 
 const LIST_NOTES: &str = "lists-v1";
 
-const HISTORY_NOTES: &str = "history-v5";
+const HISTORY_NOTES: &str = "history-v6";
 const ENVIRONMENT_NOTES: &str = "test-env-v1";
 pub(crate) const ENVIRONMENT_BOUND: usize = 1 << 20;
 

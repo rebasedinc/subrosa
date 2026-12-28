@@ -144,6 +144,22 @@ reasons! {
 /// Names added, removed and changed, in that order. A common miss shares these lists across cases.
 pub(crate) type Changes = [Vec<String>; 3];
 
+/// A reason, with what the trace names as its cause: a program, a path or an address.
+pub(super) type Why = (Reason, Option<Arc<str>>);
+
+/// `why` in words.
+pub(super) fn said((reason, cause): Why) -> String {
+    match cause {
+        Some(cause) => format!("{}: {cause}", reason.label()),
+        None => reason.label().to_owned(),
+    }
+}
+
+/// Why a test that needs a trace runs with none.
+pub(super) fn untraced() -> Why {
+    (Reason::Incomplete, Some("subrosa could not start its tracer".into()))
+}
+
 /// What qualified before execution, why a process ran, and what the new outcome permits.
 #[derive(Clone, Debug)]
 pub(crate) struct Decision {
@@ -154,10 +170,20 @@ pub(crate) struct Decision {
     pub(crate) execution: Reason,
     pub(crate) result: Reason,
     pub(crate) input: Option<Box<str>>,
+    /// The cause of `result`, or that of `recorded` when no trace replaced it.
+    pub(super) cause: Option<Arc<str>>,
     pub(crate) changes: Option<Arc<Changes>>,
 }
 
 impl Decision {
+    /// The outcome of the execution permits what `why` says. A run with no trace keeps the cause of the last one.
+    pub(super) fn end(&mut self, (result, cause): Why) {
+        self.result = result;
+        if result != Reason::Untraced {
+            self.cause = cause;
+        }
+    }
+
     pub(super) fn forced(reason: Reason) -> Self {
         Self {
             launch: None,
@@ -166,6 +192,7 @@ impl Decision {
             execution: reason,
             result: reason,
             input: None,
+            cause: None,
             changes: None,
         }
     }
@@ -178,6 +205,7 @@ impl Decision {
             execution: reason,
             result: Reason::Untraced,
             input,
+            cause: None,
             changes: None,
         }
     }
@@ -191,10 +219,10 @@ impl From<Reason> for Decision {
 
 /// History names either a full result or a launch that passed without a result.
 /// Only a full result can supply a pass or attest to any input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Key {
     Saved(B3),
-    Launch { first: B3, reason: Reason, repeated: bool },
+    Launch { first: B3, why: Why, repeated: bool },
 }
 
 /// One lookup for a case, a shared process or a rustdoc list.
@@ -225,21 +253,22 @@ pub struct Origin {
 }
 
 /// A leak takes precedence over a clock read. Only complete input evidence can enter the result store.
-pub(super) fn reason(trace: &trace::Trace, leaked: bool) -> Option<Reason> {
+pub(super) fn why(trace: &trace::Trace, leaked: bool) -> Option<Why> {
     if leaked {
-        return Some(Reason::Leak);
+        return Some((Reason::Leak, None));
     }
-    match &trace.purity {
-        Purity::Impure(_) if trace.drifted(&[]).is_some() => Some(Reason::Drift),
-        Purity::Impure(_) if trace.missing_child => Some(Reason::Child),
-        Purity::Impure(_) => Some(Reason::Incomplete),
-        Purity::Local(_) if trace.external_socket => Some(Reason::Network),
-        Purity::Local(_) => Some(Reason::Write),
-        Purity::ToolBound => Some(Reason::Child),
-        Purity::Tracked if trace.clock => Some(Reason::Clock),
-        Purity::Tracked if trace.entropy => Some(Reason::Entropy),
-        Purity::Tracked => None,
-    }
+    let (reason, cause) = match &trace.purity {
+        Purity::Impure(cause) if trace.drifted(&[]).is_some() => (Reason::Drift, Some(cause)),
+        Purity::Impure(cause) if trace.missing_child => (Reason::Child, Some(cause)),
+        Purity::Impure(cause) => (Reason::Incomplete, Some(cause)),
+        Purity::Local(cause) if trace.external_socket => (Reason::Network, Some(cause)),
+        Purity::Local(cause) => (Reason::Write, Some(cause)),
+        Purity::ToolBound => (Reason::Child, None),
+        Purity::Tracked if trace.clock => (Reason::Clock, None),
+        Purity::Tracked if trace.entropy => (Reason::Entropy, None),
+        Purity::Tracked => return None,
+    };
+    Some((reason, cause.map(|cause| cause.as_str().into())))
 }
 
 /// Exclusions use separate invocations. A pass can never collide with an exclusion for identical inputs.
@@ -560,8 +589,9 @@ impl Inputs<'_> {
         checks: Vec<Check>,
         (verify, affected, seeded): (bool, bool, bool),
     ) -> Vec<(Decision, Verdict)> {
-        let exclusion = |reason, repeated: bool| {
+        let exclusion = |(reason, cause): Why, repeated: bool| {
             let mut decision = Decision::miss(reason, Some(reason), None);
+            decision.cause = cause;
             if repeated && !seeded && !verify && !affected {
                 decision.execution = Reason::Untraced;
             }
@@ -585,16 +615,11 @@ impl Inputs<'_> {
             .into_iter()
             .enumerate()
             .map(|(at, check)| {
-                if let Key::Launch {
-                    first,
-                    reason,
-                    repeated,
-                } = check.history?
-                {
+                if let Key::Launch { first, why, repeated } = check.history? {
                     return Err(if first == check.first {
-                        exclusion(reason, repeated)
+                        exclusion(why, repeated)
                     } else {
-                        Decision::miss(Reason::Context, Some(reason), None)
+                        Decision::miss(Reason::Context, Some(why.0), None)
                     });
                 }
                 let (origin, mut observed, reason) = records.next().expect("one read per history key")?;
@@ -656,7 +681,7 @@ impl Inputs<'_> {
                     );
                 }
                 if reason != Reason::Pass {
-                    let decision = exclusion(reason, true);
+                    let decision = exclusion((reason, None), true);
                     let verdict = if decision.execution == Reason::Untraced {
                         Verdict::Run
                     } else {
@@ -684,6 +709,7 @@ impl Inputs<'_> {
                         execution,
                         result,
                         input: None,
+                        cause: None,
                         changes: None,
                     },
                     action,
@@ -699,7 +725,7 @@ impl Inputs<'_> {
         (runtime, store, operation): (&rt::Context, &Store, &Arc<Operation>),
         (first, mut trace, verifying): (B3, trace::Trace, Option<B3>),
         (started, micros, passed, reason): (i64, u64, bool, Reason),
-    ) -> Result<(B3, Observed), Reason> {
+    ) -> Result<(B3, Observed), Why> {
         let mut observed = Observed {
             paths: Vec::with_capacity(trace.paths.len()),
             env: self.values(&mut trace),
@@ -709,20 +735,17 @@ impl Inputs<'_> {
         let known = self
             .observe((runtime, store), read.map(|(name, look)| (name, *look)))
             .await;
-        for path in paths {
-            let digest = match path.1 {
-                Look::Metadata(call) => Some(trace.metadata(&path.0, call).ok_or(Reason::Observation)?),
-                _ => known
-                    .get(&path.1)
-                    .and_then(|names| names.get(&path.0))
-                    .copied()
-                    .flatten()
-                    .ok_or(Reason::Observation)?,
+        let named = |reason, name: &OsStr| (reason, Some(format!("`{}`", name.to_string_lossy()).into()));
+        for (name, look) in paths {
+            let digest = match look {
+                Look::Metadata(call) => trace.metadata(&name, call).map(Some),
+                _ => known.get(&look).and_then(|names| *names.get(&name)?),
             };
-            observed.paths.push((path.0, path.1, digest));
+            let digest = digest.ok_or_else(|| named(Reason::Observation, &name))?;
+            observed.paths.push((name, look, digest));
         }
-        if trace.drifted(&observed.paths).is_some() {
-            return Err(Reason::Drift);
+        if let Some(name) = trace.drifted(&observed.paths) {
+            return Err(named(Reason::Drift, name));
         }
         // A path that changed at or after the start may hold another state than the case read. An entry that came and
         // went changed its directory. The time of a directory moves with each other entry, so a lookup keeps its own
@@ -730,7 +753,8 @@ impl Inputs<'_> {
         // search reads `PATH`. The reader of the trace compared each metadata reply with the state after the run, so
         // its path takes no time here: the directory of a path that is absent can gain an entry of another process.
         let timed = |look: &Look| !matches!(look, Look::Search | Look::Metadata(_));
-        let paths: Vec<(PathBuf, Look)> = (observed.paths.iter().filter(|(_, look, _)| timed(look)))
+        let mut names = observed.paths.iter().filter(|(_, look, _)| timed(look));
+        let paths: Vec<(PathBuf, Look)> = (names.clone())
             .map(|(name, look, _)| (super::trace::path(&self.environment.root, name), *look))
             .collect();
         let late = move |(path, look): (PathBuf, Look)| {
@@ -745,11 +769,9 @@ impl Inputs<'_> {
                 _ => late(stat.or_else(|| stats.flatten().next())),
             }
         };
-        if each_read((runtime, "observed inputs"), paths, late)
-            .await
-            .contains(&true)
-        {
-            return Err(Reason::Recent);
+        let late = each_read((runtime, "observed inputs"), paths, late).await;
+        if let Some((name, ..)) = late.iter().position(|late| *late).and_then(|at| names.nth(at)) {
+            return Err(named(Reason::Recent, name));
         }
         let first = invocation(first, reason);
         let key = store::local(&store::key(&first, &observed.digest()), &self.environment.workspace);
@@ -782,7 +804,8 @@ impl Inputs<'_> {
                 .record(&store, (&key, &first), record)
                 .map(|(saved, _)| saved.observed)
         };
-        let observed = runtime.blocking(bytes, write).await.map_err(|_| Reason::Storage)?;
+        let observed = (runtime.blocking(bytes, write).await)
+            .map_err(|error| (Reason::Storage, Some(error.to_string().into())))?;
         Ok((key, observed))
     }
 }

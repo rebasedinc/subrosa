@@ -1058,7 +1058,8 @@ impl<'r> Launch<'r> {
                     .is_ok_and(|r| r.status == Status::Exited(0) && r.stdout.complete() && !r.leaked);
                 let ran = (complete, rt::elapsed(began), false, None);
                 let ended = complete.then_some(Status::Exited(0));
-                let ((key, _), reason, ..) = tree.end((self.runtime, &self.store, self.inputs()), ran, ended).await;
+                let ((key, _), (reason, _), ..) =
+                    tree.end((self.runtime, &self.store, self.inputs()), ran, ended).await;
                 if reason == Reason::Eligible {
                     observation = key;
                 }
@@ -1286,7 +1287,7 @@ impl<'r> Launch<'r> {
         if let Some(traced) = &mut tracer {
             traced.forced = (!self.reusing).then_some(self.tested.decision.execution);
         } else {
-            self.tested.decision.result = Reason::Incomplete;
+            self.tested.decision.end(reuse::untraced());
         }
         Ok(tracer)
     }
@@ -1412,7 +1413,7 @@ impl<'r> Launch<'r> {
             if checked.traced.is_none() {
                 for &at in &chosen.chosen {
                     if checked.firsts[at].is_some() {
-                        self.tested.decisions[at].result = Reason::Incomplete;
+                        self.tested.decisions[at].end(reuse::untraced());
                     }
                 }
             }
@@ -1482,7 +1483,7 @@ impl<'r> Launch<'r> {
         if given.is_none() && !self.reusing {
             return Ok((None, None));
         }
-        let step = earlier.and_then(|history| history.step);
+        let step = earlier.and_then(|history| history.step.as_ref());
         let history = if self.reusing {
             step.ok_or_else(|| match earlier {
                 None => missing,
@@ -1520,7 +1521,7 @@ impl<'r> Launch<'r> {
         if self.reusing {
             self.tested.decision = decision;
         }
-        // A trace that requested system entropy keys no pass ([`reuse::reason`]).
+        // A trace that requested system entropy keys no pass ([`reuse::why`]).
         let entropy = |seed: Option<u64>| {
             seed.map(|seed| Entropy {
                 seed,
@@ -1816,18 +1817,18 @@ impl<'r> Launch<'r> {
                 self.tested.leaked,
                 verifying.as_ref().map(|check| check.origin.key),
             );
-            let (tree, reason, observed, kept) =
+            let (tree, why, observed, kept) =
                 (tree.end((self.runtime, &self.store, self.inputs()), ran, finished)).await;
             if passed && tree.0.is_none() {
                 self.tested.decision.launch = launch;
             }
-            self.tested.decision.result = if !self.tested.flaky.is_empty() {
-                Reason::Flaky
-            } else if !passed && reason == Reason::Eligible {
-                Reason::Shared
+            self.tested.decision.end(if !self.tested.flaky.is_empty() {
+                (Reason::Flaky, None)
+            } else if !passed && why.0 == Reason::Eligible {
+                (Reason::Shared, None)
             } else {
-                reason
-            };
+                why
+            });
             (self.tested.tree, self.tested.kept, fresh) = (tree, kept, Some(observed));
         }
         let compared = verifying.take().filter(|_| finished.is_some());
@@ -1844,7 +1845,7 @@ impl<'r> Launch<'r> {
             }
         }
         if let Some(verifying) = compared {
-            let fresh = fresh.unwrap_or(Err(Reason::Untraced));
+            let fresh = fresh.unwrap_or(Err((Reason::Untraced, None)));
             verifying.end(self.runtime, fresh, &mut self.tested).await;
         }
         Ok(())

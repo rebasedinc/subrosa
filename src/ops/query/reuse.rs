@@ -222,6 +222,10 @@ pub(crate) fn decision(w: &mut Writer, case: &CaseReport<'_>, verifying: bool, c
         Some(name) => w.string(name),
         None => w.null(),
     }
+    if let Some(cause) = case.cause() {
+        w.key("cause");
+        w.string(cause);
+    }
     if let Some(changes) = &case.decision.changes {
         w.key("environment_group");
         w.u64(counts.groups[counts.ids[changes]].id);
@@ -302,6 +306,7 @@ pub(crate) struct Explanation<'a> {
     pub(crate) verification: Cow<'a, str>,
     pub(crate) recorded: Option<Reason>,
     pub(crate) input: Option<Cow<'a, str>>,
+    pub(crate) cause: Option<Cow<'a, str>>,
     pub(crate) group: Option<u64>,
 }
 
@@ -316,7 +321,7 @@ impl<'a> Explanation<'a> {
         if text("type")? != "reuse" {
             return None;
         }
-        let entry = Self {
+        let mut entry = Self {
             operation: text("operation")?,
             profile: text("profile")?,
             package: text("package")?,
@@ -334,18 +339,16 @@ impl<'a> Explanation<'a> {
                 None => None,
             },
             input: (r.next_key()?? == "input").then(|| r.next_nullable())??,
-            group: match r.next_key()?.as_deref() {
-                Some("environment_group") => {
-                    let id = r.next_u64()?;
-                    if r.next_key()?.is_some() {
-                        return None;
-                    }
-                    Some(id)
-                }
-                None => None,
-                _ => return None,
-            },
+            cause: None,
+            group: None,
         };
+        while let Some(key) = r.next_key()? {
+            match &*key {
+                "cause" => entry.cause = Some(r.next_string()?),
+                "environment_group" => entry.group = Some(r.next_u64()?),
+                _ => return None,
+            }
+        }
         r.next_event().ok()?.is_none().then_some(entry)
     }
 }

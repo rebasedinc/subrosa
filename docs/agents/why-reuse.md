@@ -15,17 +15,21 @@ The query reads history. It never checks current inputs or authorizes reuse.
 Keep `package`, `kind`, `crate`, `name`, `scope` and `outcome`. Read `previous` for the prior decision,
 `execution` for what ran, `result` for future eligibility and `verification` for the comparison.
 The recorded reason (`recorded`) and input name (`input`) can be null.
+When Subrosa cannot save a pass, `cause` names the program, path or address that prevents it.
+Subrosa omits `cause` when the trace names none. A failed test has no `cause`.
 
-For `execution = untraced`, count an execution. Read `recorded` for the last cause.
+For `execution = untraced`, count an execution. Read `recorded` for the last reason and `cause` for its cause.
 Subrosa skips tracing when a clock or host entropy exclusion still matches its inputs.
 It also skips tracing after two consecutive traced passes with no saved result for the same launch.
-The causes can differ. Observation and storage errors do not count.
+The reasons can differ. Observation and storage errors do not count.
 A seed, verification, affected selection or a changed launch requires tracing again.
 Neither rule supplies a pass.
 
 For `process-leak`, wait for each child to exit before the test returns.
-For `unobserved-child`, check the child trace. A missing trace prevents reuse even after the process exits.
-For `external-write`, include writes from nested commands when you check the paths outside the private directory.
+For `unobserved-child` or `incomplete-trace`, find the program in `cause`. A missing trace prevents reuse even after the
+process exits.
+For `external-write`, `cause` names one path. Include writes from nested commands when you check for other paths outside
+the private directory.
 On Linux and macOS, a directory that the run itself makes and removes is private too.
 
 ## Environment changes

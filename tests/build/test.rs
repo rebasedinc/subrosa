@@ -18,6 +18,7 @@ use super::records;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 
@@ -4109,22 +4110,10 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
             .collect();
         threads
     };
-    // Gives the note of the doctests the time `micros`, no peak, the CPU time `cpu`, and the grant `grant`. The note
-    // holds its key, its payload, then the BLAKE3 digest of both. The payload starts with a header of 78 bytes: its
-    // flags (bit 0 a peak, bit 1 a CPU time, bit 2 a grant), then the time, the peak, the CPU time, and the grant as
-    // `u64` each, little-endian. The first case follows it, and its name starts 63 bytes after its start.
+    // Gives the note of the doctests the time `micros`, no peak, the CPU time `cpu`, and the grant `grant`. The BLAKE3
+    // digest of the note is its end.
     let forge = |micros: u64, cpu: u64, grant: u64| {
-        let named = b"util/src/lib.rs - ";
-        let (note, at) = (fs::read_dir(scratch.0.join("store/history-v5")).unwrap().flatten())
-            .find_map(|entry| {
-                let at = fs::read(entry.path())
-                    .unwrap()
-                    .windows(named.len())
-                    .position(|bytes| bytes == named)?;
-                Some((entry.path(), at - 63 - 78))
-            })
-            .unwrap();
-        let mut bytes = fs::read(&note).unwrap();
+        let (note, mut bytes, at) = doctest_note(&scratch);
         bytes.truncate(bytes.len() - 32);
         assert_eq!(bytes[at] & 0b110, 0b110, "the note records a CPU time and a grant");
         bytes[at] &= !1;
@@ -4143,6 +4132,21 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
     }
 }
 
+/// The history note of the doctests of a fixture, its bytes, and the start of its payload. The key comes first and ends
+/// with the target, the profile, and no features. The payload starts with its flags (bit 0 a peak, bit 1 a CPU time,
+/// bit 2 a grant), then the time, the peak, the CPU time, and the grant as `u64` each, little-endian.
+fn doctest_note(scratch: &Scratch) -> (PathBuf, Vec<u8>, usize) {
+    let after = |bytes: &[u8], word: &[u8]| Some(bytes.windows(word.len()).position(|at| at == word)? + word.len());
+    (fs::read_dir(scratch.0.join("store/history-v6")).unwrap().flatten())
+        .find_map(|entry| {
+            let note = fs::read(entry.path()).unwrap();
+            let target = after(&note, b" doctest ")?;
+            let start = target + after(&note[target..], b" test ")?;
+            Some((entry.path(), note, start))
+        })
+        .unwrap()
+}
+
 /// Contract: the note of a run of one process holds the time from its grant to its end, so a run that
 /// waited for its grant asks for the tokens that its processes used, as a run with no wait does. Catches a time that
 /// holds the wait, which lowers the CPU over the time, so the run gets fewer tokens after each wait. Oracle, by hand:
@@ -4159,11 +4163,7 @@ fn own_machine_a_run_that_waits_for_its_grant_records_the_time_of_its_processes(
     let lib = "/// ```\n/// util::a();\n/// ```\npub fn a() {}\n\n\
                #[test]\nfn holds() {\n    std::thread::sleep(std::time::Duration::from_secs(6));\n}\n";
     scratch.write("util/src/lib.rs", lib);
-    // The name of the doctest as rustdoc writes it, with the separator of the host, after its length in the note.
-    let name = format!("util{0}src{0}lib.rs - a (line 1)", std::path::MAIN_SEPARATOR);
-    let doctest = [&u32::try_from(name.len()).unwrap().to_le_bytes()[..], name.as_bytes()].concat();
-    // The time of the record of the doctests, then the time of their note: the `u64` after the flags of the header of
-    // 78 bytes, little-endian. The header precedes the one case, whose name starts 63 bytes after its start.
+    // The time of the record of the doctests, then the time of their note.
     let test = || {
         let output = scratch.sr(&["--format", "json", "test", "--", "--test-threads=1"]);
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -4174,14 +4174,8 @@ fn own_machine_a_run_that_waits_for_its_grant_records_the_time_of_its_processes(
         let Json::Number(duration) = record.get("duration") else {
             panic!("{stdout}");
         };
-        let micros = (fs::read_dir(scratch.0.join("store/history-v5")).unwrap().flatten())
-            .find_map(|entry| {
-                let note = fs::read(entry.path()).unwrap();
-                let at = note.windows(doctest.len()).position(|bytes| bytes == doctest)? + 4 - 63 - 78;
-                Some(u64::from_le_bytes(note[at + 1..at + 9].try_into().unwrap()))
-            })
-            .unwrap();
-        (*duration, micros)
+        let (_, note, at) = doctest_note(&scratch);
+        (*duration, u64::from_le_bytes(note[at + 1..at + 9].try_into().unwrap()))
     };
     test();
     let (duration, micros) = test();
@@ -4349,7 +4343,7 @@ fn an_affected_compile_fail_case_enters_the_runner_only_when_its_inputs_change()
             ]
         )
     );
-    fs::remove_dir_all(scratch.0.join("store/history-v5")).unwrap();
+    fs::remove_dir_all(scratch.0.join("store/history-v6")).unwrap();
     let (code, widened, _) = run(&["--since", "HEAD"]);
     assert_eq!((code, widened), (Some(1), full));
 }

@@ -188,6 +188,9 @@ pub(super) async fn reuse(
                 write!(text, "\n  Execution  {}", case.execution.label()).unwrap_or_default();
             }
             writeln!(text, "\n  Result     {} · {}", case.outcome, case.result.label()).unwrap_or_default();
+            if let Some(cause) = case.cause {
+                writeln!(text, "  Cause      {cause}").unwrap_or_default();
+            }
             if case.verification != "not-requested" {
                 writeln!(text, "  Verification  {}", case.verification).unwrap_or_default();
             }

@@ -23,7 +23,8 @@ from project_worker import execute
 native = importlib.import_module("benchmark-host")
 
 TOOLS = ("cargo", "previous", "current")
-STEPS = {"ripgrep": "build,warm-build,tree-2,tree-edit,tree-5,warm-test", "tokio": "build,warm-build,tree-2,tree-edit,warm-check"}
+# Release 0.3.0 runs no Clippy in the check of tokio, whose manifest declares Clippy lints.
+STEPS = {"ripgrep": "build,warm-build,tree-2,tree-edit,tree-5,warm-check,warm-test", "tokio": "build,warm-build,tree-2,tree-edit"}
 WORKFLOWS = {"build": "cold build", "warm-build": "unchanged build", "tree-2": "second worktree", "tree-edit": "one edit",
              "tree-5": "five worktrees at once", "warm-check": "unchanged check", "warm-test": "repeated test"}
 # One run. A step without a change is short, so it repeats in each round.

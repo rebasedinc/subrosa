@@ -146,7 +146,10 @@ $owners = Get-CimInstance Win32_Process -Filter "Name LIKE 'sr-%.exe'" | ForEach
         }
     }
 }
-if ($owners) { $owners | Wait-Process -Timeout $env:SR_FIXTURE_TIMEOUT }
+# `Wait-Process` fails when a process ends during its call.
+foreach ($owner in $owners) {
+    if (-not $owner.WaitForExit(1000 * $env:SR_FIXTURE_TIMEOUT)) { throw "the custody helper $($owner.Id) still runs" }
+}
 "#;
     let result = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", wait])

@@ -173,10 +173,16 @@ fn a_lock_reads_its_canonical_text_and_writes_it_back() {
             dir: "crates/app".to_owned(),
             links: Some("z".to_owned()),
             rust_version: Some("1.85.0".to_owned()),
-            requires: strings(&[
-                r#"{ key = "deps.serde", version = "^1.0.200", features = ["derive"] }"#,
-                r#"{ key = "test-deps.tokio", features = ["rt"] }"#,
-            ]),
+            requires: vec![
+                (
+                    "deps".to_owned(),
+                    strings(&[r#"{ key = "deps.serde", version = "^1.0.200", features = ["derive"] }"#]),
+                ),
+                (
+                    "test-deps".to_owned(),
+                    strings(&[r#"{ key = "test-deps.tokio", features = ["rt"] }"#]),
+                ),
+            ],
             deps: strings(&["serde 1"]),
             binds: Vec::new(),
         }],
@@ -454,23 +460,23 @@ fn the_state_encoding_of_a_lock_reports_each_allocation() {
         };
         packages.capacity() * size_of::<Package>() + packages.iter().map(each).sum::<usize>()
     };
+    let lists = |lists: &Vec<(String, Vec<String>)>| {
+        lists.capacity() * size_of::<(String, Vec<String>)>()
+            + lists
+                .iter()
+                .map(|(name, lines)| name.capacity() + list(lines))
+                .sum::<usize>()
+    };
     let member = |member: &Member| {
         member.name.capacity()
             + member.dir.capacity()
             + text(&member.links)
             + text(&member.rust_version)
-            + list(&member.requires)
+            + lists(&member.requires)
             + list(&member.deps)
     };
     let toolchain = |record: &Toolchain| {
         record.channel.capacity() + version(&record.release) + record.date.capacity() + record.commit.capacity()
-    };
-    let bindings = |members: &Vec<(String, Vec<String>)>| {
-        members.capacity() * size_of::<(String, Vec<String>)>()
-            + members
-                .iter()
-                .map(|(name, deps)| name.capacity() + list(deps))
-                .sum::<usize>()
     };
     let (options, build, nightly) = (
         &lock.options,
@@ -501,7 +507,7 @@ fn the_state_encoding_of_a_lock_reports_each_allocation() {
             .sum::<usize>()
         + lock.bindings.capacity() * size_of::<(String, Vec<(String, Vec<String>)>)>()
         + (lock.bindings.iter())
-            .map(|(name, members)| name.capacity() + bindings(members))
+            .map(|(name, members)| name.capacity() + lists(members))
             .sum::<usize>();
     let (_, allocated) = crate::format::state::measure(&lock, usize::MAX, None).unwrap();
     assert_eq!(allocated, heap);

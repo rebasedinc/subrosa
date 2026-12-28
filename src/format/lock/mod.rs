@@ -10,7 +10,7 @@ use std::{fmt::Write as _, ops::Range};
 
 use super::{
     semver::Version,
-    toml::{self, Document, Node, Table, Value},
+    toml::{self, Document, Node, Table, TableKind, Value},
 };
 use crate::{
     digest::Sha256,
@@ -152,13 +152,20 @@ pub struct Member {
     pub links: Option<String>,
     /// `rust-version`: the oldest rustc that builds it for its users.
     pub rust_version: Option<String>,
-    /// `requires`: each requirement on a package outside the workspace, as the text of its inline table. A use of a
-    /// line of `[shared]` holds the keys of its use alone.
-    pub requires: Vec<String>,
+    /// `requires`: by table of the manifest, such as `test-deps`, each requirement on a package outside the workspace,
+    /// as the text of its inline table. A use of a line of `[shared]` holds the keys of its use alone.
+    pub requires: Vec<(String, Vec<String>)>,
     /// `deps`: the identity of each record that a requirement binds.
     pub deps: Vec<String>,
     /// `binds`: the record of each requirement that rule 9 does not derive.
     pub binds: Vec<Bind>,
+}
+
+impl Member {
+    /// Each line of `requires`.
+    pub fn lines(&self) -> impl Iterator<Item = &String> {
+        self.requires.iter().flat_map(|(_, lines)| lines)
+    }
 }
 
 /// One record: a bucket of a package from a source.
@@ -301,9 +308,8 @@ pub fn write(lock: &Lock) -> String {
         if let Some(bound) = &member.rust_version {
             line(&mut out, "rust-version", &toml::quote(bound));
         }
-        // One list for each table of the manifest, as the manifest writes them apart.
-        for lines in member.requires.chunk_by(|a, b| table_of(a) == table_of(b)) {
-            list(&mut out, &format!("requires.{}", toml::key(table_of(&lines[0]))), lines);
+        for (table, lines) in &member.requires {
+            list(&mut out, &format!("requires.{}", toml::key(table)), lines);
         }
         list(&mut out, "deps", &edges(&single, &member.deps));
         list(&mut out, "binds", &bound(&member.binds));
@@ -367,12 +373,6 @@ fn toolchain(out: &mut String, table: &str, record: &Toolchain) {
     line(out, "manifest", &toml::quote(&record.manifest.to_string()));
 }
 
-/// The table of the manifest of a requirement line, from its key path: `test-deps` for `test-deps.tokio`.
-fn table_of(line: &str) -> &str {
-    let key = line.strip_prefix("{ key = \"").and_then(|rest| rest.split('"').next());
-    key.and_then(|key| key.rsplit_once('.')).map_or("", |(table, _)| table)
-}
-
 /// The identity of each name in the tables of a lock, `None` for a name of more than one identity. An edge to the one
 /// identity of a name is the name alone, as `Cargo.lock` writes it. So a move of a package to
 /// another bucket changes its record, not the lines of the records that take it.
@@ -390,11 +390,11 @@ fn single<'a>(records: impl Iterator<Item = &'a Package>) -> Single<'a> {
     single
 }
 
-/// `edges` as TOML strings, each as its name alone where the lock holds one identity of that name.
+/// `edges` as TOML strings, each as its name alone where the lock holds one identity of that name: that of the edge.
 fn edges(single: &Single<'_>, edges: &[String]) -> Vec<String> {
     (edges.iter())
         .map(|edge| match single.get(name_of(edge)) {
-            Some(Some(_)) => toml::quote(name_of(edge)),
+            Some(&Some(identity)) if identity == edge => toml::quote(name_of(edge)),
             _ => toml::quote(edge),
         })
         .collect()
@@ -673,7 +673,11 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
             let mut requires = Vec::new();
             if let Some(tables) = reader.table(table, "requires")? {
                 for (key, _) in document.entries(tables) {
-                    requires.append(&mut reader.tables(tables, &key.name)?);
+                    let lines = reader.tables(tables, &key.name)?;
+                    // The writer names no table without a line.
+                    if !lines.is_empty() {
+                        requires.push((key.name.to_string(), lines));
+                    }
                 }
             }
             lock.members.push(Member {
@@ -754,7 +758,11 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
             let table = reader.of(node)?;
             let mut members = Vec::new();
             for (member, _) in document.entries(table) {
-                members.push((member.name.to_string(), reader.binds(table, &member.name)?));
+                let binds = reader.binds(table, &member.name)?;
+                // The writer names no member without an entry.
+                if !binds.is_empty() {
+                    members.push((member.name.to_string(), binds));
+                }
             }
             lock.binds.push((key.name.to_string(), members));
         }
@@ -1044,10 +1052,12 @@ impl<'d, 'a> Reader<'d, 'a> {
         self.document.items(array).map(|item| self.inline(item)).collect()
     }
 
-    /// The text of the inline table `node`, as written.
+    /// The text of the inline table `node`, as written. A table with a header has its values outside that text.
     fn inline(&self, node: &Node<'a>) -> Result<String, Error> {
         match &node.value {
-            Value::Table(_) => Ok(self.text.get(node.span.range()).unwrap_or_default().to_owned()),
+            Value::Table(table) if table.kind == TableKind::Inline => {
+                Ok(self.text.get(node.span.range()).unwrap_or_default().to_owned())
+            }
             _ => Err(Error {
                 message: "expected an inline table".to_owned(),
                 span: node.span.range(),

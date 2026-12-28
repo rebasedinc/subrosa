@@ -1,0 +1,8 @@
+version = "1.3"
+
+[member.app]
+requires.deps = [
+ { key = "deps.a" },
+ { key = "test-deps.b" },
+ { key = "deps.c" },
+]

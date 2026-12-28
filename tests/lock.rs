@@ -5419,6 +5419,33 @@ fn a_shared_requirement_is_one_line() {
     assert!(raised.contains(c), "{c}\n{raised}");
 }
 
+/// Contract: `requires` names each table one time, so `sr` reads the lock that it wrote. Two crates of different kinds
+/// can share a name, with another crate between them. Catches a second table of that name: no later command can read
+/// such a lock. Oracle: the fixture and the grammar of TOML, read by hand.
+#[test]
+fn two_crates_of_one_name_share_a_table_of_the_lock() {
+    let scratch = Scratch::new(
+        "kinds",
+        "\n[crates.\"test:client\"]\npath = \"tests/client.rs\"\ndeps = { alpha = \"1\" }\n\n\
+         [crates.\"test:deep\"]\npath = \"tests/deep.rs\"\ndeps = { beta = \"0.3\" }\n\n\
+         [crates.\"example:client\"]\npath = \"examples/client.rs\"\ndeps = { gamma = \"1\" }\n",
+    );
+    for path in ["tests/client.rs", "tests/deep.rs", "examples/client.rs"] {
+        scratch.write(&format!("project/{path}"), "");
+    }
+    let locked = scratch.sr("registry", &["lock"]);
+    assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
+    let member = "[member.app]\ndir = \"\"\nrequires.\"crates.client.deps\" = [\n \
+                  { key = \"crates.client.deps.alpha\", version = \"^1\" },\n \
+                  { key = \"crates.client.deps.gamma\", version = \"^1\" },\n]\n\
+                  requires.\"crates.deep.deps\" = [\n { key = \"crates.deep.deps.beta\", version = \"^0.3\" },\n]\n";
+    let lock = scratch.read("project/subrosa.lock");
+    assert!(lock.contains(member), "{lock}");
+    scratch.forget();
+    let read = scratch.sr("registry", &["lock", "--locked"]);
+    assert_eq!(read.status.code(), Some(0), "{}", text(&read.stderr));
+}
+
 /// Contract: branches whose manifests merge with plain git also merge their locks. The merged
 /// lock matches the merged manifests. In the first merge, one branch bumps a shared requirement, and the other bumps
 /// another and edits a use of the first. In the second (uv), one branch gives a shared requirement its features in

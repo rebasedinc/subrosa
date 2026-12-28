@@ -1,0 +1,7 @@
+version = "1.3"
+
+[member.app]
+deps = ["syn 1"]
+
+[package."syn 2"]
+version = "2.0.0"

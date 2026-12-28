@@ -3362,7 +3362,7 @@ fn inputs(request: &ResolveRequest, names: &Interner, order: &Order) -> Lock {
         .collect();
     let mut shared: Vec<(usize, String, String)> = Vec::new();
     let mut lined: FastSet<&str> = FastSet::default();
-    let mut lines: Vec<Vec<(usize, String)>> = vec![Vec::new(); members.len()];
+    let mut lines: Vec<Vec<(usize, &str, String)>> = vec![Vec::new(); members.len()];
     for requirement in request.requirements.iter().chain(&request.removed) {
         let member = requirement.member as usize;
         let place = (order.members.get(member)).and_then(|places| places.get(&requirement.entry));
@@ -3401,11 +3401,18 @@ fn inputs(request: &ResolveRequest, names: &Interner, order: &Order) -> Lock {
             }
         }
         let line = format!("{{ {} }}", parts.join(", "));
-        lines[member].push((place.copied().unwrap_or(usize::MAX), line));
+        let table = requirement.entry.rsplit_once('.').map_or("", |(table, _)| table);
+        lines[member].push((place.copied().unwrap_or(usize::MAX), table, line));
     }
     for (member, mut lines) in members.iter_mut().zip(lines) {
         lines.sort_unstable();
-        member.requires = lines.into_iter().map(|(_, line)| line).collect();
+        // Two crates of different kinds can share a name, and other crates can stand between them.
+        for (_, table, line) in lines {
+            match member.requires.iter_mut().find(|(name, _)| name == table) {
+                Some((_, lines)) => lines.push(line),
+                None => member.requires.push((table.to_owned(), vec![line])),
+            }
+        }
     }
     members.sort_by(|a, b| a.name.cmp(&b.name));
     shared.sort_unstable();
@@ -3422,13 +3429,10 @@ fn inputs(request: &ResolveRequest, names: &Interner, order: &Order) -> Lock {
 /// toolchain of each `rust-version` and the members that each bound reaches are inputs too. A list of
 /// lines is a set, so a reorder of a manifest changes no input, and the lock keeps the order that wrote it.
 fn same_inputs(lock: &Lock, inputs: &Lock) -> bool {
-    fn same_lines(left: &[String], right: &[String]) -> bool {
-        fn sorted(lines: &[String]) -> Vec<&String> {
-            let mut lines: Vec<_> = lines.iter().collect();
-            lines.sort_unstable();
-            lines
-        }
-        left == right || (left.len() == right.len() && sorted(left) == sorted(right))
+    fn sorted<'l>(lines: impl Iterator<Item = &'l String>) -> Vec<&'l String> {
+        let mut lines: Vec<_> = lines.collect();
+        lines.sort_unstable();
+        lines
     }
     // Bindings are outputs. Every other member field is an input.
     fn fields(member: &Member) -> (&String, &String, &Option<String>, &Option<String>) {
@@ -3448,13 +3452,12 @@ fn same_inputs(lock: &Lock, inputs: &Lock) -> bool {
         && lock.msrv == inputs.msrv
         && lock.nightly == inputs.nightly
         && reaches(lock) == reaches(inputs)
-        && same_lines(&lock.shared, &inputs.shared)
+        && (lock.shared == inputs.shared || sorted(lock.shared.iter()) == sorted(inputs.shared.iter()))
         && lock.members.len() == inputs.members.len()
-        && lock
-            .members
-            .iter()
-            .zip(&inputs.members)
-            .all(|(left, right)| fields(left) == fields(right) && same_lines(&left.requires, &right.requires))
+        && lock.members.iter().zip(&inputs.members).all(|(left, right)| {
+            fields(left) == fields(right)
+                && (left.requires == right.requires || sorted(left.lines()) == sorted(right.lines()))
+        })
 }
 
 /// Each member that the bound of each named solution of `lock` reaches, in solution and member order.
@@ -4262,7 +4265,7 @@ fn changed(file: &str, read: Option<&Read>, inputs: &Lock) -> Vec<String> {
     differ(&mut changed, "`[shared]`", &inputs.shared, &lock.shared);
     let lines = |member: &Member| -> Vec<String> {
         let bound = member.rust_version.iter().map(|bound| format!("rust-version {bound}"));
-        member.requires.iter().cloned().chain(bound).collect()
+        member.lines().cloned().chain(bound).collect()
     };
     let locked: FastMap<&str, &Member> = (lock.members.iter())
         .map(|member| (member.name.as_str(), member))

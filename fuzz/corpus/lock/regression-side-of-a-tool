@@ -1,0 +1,11 @@
+version = "1.3"
+
+[tool.cov]
+requirement = "1"
+root = "cov 1"
+<<<<<<< ours
+=======
+
+[tool.cov.package."cov 1"]
+version = "1.0.0"
+>>>>>>> theirs

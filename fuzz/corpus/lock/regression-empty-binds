@@ -1,0 +1,7 @@
+version = "1.0"
+
+[options]
+duplicates = "deaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+
+[binds."mmsrv 0.78.0"]
+ase = []

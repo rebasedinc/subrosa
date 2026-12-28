@@ -1,8 +1,14 @@
 //! The share of a final file of the store with a target directory.
 
-use super::{Stat, Tuple, boot, copy, digest_note, links, metadata, note, rename_over, same, writable, write_note};
+use super::{
+    RACY_NS, Stat, Tuple, boot, copy, digest_note, links, metadata, note, rename_over, same, writable, write_note,
+};
 use crate::format::native;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
 
 /// Copies the file `source` to `target` as a writable file of its own, a clone or a copy, never a hard link ([`share`]
 /// gives a link). The copy replaces `target` in one rename (`rename_over`), so a reader sees the old file or the new
@@ -109,7 +115,7 @@ pub(crate) enum Holder {
 
 /// Places the file `source` of the store at `target` with no new blocks where the volume allows: a clone, else a hard
 /// link, else a writable copy. Gives false, and places nothing, when a write through a hard link changed `source`: its
-/// stat is not `sealed`, the stat that its seal found ([`rewritten`]).
+/// stat is not `sealed`, the stat that its seal gave ([`rewritten`]).
 ///
 /// A link for [`Holder::Subrosa`] is read-only. A link for [`Holder::User`] is writable, and `source` takes it only
 /// while no other path names it. So a change by the user in one worktree reaches no file of another worktree, which
@@ -172,8 +178,19 @@ fn noted_final((notes, sealed): (&Path, Stat), (source, target): (&Path, &Path),
     })
 }
 
+/// Cuts the modification time of the file `file` to an even second, and gives the stat that seals it. GNU tar and the
+/// layers of an image keep whole seconds, and the plain time of a zip keeps two. So a store that comes back from an
+/// archive holds each seal, and no program links again. The time lies before the seal, so no later write gives it.
+pub(crate) fn seal(file: &Path) -> io::Result<Stat> {
+    let (size, modified, rights) = metadata(file)?.stat();
+    let even = modified - modified.rem_euclid(RACY_NS);
+    let time = UNIX_EPOCH + Duration::from_nanos(u64::try_from(even).map_err(io::Error::other)?);
+    fs::set_times(file, fs::FileTimes::new().set_modified(time))?;
+    Ok((size, even, rights))
+}
+
 /// Whether the file `file` of a sealed output directory of the store changed after the seal: its stat is not
-/// `sealed`, the stat that the seal found. A write through a hard link of the file moves its size or its modification
+/// `sealed`, the stat that [`seal`] gave. A write through a hard link of the file moves its size or its modification
 /// time, and a change of its rights moves its rights.
 pub(crate) fn rewritten(file: &Path, sealed: Stat) -> io::Result<bool> {
     match metadata(file) {

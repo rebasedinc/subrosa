@@ -632,7 +632,7 @@ impl Publication {
         let shared = (artifacts.iter().filter(|_| shares))
             .flat_map(|(main, _)| super::materialize::beside(main))
             .filter_map(|(name, _)| {
-                let sealed = crate::sys::fs::metadata(&out.join(&name)).ok()?.stat();
+                let sealed = crate::sys::fs::seal(&out.join(&name)).ok()?;
                 Some((name, sealed))
             })
             .collect();

@@ -14,6 +14,8 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
 /// A private library keeps its full metadata once. A binary and a doctest must still link it.
 /// A public archive must supply that metadata to rustc by itself. The constants add metadata without adding object code.
@@ -1428,6 +1430,51 @@ fn one_worktree_links_a_final_file_and_another_copies_it() {
     let held = fs::read(&second).unwrap();
     fs::write(&first, b"changed").unwrap();
     assert_eq!(fs::read(&second).unwrap(), held);
+}
+
+/// GNU tar and the layers of an image keep whole seconds, and the plain time of a zip keeps two. A store that comes
+/// back from such an archive still holds its programs, so the next build links none. A write through the link of a
+/// final file still counts, also when it keeps the length of the file and comes in the second of the link.
+/// Catches a seal that no archive gives back, after which each program linked again, and a seal that hides a write.
+/// Oracle: the round trip through the form of GNU tar, and the line that the source prints.
+#[test]
+fn a_store_from_an_archive_with_whole_seconds_links_no_program() {
+    let scratch = Scratch::new("restored");
+    let app = scratch.0.join("target/debug").join(exe("app"));
+    let built = |counts: &str| {
+        let output = scratch.sr(&["build"]);
+        assert_eq!(summary(&output), format!("profile=dev · {counts}\n"));
+        assert_eq!(run(&app), b"hi\n");
+    };
+    built("2 compiled, 0 reused");
+    let mut bytes = fs::read(&app).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&app, bytes).unwrap();
+    // A clone is a file of its own, so the write reached no file of the store.
+    built(match clones(&scratch.0) {
+        true => "0 compiled, 2 reused",
+        false => "1 compiled, 1 reused",
+    });
+    let tar = |args: &[&str]| {
+        let status = Command::new("tar").args(args).current_dir(&scratch.0).status().unwrap();
+        assert!(status.success(), "tar {args:?}");
+    };
+    // The `tar` of macOS and of Windows gives this form another name.
+    let form = if cfg!(target_os = "linux") { "gnu" } else { "gnutar" };
+    tar(&["--format", form, "-cf", "store.tar", "store"]);
+    for dir in ["store", "target"] {
+        fs::remove_dir_all(scratch.0.join(dir)).unwrap();
+    }
+    tar(&["-xf", "store.tar"]);
+    built("0 compiled, 2 reused");
+    for file in (scratch.outputs().iter()).flat_map(|dir| fs::read_dir(dir).unwrap().flatten()) {
+        let time = file.metadata().unwrap().modified().unwrap();
+        let seconds = time.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let even = fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds - seconds % 2));
+        fs::set_times(file.path(), even).unwrap();
+    }
+    fs::remove_dir_all(scratch.0.join("target")).unwrap();
+    built("0 compiled, 2 reused");
 }
 
 /// Contract (decision of 2026-11-24): `sr build` places each library file that a compile

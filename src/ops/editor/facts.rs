@@ -566,7 +566,7 @@ impl Facts {
     }
 
     /// Writes the public names whose files the store lacks, with the variables `env`, and opens each file that a
-    /// compile wrote (task 14a, D2 step 2). The editor calls it after a saved check, so no read for an answer starts a
+    /// compile wrote. The editor calls it after a saved check, so no read for an answer starts a
     /// compile. A file that exceeds the buffers of the runtime stays out. Then the type engine reads the crate of `file`.
     pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>, file: &Path) {
         let jobs = std::mem::take(&mut self.jobs);

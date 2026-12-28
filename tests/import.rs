@@ -5130,7 +5130,7 @@ fn an_import_records_the_stable_release_that_rustup_selects() {
     assert_eq!(import("named", "", "", &[]), newest);
 }
 
-/// Contract (05-1, acceptance 1): with a home of rustup that holds the release that the import records, `sr import` and
+/// Contract: with a home of rustup that holds the release that the import records, `sr import` and
 /// then `sr --offline build` build the project with the sysroot of rustup. The store holds the channel manifest of the
 /// record, and no component and no sysroot. Catches a
 /// first build that installs or downloads a toolchain that rustup holds, and an import that records another release.
@@ -6168,7 +6168,7 @@ fn a_required_feature_of_a_dependency_keeps_its_meaning() {
     assert!(cargo.contains("required-features = [\"dep/more\"]"), "{cargo}");
 }
 
-/// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`
+/// Contract (overview §3.3, "Trial"): with no `Cargo.lock`, a trial resolves as `sr import`
 /// does, and its output directory keeps the solution. A later trial takes it as a lock, so a newer release of the
 /// registry does not move it. Catches a trial that resolves again at each run. Oracle: the fixture index, and the
 /// release that `^1` takes by hand: `1.1.0`, also after `1.2.0` joins the index.
@@ -6310,7 +6310,7 @@ fn a_trial_checks_native_owners_after_a_path_edit() {
 /// also after the trial completed its own lock. The lock of a cargo-fuzz package beside the workspace can be absent or old,
 /// because Cargo does not read it. Catches a trial that refuses to complete its own lock under `--locked`, one that refuses
 /// a repository for its `fuzz/Cargo.lock`, one that writes the translation of `Cargo.lock` over its completed lock when a
-/// manifest changes (task 06-2, acceptance 5), and one that builds under `--locked` with no `Cargo.lock`. Oracle: the
+/// manifest changes, and one that builds under `--locked` with no `Cargo.lock`. Oracle: the
 /// fixture index, dist, and `Cargo.lock`, by hand: `alpha = "1"` keeps the 1.0.0 of `Cargo.lock`, `alpha = "1.1"` needs
 /// 1.1.0, and the dist names stable 1.99.1. A locked CI run must detect the same move after an unlocked check.
 #[test]
@@ -6658,7 +6658,7 @@ fn a_sweep_demotes_a_trial_in_its_own_output_directory() {
     );
 }
 
-/// Contract (first-use spec, "Cargo keeps its state"; task 05-2, acceptances 3 and 5): a `cargo build` and a trial `sr
+/// Contract (first-use spec, "Cargo keeps its state"): a `cargo build` and a trial `sr
 /// build` that start together on one checkout both succeed, and the next `cargo build` compiles nothing. With no
 /// `Cargo.lock`, Cargo writes one while the trial runs: an input of the lowering of the trial changes, and the trial
 /// lowers again from it once. With a `Cargo.lock`, Cargo leaves it as it is. Catches a trial that writes into the
@@ -6722,7 +6722,7 @@ fn a_cargo_build_beside_a_trial_keeps_the_state_of_cargo() {
     }
 }
 
-/// Contract (overview §3.3, "Trial"; task 05-2, acceptance 6): an interrupt stops a trial with exit code 130 at each
+/// Contract (overview §3.3, "Trial"): an interrupt stops a trial with exit code 130 at each
 /// moment of its lowering and of its build. It changes no file outside the output directory of the trial, and the next
 /// trial succeeds. Catches a trial that leaves a part of a native file or of a lock that the next trial cannot read,
 /// and a trial that an interrupt makes write outside its directory. Oracle: the exit code of an interrupt of the CLI
@@ -6857,7 +6857,7 @@ fn the_native_files_of_a_trial_serve_alone_and_a_skeleton_goes() {
     );
 }
 
-/// Contract (06-2, deliverable 3, acceptance 5): in a trial, `sr query --view skeleton` writes the native files of the
+/// Contract: in a trial, `sr query --view skeleton` writes the native files of the
 /// lowering of the Cargo checkout, at their place below the output directory of the trial. It reads no index. The
 /// skeleton holds each lock as the lowering gives it. Its stamp of the lowering names only the files that it holds as
 /// they are. A stage that holds only the skeleton builds the third-party units with `sr build --deps --locked` as a
@@ -6866,7 +6866,7 @@ fn the_native_files_of_a_trial_serve_alone_and_a_skeleton_goes() {
 /// write outside the output directory. Catches a skeleton at the root, whose stripped manifests would serve the final
 /// build, and a stamp line of a stripped manifest, so the trial does not lower again. Also catches a query that
 /// resolves a lock against the index in each image build. Also catches a lowering that writes the translation of
-/// `Cargo.lock` over the completed lock, so each build stage reads the index again (acceptance 5 measured 7.3 MB).
+/// `Cargo.lock` over the completed lock, so each build stage reads the index again (7.3 MB, measured).
 /// Oracle: the fixture, by hand. The index is away for the query and for the final build. The deps build compiles the
 /// build script of `leaf`, runs it, and compiles `leaf` and `mid`: 4 actions. The final build compiles `app` and reuses
 /// the 4.

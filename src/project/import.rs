@@ -93,7 +93,7 @@ pub(crate) struct Lowering {
 
 persist!(Lowering { files, report });
 
-/// The lowering of the trial at the root of the key (task 05-2, deliverable 2): the native files of [`plan`] for its
+/// The lowering of the trial at the root of the key: the native files of [`plan`] for its
 /// Cargo workspace, the translation of each `Cargo.lock`, and the sysroot that rustup selects when its release serves
 /// ([`super::TRIAL_RUSTUP`]). It is a query, so an unchanged trial verifies its Cargo inputs with stats and lowers
 /// nothing again, and a new lowering that gives the same files stops there.

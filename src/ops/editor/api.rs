@@ -1,5 +1,5 @@
-//! The public names of the libraries that the members of a saved check link, for completion (task 14a, D2 step 2 and
-//! D3). After a saved check, the editor runs one compile for each `.rmeta` of a dependency that the store lacks, and one
+//! The public names of the libraries that the members of a saved check link, for completion.
+//! After a saved check, the editor runs one compile for each `.rmeta` of a dependency that the store lacks, and one
 //! for the sysroot of each toolchain. Each compile loads the fact collector with `SR_FACTS_API` (`evidence::collector`),
 //! which reads the names from the metadata, so no dependency and no standard library is checked again. The store keeps
 //! each result beside the collector, by the digest of the `.rmeta`, so each project, worktree and agent shares it. That

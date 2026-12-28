@@ -612,7 +612,7 @@ const UNIT_HARNESS: &str = "fn main() {\n    let input = std::fs::read_to_string
 /// of the input of the harness runs the harness again, and the doctests stay reused. A failure of the harness names its
 /// seed, and `--failed` gives it that seed again. SR5077 gives the command with the seed for the failed harness. Catches
 /// a run of one process that takes no trace, a tree that a run reuses on its first key alone, a library with no
-/// doctest that starts `rustdoc --test` on each run (task 06), a reused ignored doctest, a failure that loses its seed,
+/// doctest that starts `rustdoc --test` on each run, a reused ignored doctest, a failure that loses its seed,
 /// and an SR5077 that names no seed of a run of one process. The first run records a clean pass.
 /// The next run reuses it. The trace counts each rustdoc process. The warning `slow` (SR5025) shows that the
 /// harness ran, because only a harness that runs can give it. The seed `5eed` has 16 hex digits in SR5077.

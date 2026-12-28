@@ -295,7 +295,7 @@ fn a_package_whose_check_fails_tells_why() {
 /// The published manifest leaves out each crate whose root file the archive does not hold, so the archive builds as a
 /// consumer gets it. Catches a hidden file that `include` names left out, so its reader fails to compile at each
 /// consumer, a hidden file that it does not name kept, a crate root, a file beside a read file, or a license text in the
-/// archive though `include` leaves it out (rand packed `examples/*.rs` and `tests/*.rs`, task 07, defect 19), a readme
+/// archive though `include` leaves it out (rand packed `examples/*.rs` and `tests/*.rs`), a readme
 /// left out, and a published test or example with no root file. Cargo gives the listed paths with
 /// `!assets/private.png` in its include list. It also lists its generated `Cargo.toml.orig`.
 #[test]

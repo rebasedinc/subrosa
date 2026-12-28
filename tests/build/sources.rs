@@ -169,8 +169,8 @@ fn no_file_of_the_store_holds_the_value_of_a_shell_variable() {
 /// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
 /// `USERPROFILE` on Windows, and the homes of Cargo and rustup, as below Cargo. They are the defaults when the host sets
 /// none, as rustup gives them to Cargo, so a build below Cargo reuses each result of a shell. Catches a script that
-/// finds no home directory: risc0-build 5.0.0-rc.1 panics with "Could not determine home directory" (task 07, defect
-/// 15). Catches a nested `rustup run nightly` that finds no toolchain, because the image `rust:1` keeps both homes in
+/// finds no home directory: risc0-build 5.0.0-rc.1 panics with "Could not determine home directory".
+/// Catches a nested `rustup run nightly` that finds no toolchain, because the image `rust:1` keeps both homes in
 /// `/usr/local`. Catches scripts that run again below Cargo. Oracle: the homes of the host, as literals in the script.
 #[test]
 fn a_build_script_gets_the_homes_of_the_user() {

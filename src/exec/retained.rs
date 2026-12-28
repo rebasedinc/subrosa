@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// Current producer bindings for the units of a request. This query schedules no action. With `failed` in its key, a
-/// check that failed and kept its facts is the producer of its unit: the editor reads those facts (task 14a, V4.2).
+/// check that failed and kept its facts is the producer of its unit: the editor reads those facts.
 /// Without it, a failed check leaves its unit with no producer, so evidence names the failure.
 #[derive(Debug)]
 pub(crate) struct Retained;

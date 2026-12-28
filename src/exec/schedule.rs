@@ -3464,7 +3464,7 @@ mod tests {
 
     /// Contract: a metadata edge uses the producer's time before metadata. A full edge uses its whole duration. Catches
     /// whole-duration weights on metadata edges, which start code-generation-heavy libraries too early. Oracle
-    /// (research R5, by hand, in seconds): `a` runs for 30 and produces metadata at 5. A chain of 20 needs only that
+    /// (by hand, in seconds): `a` runs for 30 and produces metadata at 5. A chain of 20 needs only that
     /// metadata, so the path is 30. `b` runs 10, and a binary of 40 links it, so its path is 50.
     #[test]
     fn a_path_through_metadata_takes_the_time_before_the_metadata() {

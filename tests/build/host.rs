@@ -123,7 +123,7 @@ fn the_msvc_entry_keeps_native_response_arguments() {
 /// input of its run, also when a tool looks for it by the 8.3 short name of that directory first. Catches a run that
 /// takes the absent file as an input, and then fails with SR5012 and SR5032 when it writes the file by its long name:
 /// `cl.exe` names each object of the feature probes of aws-lc-sys 0.47 below `OUT_DIR` by the short name, so `reqwest`
-/// failed under sr where Cargo builds (task 07, defect 11). Oracle: `cmd`, which gives the short name of the directory
+/// failed under sr where Cargo builds. Oracle: `cmd`, which gives the short name of the directory
 /// (`%~sI`), and the rule that an output of a run is no input of it. The store of the scratch is on the volume of
 /// TEMP, which keeps short names.
 #[cfg(windows)]

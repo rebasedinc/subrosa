@@ -345,7 +345,7 @@ pub(super) fn uri_of(path: &Path) -> String {
     format!("file:///{}", path.trim_start_matches('/'))
 }
 
-/// Contract: `sr editor lsp`, the earlier name of `sr lsp`, serves the same editor preview (task 14a, decision 6). Catches
+/// Contract: `sr editor lsp`, the earlier name of `sr lsp`, serves the same editor preview. Catches
 /// an earlier name that a client still starts and that no longer serves, or that reports no preview.
 /// Oracle: the initialize reply that `Server::initialize` checks for `sr lsp`.
 #[test]
@@ -536,7 +536,7 @@ fn a_selection_formats_only_its_code() {
 }
 
 /// Contract: each document reads the settings of its own package, also when the server reuses the verified engine of
-/// the document before it, so a new file reads only its package (task 14a). Catches the edition of one member applied
+/// the document before it, so a new file reads only its package. Catches the edition of one member applied
 /// to a document of another member and a second load when one document closes.
 /// Oracle: `async` is a keyword from Rust 2018 on, so `let async = 1;` is a syntax error in a 2024 member and valid in
 /// a 2015 member (the Rust reference, Keywords).
@@ -1127,7 +1127,7 @@ fn a_save_shows_each_manifest_error_at_its_range() {
 
 /// Contract: a client that does not pull diagnostics gets one list for each open document. The list holds the compiler
 /// diagnostics of the saved check, then the syntax diagnostics of the version. A client that watches files gets the
-/// request for the project files after `initialized` (task 14a, V7).
+/// request for the project files after `initialized`.
 /// Catches a client that gets no syntax diagnostics, a compiler list that drops them, a list that keeps the compiler
 /// diagnostics of an older version, a closed document that keeps its list, and a request with no project file.
 /// Oracle: `#[allow(dead_code)]` is at bytes 0..19 and `false` at bytes 41..46 of line 0, counted by hand. The rule of
@@ -1415,8 +1415,8 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 
 /// Contract: after a save, the editor answers definition, references, hover and workspace symbols from the compiler
 /// facts of the saved check. `sr query code` gives the same answer with no compile, and a document with unsaved bytes
-/// gets a declined answer with its reason (task 14a, V4). A place has the line and the column of the negotiated
-/// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1). An unsaved edit inside one
+/// gets a declined answer with its reason. A place has the line and the column of the negotiated
+/// encoding, also in a file with CRLF line ends and characters of two and four bytes. An unsaved edit inside one
 /// function body keeps each answer outside that body, at its place in the edited bytes (D1). In the edited function,
 /// rsc answers each local name with its type, a path name after the changed bytes keeps its saved answer, and the type
 /// engine answers a field after them and a name in them (D1 step 2). Edits in several bodies and outside the bodies keep
@@ -1771,7 +1771,7 @@ fn a_saved_check_answers_navigation_and_hover() {
 }
 
 /// Contract: a rename gives the client its edit only when the facts prove it, or when the compiler checked it in a copy
-/// of the project (task 14a, V6). The edit has the new name at each place that names the target, also in a member that depends on its
+/// of the project. The edit has the new name at each place that names the target, also in a member that depends on its
 /// package and has no open document, and each open document has its version. A rename declines with its reason when
 /// a name gets another target, when the renamed code does not compile, when the new name is no identifier, when an
 /// `extern` block declares the name, and when an open document has unsaved bytes. `textDocument/prepareRename` gives the
@@ -1839,7 +1839,7 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
 }
 
 /// Contract: a field shorthand names its field and its value at one place, and a rename keeps the name that it does
-/// not change (task 14a, V6). The field `x` becomes `across: x` in a struct expression and `across: ref x` in a struct
+/// not change. The field `x` becomes `across: x` in a struct expression and `across: ref x` in a struct
 /// pattern. A value or a binding becomes `x: ref other` or `y: top`. The rename and the references of a field also hold a
 /// struct pattern in a member with no open document. They hold each shorthand, and a shorthand goes to its value.
 /// One token of a macro call that is a field and its binding takes the new name alone, because the macro takes no `:`.
@@ -1936,7 +1936,7 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
 }
 
 /// Contract: the item of a trait and the item of each impl of it are one name for a rename, also from the impl and in a
-/// member with no open document (task 14a, V6). The definition of the name in an impl is the item of the trait, and its
+/// member with no open document. The definition of the name in an impl is the item of the trait, and its
 /// hover is the item of the impl.
 /// Catches a rename that leaves the name in an impl, which rustc rejects with E0407, and a hover that shows the
 /// documentation of the trait for the item of an impl.
@@ -1978,7 +1978,7 @@ fn a_rename_of_a_trait_item_changes_each_impl() {
 }
 
 /// Contract: the rename of a module also moves its file and the directory of its child modules, after the changes of the
-/// documents (task 14a, V6). The file of a `#[path]` attribute keeps its name, and it has a path with no `..`.
+/// documents. The file of a `#[path]` attribute keeps its name, and it has a path with no `..`.
 /// A client that cannot move a file gets that reason with no compile.
 /// Catches an edit that leaves the file at the old name, which rustc rejects with E0583, and an edit that moves the file
 /// and leaves its child modules. Also catches a file that no document names, because rustc gives `src/../shared`, and a
@@ -2037,7 +2037,7 @@ fn a_rename_of_a_module_moves_its_files() {
     server.close();
 }
 
-/// Contract: a rename follows a name into the macros that take it (task 14a, V6). `offset_of!` names a field, and a field of
+/// Contract: a rename follows a name into the macros that take it. `offset_of!` names a field, and a field of
 /// that field. A macro can also make a longer name of it, such as `with_size`, which no token spells. The rename then needs
 /// the compiler, which shows each use of that name.
 /// Catches an edit that leaves a field in an `offset_of!`, an edit that gives it the name of the other field there, and
@@ -2075,7 +2075,7 @@ fn a_rename_follows_a_name_into_a_macro() {
     server.close();
 }
 
-/// Contract: a rename that the facts prove starts no compile (task 14a, V6). The proof covers an item with its uses in
+/// Contract: a rename that the facts prove starts no compile. The proof covers an item with its uses in
 /// another member, a method whose new name only a parameter has, a binding of two alternatives with its use in a format
 /// string, and a type with the name of its derive. A use behind a `cfg` that the check does not enable keeps the old
 /// name. A name that an item has already, and a use that no compile resolved, still need the compiler: the input of
@@ -2164,7 +2164,7 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
 }
 
 /// Contract: the check of a rename runs the build-time code that the next save runs, and no process of it changes a
-/// saved file (task 14a, V6). It takes each saved result and the compiler state of the saved workspace, and that save
+/// saved file. It takes each saved result and the compiler state of the saved workspace, and that save
 /// takes the compiles of the check. A build script can read the `.git` of its checkout, and a Git that it starts goes on
 /// without the lock of the index.
 /// Catches a rename that declines for a build script on Linux or Windows, and a second run of a script that reads no
@@ -2257,7 +2257,7 @@ fn main() {{
 }
 
 /// Contract: a project can hold its own `sr` in `target`, and the check of a rename leaves the facts of the saved
-/// workspace to each later process (task 14a, V6). On Windows that `sr` links each build script. The copy holds no
+/// workspace to each later process. On Windows that `sr` links each build script. The copy holds no
 /// `target`, so it links the script again, and the PDB of that link names the copy.
 /// Catches a saved workspace that takes this second link, for which it has no run, and then answers no query (SR8302).
 /// Oracle: no saved file changes, so the saved check still answers a query of the definition.
@@ -2292,7 +2292,7 @@ fn a_rename_check_keeps_the_facts_of_a_project_that_holds_its_sr() {
 }
 
 /// Contract: definition, references and hover reach an item of a package of the store, and an agent gets the same
-/// definition (task 14a, D2 step 1). rustc names each file of such a package `<name>-<version>/<path>`, which is no path.
+/// definition. rustc names each file of such a package `<name>-<version>/<path>`, which is no path.
 /// Catches an answer that drops the place of the item, a place in the wrong file or line, and a hover with no parent,
 /// signature or documentation.
 /// Oracle: the places of `value`, counted by hand in the two sources, and its `///` line.
@@ -3333,8 +3333,8 @@ fn completed(server: &mut Server, uri: &str, version: u8, place: (&str, &str, &s
 
 /// Contract: after a saved check, completion after a path lists the public names of a crate of the store, a module, an
 /// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
-/// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
-/// and V5 step 1). After a type, the list has its variants and functions and those of the traits in scope that it
+/// and each name that the root module of the crate binds after `crate::`, also its private import.
+/// After a type, the list has its variants and functions and those of the traits in scope that it
 /// implements, then its methods. In each group, the name that the text used last before the cursor comes first, then the
 /// one that the crate uses most, then the first one in the alphabet. Catches a missing crate, also one with a dash in
 /// its name, a private or `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind or order, and
@@ -3438,7 +3438,7 @@ fn servers_compile_the_public_names_of_a_library_once() {
 /// Contract: after a saved check, completion of a name with no path lists the names in scope at the cursor: the locals,
 /// the generic parameters, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
 /// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types and the
-/// keywords (task 14a, V5 step 1). A name that matches the typed letters better comes first, then a name that the place
+/// keywords. A name that matches the typed letters better comes first, then a name that the place
 /// takes, then a keyword. The start of an item lists keywords and macros. A comment and a new name list nothing. A
 /// member after `.` lists the members of its receiver. An item or an import that only the open text has completes
 /// before its save, also in a function body, and a path through such an import lists the names of its target.
@@ -3519,7 +3519,7 @@ fn completion_lists_the_names_in_scope() {
 }
 
 /// Contract: each library that the unit of a file links completes as a crate name, and a path below it lists its names, also
-/// for a member crate that no item of the file names yet (task 14a, slice 3). Catches a member crate that only a saved
+/// for a member crate that no item of the file names yet. Catches a member crate that only a saved
 /// reference makes known.
 /// Oracle: the dependency that the manifest of `app` declares, and the function that `util` declares.
 #[test]
@@ -3566,7 +3566,7 @@ fn inserted(text: &str, edits: &Json) -> String {
     lines.join("\n")
 }
 
-/// Contract: a name that is not in scope completes with the `use` item that imports it (task 14a, slice 3). The list has
+/// Contract: a name that is not in scope completes with the `use` item that imports it. The list has
 /// the items of the crate, of the member crates that it links and of the standard library, by the best path that the
 /// file can name: no path through a module `prelude`, then the shortest one. An item that the visibility of its module or
 /// of itself hides is not in the list. The import joins the `use` items of the file or of the inline module in their
@@ -3763,7 +3763,7 @@ fn actions(server: &mut Server, uri: &str, (line, column): (usize, usize), only:
     )
 }
 
-/// Contract: the quick fixes of a name with no definition import it (task 14a, slice 3): one for each item with that name
+/// Contract: the quick fixes of a name with no definition import it: one for each item with that name
 /// that fits its place, those of the crate first, then those of the members, the standard library and the other
 /// libraries. The first name of a path takes a module or a type that holds the next name. A name in scope, a new name, a
 /// field, a method and a client that asks for another kind of action get none.
@@ -3886,7 +3886,7 @@ fn a_quick_fix_imports_a_name() {
     server.close();
 }
 
-/// Contract: the scope of a name is that of the open text, not that of the saved file (task 14a, slice 3). An item or
+/// Contract: the scope of a name is that of the open text, not that of the saved file. An item or
 /// an import that an edit removes gives its name no more, also one of another open document. A name that lost its
 /// import gets that import again, and a trait gives its methods while an import of the open text names it: by its name,
 /// with `as _`, by a glob or in a block.
@@ -4410,7 +4410,7 @@ fn a_symbol_search_names_the_units_that_it_lacks() {
 }
 
 /// Contract: a check that fails with a source error keeps the facts that type checking gives. Agents and the editor
-/// then answer the other names of that crate, and the items of a symbol search are partial (task 14a, V4.2). A crate
+/// then answer the other names of that crate, and the items of a symbol search are partial. A crate
 /// that needs the failed crate has no check, and its decline names that cause. Before the first check, a request
 /// declines and asks for a save.
 /// A damaged file of these facts gives none, and the next check writes it again.

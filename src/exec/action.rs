@@ -2005,7 +2005,7 @@ impl Exec<'_> {
 
     /// Whether a failed compile of action `index` records its source errors: a versioned editor draft, or a check of a
     /// member of the saved workspace that loads the fact collector. That record keeps the facts of the failed check for
-    /// the editor and for agents (task 14a, V4.2). The observed variables and each reuse stay as for any other check.
+    /// the editor and for agents. The observed variables and each reuse stay as for any other check.
     pub(super) fn records_errors(&self, index: usize) -> bool {
         self.draft_compile(index) || self.keeps_facts(index)
     }

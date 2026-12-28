@@ -1,4 +1,4 @@
-//! Rename with a check (task 14a, V6). The edit gives the new name to each saved place that names the target with its
+//! Rename with a check. The edit gives the new name to each saved place that names the target with its
 //! spelling. The facts prove most renames (`proof`). For each other one, the compiler checks the edit in a copy of the
 //! project (`ops::edit::candidate`), and the facts of that check must hold each saved reference at its moved place with
 //! its moved target. So a rename that the client gets compiles, and no name of the project takes another meaning. That

@@ -342,7 +342,7 @@ impl Session {
         let plan = with_fixtures.as_ref().unwrap_or(plan);
         let warnings = crate::ops::ci::supply::admit(self, runtime, request, root, plan).await?;
         // A trial whose input changes while it builds, such as the `Cargo.lock` that a `cargo build` beside it writes,
-        // lowers again and builds again, once (task 05-2, acceptance 5). A trial runs no bundle, so its tests come
+        // lowers again and builds again, once. A trial runs no bundle, so its tests come
         // back in the report. A new lowering that changes the root keeps SR5032.
         // CI keeps one input capture for every check. A fresh revision here would discard the earlier check's inputs.
         let mut again = root.trial.is_some() && self.held.is_none();

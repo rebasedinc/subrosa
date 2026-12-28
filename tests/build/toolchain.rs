@@ -140,7 +140,7 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap();
     assert_eq!(canonical(Path::new(lines[3])), canonical(&scratch.0.join("app")));
     let debug = scratch.0.join("target/debug");
-    // The build script and the program find the tools of the toolchain first (research R3).
+    // The build script and the program find the tools of the toolchain first.
     let tools: Vec<&str> = lines[4].split('|').collect();
     assert!(tools[0].starts_with("rustc "), "{tools:?}");
     let bin = Path::new(tools[1]).join("bin");

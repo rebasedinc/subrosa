@@ -121,6 +121,7 @@ A check that passed does not run again. The command does these steps:
    If CI fails, the command names each failed job and stops. `--override` starts the next two steps before CI passes.
 2. It checks the GitHub provenance of each archive and signs its checksum. The private key stays on the Mac.
 3. It starts `pre-release.yml` with each check that has no pass yet. Each job is one pass.
+   GitHub cancels a job that gets no machine in 15 minutes. The command starts such a job again, at most four times.
    At the same time, the Mac runs the full gate, unless the last gate that passed had the same commit.
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.

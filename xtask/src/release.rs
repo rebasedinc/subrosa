@@ -2,7 +2,8 @@
 //!
 //! 1. No crate has an advisory, and the CI run of the commit must pass. It also builds and attests the six archives.
 //! 2. This Mac checks the provenance of each archive and signs its checksum.
-//! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet. This Mac runs the full gate.
+//! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet, and again each job that got no machine. This Mac runs
+//!    the full gate.
 //! 4. The last agent run of the migration skill must cover the skill, and the files that an import and an export write.
 //! 5. This Mac writes `report.json` from the results, and prints its counts beside those of the last release.
 //! 6. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
@@ -38,6 +39,9 @@ const LIMIT: Duration = Duration::from_hours(3);
 
 /// The pause between two questions to GitHub.
 const PAUSE: Duration = Duration::from_secs(20);
+
+/// The most attempts of a run whose jobs get no machine. Five jobs need a Mac, and GitHub can have one Mac for all of them.
+const ATTEMPTS: u32 = 5;
 
 /// One check of a candidate. Each of its jobs must pass before the publication.
 struct Check {
@@ -336,7 +340,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(id) = started {
-        finished(&id, None)?;
+        complete(&id)?;
     }
     if early {
         finished(&ci, None)?;
@@ -674,7 +678,28 @@ fn newest(workflow: &str, query: &str) -> Result<String, String> {
     )
 }
 
-/// Waits for the end of the run `id`, or of its job `job` alone. It must pass. The error names each job that did not.
+/// Waits for the end of the run `id` of `pre-release.yml`, which must pass. GitHub cancels a job that gets no machine in 15
+/// minutes. That says nothing about the candidate, so such a job runs again. A job that had a machine must pass.
+fn complete(id: &str) -> Result<(), String> {
+    // GitHub can give the result of the last attempt for the run after the next one starts. So each question names its attempt.
+    for attempt in 1..ATTEMPTS {
+        let result = finished(&format!("{id}/attempts/{attempt}"), None);
+        let jobs = format!("/actions/runs/{id}/attempts/{attempt}/jobs?per_page=100");
+        let waited =
+            r#"[.jobs[] | select(.conclusion != "success") | .conclusion == "cancelled" and .runner_name == ""] | all"#;
+        if result.is_ok() || api(&jobs, waited)? != "true" {
+            return result;
+        }
+        step(
+            "repeat each job that got no machine",
+            gh().args(["run", "rerun", id, "--failed"]),
+        )?;
+    }
+    finished(&format!("{id}/attempts/{ATTEMPTS}"), None)
+}
+
+/// Waits for the end of the run or the attempt `id`, or of its job `job` alone. It must pass. The error names each job that did
+/// not.
 fn finished(id: &str, job: Option<&str>) -> Result<(), String> {
     let address = format!("{}/actions/runs/{id}", subrosa::REPOSITORY);
     eprintln!("── wait for {address}");
@@ -686,8 +711,9 @@ fn finished(id: &str, job: Option<&str>) -> Result<(), String> {
         &format!("/actions/runs/{id}/jobs?per_page=100"),
         r#".jobs[] | select(.conclusion | IN("success", "skipped", null) | not) | "\(.name): \(.html_url)""#,
     )?;
+    let run = id.split('/').next().unwrap_or_default();
     Err(format!(
-        "{address} ended with `{conclusion}`\n{failed}\nAfter a fault of a runner, use `gh run rerun {id} --failed`"
+        "{address} ended with `{conclusion}`\n{failed}\nAfter a fault of a runner, use `gh run rerun {run} --failed`"
     ))
 }
 

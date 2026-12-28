@@ -14,7 +14,7 @@ use std::{
 };
 
 /// Each symbol of `libc.so.6` that the Linux tracer imports, by its version on x86_64.
-const LIBC: [(&str, &[&str]); 6] = [
+const LIBC: [(&str, &[&str]); 5] = [
     (
         "GLIBC_2.2.5",
         &[
@@ -53,7 +53,6 @@ const LIBC: [(&str, &[&str]); 6] = [
             "waitpid",
         ],
     ),
-    ("GLIBC_2.3", &["fgetxattr"]),
     ("GLIBC_2.3.2", &["__register_atfork"]),
     ("GLIBC_2.10", &["fallocate"]),
     ("GLIBC_2.14", &["memcpy"]),

@@ -1161,6 +1161,11 @@ impl Candidate {
         if matches!(look, Look::Search | Look::Served | Look::Answer | Look::Sdk) {
             return false;
         }
+        // The last part of the path of an attribute is its name.
+        let path = match look {
+            Look::Metadata(call) if call.attribute() => path.parent().unwrap_or(path),
+            _ => path,
+        };
         let lists = match look {
             Look::Tree | Look::Entries => true,
             Look::Metadata(call) => call == Call::Listing || call.directory_page(),
@@ -1175,7 +1180,7 @@ impl Candidate {
         }
         let follow = !matches!(
             look,
-            Look::Metadata(Call::Lstat | Call::Lstatx | Call::Reparse | Call::Link)
+            Look::Metadata(Call::Lstat | Call::Lstatx | Call::Reparse | Call::Link | Call::LinkAttribute)
         );
         let resolved = match (follow, path.parent(), path.file_name()) {
             (false, Some(parent), Some(file)) => fs::real(parent).map(|dir| dir.join(file)),
@@ -1190,7 +1195,8 @@ impl Candidate {
     fn unchanged(&self, path: &Path) -> Option<PathBuf> {
         let (private, document) = self.document.as_ref()?;
         let relative = path.strip_prefix(private).ok()?;
-        (!document.starts_with(relative)).then(|| self.saved.join(relative))
+        // Only an attribute of the document has a path below it.
+        (!document.starts_with(relative) && !relative.starts_with(document)).then(|| self.saved.join(relative))
     }
 
     /// Gives a saved input that the process read directly or whose native reply the private file cannot reproduce.

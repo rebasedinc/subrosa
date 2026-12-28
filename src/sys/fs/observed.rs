@@ -257,23 +257,57 @@ fn told(call: Call, path: &[u8], text: &[u8]) -> [u8; 32] {
     *hash.digest().as_bytes()
 }
 
+/// Reads the extended attribute `key` of `path` into `value`, or the names of all its attributes with no key, and gives
+/// the count of the bytes as the call does.
+///
+/// # Safety
+///
+/// `path` and `key` end with a NUL byte.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "foreign calls")]
+unsafe fn attribute(
+    path: *const libc::c_char,
+    follow: bool,
+    key: Option<*const libc::c_char>,
+    value: &mut [u8],
+) -> isize {
+    let (buffer, len) = (value.as_mut_ptr(), value.len());
+    #[cfg(target_os = "macos")]
+    let options = if follow { 0 } else { libc::XATTR_NOFOLLOW };
+    // SAFETY: the caller gives the names, and the buffer holds `len` bytes.
+    unsafe {
+        #[cfg(target_os = "macos")]
+        match key {
+            Some(key) => libc::getxattr(path, key, buffer.cast(), len, 0, options),
+            None => libc::listxattr(path, buffer.cast(), len, options),
+        }
+        #[cfg(target_os = "linux")]
+        match (key, follow) {
+            (Some(key), true) => libc::getxattr(path, key, buffer.cast(), len),
+            (Some(key), false) => libc::lgetxattr(path, key, buffer.cast(), len),
+            (None, true) => libc::listxattr(path, buffer.cast(), len),
+            (None, false) => libc::llistxattr(path, buffer.cast(), len),
+        }
+    }
+}
+
 #[cfg(unix)]
 #[expect(unsafe_code, reason = "stat writes the native result that the tracer encoded")]
 pub(crate) fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
-    use crate::format::trace::metadata::RIGHTS;
+    use crate::format::trace::metadata::{NAMES, RIGHTS, part};
     use std::{
         mem::MaybeUninit,
         os::unix::ffi::{OsStrExt, OsStringExt},
     };
     let bytes = path.as_os_str().as_bytes();
     // The tracer admits paths of at most 4095 bytes. One stack buffer also supplies the closing NUL.
-    let mut name = [MaybeUninit::<u8>::uninit(); 4096];
-    if bytes.contains(&0) || bytes.len() >= name.len() {
+    let mut buffer = [MaybeUninit::<u8>::uninit(); 4096];
+    if bytes.contains(&0) || bytes.len() >= buffer.len() {
         return None;
     }
-    name[..bytes.len()].write_copy_of_slice(bytes);
-    name[bytes.len()].write(0);
-    let name = name.as_ptr().cast::<libc::c_char>();
+    buffer[..bytes.len()].write_copy_of_slice(bytes);
+    buffer[bytes.len()].write(0);
+    let name = buffer.as_ptr().cast::<libc::c_char>();
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let mut extended = MaybeUninit::<libc::statx>::uninit();
@@ -291,6 +325,24 @@ pub(crate) fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) ->
                 Err(error) => return Some(take(&mut error?.to_le_bytes())),
             };
             return Some(take(&mut told(call, bytes, &text)));
+        }
+        Call::Attribute | Call::LinkAttribute => {
+            // The NUL byte ends the path of the file, and starts the name of the attribute.
+            let at = bytes.iter().rposition(|&byte| byte == b'/')?;
+            buffer[at].write(0);
+            let key = match &bytes[at + 1..] {
+                NAMES => None,
+                name if part(name) => Some(buffer[at + 1..].as_ptr().cast()),
+                _ => return None,
+            };
+            // The longest value of Linux, and the most bytes that the names of one file take there.
+            let mut value = vec![0; 1 << 16];
+            // SAFETY: both names end with NUL.
+            let size = unsafe { attribute(name, call == Call::Attribute, key, &mut value) };
+            return Some(match usize::try_from(size) {
+                Ok(size) => take(&mut told(call, bytes, value.get(..size)?)),
+                Err(_) => take(&mut std::io::Error::last_os_error().raw_os_error()?.to_le_bytes()),
+            });
         }
         Call::Readable | Call::Writable | Call::Executable => {
             let (mode, _) = RIGHTS.into_iter().find(|(_, right)| *right == call)?;

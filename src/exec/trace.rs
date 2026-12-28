@@ -779,7 +779,7 @@ impl Trace {
     }
 
     /// The first examined path in `paths` whose class differs now from the observation ([`Found`]). It changes during
-    /// execution. A stat after the run cannot show that change. A directory query gives its directory ([`directory`]).
+    /// execution. A stat after the run cannot show that change. A reply within an entry gives the entry ([`entry`]).
     pub(super) fn drifted<'p>(&'p self, paths: &'p [(OsString, Look, Option<B3>)]) -> Option<&'p OsStr> {
         if let Some((name, _)) = &self.moved {
             return Some(name);
@@ -805,7 +805,7 @@ impl Trace {
                     .any(|found| found != now && self.found[found as usize].contains(name))
         };
         paths.iter().find(changed).map(|(name, look, _)| match look {
-            Look::Metadata(trace::Call::Listing) => directory(name),
+            Look::Metadata(call) if call.within() => entry(name),
             _ => name.as_os_str(),
         })
     }
@@ -1059,6 +1059,10 @@ pub(super) fn read(
                             .rposition(|&byte| byte == b'/')
                             .map_or(path, |at| &path[..at]);
                         *listings.entry(dir).or_default() -= 1;
+                    }
+                    // A tool of the toolchain puts no extended attribute into its outputs. A served file has none.
+                    if call.attribute() && (compile && !later || in_view(path)) {
+                        continue;
                     }
                     if compile && (!later || above(path)) || in_view(path) {
                         // A compiler takes the kind of the path from a reply, and no other field. A served file keys
@@ -2193,7 +2197,7 @@ impl Seen {
                 if let Scope::Candidate(view, _, refused, ..) = &mut scope
                     && refused.is_none()
                     && !from_reader
-                    && call.timed()
+                    && (call.timed() || call.attribute())
                     && let Some(saved) = view.mismatch(&path, call, reply.repeatable().filter(|_| steady))
                 {
                     **refused = Some(
@@ -2214,14 +2218,15 @@ impl Seen {
                     }
                     name
                 };
-                // A change of the entries of a directory query is a change of its directory.
+                // A change of a reply within an entry is a change of the entry: of the directory of a query, or of the
+                // file of an attribute.
                 let listing = call == trace::Call::Listing;
-                let listed = listing.then(|| path.parent()).flatten();
-                let changed = listed.unwrap_or(&path);
+                let within = call.within().then(|| path.parent()).flatten();
+                let changed = within.unwrap_or(&path);
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
                 // that the trace leaves out is none either.
                 if self.written.contains_key(changed) || skips(&path) {
-                    if listing || !reply.entry {
+                    if listing || !reply.entry && !call.attribute() {
                         self.found[Found::Absent as usize].insert(changed.to_path_buf());
                     }
                     continue;
@@ -2232,14 +2237,14 @@ impl Seen {
                 // times. A directory query keys its entries there, as a listing (`L`) does. Its search name names no
                 // program.
                 if !listing {
-                    if built(&outputs, &path) {
-                        let runs = matches!(scope, Scope::Test) && tracer.programs.contains(path.as_ref());
-                        if runs || placed(&path) {
-                            paths.insert((name(place, &path), Look::Content));
+                    if built(&outputs, changed) {
+                        let runs = matches!(scope, Scope::Test) && tracer.programs.contains(changed);
+                        if runs || placed(changed) {
+                            paths.insert((name(place, changed), Look::Content));
                         }
                         continue;
                     }
-                    self.searched.extend(tracer.searched(&path));
+                    self.searched.extend(tracer.searched(changed));
                 }
                 // A writer with no sample can have made each state: a program with no record, a supervised program, an
                 // event that a record misses, or a removal that Windows makes at the close of a handle. Its run agrees
@@ -2274,7 +2279,7 @@ impl Seen {
                 self.impure
                     .get_or_insert_with(|| format!("native metadata changed at `{}`", changed.display()));
                 if moved.as_ref().is_none_or(|(_, previous)| change > *previous) && change >= fs::Change::Other {
-                    moved = Some((listed.map_or_else(retained, |dir| name(place, dir)), change));
+                    moved = Some((within.map_or_else(retained, |entry| name(place, entry)), change));
                 }
             }
         }
@@ -2434,9 +2439,9 @@ impl Seen {
     }
 }
 
-/// The directory of the name `name` of a directory query ([`trace::Call::Listing`]): its name with no search name, or
-/// `.` for the root.
-fn directory(name: &OsStr) -> &OsStr {
+/// The entry of the name `name` of a reply within an entry ([`trace::Call::within`]): the name with no last part, or `.`
+/// for the root.
+fn entry(name: &OsStr) -> &OsStr {
     match Path::new(name).parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.as_os_str(),
         _ => OsStr::new("."),

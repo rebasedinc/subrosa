@@ -126,7 +126,7 @@ mod host {
 }
 
 use crate::{
-    metadata::{Call, RIGHTS, Validation},
+    metadata::{Call, NAMES, PROVENANCE, RIGHTS, Validation, part},
     record::told,
 };
 
@@ -175,6 +175,33 @@ macro_rules! hooks {
     )+};
 }
 
+/// Defines each hook that reads an extended attribute into a buffer of its caller, and records the reply ([`attribute`]).
+/// An entry gives the function of the C library with its buffer, the file, whether the call follows a link at the end of
+/// its path, and the name of the attribute, which is null for the names of all attributes.
+macro_rules! attributes {
+    ($(
+        $(#[$attribute:meta])*
+        $name:ident($($argument:ident: $type:ty),+; $value:ident, $size:ident $(; $($option:ident: $of:ty),+)?)
+            => $file:expr, $follow:expr, $key:expr;
+    )+) => {$(
+        $(#[$attribute])*
+        #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+        unsafe extern "C" fn $name(
+            $($argument: $type,)+ $value: *mut c_void, $size: usize $($(, $option: $of)+)?
+        ) -> isize {
+            type Next = unsafe extern "C" fn($($type,)+ *mut c_void, usize $($(, $of)+)?) -> isize;
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            const NAME: &CStr =
+                // SAFETY: an identifier holds no NUL byte, and `concat!` adds one at the end.
+                unsafe { CStr::from_bytes_with_nul_unchecked(concat!(stringify!($name), "\0").as_bytes()) };
+            // SAFETY: the type is that of the function. The caller and the tracer each give a buffer of `$size` bytes.
+            attribute($file, $follow, $key, ($value, $size), |$value, $size| unsafe {
+                call(&NEXT, NAME, -1, |next: Next| next($($argument,)+ $value, $size $($(, $option)+)?))
+            })
+        }
+    )+};
+}
+
 use host::{
     AT_EMPTY_PATH, AT_FDCWD, Device, EINPROGRESS, ELF, ELOOP, ENAMETOOLONG, ENOSYS, GLOB_ABORTED, GLOB_ALTDIRFUNC,
     MAP_PRIVATE_ANONYMOUS, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, PRELOAD, RTLD_NOLOAD, moded,
@@ -195,6 +222,7 @@ const EROFS: c_int = 30;
 const ENOTDIR: c_int = 20;
 const EEXIST: c_int = 17;
 const EINVAL: c_int = 22;
+const ERANGE: c_int = 34;
 const ENOTEMPTY: c_int = if cfg!(target_os = "macos") { 66 } else { 39 };
 const PROT_READ_WRITE: c_int = 3;
 const F_OK: c_int = 0;
@@ -1236,19 +1264,20 @@ fn looked(dirfd: c_int, path: *const c_char, ok: bool) {
     path_event(if ok { b'S' } else { FAILED }, dirfd, path);
 }
 
-/// Gives `take` the absolute form of `path`, relative to the directory `dirfd`, unless the trace leaves it out. With
-/// `follow`, the call followed a link at the end of the path. A path whose absolute form the image cannot know is a gap.
-fn recorded((dirfd, path): (c_int, *const c_char), follow: bool, take: impl FnOnce(&Text<PATH>)) {
+/// Gives `take` the absolute form of `path`, relative to the directory `dirfd` ([`located`]), unless the trace leaves it
+/// out. With `follow`, the call followed a link at the end of the path. A path whose absolute form the image cannot know
+/// is a gap.
+fn recorded((dirfd, path): (c_int, *const c_char), follow: bool, take: impl FnOnce(&mut Text<PATH>)) {
     let Some(state) = tracing().filter(|_| !path.is_null()) else {
         return;
     };
     let saved = errno();
     let mut full = Text::new();
     // SAFETY: the path ends with a NUL byte.
-    if !absolute(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
-        gap();
-    } else if !skipped(state, &mut full, follow) {
-        take(&full);
+    match located(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
+        None => gap(),
+        Some(true) if !skipped(state, &mut full, follow) => take(&mut full),
+        Some(_) => {}
     }
     set_errno(saved);
 }
@@ -1279,9 +1308,62 @@ fn entering(path: *const c_char, ok: impl Fn(&c_int) -> bool, call: impl FnOnce(
     let result = call();
     path_event(if ok(&result) { LOOK } else { FAILED }, AT_FDCWD, path);
     if ok(&result) {
-        recorded((AT_FDCWD, path), true, entered);
+        recorded((AT_FDCWD, path), true, |path| entered(path));
     }
     result
+}
+
+/// Runs `read`, which reads the attribute `name` of the file at `path`, relative to the directory `dirfd`, into the
+/// buffer `value` of `size` bytes, or the names of all its attributes when `name` is null. Records the whole reply, or
+/// its error. `follow` is `None` for an option that changes the reply, because the validator does not repeat it.
+fn attribute(
+    (dirfd, path): (c_int, *const c_char),
+    follow: Option<bool>,
+    name: *const c_char,
+    (value, size): (*mut c_void, usize),
+    read: impl Fn(*mut c_void, usize) -> isize,
+) -> isize {
+    let given = read(value, size);
+    let error = errno();
+    if given < 0 && error == EFAULT {
+        // One of the addresses holds no text, so the tracer reads none of them.
+        record::unverified(LOADS.load(Relaxed));
+        return given;
+    }
+    // SAFETY: a name that is not null ends with a NUL byte.
+    let name = (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_bytes());
+    if name == Some(PROVENANCE) {
+        return given;
+    }
+    recorded((dirfd, path), follow != Some(false), |path| {
+        let later = LOADS.load(Relaxed);
+        let named = name.is_none_or(part) && path.push(b"/") && path.push(name.unwrap_or(NAMES));
+        let call = match follow {
+            Some(true) if named => Call::Attribute,
+            Some(false) if named => Call::LinkAttribute,
+            _ => return record::unverified(later),
+        };
+        let mut whole = [0u8; 4096];
+        let reply = match usize::try_from(given) {
+            Err(_) if error != ERANGE => {
+                return record::reply(call, (Validation::Repeat, later), &error.to_le_bytes(), path.event());
+            }
+            Ok(given) if given <= size && !value.is_null() => {
+                // SAFETY: the call wrote `given` bytes into its buffer.
+                Some(unsafe { core::slice::from_raw_parts(value.cast(), given) })
+            }
+            // The call gave only the size, or its buffer is too small.
+            _ => {
+                let given = read(whole.as_mut_ptr().cast(), whole.len());
+                usize::try_from(given).ok().and_then(|given| whole.get(..given))
+            }
+        };
+        match reply {
+            Some(reply) => told(call, path, reply, later),
+            None => record::unverified(later),
+        }
+    });
+    given
 }
 
 /// Records the text of the link `path`, relative to the directory `dirfd`, of which a call gave `len` bytes in `buffer`.
@@ -1877,9 +1959,13 @@ fn writing(tag: u8, (dirfd, path): (c_int, *const c_char), follow: bool) -> Opti
     }
     let mut full = Text::<PATH>::new();
     // SAFETY: the path ends with a NUL byte.
-    if !absolute(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
-        gap();
-        return None;
+    match located(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
+        Some(true) => {}
+        Some(false) => return None,
+        None => {
+            gap();
+            return None;
+        }
     }
     random_device(full.as_bytes());
     if skipped(state, &mut full, follow) && !sourced(state, full.as_bytes()) {
@@ -2025,6 +2111,15 @@ fn absolute(dirfd: c_int, path: &CStr, out: &mut Text<PATH>) -> bool {
         _ => dir_of(dirfd, out),
     };
     base && (path.is_empty() || path == b"." || (out.push(b"/") && out.push(path)))
+}
+
+/// The absolute form of `path` into `out`, as [`absolute`] gives it. An empty path is the open file `dirfd`: `Some(false)`
+/// when it has no name ([`named`]), so it is neither an input nor an effect. `None` when the image cannot know the form.
+fn located(dirfd: c_int, path: &CStr, out: &mut Text<PATH>) -> Option<bool> {
+    match path.is_empty() && dirfd != AT_FDCWD {
+        true => named(dirfd, out),
+        false => absolute(dirfd, path, out).then_some(true),
+    }
 }
 
 fn dir_of(fd: c_int, out: &mut Text<PATH>) -> bool {
@@ -2618,7 +2713,6 @@ mod elf {
 
     unsafe extern "C" {
         fn pread(fd: c_int, buffer: *mut c_void, count: usize, offset: i64) -> isize;
-        fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, size: usize) -> isize;
     }
 
     /// Reads `into.len()` bytes at `offset` of the file `fd`. `false` when fewer come.
@@ -2656,12 +2750,19 @@ mod elf {
     /// Whether the image in `fd` gains privileges at its start: a set-user-ID or set-group-ID bit, or file
     /// capabilities.
     pub(crate) fn privileged(fd: c_int) -> bool {
+        type Next = unsafe extern "C" fn(c_int, *const c_char, *mut c_void, usize) -> isize;
+        static NEXT: super::AtomicUsize = super::AtomicUsize::new(0);
         let mut fields = [0u64; 32];
         if !stat(fd, &mut fields) {
             return true;
         }
-        // SAFETY: the name ends with a NUL byte, and a size of 0 asks only whether the attribute exists.
-        let capabilities = unsafe { fgetxattr(fd, c"security.capability".as_ptr(), ptr::null_mut(), 0) };
+        // SAFETY: the type is that of `fgetxattr`. The name ends with a NUL byte, and a size of 0 asks only whether the
+        // attribute exists.
+        let capabilities = unsafe {
+            super::call(&NEXT, c"fgetxattr", -1, |next: Next| {
+                next(fd, c"security.capability".as_ptr(), ptr::null_mut(), 0)
+            })
+        };
         crate::elf::privileged(fields[MODE], capabilities >= 0)
     }
 
@@ -3925,12 +4026,73 @@ hooks! {
     #[cfg(target_os = "macos")]
     setattrlist(path: *const c_char, list: *mut c_void, buffer: *mut c_void, size: usize, options: c_uint) -> 0
         => changed((options & 1 == 0, AT_FDCWD, path));
+    // An extended attribute. On macOS, bit 0 of the options is `XATTR_NOFOLLOW`.
+    #[cfg(target_os = "macos")]
+    setxattr(
+        path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int
+    ) -> 0 => changed((options & 1 == 0, AT_FDCWD, path));
+    #[cfg(target_os = "macos")]
+    fsetxattr(
+        fd: c_int, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int
+    ) -> 0 => changed((true, fd, c"".as_ptr()));
+    #[cfg(target_os = "macos")]
+    removexattr(path: *const c_char, name: *const c_char, options: c_int) -> 0
+        => changed((options & 1 == 0, AT_FDCWD, path));
+    #[cfg(target_os = "macos")]
+    fremovexattr(fd: c_int, name: *const c_char, options: c_int) -> 0 => changed((true, fd, c"".as_ptr()));
+    #[cfg(target_os = "linux")]
+    setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, flags: c_int) -> 0
+        => changed((true, AT_FDCWD, path));
+    #[cfg(target_os = "linux")]
+    lsetxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, flags: c_int) -> 0
+        => written([(AT_FDCWD, path)]);
+    #[cfg(target_os = "linux")]
+    fsetxattr(fd: c_int, name: *const c_char, value: *const c_void, size: usize, flags: c_int) -> 0
+        => changed((true, fd, c"".as_ptr()));
+    #[cfg(target_os = "linux")]
+    removexattr(path: *const c_char, name: *const c_char) -> 0 => changed((true, AT_FDCWD, path));
+    #[cfg(target_os = "linux")]
+    lremovexattr(path: *const c_char, name: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
+    #[cfg(target_os = "linux")]
+    fremovexattr(fd: c_int, name: *const c_char) -> 0 => changed((true, fd, c"".as_ptr()));
 
     // The template holds the name of the new file after the call. `suffix` counts its bytes after the `XXXXXX`.
     mkstemp(template: *mut c_char) -> 0.. => made((b'W', template));
     mkostemp(template: *mut c_char, flags: c_int) -> 0.. => made((b'W', template));
     mkstemps(template: *mut c_char, suffix: c_int) -> 0.. => made((b'W', template));
     mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made((b'W', template));
+}
+
+/// Whether a call for an extended attribute with `options` follows a link at the end of its path. `None` with another
+/// option than `XATTR_NOFOLLOW`, or with a `position` in a resource fork.
+#[cfg(target_os = "macos")]
+const fn follows(position: u32, options: c_int) -> Option<bool> {
+    match (position, options) {
+        (0, 0) => Some(true),
+        (0, 1) => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+attributes! {
+    getxattr(path: *const c_char, name: *const c_char; value, size; position: u32, options: c_int)
+        => (AT_FDCWD, path), follows(position, options), name;
+    fgetxattr(fd: c_int, name: *const c_char; value, size; position: u32, options: c_int)
+        => (fd, c"".as_ptr()), follows(position, options), name;
+    listxattr(path: *const c_char; list, size; options: c_int)
+        => (AT_FDCWD, path), follows(0, options), ptr::null();
+    flistxattr(fd: c_int; list, size; options: c_int) => (fd, c"".as_ptr()), follows(0, options), ptr::null();
+}
+
+#[cfg(target_os = "linux")]
+attributes! {
+    getxattr(path: *const c_char, name: *const c_char; value, size) => (AT_FDCWD, path), Some(true), name;
+    lgetxattr(path: *const c_char, name: *const c_char; value, size) => (AT_FDCWD, path), Some(false), name;
+    fgetxattr(fd: c_int, name: *const c_char; value, size) => (fd, c"".as_ptr()), Some(true), name;
+    listxattr(path: *const c_char; list, size) => (AT_FDCWD, path), Some(true), ptr::null();
+    llistxattr(path: *const c_char; list, size) => (AT_FDCWD, path), Some(false), ptr::null();
+    flistxattr(fd: c_int; list, size) => (fd, c"".as_ptr()), Some(true), ptr::null();
 }
 
 /// `mkdtemp`: the template holds the name of the directory after the call.
@@ -5890,12 +6052,14 @@ mod glibc {
         /// `readlinkat`, and `faccessat`. Also includes `name_to_handle_at`, `open_by_handle_at`, `renameat2`,
         /// `execveat`, `statx`, `openat2`, and `faccessat2`. Also includes the calls of sockets, which each have their
         /// events in the C library: `socket`, `connect`, `accept`, `sendto`, `sendmsg`, `bind`, `listen`, `accept4`,
-        /// and `sendmmsg`. Also includes `io_uring_setup`: a ring makes each of these calls with no hook.
+        /// and `sendmmsg`. Also includes the calls for extended attributes, from `setxattr` to `fremovexattr` and from
+        /// `setxattrat` to `removexattrat`. Also includes `io_uring_setup`: a ring makes each of these calls with no
+        /// hook.
         pub(super) const fn traced(number: c_long) -> bool {
             matches!(
                 number,
-                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78 | 80..=89 | 133 | 161 | 217 | 257..=259 | 262..=267
-                    | 269 | 288 | 303 | 304 | 307 | 316 | 322 | 332 | 425 | 437 | 439
+                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78 | 80..=89 | 133 | 161 | 188..=199 | 217 | 257..=259
+                    | 262..=267 | 269 | 288 | 303 | 304 | 307 | 316 | 322 | 332 | 425 | 437 | 439 | 463..=466
             )
         }
     }
@@ -5922,13 +6086,14 @@ mod glibc {
         /// `fchdir`, `chroot`, `openat`, `getdents64`, `readlinkat`, and `newfstatat`. Also includes `execve`,
         /// `name_to_handle_at`, `open_by_handle_at`, `renameat2`, `execveat`, `statx`, `openat2`, and `faccessat2`.
         /// Also includes the calls of sockets, which each have their events in the C library: `socket`, `bind`,
-        /// `listen`, `accept`, `connect`, `sendto`, `sendmsg`, `accept4`, and `sendmmsg`. Also includes
-        /// `io_uring_setup`: a ring makes each of these calls with no hook.
+        /// `listen`, `accept`, `connect`, `sendto`, `sendmsg`, `accept4`, and `sendmmsg`. Also includes the calls for
+        /// extended attributes, from `setxattr` to `fremovexattr` and from `setxattrat` to `removexattrat`. Also
+        /// includes `io_uring_setup`: a ring makes each of these calls with no hook.
         pub(super) const fn traced(number: c_long) -> bool {
             matches!(
                 number,
-                33..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265 | 269 | 276
-                    | 281 | 291 | 425 | 437 | 439
+                5..=16 | 33..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265
+                    | 269 | 276 | 281 | 291 | 425 | 437 | 439 | 463..=466
             )
         }
     }
@@ -6214,6 +6379,7 @@ mod interpose {
         mkdir, mkdirat, mkfifo, mknod, unlink, unlinkat, rmdir, rename, renameat, renamex_np, renameatx_np, symlink,
         symlinkat, link, linkat, clonefile, clonefileat, fclonefileat, truncate, chown, lchown, fchownat, chmod, fchmodat,
         utime, utimes, lutimes, utimensat, setattrlist,
+        getxattr, fgetxattr, listxattr, flistxattr, setxattr, fsetxattr, removexattr, fremovexattr,
         mkstemp, mkostemp, mkstemps, mkostemps, mkdtemp,
         getenv, environ_hook = "_NSGetEnviron", getcwd, chdir, fchdir, fcntl_hook = "fcntl",
         execve, execv, execvp, posix_spawn, posix_spawnp, posix_spawn_file_actions_addchdir_np, system, popen, _exit,

@@ -9,6 +9,8 @@ use super::link_dir;
 use super::pinned;
 use super::records;
 use super::store::deps;
+#[cfg(unix)]
+use super::tag;
 use std::fs;
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -2023,6 +2025,145 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
         link_dir(&b, &link);
         right(0o644);
         assert_eq!(failed(&scratch), cases, "{supervised}");
+    }
+}
+
+/// The module of [`a_case_runs_again_after_a_change_of_an_extended_attribute`] that its cases and its build script share.
+#[cfg(unix)]
+const ATTRIBUTE: &str = r#"use std::ffi::{CStr, c_char, c_int, c_void};
+
+// Linux has no two last arguments, and does not read their registers.
+unsafe extern "C" {
+    pub fn getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, len: usize, at: u32, options: c_int)
+        -> isize;
+}
+
+/// The file whose attributes change.
+pub const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data\0");
+
+/// The text that `read` writes into a buffer, or `None` for an error.
+pub fn text(read: impl FnOnce(*mut c_void, usize) -> isize) -> Option<String> {
+    let mut buffer = [0; 256];
+    let len = usize::try_from(read(buffer.as_mut_ptr().cast(), buffer.len())).ok()?;
+    Some(String::from_utf8(buffer[..len].to_vec()).unwrap())
+}
+
+/// The value of the attribute `name` of `path`, which ends with a NUL byte.
+pub fn value(path: &str, name: &CStr) -> Option<String> {
+    text(|value, len| unsafe { getxattr(path.as_ptr().cast(), name.as_ptr(), value, len, 0, 0) })
+}
+"#;
+
+/// The cases of [`a_case_runs_again_after_a_change_of_an_extended_attribute`]. `link` leads to `data`, and has no
+/// attribute of its own. `own` has the attribute that `writes` gives it.
+#[cfg(unix)]
+const ATTRIBUTE_CASES: &str = r#"mod attribute;
+
+use attribute::{DATA, getxattr, text, value};
+use std::{ffi::{c_char, c_int, c_void}, fs::File, os::fd::AsRawFd, ptr::null_mut};
+
+const LINK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/link\0");
+const OWN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/own\0");
+
+unsafe extern "C" {
+    #[cfg(target_os = "linux")]
+    fn lgetxattr(path: *const c_char, name: *const c_char, value: *mut c_void, len: usize) -> isize;
+    fn fgetxattr(file: c_int, name: *const c_char, value: *mut c_void, len: usize, at: u32, options: c_int) -> isize;
+    fn listxattr(path: *const c_char, names: *mut c_void, len: usize, options: c_int) -> isize;
+    fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, len: usize, at: u32, options: c_int)
+        -> c_int;
+}
+
+#[test]
+fn asks_link() {
+    let (link, tag) = (LINK.as_ptr().cast(), c"user.tag".as_ptr());
+    #[cfg(target_os = "macos")]
+    let read = |value, len| unsafe { getxattr(link, tag, value, len, 0, 1) };
+    #[cfg(target_os = "linux")]
+    let read = |value, len| unsafe { lgetxattr(link, tag, value, len) };
+    assert_eq!(text(read), None);
+}
+
+#[test]
+fn lists() {
+    let names = text(|names, len| unsafe { listxattr(DATA.as_ptr().cast(), names, len, 0) }).unwrap();
+    assert!(!names.contains("user.new"), "{names}");
+}
+
+#[test]
+fn measures() {
+    let len = unsafe { getxattr(DATA.as_ptr().cast(), c"user.tag".as_ptr(), null_mut(), 0, 0, 0) };
+    assert_eq!(len, 3);
+}
+
+#[test]
+fn misses() {
+    assert_eq!(value(DATA, c"user.new"), None);
+}
+
+#[test]
+fn reads() {
+    assert_eq!(value(DATA, c"user.tag").unwrap(), "one");
+}
+
+#[test]
+fn reads_open_file() {
+    let (file, tag) = (File::open(DATA.trim_end_matches('\0')).unwrap(), c"user.tag".as_ptr());
+    let value = text(|value, len| unsafe { fgetxattr(file.as_raw_fd(), tag, value, len, 0, 0) });
+    assert_eq!(value.unwrap(), "one");
+}
+
+#[test]
+fn scripted() {
+    assert_eq!(env!("SCRIPTED"), "one");
+}
+
+#[test]
+fn writes() {
+    let new = c"two";
+    let set = unsafe { setxattr(OWN.as_ptr().cast(), c"user.tag".as_ptr(), new.as_ptr().cast(), 3, 0, 0) };
+    assert_eq!((set, value(OWN, c"user.tag").as_deref()), (0, new.to_str().ok()));
+}
+"#;
+
+/// Contract (the reuse of a test case and of a build script): the value of an extended attribute, its absence, and the
+/// names of the attributes of a file are inputs of a run that asks for them, and an attribute that a run sets is a write.
+/// Catches a stale pass: the trace had no event of these calls, and no other input shows an attribute, so each case kept
+/// its pass after a change. Oracle: each case other than `asks_link` and `writes` asserts the state before the change,
+/// so it must fail after it. `writes` must run each time, as each case that writes into the workspace. On Linux, the
+/// same cases run as static programs too, whose calls `sr` supervises.
+#[cfg(unix)]
+#[test]
+fn a_case_runs_again_after_a_change_of_an_extended_attribute() {
+    for (supervised, scratch) in traced_cases("test-reuse-attributes", ATTRIBUTE_CASES) {
+        scratch.write("util/attribute.rs", ATTRIBUTE);
+        scratch.write(
+            "util/build.rs",
+            "mod attribute;\n\nfn main() {\n    let tag = attribute::value(attribute::DATA, c\"user.tag\").unwrap();\n    \
+             println!(\"cargo::rustc-env=SCRIPTED={tag}\");\n}\n",
+        );
+        scratch.write("util/data", "");
+        scratch.write("util/own", "");
+        let data = scratch.0.join("util/data");
+        std::os::unix::fs::symlink("data", scratch.0.join("util/link")).unwrap();
+        tag(&data, c"user.tag", "one");
+        tag(&scratch.0.join("util/own"), c"user.tag", "one");
+        age(&scratch.0);
+        let cases = [
+            "asks_link",
+            "lists",
+            "measures",
+            "misses",
+            "reads",
+            "reads_open_file",
+            "scripted",
+            "writes",
+        ];
+        let run = |reused| Vec::from_iter(cases.map(|name| (name.to_owned(), reused && name != "writes")));
+        assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{supervised}");
+        tag(&data, c"user.tag", "two or more");
+        tag(&data, c"user.new", "");
+        assert_eq!(failed(&scratch), cases[1..7], "{supervised}");
     }
 }
 

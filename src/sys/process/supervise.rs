@@ -41,7 +41,10 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::format::trace::{self, Call, metadata::RIGHTS};
+use crate::format::trace::{
+    self, Call,
+    metadata::{NAMES, RIGHTS, part},
+};
 use crate::model::hash::FastSet;
 
 /// Private arguments select the supervisor. An application can supply any environment name.
@@ -145,8 +148,8 @@ enum Kind {
     Paths(&'static [(Option<usize>, usize, Effect)]),
     /// It starts the program of its paths, as [`Kind::Paths`] names them: an exec, which the server seizes first.
     Start(&'static [(Option<usize>, usize, Effect)]),
-    /// It lists the directory of the descriptor in its first argument.
-    List,
+    /// It lists or changes the open file of its first argument, which is the event of this tag.
+    Open(u8),
     /// It connects the socket of its first argument to the address in its second argument.
     Connect,
     /// It makes a socket, which can reach past the tree also with no `connect`.
@@ -194,7 +197,19 @@ const CALLS: &[(libc::c_long, Kind)] = &[
         libc::SYS_linkat,
         Kind::Paths(&[(Some(0), 1, Effect::Link), (Some(2), 3, Effect::NewLink)]),
     ),
-    (libc::SYS_getdents64, Kind::List),
+    (libc::SYS_getdents64, Kind::Open(b'L')),
+    (libc::SYS_getxattr, Kind::Metadata),
+    (libc::SYS_lgetxattr, Kind::Metadata),
+    (libc::SYS_fgetxattr, Kind::Metadata),
+    (libc::SYS_listxattr, Kind::Metadata),
+    (libc::SYS_llistxattr, Kind::Metadata),
+    (libc::SYS_flistxattr, Kind::Metadata),
+    (libc::SYS_setxattr, Kind::Paths(&[(None, 0, Effect::Write(true))])),
+    (libc::SYS_lsetxattr, Kind::Paths(&[(None, 0, Effect::Write(false))])),
+    (libc::SYS_fsetxattr, Kind::Open(b'W')),
+    (libc::SYS_removexattr, Kind::Paths(&[(None, 0, Effect::Write(true))])),
+    (libc::SYS_lremovexattr, Kind::Paths(&[(None, 0, Effect::Write(false))])),
+    (libc::SYS_fremovexattr, Kind::Open(b'W')),
     (libc::SYS_connect, Kind::Connect),
     (libc::SYS_socket, Kind::Socket),
     (libc::SYS_getrandom, Kind::Random),
@@ -222,7 +237,7 @@ const LEGACY: &[(libc::c_long, Kind)] = &[
         libc::SYS_link,
         Kind::Paths(&[(None, 0, Effect::Link), (None, 1, Effect::NewLink)]),
     ),
-    (libc::SYS_getdents, Kind::List),
+    (libc::SYS_getdents, Kind::Open(b'L')),
     (libc::SYS_time, Kind::Clock),
 ];
 #[cfg(not(target_arch = "x86_64"))]
@@ -1105,9 +1120,9 @@ fn events(notification: &libc::seccomp_notif, skips: &Skips) -> Option<Vec<(Vec<
     let arg = |index: usize| data.args[index];
     let mut events = Vec::new();
     match kind {
-        Kind::List => {
-            let dir = link(&format!("/proc/{pid}/fd/{}", descriptor(arg(0))))?;
-            events.extend(dir.map(|path| (vec![b'L'], path)));
+        Kind::Open(tag) => {
+            let file = link(&format!("/proc/{pid}/fd/{}", descriptor(arg(0))))?;
+            events.extend(file.filter(|name| entry(name)).map(|path| (vec![tag], path)));
         }
         Kind::Connect => events.push((vec![b'N'], socket(pid, arg(1), arg(2))?)),
         Kind::Socket => events.push((vec![b'N'], b"socket".to_vec())),
@@ -1191,10 +1206,10 @@ enum Sampled {
 /// with the tag `m`, as the frame of an image that the tracer enters does. When the path changes before the call of
 /// the image, the check after the run finds another state, and the run keeps no result.
 ///
-/// The lookups are those of the tracer (`metadata` and `descriptor_metadata` in `tracer/src/unix.rs`). A call of a
-/// path with no flag is `stat`, and one with `AT_SYMLINK_NOFOLLOW` is `lstat`. `statx` has both lookups only with the
-/// mask of the trace. `fstat`, and an empty name with `AT_EMPTY_PATH`, take the name that the file of the descriptor
-/// has now. Each path takes its form of `skips`.
+/// The lookups are those of the tracer (`metadata`, `descriptor_metadata` and `attribute` in `tracer/src/unix.rs`). A
+/// call of a path with no flag is `stat`, and one with `AT_SYMLINK_NOFOLLOW` is `lstat`. `statx` has both lookups only
+/// with the mask of the trace. `fstat`, and an empty name with `AT_EMPTY_PATH`, take the name that the file of the
+/// descriptor has now. Each path takes its form of `skips`.
 fn sampled(notification: &libc::seccomp_notif, skips: &Skips) -> Sampled {
     let data = &notification.data;
     if !matches!(kind(data), Some(Kind::Metadata)) {
@@ -1206,24 +1221,28 @@ fn sampled(notification: &libc::seccomp_notif, skips: &Skips) -> Sampled {
     let arg = |index: usize| data.args[index];
     // The kernel takes the flags and the mask from the low half of their registers.
     let low = |index: usize| arg(index) & 0xFFFF_FFFF;
-    // The directory of the call, the address of its name, its flags, and the mask of `statx`.
-    let (dir, name, flags, mask) = match libc::c_long::from(data.nr) {
-        libc::SYS_fstat => (Some(descriptor(arg(0))), None, EMPTY, None),
-        libc::SYS_newfstatat => (Some(descriptor(arg(0))), Some(arg(1)), low(3), None),
-        libc::SYS_statx => (Some(descriptor(arg(0))), Some(arg(1)), low(2), Some(low(3))),
+    // The lookup of the trace that repeats a call which follows the last link, and one which does not. `statx` has them
+    // only with the mask of the trace.
+    const STAT: Option<[Call; 2]> = Some([Call::Stat, Call::Lstat]);
+    const ATTRIBUTE: Option<[Call; 2]> = Some([Call::Attribute, Call::LinkAttribute]);
+    let number = libc::c_long::from(data.nr);
+    // The directory of the call, the address of its name, its flags, and its lookups.
+    let (dir, name, flags, lookups) = match number {
+        libc::SYS_fstat => (Some(descriptor(arg(0))), None, EMPTY, STAT),
+        libc::SYS_newfstatat => (Some(descriptor(arg(0))), Some(arg(1)), low(3), STAT),
+        libc::SYS_statx => {
+            let lookups = (low(3) == 0xfff).then_some([Call::Statx, Call::Lstatx]);
+            (Some(descriptor(arg(0))), Some(arg(1)), low(2), lookups)
+        }
+        libc::SYS_fgetxattr | libc::SYS_flistxattr => (Some(descriptor(arg(0))), None, EMPTY, ATTRIBUTE),
+        libc::SYS_lgetxattr | libc::SYS_llistxattr => (None, Some(arg(0)), NOFOLLOW, ATTRIBUTE),
+        libc::SYS_getxattr | libc::SYS_listxattr => (None, Some(arg(0)), 0, ATTRIBUTE),
         #[cfg(target_arch = "x86_64")]
-        libc::SYS_lstat => (None, Some(arg(0)), NOFOLLOW, None),
+        libc::SYS_lstat => (None, Some(arg(0)), NOFOLLOW, STAT),
         // `stat` of x86_64, which takes a path with no directory, as its `lstat` does.
-        _ => (None, Some(arg(0)), 0, None),
+        _ => (None, Some(arg(0)), 0, STAT),
     };
-    // The lookup of the trace that repeats the call. `statx` has one only with the mask of the trace.
-    let lookup = |follow: bool| match (mask, follow) {
-        (None, true) => Some(Call::Stat),
-        (None, false) => Some(Call::Lstat),
-        (Some(0xfff), true) => Some(Call::Statx),
-        (Some(0xfff), false) => Some(Call::Lstatx),
-        (Some(_), _) => None,
-    };
+    let lookup = |follow: bool| lookups.map(|[followed, link]| if follow { followed } else { link });
     let text = match name {
         // A null name with no `AT_EMPTY_PATH` names no file: the kernel refuses the call before a lookup.
         Some(0) if flags & EMPTY == 0 => return Sampled::Nothing,
@@ -1239,7 +1258,7 @@ fn sampled(notification: &libc::seccomp_notif, skips: &Skips) -> Sampled {
             return Sampled::Unverified;
         };
         match link(&format!("/proc/{pid}/fd/{fd}")) {
-            Some(Some(name)) if name.starts_with(b"/") && !unlinked(&name) => (lookup(true), name),
+            Some(Some(name)) if entry(&name) => (lookup(true), name),
             // A pipe, a socket, an unlinked file, or no open file: no later run gets its reply again.
             Some(_) => return Sampled::Nothing,
             None => return Sampled::Unverified,
@@ -1260,6 +1279,15 @@ fn sampled(notification: &libc::seccomp_notif, skips: &Skips) -> Sampled {
     if under(&skips.all, &path) {
         return Sampled::Nothing;
     }
+    // The name of an attribute follows the path of its file.
+    let path = match number {
+        libc::SYS_getxattr | libc::SYS_lgetxattr | libc::SYS_fgetxattr => match string(pid, arg(1)) {
+            Some(Some(name)) if part(&name) => [&*path, b"/", &name].concat(),
+            _ => return Sampled::Unverified,
+        },
+        libc::SYS_listxattr | libc::SYS_llistxattr | libc::SYS_flistxattr => [&*path, b"/", NAMES].concat(),
+        _ => path,
+    };
     call.and_then(|call| reply(&path, call))
         .map_or(Sampled::Unverified, |head| {
             Sampled::Reply([&head, &*path, b"\0"].concat())
@@ -1283,10 +1311,11 @@ fn leads(tag: u8, path: &[u8]) -> bool {
     (tag == b'R' || tag == b'S' && path.is_dir()) && crate::sys::fs::real(path).is_ok_and(|real| real != path)
 }
 
-/// Whether `name`, which `/proc` gives for an open file, is that of a file with no entry. The kernel adds ` (deleted)`
-/// to the last path of such a file, and no lookup finds that text (`named` in `tracer/src/unix.rs`).
-fn unlinked(name: &[u8]) -> bool {
-    name.ends_with(b" (deleted)") && !Path::new(OsStr::from_bytes(name)).exists()
+/// Whether `name`, which `/proc` gives for an open file, is that of an entry. A pipe or a socket has the name of its
+/// kind. The kernel adds ` (deleted)` to the last path of a file with no entry, and no lookup finds that text (`named` in
+/// `tracer/src/unix.rs`).
+fn entry(name: &[u8]) -> bool {
+    name.starts_with(b"/") && !(name.ends_with(b" (deleted)") && !Path::new(OsStr::from_bytes(name)).exists())
 }
 
 /// Whether an open with `flags` follows a link at the end of its path. An open that must make the file follows none.

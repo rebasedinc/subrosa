@@ -188,6 +188,12 @@ pub enum Call {
     Writable,
     /// The same reply for the right to execute, and for the start of a program.
     Executable,
+    /// The BLAKE3 digest of the value of an extended attribute (POSIX `getxattr`), following the last link. Its path is
+    /// the file, `/`, and the name of the attribute. The name `*` stands for the names of all attributes of the
+    /// file, in the order of the host.
+    Attribute,
+    /// The same reply about the last link itself.
+    LinkAttribute,
 }
 
 impl Call {
@@ -212,6 +218,8 @@ impl Call {
             24 => Self::Readable,
             25 => Self::Writable,
             26 => Self::Executable,
+            27 => Self::Attribute,
+            28 => Self::LinkAttribute,
             _ => return None,
         })
     }
@@ -230,7 +238,7 @@ impl Call {
             Self::Basic => &[(0, 36)],
             Self::FileId => &[(0, 24)],
             Self::RemoteDevice | Self::Readable | Self::Writable | Self::Executable => &[(0, 1)],
-            Self::Listing | Self::Link | Self::Real => &[(0, 32)],
+            Self::Listing | Self::Link | Self::Real | Self::Attribute | Self::LinkAttribute => &[(0, 32)],
             Self::Directory64 | Self::Named64 => &[],
             Self::Network => &[(0, 52)],
             Self::All => &[(0, 36), (40, 62), (64, 76), (92, 104)],
@@ -309,14 +317,34 @@ impl Call {
 pub(crate) const RIGHTS: [(core::ffi::c_int, Call); 3] =
     [(4, Call::Readable), (2, Call::Writable), (1, Call::Executable)];
 
+/// The last part of the path of a reply that gave the names of the attributes of a file ([`Call::Attribute`]).
+pub(crate) const NAMES: &[u8] = b"*";
+/// The attribute that names the application that wrote a file. macOS sets it, and a user can neither change nor remove
+/// it. Two checkouts of two applications differ in it, so it is no input.
+pub(crate) const PROVENANCE: &[u8] = b"com.apple.provenance";
+
+/// Whether the path of a reply can end with the attribute `name`, as one part that names no other place.
+#[cfg(unix)]
+pub(crate) fn part(name: &[u8]) -> bool {
+    !matches!(name, b"" | b"." | b".." | NAMES) && !name.contains(&b'/')
+}
+
 /// Gives `take` the input of the digest of a reply to `call` for `path`. For [`Call::Link`], it is the text of the link:
-/// on Windows, its whole reparse data.
+/// on Windows, its whole reparse data. For an attribute, it is the value. For the names of attributes, it is each name
+/// other than [`PROVENANCE`].
 /// For [`Call::Real`], `text` is the real path. Its input is the way there from `path`: `../` for each part of `path`
 /// after the last directory that both share, then the other parts of `text`. So each checkout gives an equal digest for
 /// a link into the checkout.
 pub(crate) fn digested(call: Call, path: &[u8], text: &[u8], mut take: impl FnMut(&[u8])) {
-    if call == Call::Link {
-        return take(text);
+    match call {
+        Call::Real => {}
+        Call::Attribute | Call::LinkAttribute if path.ends_with(NAMES) => {
+            let names = text.split_inclusive(|&byte| byte == 0);
+            return names
+                .filter(|name| name.strip_suffix(b"\0") != Some(PROVENANCE))
+                .for_each(take);
+        }
+        _ => return take(text),
     }
     let parts = |path| <[u8]>::split(path, |&byte| byte == b'/').filter(|part| !matches!(*part, b"" | b"."));
     let (mut path, mut real) = (parts(path).peekable(), parts(text).peekable());

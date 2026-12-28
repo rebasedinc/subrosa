@@ -340,6 +340,22 @@ fn link_dir(target: &Path, link: &Path) {
     }
 }
 
+/// Gives the file `path` the extended attribute `name` with the value `value`.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "the standard library sets no extended attribute")]
+fn tag(path: &Path, name: &std::ffi::CStr, value: &str) {
+    let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: both names end with a NUL byte, and the value holds its bytes.
+    let set = unsafe {
+        #[cfg(target_os = "macos")]
+        let set = libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0);
+        #[cfg(target_os = "linux")]
+        let set = libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0);
+        set
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
 /// Moves the time of the file `path`, or of each file and directory below the directory `path`, an hour back.
 /// Stamps taken less than 2 s after file timestamps are racy (`engine::inputs`). The next run rereads the file and
 /// saves state.

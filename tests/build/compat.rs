@@ -7,6 +7,8 @@ use super::exit_of;
 use super::manifest;
 use super::pinned;
 use super::summary;
+#[cfg(unix)]
+use super::tag;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -1447,7 +1449,8 @@ int main(int argc, char **argv) {
 
 /// A proc macro that calls the entry point of the C library that its input names. With `seen`, it lists `../listed`
 /// through `glob`. It loads `../plugin/libplugin.so`, whose `word` gives its constant. It loads the C library, which
-/// rustc has, by its name. It lists `../opened` through `fdopendir`. On Linux, it also lists `../listed64` through
+/// rustc has, by its name. It lists `../opened` through `fdopendir`. It reads an extended attribute of `../tagged`, whose
+/// two last arguments Linux does not have, through `getxattr`. On Linux, it also lists `../listed64` through
 /// `glob64`, and opens `../raw.txt` through `syscall` with `openat`, and on x86_64 `../raw-open.txt` with `open`. Each
 /// other input walks `../tree`, globs below a directory of magic, or loads by its name a library that no process has.
 /// On macOS, an input loads that library through `@rpath`. On Linux, an input examines `../tree` through `syscall`.
@@ -1467,6 +1470,7 @@ unsafe extern "C" {
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn fdopendir(fd: c_int) -> *mut c_void;
     fn readdir(dir: *mut c_void) -> *const c_void;
+    fn getxattr(path: *const c_char, name: *const c_char, value: *mut u8, len: usize, at: u32, options: c_int) -> isize;
 }
 
 #[cfg(target_os = "linux")]
@@ -1508,6 +1512,7 @@ pub fn call(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 assert!(!dlopen(libc.as_ptr(), 2).is_null());
                 let dir = fdopendir(open(path("opened").as_ptr(), 0));
                 while !readdir(dir).is_null() {}
+                assert_eq!(getxattr(path("tagged").as_ptr(), c"user.tag".as_ptr(), [0; 8].as_mut_ptr(), 8, 0, 0), 3);
                 #[cfg(target_os = "linux")]
                 {
                     glob64(path("listed64/*").as_ptr(), 0, null(), &mut found);
@@ -1549,17 +1554,18 @@ pub fn call(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// loader maps each library of `dlopen` the same way. On Linux a program also calls the kernel through `syscall`, as
 /// jemalloc in rustc does. A compile whose proc macro reads through one of them keeps a result only when its trace
 /// holds what the macro read. A glob with magic only in its last name keys its directory. `fdopendir` keys the
-/// directory of its descriptor. `dlopen` keys the library of its path. An open through `syscall` keys its file. A
-/// change of each compiles the crate again. A load by name of a library that the process has searches no directory,
-/// so its compile stays tracked. On Linux a `newfstatat` through `syscall` is a metadata reply of the macro, so its
-/// compile keys the identity, the mode, and the owner of the directory that it examined. Other such calls, such as
-/// tree walks, globs with magic in a directory, and loads by name of an absent library, leave records that miss an
-/// event, so their compile keeps no result. Catches each such entry point that the tracer does not see, a shim of
-/// `dlopen` that loads no library, and a load by name that makes each compile impure. Oracle: the fixture, by hand,
-/// and the documented behavior of glibc and of libSystem. `glob` lists the directory before the last name of its
-/// pattern. `fdopendir` reads the entries of its descriptor. `fts_open` (`FTS_PHYSICAL`, 0x10) and `nftw`
-/// (`FTW_PHYS`, 1) visit each entry of the tree. `dlopen` maps a library that a name finds only through the search of
-/// the loader. The numbers of `openat`, `open`, and `newfstatat` are those of the kernel for each architecture.
+/// directory of its descriptor. `dlopen` keys the library of its path. `getxattr` keys the value of its attribute. An
+/// open through `syscall` keys its file. A change of each compiles the crate again. A load by name of a library that the
+/// process has searches no directory, so its compile stays tracked. On Linux a `newfstatat` through `syscall` is a
+/// metadata reply of the macro, so its compile keys the identity, the mode, and the owner of the directory that it
+/// examined. Other such calls, such as tree walks, globs with magic in a directory, and loads by name of an absent
+/// library, leave records that miss an event, so their compile keeps no result. Catches each such entry point that the
+/// tracer does not see, a shim of `dlopen` that loads no library, and a load by name that makes each compile impure.
+/// Oracle: the fixture, by hand, and the documented behavior of glibc and of libSystem. `glob` lists the directory
+/// before the last name of its pattern. `fdopendir` reads the entries of its descriptor. `fts_open` (`FTS_PHYSICAL`,
+/// 0x10) and `nftw` (`FTW_PHYS`, 1) visit each entry of the tree. `dlopen` maps a library that a name finds only
+/// through the search of the loader. The numbers of `openat`, `open`, and `newfstatat` are those of the kernel for each
+/// architecture.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_read_that_the_c_library_makes_itself_is_an_input_or_a_gap() {
@@ -1597,11 +1603,14 @@ fn a_read_that_the_c_library_makes_itself_is_an_input_or_a_gap() {
         "listed/a.txt",
         "listed64/a",
         "opened/a",
+        "tagged",
         "raw.txt",
         "raw-open.txt",
     ] {
         scratch.write(file, "one");
     }
+    let tagged = scratch.0.join("tagged");
+    tag(&tagged, c"user.tag", "one");
     let plugin = |word: u32| {
         scratch.write(
             "plugin/lib.rs",
@@ -1642,18 +1651,19 @@ fn a_read_that_the_c_library_makes_itself_is_an_input_or_a_gap() {
     build((gaps.len(), tracked.len() + 2), (taken, impure, taken));
     // The record of `fdopendir` names the real path of its descriptor. The last three inputs are those of Linux, and
     // the last of x86_64.
-    let edits: [(&str, &dyn Fn()); 6] = [
+    let edits: [(&str, &dyn Fn()); 7] = [
         ("seen/../listed/", &|| scratch.write("listed/b.txt", "")),
         ("seen/../plugin/libplugin.so", &|| plugin(2)),
         ("opened/", &|| scratch.write("opened/b", "")),
+        ("seen/../tagged/user.tag", &|| tag(&tagged, c"user.tag", "two")),
         ("seen/../listed64/", &|| scratch.write("listed64/b", "")),
         ("seen/../raw.txt", &|| scratch.write("raw.txt", "two")),
         ("seen/../raw-open.txt", &|| scratch.write("raw-open.txt", "two")),
     ];
     let shown = match (cfg!(target_os = "linux"), cfg!(target_arch = "x86_64")) {
-        (true, true) => 6,
-        (true, false) => 5,
-        (false, _) => 3,
+        (true, true) => 7,
+        (true, false) => 6,
+        (false, _) => 4,
     };
     for (input, edit) in &edits[..shown] {
         edit();

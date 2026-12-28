@@ -74,6 +74,8 @@
 //! Operation 23 records the BLAKE3 digest of the way from a path to its real path: `../` for each part of the path
 //! after the last directory that both share, then each other part of the real path with a `/` after it.
 //! Operations 24 to 26 record the byte 1 when the host gives a right to a path (Unix): to read, to write, or to execute.
+//! Operation 27 records the 32-byte BLAKE3 digest of the value of an extended attribute (Unix). Its path is the file, `/`,
+//! and the name of the attribute, or `*` for the names of all attributes of the file. Operation 28 follows no last link.
 //! A metadata frame starts with `m` for a repeatable lookup or `v` for comparison during this run only.
 //! The tracer samples a directory around each call of the image that changed one of its entries.
 //! The frame of the sample before the call starts with `b`. The frame of the sample after it starts with `a`.
@@ -110,7 +112,18 @@ impl Call {
         !matches!(
             self,
             Self::Listing | Self::Link | Self::Real | Self::Readable | Self::Writable | Self::Executable
-        )
+        ) && !self.attribute()
+    }
+
+    /// Whether a reply is about an extended attribute.
+    pub(crate) const fn attribute(self) -> bool {
+        matches!(self, Self::Attribute | Self::LinkAttribute)
+    }
+
+    /// Whether the last part of the path of a reply names no entry: the search name of a directory query, or an
+    /// attribute. The reply is about the entry above it.
+    pub(crate) const fn within(self) -> bool {
+        matches!(self, Self::Listing) || self.attribute()
     }
 }
 

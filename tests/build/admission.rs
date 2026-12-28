@@ -1204,8 +1204,9 @@ fn own_machine_a_command_whose_service_ends_before_its_welcome_reaches_the_next_
 /// Contract: a command below the process of a scope with no owner runs as any other command, also while another command
 /// asks about that scope. It removes the name of the scope, which a later process with this ID would find. Catches a
 /// question that takes the lock of the owner: two commands of one shell or CI job then fail with SR5023. Oracle: the
-/// lock and the name that a killed command leaves, which the test writes with its own process ID, and a shared lock as
-/// the question of another command takes it. nextest gives each test a process group, and Unix looks that group up.
+/// lock and the name that a killed command leaves, and a shared lock as the question of another command takes it. Windows
+/// looks up each process above a command. Unix looks up its process group, which all tests of `cargo test` share. So the
+/// command joins a new group.
 #[test]
 fn a_command_below_the_process_of_a_dead_scope_runs() {
     let scratch = Scratch::new("dead-scope");
@@ -1214,18 +1215,28 @@ fn a_command_below_the_process_of_a_dead_scope_runs() {
     let namespace = (admission_namespaces().into_iter())
         .find(|dir| dir.to_string_lossy().ends_with(&version))
         .unwrap();
+    let mut build = scratch.command(&["build"]);
+    #[cfg(windows)]
     let process = std::process::id();
+    #[cfg(unix)]
+    let (process, _leader) = {
+        use std::os::unix::process::CommandExt;
+        let leader = Command::new("/bin/sleep").arg("600").process_group(0).spawn().unwrap();
+        build.process_group(leader.id().cast_signed());
+        (leader.id(), reaped::Reaped(Some(leader)))
+    };
     let name = format!("jobserver-0-0-{process:x}-0");
     let (scope, tree) = (namespace.join(&name), namespace.join(format!("tree-{process}")));
     fs::create_dir_all(&scope).unwrap();
     let question = fs::File::create(scope.join("owner.lock")).unwrap();
     question.lock_shared().unwrap();
     fs::write(&tree, &name).unwrap();
-    let built = scratch.sr(&["build"]);
+    let built = build.output().unwrap();
     let left = tree.exists();
     drop(question);
     fs::remove_dir_all(&scope).unwrap();
-    assert_eq!((built.status.code(), left), (Some(0), false));
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!((built.status.code(), left), (Some(0), false), "{stderr}");
 }
 
 /// Contract: a client that connects and closes at once ends no service. A lookup of the pipe is such a client, as

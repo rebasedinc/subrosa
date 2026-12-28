@@ -381,14 +381,14 @@ fn installing(scratch: &Path, project: &Path, word: &str) -> Command {
 
 /// Contract: a toolchain that subrosa installs holds the `cargo`, the `rustfmt`, and the `clippy` of its channel
 /// manifest. With no rustup, a build script and a test that run the `cargo` of `PATH` run that cargo.
-/// `RUSTUP_TOOLCHAIN` names a sysroot that holds it. A test gets that cargo as `CARGO` too, as `cargo test` gives it.
-/// So `cargo metadata` gives a test the root of its workspace, as insta asks it. A test that runs `rustfmt` or
-/// `cargo clippy` runs those of that sysroot, as under the default profile of rustup. The editor formats a draft with
-/// the rustfmt of that sysroot. Catches a sysroot with no `cargo`: a proxy of rustup then fails on Linux and Windows, and
-/// takes another toolchain on macOS. Catches a sysroot with no `rustfmt`. Catches a test with no `CARGO`, which panics
-/// where it reads `CARGO`. Catches an editor that knows only the toolchains of rustup and of the machine keys. Oracle:
-/// a dist that the test writes from the files of the pinned toolchain, by the file list of each rustup component, so
-/// each tool below the store comes from that dist.
+/// `RUSTUP_TOOLCHAIN` names a sysroot that holds it. A test gets that cargo as `CARGO` too, as `cargo test` gives it,
+/// and starts it with `env!("CARGO")`. So `cargo metadata` gives a test the root of its workspace, as insta asks it. A
+/// test that runs `rustfmt` or `cargo clippy` runs those of that sysroot, as under the default profile of rustup. The
+/// editor formats a draft with the rustfmt of that sysroot. Catches a sysroot with no `cargo`: a proxy of rustup then
+/// fails on Linux and Windows, and takes another toolchain on macOS. Catches a sysroot with no `rustfmt`. Catches a test
+/// with no `CARGO`, which panics where it reads `CARGO`, and a test whose `env!("CARGO")` starts `sr`. Catches an editor
+/// that knows only the toolchains of rustup and of the machine keys. Oracle: a dist that the test writes from the files
+/// of the pinned toolchain, by the file list of each rustup component, so each tool below the store comes from that dist.
 #[cfg(unix)]
 #[test]
 fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
@@ -442,6 +442,8 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
              assert_eq!(Path::new(&toolchain).join(\"bin/cargo\").canonicalize().unwrap(), first(\"cargo\"));\n    \
              let cargo = Path::new(&env::var_os(\"CARGO\").unwrap()).canonicalize().unwrap();\n    \
              assert_eq!(cargo, first(\"cargo\"));\n    \
+             let version = |cargo: &str| Command::new(cargo).arg(\"--version\").output().unwrap().stdout;\n    \
+             assert_eq!(version(env!(\"CARGO\")), version(\"cargo\"));\n    \
              let dir = Path::new(&env::var_os(\"CARGO_MANIFEST_DIR\").unwrap()).canonicalize().unwrap();\n    \
              let args = [\"metadata\", \"--no-deps\", \"--format-version=1\"];\n    \
              let metadata = Command::new(\"cargo\").args(args).current_dir(&dir).output().unwrap();\n    \

@@ -34,6 +34,7 @@ A new SSH session or a `cd` keeps saved passes. On Linux, `PWD` stays an input: 
 Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove other inherited test variables.
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.
 Project and runner settings can supply values. Cargo ignores this setting after export.
+A test that starts `env!("CARGO")` or the value of `CARGO` starts the Cargo of the toolchain, as with Cargo.
 Subrosa sets `MAKEFLAGS` to its own jobserver and removes `CARGO_MAKEFLAGS`, so a nested `make -j` supplies the jobs of its children.
 It sets `RUSTC_ICE=0` when no variable sets it. A nightly `rustc` then reads no clock at its start, so a test that starts it can keep its pass.
 Each test process gets an empty temporary directory of its own. A passing test loses it at its end.

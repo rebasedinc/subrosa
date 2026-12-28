@@ -4030,7 +4030,7 @@ impl Exec<'_> {
             Symbol::Scratch => self.scratch().into_os_string(),
             Symbol::Doc => self.doc_dir().into_os_string(),
             Symbol::Jobs => OsString::from(self.jobs.to_string()),
-            Symbol::Cargo => self.sr.clone().into_os_string(),
+            Symbol::Cargo => crate::view::cargo::name(&self.sr).into_os_string(),
             Symbol::ToolchainCargo => self.compiler(unit).tool("cargo").into_os_string(),
             Symbol::Rustc => self.compiler(unit).rustc.clone().into_os_string(),
             Symbol::Rustdoc => self.compiler(unit).tool("rustdoc").into_os_string(),

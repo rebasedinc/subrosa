@@ -126,9 +126,9 @@ After a failure, start the same command again. A check that passed does not run 
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
    The command then names what changed and stops. Run `cargo xtask skill` with one of the repositories and start again.
-5. It writes `report.json` for the website, from the results of `builds`, `resolve` and `benchmark`. The file holds the counts,
-   the measured ranges and the differences. The complete rows go beside it. The command prints each count beside that of the
-   last release, and each step that `benchmark` found slower.
+5. It writes `report.json` for the website, from the results of each check from `builds` to `format` in the table below. The file
+   holds the counts, the measured ranges and the differences. The complete rows go beside it. The command prints each count
+   beside that of the last release, and each step that `benchmark` found slower.
 6. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.
    `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
@@ -145,6 +145,9 @@ After a failure, start the same command again. A check that passed does not run 
 | `builds` | Of 1,000 crates and the pinned repositories, `sr` builds each one that Cargo builds and passes each test that Cargo passes | the same files as `migrate` |
 | `resolve` | `sr` has a dependency graph for each crate on crates.io for which Cargo has one. 50 crates whose graphs differ build and pass their tests with the graph of `sr`, as with that of Cargo | the same files as `migrate` or `tools/resolve-compare/` |
 | `benchmark` | The candidate needs at most 10% more time and disk space than the last release, and it compiles and tests no more. A second run must repeat a slowdown before it stops a release. The first two releases with this check only get a warning | the same files as `migrate` or the lab in `xtask/src/lab.rs` and `xtask/src/lab/` |
+| `pull-request` | `sr` reports each planted defect that Cargo reports, and it runs as many tests as Cargo. What a pull request costs has a result for `sr`, Cargo, nextest and sccache. A cost stops no release | the same files as `benchmark` |
+| `editor` | `sr lsp` does not crash during 500 random edits, and it answers as a new `sr lsp` does. Its answers, time and memory have a result beside those of rust-analyzer and Rust Glancer | the same files as `benchmark` |
+| `format` | `sr fmt` loses no word of 1,000 crates and three repositories, and its second run changes nothing. It has no listed defect of rustfmt, needs no toolchain, and takes at most half of the CPU time of `cargo fmt`. `cargo fmt` changes no more of its texts than for the last release | the same files as `benchmark` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
 Each check also runs again after a change of a file in `RECIPE`, or of the workflow on `main`.

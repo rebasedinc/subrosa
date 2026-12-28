@@ -68,6 +68,15 @@ enum Inputs {
 /// The Linux machine of the `builds` check. 16 projects build at one time on it.
 const BUILDS: &str = "family=c8a/cpu=32/ram=64/volume=200gb/spot=false/env=rebased-ci";
 
+/// The inputs of a check that measures time or memory. The lab names its projects and its machine.
+const MEASURED: Inputs = Inputs::Product(&[
+    "benches",
+    "xtask/src/bench.rs",
+    "xtask/src/compat.rs",
+    "xtask/src/lab.rs",
+    "xtask/src/lab",
+]);
+
 const CHECKS: &[Check] = &[
     // An installation, an update, a rollback and a first project, as a user of each platform meets them.
     Check {
@@ -195,13 +204,7 @@ cargo xtask compat build "list:$PART" --sr "archives/subrosa-$TARGET/sr""#,
                 2,
             ),
         ],
-        inputs: Inputs::Product(&[
-            "benches",
-            "xtask/src/bench.rs",
-            "xtask/src/compat.rs",
-            "xtask/src/lab.rs",
-            "xtask/src/lab",
-        ]),
+        inputs: MEASURED,
         command: r#"export SUBROSA_INSTALL="$(pwd -W 2>/dev/null || pwd)/last"
 latest=https://github.com/rebasedinc/subrosa/releases/latest/download
 if [ "$RUNNER_OS" = Windows ]; then
@@ -213,10 +216,50 @@ else
   .github/run-with-memory --benchmark cargo xtask benchmark last/sr --sr "archives/subrosa-$TARGET/sr"
 fi"#,
     },
+    // What one pull request costs with `sr` and with the commands that most teams run in CI. It stops a release for a planted
+    // defect that `sr` does not report or for fewer tests than Cargo runs, not for a cost.
+    Check {
+        name: "pull-request",
+        jobs: &[("x86_64-unknown-linux-gnu", "ubuntu-24.04", 2)],
+        inputs: MEASURED,
+        command: r#"case "$PART" in 1) project=ripgrep ;; *) project=tokio ;; esac
+.github/run-with-memory --benchmark cargo xtask compat pull-request "$project" --sr "archives/subrosa-$TARGET/sr""#,
+    },
+    // The answers, the time and the memory of `sr lsp`, rust-analyzer and Rust Glancer. It stops a release for a crash of
+    // `sr lsp`, or for an answer that a new `sr lsp` does not give.
+    Check {
+        name: "editor",
+        jobs: &[(
+            "x86_64-unknown-linux-gnu",
+            "family=c8a/cpu=16/ram=32/volume=80gb/spot=false/env=rebased-ci",
+            2,
+        )],
+        inputs: MEASURED,
+        command: r#"case "$PART" in 1) projects=uv ;; *) projects="ripgrep tokio" ;; esac
+cargo xtask compat editor $projects --sr "archives/subrosa-$TARGET/sr""#,
+    },
+    // The texts of `sr fmt` and `cargo fmt`, and what a run needs. It stops a release for a lost word, a second run that changes
+    // a file, a listed defect of rustfmt, a need for a toolchain, or more than half of the CPU time of `cargo fmt`. `results.py`
+    // also compares the texts with the last release.
+    Check {
+        name: "format",
+        jobs: &[("x86_64-unknown-linux-gnu", "ubuntu-24.04", 2)],
+        inputs: MEASURED,
+        command: r#"case "$PART" in 1) repositories="tokio zed" ;; *) repositories=uv ;; esac
+.github/run-with-memory --benchmark cargo xtask compat format "list:$PART/2" $repositories --sr "archives/subrosa-$TARGET/sr""#,
+    },
 ];
 
 /// The jobs whose results the release command reads: the files of each import, and the numbers of `report.json`.
-const READ: &[&str] = &["migrate x86_64-unknown-linux-gnu ", "builds ", "resolve ", "benchmark "];
+const READ: &[&str] = &[
+    "migrate x86_64-unknown-linux-gnu ",
+    "builds ",
+    "resolve ",
+    "benchmark ",
+    "pull-request ",
+    "editor ",
+    "format ",
+];
 
 /// The entries of the root that no archive is built from. Each other one is the product, so a new directory counts until
 /// someone names it here. A text such as `README.md` never counts.
@@ -600,7 +643,7 @@ fn report(archives: &Path, commit: &str, ci: &str, checked: &str) -> Result<Vec<
             .args([archives, &dir])
             .args([subrosa::VERSION, commit, version, &tagged(last)?, &runs, ci, checked]),
     )?;
-    Ok(["report.json", "resolution.csv.gz", "builds.jsonl.gz"]
+    Ok(["report.json", "resolution.csv.gz", "builds.jsonl.gz", "format.csv.gz"]
         .map(|name| dir.join(name))
         .into())
 }

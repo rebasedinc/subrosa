@@ -65,7 +65,8 @@ fn planted_test() {
 DEFECTS = {"a layout": r"Diff in \S+\.rs:", "a lint": "#eq_op", "a failed test": r"test \S*planted_test \.\.\. FAILED",
            "a failed documentation test": r"planted \(line \d+\) \.\.\. FAILED",
            "a denied license": r"error\[(SR6020|rejected)\][^\n]*(\n[^\n]*)?unicode-ident"}
-COMMITS, MINUTES = 20, 18
+# The minutes stop a job that hangs. tokio needs 15 of them on four CPUs.
+COMMITS, MINUTES = 20, 25
 METRICS = {"time": (1e9, "s"), "cpu": (1e9, "s"), "disk": (2**20, "MiB"), "cache": (2**20, "MiB")}
 
 

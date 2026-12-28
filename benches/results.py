@@ -195,8 +195,6 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     report["machines"] |= {name: machine(run["host"]) for name, run in speeds.items()}
     files = [path for path in sorted(Path(archives).rglob("*")) if path.name.endswith((".tar.gz", ".zip"))]
     report["performance"] = performance(speeds, files)
-    # The website still links this run on each page.
-    report["run"] = report["performance"]["run"]
     for name in COMPARISONS:
         found = [json.loads(path.read_text(encoding="utf-8")) | {"run": run_of(path)} for path in sorted(results.rglob(f"{name}.json"))]
         for part in found:

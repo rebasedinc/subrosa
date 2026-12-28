@@ -346,12 +346,15 @@ impl Exec<'_> {
                 paths.push((query, Look::Answer, digest));
             }
         }
-        let bound = |purity: Purity| match placed || self.bound(index) {
-            true => purity.in_workspace(),
-            false => purity,
+        let bound = |purity: Purity, network: bool| match purity {
+            purity if placed || self.bound(index) => purity.in_workspace(),
+            // Such a script knows no path of its checkout. So a file that it downloaded serves each checkout of this
+            // machine, as it serves each later build of the one that ran it.
+            Purity::Local(_) if network && self.others(index) => Purity::ToolBound,
+            purity => purity,
         };
         let (purity, drifted) = match trace {
-            None => (bound(Purity::Tracked), (None, super::trace::Opens::default())),
+            None => (bound(Purity::Tracked, false), (None, super::trace::Opens::default())),
             Some(mut trace) => {
                 // A metadata result keys its own fields even when a directive already keyed this file's content.
                 let separate = |kind| match kind {
@@ -391,7 +394,7 @@ impl Exec<'_> {
                         reason.push('`');
                     }
                 }
-                (bound(trace.purity), (drifted, trace.opens))
+                (bound(trace.purity, trace.external_socket), (drifted, trace.opens))
             }
         };
         self.trial_files(&mut paths);

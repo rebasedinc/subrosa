@@ -700,6 +700,7 @@ pub(super) struct Trace {
     pub(super) entropy: bool,
     /// Effects that prevent reuse. Keep their identities separate from diagnostic text and addresses.
     pub(super) missing_child: bool,
+    /// Whether a socket is the one reason that binds the result to its workspace.
     pub(super) external_socket: bool,
     /// What the images of the run asked of where they run.
     pub(super) asked: Asked,
@@ -1218,7 +1219,8 @@ pub(super) fn read(
                             put(events, b'V', path);
                         }
                         if seen.refused.len() < REFUSED {
-                            seen.refused.extend(native::name(path).map(|path| PathBuf::from(&*path)));
+                            seen.refused
+                                .extend(native::name(path).map(|path| PathBuf::from(&*path)));
                         }
                     }
                     // A generator can handle a failed write. Its exit status cannot establish a verdict for the draft.
@@ -1595,7 +1597,8 @@ struct Seen {
     missing_child: bool,
     /// Up to eight distinct child starts without records. One more entry marks omissions.
     gaps: BTreeSet<String>,
-    external_socket: bool,
+    /// The first socket that can reach past the tree of the run.
+    external_socket: Option<String>,
     /// Each event of a path, by its tag and its bytes. The processes of a run observe the same paths many times: each
     /// compile of a C build script looks for each header in each directory. A repeat costs one lookup.
     events: FastSet<Vec<u8>>,
@@ -1957,8 +1960,7 @@ impl Seen {
     }
 
     fn socket(&mut self, reason: String) {
-        self.external_socket = true;
-        self.local(reason);
+        self.external_socket.get_or_insert(reason);
     }
 
     /// The trace lacks an observation. A draft refuses its verdict even if an earlier observation already prevented reuse.
@@ -2550,7 +2552,8 @@ impl Seen {
                 ". macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes",
             );
         }
-        let purity = match (self.impure, self.local, bound) {
+        let external_socket = self.local.is_none() && self.external_socket.is_some();
+        let purity = match (self.impure, self.local.or(self.external_socket), bound) {
             (Some(reason), ..) => Purity::Impure(reason),
             (None, Some(reason), _) => Purity::Local(reason),
             (None, None, true) => Purity::ToolBound,
@@ -2614,7 +2617,7 @@ impl Seen {
             clock: self.clock,
             entropy: self.entropy,
             missing_child: self.missing_child,
-            external_socket: self.external_socket,
+            external_socket,
             asked: self.asked,
             found,
             metadata,

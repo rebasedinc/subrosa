@@ -192,7 +192,8 @@ pub(crate) enum Purity {
     /// Each process wrote its record, and none opened a socket: the result is reused and shared. This claims the
     /// tracked inputs and the observed containment of the run, not that the run is deterministic.
     Tracked,
-    /// A process started a program that wrote no record, whose identity and files the key holds: the result is reused.
+    /// A process started a program that wrote no record, whose identity and files the key holds, or the build script of a
+    /// dependency used the network: the result is reused, and serves this machine alone.
     ToolBound,
     /// A result whose observations or effects bind it to its producer workspace. It takes a workspace-ID key ([`local`]).
     Local(String),

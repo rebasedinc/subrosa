@@ -3799,8 +3799,9 @@ fn a_dependency_build_script_writes_no_other_package_of_its_tree() {
 /// Contract (the write rule, a script that passes with Cargo): a build script of a dependency that keeps a cache below the
 /// home of the user gets a home of its own in its output, where it finds each entry of the real one. `ort-sys` keeps ONNX
 /// Runtime below `~/.cache` so, and names that directory to the linker also when its write there failed. The home of the
-/// user stays as it was, and the output holds the cache. So another checkout runs no script, and `sr store verify`
-/// passes. A file of the home that the script read is an input, also when it read it through its own home.
+/// user stays as it was, and the output holds the cache. So another checkout runs no script, although the script used the
+/// network, and `sr store verify` passes. A file of the home that the script read is an input, also when it read it
+/// through its own home.
 ///
 /// Catches a refused write that the script ignores, so a later step fails with no cause. Catches a result that serves one
 /// checkout, a cache in the home, and an edit of the settings that no run takes. Oracle: the fixture by hand. The
@@ -3815,6 +3816,7 @@ fn a_dependency_build_script_keeps_its_cache_in_a_home_of_its_own() {
 fn main() {
     let home = PathBuf::from(env::var_os("HOME").unwrap());
     let word = fs::read_to_string(home.join(".settings")).unwrap();
+    std::net::TcpStream::connect(env::var("WORDS_SERVER").unwrap()).unwrap();
     let cache = home.join(".cache/words/1.0");
     let made = fs::create_dir_all(&cache).map_or_else(|_| env::var_os("OUT_DIR").unwrap().into(), |()| cache.clone());
     fs::write(made.join("word.txt"), word).unwrap();
@@ -3836,10 +3838,15 @@ fn main() {
     std::os::unix::fs::symlink(&large, home.join(".cache")).unwrap();
     let two = scratch.0.join("two");
     let trace = scratch.0.with_extension("trace.json");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = server.local_addr().unwrap().to_string();
     let run = |dir: &Path| {
         let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "run"]);
-        let ran = command.current_dir(dir).env("HOME", &home).output().unwrap();
-        let (stdout, stderr) = [ran.stdout, ran.stderr].map(|text| String::from_utf8(text).unwrap()).into();
+        command.current_dir(dir).env("HOME", &home).env("WORDS_SERVER", &server);
+        let ran = command.output().unwrap();
+        let (stdout, stderr) = [ran.stdout, ran.stderr]
+            .map(|text| String::from_utf8(text).unwrap())
+            .into();
         assert_eq!(ran.status.code(), Some(0), "{stderr}");
         assert!(!stderr.contains("warning"), "{stderr}");
         (stdout, script_runs(&trace))

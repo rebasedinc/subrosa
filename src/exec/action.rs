@@ -2646,7 +2646,7 @@ impl Exec<'_> {
     /// Whether action `index` runs the code of others, which takes a write rule ([`Exec::writes`]): a build script of a
     /// dependency, or a compile that loads a proc macro. A build script of the workspace is the code of its user, and a
     /// compile with no proc macro runs only the toolchain, so neither pays the rule at each start.
-    fn others(&self, index: usize) -> bool {
+    pub(super) fn others(&self, index: usize) -> bool {
         let (unit, run) = self.lowering.unit(index);
         match run {
             true => crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Store,

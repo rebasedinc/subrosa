@@ -240,6 +240,8 @@ const LOADER: &[u8] = b"SUBROSA_TRACE_LOADER";
 const SOURCE: &[u8] = b"SUBROSA_TRACE_SOURCE";
 /// The private workspace of a draft build script.
 const DRAFT: &[u8] = b"SUBROSA_TRACE_DRAFT";
+/// The variable of the checkout of a test, one prefix on each line ([`inside`]).
+const CHECKOUT: &[u8] = b"SUBROSA_TRACE_CHECKOUT";
 const DOCUMENT: &[u8] = b"SUBROSA_TRACE_DOCUMENT";
 /// The variable that names the variables of the shell that the run of a build script lacks, each with a line break.
 const LACKED: &[u8] = b"SUBROSA_TRACE_LACKED";
@@ -330,6 +332,7 @@ struct State {
     document_setting: Text<50>,
     draft: Text<PATH>,
     lacked: Text<PATH>,
+    checkout: Text<PATH>,
     serve: Text<PATH>,
     preload: Text<PATH>,
     supervisor: Text<PATH>,
@@ -351,6 +354,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     source: Text::new(),
     draft: Text::new(),
     lacked: Text::new(),
+    checkout: Text::new(),
     document: None,
     document_setting: Text::new(),
     serve: Text::new(),
@@ -392,6 +396,7 @@ fn load(env: *const *const c_char) {
         let traced = start(unsafe { &mut *STATE.0.get() }, env);
         STATUS.store(if traced { TRACING } else { OFF }, Release);
         libraries(env);
+        MAPPED.store(true, Relaxed);
     }
 }
 
@@ -750,6 +755,7 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
             }
             DRAFT => state.draft.push(value),
             LACKED => state.lacked.push(value),
+            CHECKOUT => state.checkout.push(value),
             SERVE => state.serve.push(value),
             SUPERVISOR => state.supervisor.push(value),
             #[cfg(target_os = "linux")]
@@ -1516,7 +1522,8 @@ fn recorded((dirfd, path): (c_int, *const c_char), follow: bool, take: impl FnOn
 }
 
 /// Records where the open or entered `path` leads. The image names an entry of the directory, and asks for the fields or
-/// the path of the open file, by the real path, so no other event shows a link in `path`.
+/// the path of the open file, by the real path, so no other event shows a link in `path`. A relative link that leaves the
+/// checkout leads elsewhere from another one.
 fn entered(path: &Text<PATH>) {
     let mut real = Text::<PATH>::new();
     // SAFETY: the path ends with a NUL byte, and the buffer holds the longest path of the host.
@@ -1531,6 +1538,7 @@ fn entered(path: &Text<PATH>) {
     // SAFETY: a success wrote a path that ends with a NUL byte.
     unsafe { real.written() };
     if real.as_bytes() != path.as_bytes() {
+        placed((inside(path.as_bytes()), inside(real.as_bytes())) == (Some(true), Some(false)));
         told(Call::Real, path, real.as_bytes(), LOADS.load(Relaxed));
     }
 }
@@ -1623,15 +1631,15 @@ fn linked(dirfd: c_int, path: *const c_char, buffer: *const c_char, len: isize) 
     });
 }
 
-/// Records the path `real` that a call resolved `path` to, or why it failed. The call returns to `at` ([`late`]).
+/// Records the path `real` that a call resolved `path` to, or why it failed. The call returns to `at` ([`asked`]).
 fn resolved(path: *const c_char, real: *const c_char, at: usize) {
-    if real.is_null() {
-        return looked(AT_FDCWD, path, false);
+    // SAFETY: a path that is not null ends with a NUL byte.
+    let real = (!real.is_null()).then(|| unsafe { CStr::from_ptr(real) }.to_bytes());
+    asked(real.and_then(inside).is_some(), at);
+    match real {
+        Some(real) => recorded((AT_FDCWD, path), true, |path| told(Call::Real, path, real, late(at))),
+        None => looked(AT_FDCWD, path, false),
     }
-    // SAFETY: the call gave a path that ends with a NUL byte.
-    let real = unsafe { CStr::from_ptr(real) };
-    let real = real.to_bytes();
-    recorded((AT_FDCWD, path), true, |path| told(Call::Real, path, real, late(at)));
 }
 
 /// Records a native stat result while its caller still holds the buffer. A path that the trace leaves out is no input:
@@ -2327,10 +2335,13 @@ fn reads(flags: c_int) -> bool {
 }
 
 /// The absolute form of `path`, relative to the directory `dirfd` or the working directory, into `out`, which is empty.
-/// Returns `false` when the image cannot know the directory, or when the path does not fit.
+/// Returns `false` when the image cannot know the directory, or when the path does not fit. A test that names a path of its
+/// checkout by the absolute name, or by a name from a directory outside it, knows its place ([`placed`]): a trace gives
+/// each path from the root of the checkout, and the same test in another checkout can name another path.
 fn absolute(dirfd: c_int, path: &CStr, out: &mut Text<PATH>) -> bool {
     let mut path = path.to_bytes();
     if path.first() == Some(&b'/') {
+        placed(inside(path) == Some(true));
         return out.push(path);
     }
     while let Some(rest) = path.strip_prefix(b"./") {
@@ -2343,7 +2354,25 @@ fn absolute(dirfd: c_int, path: &CStr, out: &mut Text<PATH>) -> bool {
         }
         _ => dir_of(dirfd, out),
     };
+    placed(inside(out.as_bytes()) == Some(false));
     base && (path.is_empty() || path == b"." || (out.push(b"/") && out.push(path)))
+}
+
+/// Whether the record holds each library of the start. A lookup of the loader tells the image no place.
+static MAPPED: AtomicBool = AtomicBool::new(false);
+
+/// Whether `path` is in the checkout of the test. `None` for a path that the trace leaves out, which is the same for each
+/// checkout, for an image of no test, and before the program starts.
+fn inside(path: &[u8]) -> Option<bool> {
+    let state = tracing().filter(|state| MAPPED.load(Relaxed) && !state.checkout.as_bytes().is_empty())?;
+    (!under(state.skip.as_bytes(), path)).then(|| under(state.checkout.as_bytes(), path))
+}
+
+/// The image came to a path in a way that depends on where its checkout is, when `known` holds.
+fn placed(known: bool) {
+    if known {
+        record::mark(record::PLACE);
+    }
 }
 
 /// The absolute form of `path` into `out`, as [`absolute`] gives it. An empty path is the open file `dirfd`: `Some(false)`
@@ -2399,6 +2428,7 @@ fn skipped(state: &State, path: &mut Text<PATH>, follow: bool) -> bool {
     let error = errno();
     let out = leads_out(state, path, follow);
     set_errno(error);
+    placed(out && inside(path.as_bytes()) == Some(true));
     !out
 }
 
@@ -2473,12 +2503,13 @@ fn leads_out(state: &State, path: &mut Text<PATH>, follow: bool) -> bool {
     }
 }
 
-/// Marks `LOADED` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
-/// environment, or the path of one of its descriptors, by `self`, `thread-self`, or a process ID, and by a thread of
-/// `task`. procfs gives no hook its caller, so the mark holds for each caller once the image called `dlopen` ([`LOADS`]).
+/// Marks `PLACE` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
+/// environment, its program, or the path of one of its descriptors or maps, by `self`, `thread-self`, or a process ID, and
+/// by a thread of `task`. procfs gives no hook its caller, so the mark `LOADED` holds for each caller once the image
+/// called `dlopen` ([`LOADS`]).
 #[cfg(target_os = "linux")]
 fn procfs(path: &[u8]) {
-    let Some(rest) = path.strip_prefix(b"/proc/").filter(|_| LOADS.load(Relaxed)) else {
+    let Some(rest) = path.strip_prefix(b"/proc/") else {
         return;
     };
     let mut parts = rest.split(|&byte| byte == b'/').skip(1);
@@ -2486,11 +2517,16 @@ fn procfs(path: &[u8]) {
     if entry == Some(b"task") {
         entry = parts.nth(1);
     }
+    let later = LOADS.load(Relaxed);
     match entry {
-        Some(b"environ") => record::listed(),
-        Some(b"cwd" | b"fd") => record::mark(record::LOADED),
+        Some(b"environ") if later => record::listed(),
+        Some(b"cwd" | b"fd") if later => record::mark(record::LOADED),
         _ => {}
     }
+    placed(matches!(
+        entry,
+        Some(b"environ" | b"cwd" | b"fd" | b"exe" | b"maps" | b"smaps" | b"numa_maps" | b"map_files")
+    ));
 }
 
 /// Whether `path` is below the package of the run of a build script in the store: it is under a prefix of
@@ -4090,7 +4126,6 @@ asking!(
 );
 
 unsafe extern "C" fn realpath_at(path: *const c_char, resolved: *mut c_char, at: usize) -> *mut c_char {
-    asked(at);
     // SAFETY: the caller keeps the contract of `realpath`.
     let result = unsafe { real::realpath(path, resolved) };
     self::resolved(path, result, at);
@@ -4107,7 +4142,6 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn realpath_chk_at(path: *const c_char, resolved: *mut c_char, len: usize, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at);
     // SAFETY: the type is that of `__realpath_chk`, and the caller keeps its contract.
     let result = unsafe {
         call(&NEXT, c"__realpath_chk", ptr::null_mut(), |next: RealpathChecked| {
@@ -4128,7 +4162,6 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn canonical_at(path: *const c_char, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at);
     // SAFETY: the type is that of `canonicalize_file_name`, and the caller keeps its contract.
     let result = unsafe {
         call(&NEXT, c"canonicalize_file_name", ptr::null_mut(), |next: Canonical| {
@@ -4421,7 +4454,7 @@ fn read_variable(name: *const c_char, at: usize) {
         // SAFETY: the name ends with a NUL byte.
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
         name_event(if late(at) { b'e' } else { b'E' }, name);
-        asked(at);
+        asked(false, at);
         let lacked = tracing().map_or(&[][..], |state| state.lacked.as_bytes());
         if (lacked.split_inclusive(|&byte| byte == b'\n')).any(|line| line.strip_suffix(b"\n") == Some(name)) {
             const SIGTERM: c_int = 15;
@@ -4432,9 +4465,11 @@ fn read_variable(name: *const c_char, at: usize) {
 }
 
 // Where the image runs. A process can take the path of its worktree with no read of a file: from its working directory,
-// from the resolved path of a name or of a descriptor, or from its whole environment. Each hook sets `LOADED` when the
-// code that asked came with an object that the image loaded after its start. rustc asks for its working directory and
-// its environment itself. subrosa binds a compile to its workspace only when a proc macro asks.
+// from the path of its program, from the resolved path of a name or of a descriptor, or from its whole environment. Each
+// hook but the last sets `PLACE`, which binds a test to its checkout. On macOS, std asks for the whole environment at each
+// start of a program, and on Linux no hook sees who reads it. A hook sets `LOADED` when the code that asked came with an
+// object that the image loaded after its start. rustc asks for its working directory and its environment itself. subrosa
+// binds a compile to its workspace only when a proc macro asks.
 
 /// The count of the objects of the image at its start ([`load`]): the program and each library that the loader mapped
 /// for it. The objects of the start stay loaded, and come first in the order of the loader.
@@ -4500,11 +4535,12 @@ impl Code {
 /// later, and a hook needs no look at the code.
 static LOADS: AtomicBool = AtomicBool::new(false);
 
-/// The image asked where it runs, or for a variable, in a call that returns to `at`. A process that is not the image
-/// marks nothing (see [`own`]).
-fn asked(at: usize) {
-    if late(at) && tracing().is_some_and(own) {
-        record::mark(record::LOADED);
+/// The image asked for a variable, or for where it runs when `place` holds, in a call that returns to `at`. A process that
+/// is not the image marks nothing (see [`own`]).
+fn asked(place: bool, at: usize) {
+    let later = late(at);
+    if (place || later) && tracing().is_some_and(own) {
+        record::mark(if place { record::PLACE } else { 0 } | if later { record::LOADED } else { 0 });
     }
 }
 
@@ -4645,7 +4681,7 @@ asking!(
 );
 
 unsafe extern "C" fn getcwd_at(buffer: *mut c_char, size: usize, at: usize) -> *mut c_char {
-    asked(at);
+    asked(true, at);
     // SAFETY: the type is that of `getcwd`, and the caller keeps its contract.
     unsafe { call(&GETCWD, c"getcwd", ptr::null_mut(), |next: Getcwd| next(buffer, size)) }
 }
@@ -4660,7 +4696,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn getcwd_chk_at(buffer: *mut c_char, size: usize, len: usize, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at);
+    asked(true, at);
     // SAFETY: the type is that of `__getcwd_chk`, and the caller keeps its contract.
     unsafe {
         call(&NEXT, c"__getcwd_chk", ptr::null_mut(), |next: GetcwdChecked| {
@@ -4678,7 +4714,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn getwd_at(buffer: *mut c_char, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at);
+    asked(true, at);
     // SAFETY: the type is that of `getwd`, and the caller keeps its contract.
     unsafe { call(&NEXT, c"getwd", ptr::null_mut(), |next: Getwd| next(buffer)) }
 }
@@ -4692,7 +4728,7 @@ asking!(
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn current_dir_name_at(at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    asked(at);
+    asked(true, at);
     // SAFETY: the type is that of `get_current_dir_name`, and it has no precondition.
     unsafe { call(&NEXT, c"get_current_dir_name", ptr::null_mut(), |next: Named| next()) }
 }
@@ -4705,6 +4741,7 @@ asking!(
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" fn environ_at(at: usize) -> *mut *const *const c_char {
+    asked(false, at);
     if tracing().is_some_and(own) {
         record::mark(record::ENVIRON);
         if late(at) {
@@ -4713,6 +4750,19 @@ unsafe extern "C" fn environ_at(at: usize) -> *mut *const *const c_char {
     }
     // SAFETY: `_NSGetEnviron` has no precondition.
     unsafe { _NSGetEnviron() }
+}
+
+asking!(
+    /// `_NSGetExecutablePath`, which gives the path of the program of the image.
+    #[cfg(target_os = "macos")]
+    executable_hook => executable_at, "rdx", "x2"
+);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn executable_at(buffer: *mut c_char, size: *mut u32, at: usize) -> c_int {
+    asked(true, at);
+    // SAFETY: the caller keeps the contract of `_NSGetExecutablePath`.
+    unsafe { _NSGetExecutablePath(buffer, size) }
 }
 
 /// `fcntl` of macOS: `F_GETPATH` and `F_GETPATH_NOFIRMLINK` give the path of a descriptor ([`fcntl_at`]). The shim keeps
@@ -4769,7 +4819,7 @@ unsafe extern "C" fn fcntl_at(command: c_int, at: usize) -> usize {
     const PATHS: [c_int; 2] = [50, 102];
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     if PATHS.contains(&command) {
-        asked(at);
+        asked(true, at);
     }
     // SAFETY: the table holds `fcntl`, and a function pointer has the size of `usize`.
     unsafe { next::<usize>(&NEXT, c"fcntl") }.unwrap_or_default()
@@ -6404,9 +6454,9 @@ mod glibc {
         /// `gettimeofday` and `time`, which read the time of day with no clock ID.
         pub(super) const DAYTIME: [c_long; 2] = [96, 201];
 
-        /// Whether syscall `number` accesses paths, lists directories, changes working directories, or starts
-        /// programs. Includes `open`, `stat`, `lstat`, `access`, `execve`, `getdents`, `chdir`, `fchdir`, `rename`,
-        /// `mkdir`, `rmdir`, `creat`, `link`, `unlink`, `symlink`, and `readlink`. Also includes `mknod`, `chroot`,
+        /// Whether syscall `number` accesses paths, lists directories, gives or changes the working directory, or starts
+        /// programs. Includes `open`, `stat`, `lstat`, `access`, `execve`, `getdents`, `getcwd`, `chdir`, `fchdir`,
+        /// `rename`, `mkdir`, `rmdir`, `creat`, `link`, `unlink`, `symlink`, and `readlink`. Also includes `mknod`, `chroot`,
         /// `getdents64`, `openat`, `mkdirat`, `mknodat`, `newfstatat`, `unlinkat`, `renameat`, `linkat`, `symlinkat`,
         /// `readlinkat`, and `faccessat`. Also includes `name_to_handle_at`, `open_by_handle_at`, `renameat2`,
         /// `execveat`, `statx`, `openat2`, and `faccessat2`. Also includes the calls of sockets, which each have their
@@ -6417,7 +6467,7 @@ mod glibc {
         pub(super) const fn traced(number: c_long) -> bool {
             matches!(
                 number,
-                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78 | 80..=89 | 133 | 161 | 188..=199 | 217 | 257..=259
+                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78..=89 | 133 | 161 | 188..=199 | 217 | 257..=259
                     | 262..=267 | 269 | 288 | 303 | 304 | 307 | 316 | 322 | 332 | 425 | 437 | 439 | 463..=466
             )
         }
@@ -6440,9 +6490,9 @@ mod glibc {
         /// `gettimeofday`, which reads the time of day with no clock ID.
         pub(super) const DAYTIME: [c_long; 1] = [169];
 
-        /// Whether syscall `number` accesses paths, lists directories, changes working directories, or starts
-        /// programs. Includes `mknodat`, `mkdirat`, `unlinkat`, `symlinkat`, `linkat`, `renameat`, `faccessat`, `chdir`,
-        /// `fchdir`, `chroot`, `openat`, `getdents64`, `readlinkat`, and `newfstatat`. Also includes `execve`,
+        /// Whether syscall `number` accesses paths, lists directories, gives or changes the working directory, or starts
+        /// programs. Includes `getcwd`, `mknodat`, `mkdirat`, `unlinkat`, `symlinkat`, `linkat`, `renameat`, `faccessat`,
+        /// `chdir`, `fchdir`, `chroot`, `openat`, `getdents64`, `readlinkat`, and `newfstatat`. Also includes `execve`,
         /// `name_to_handle_at`, `open_by_handle_at`, `renameat2`, `execveat`, `statx`, `openat2`, and `faccessat2`.
         /// Also includes the calls of sockets, which each have their events in the C library: `socket`, `bind`,
         /// `listen`, `accept`, `connect`, `sendto`, `sendmsg`, `accept4`, and `sendmmsg`. Also includes the calls for
@@ -6451,7 +6501,7 @@ mod glibc {
         pub(super) const fn traced(number: c_long) -> bool {
             matches!(
                 number,
-                5..=16 | 33..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265
+                5..=17 | 33..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265
                     | 269 | 276 | 281 | 291 | 425 | 437 | 439 | 463..=466
             )
         }
@@ -6740,7 +6790,8 @@ mod interpose {
         utime, utimes, lutimes, utimensat, setattrlist,
         getxattr, fgetxattr, listxattr, flistxattr, setxattr, fsetxattr, removexattr, fremovexattr,
         mkstemp, mkostemp, mkstemps, mkostemps, mkdtemp,
-        getenv, environ_hook = "_NSGetEnviron", getcwd, chdir, fchdir, fcntl_hook = "fcntl",
+        getenv, environ_hook = "_NSGetEnviron", executable_hook = "_NSGetExecutablePath", getcwd, chdir, fchdir,
+        fcntl_hook = "fcntl",
         execve, execv, execvp, posix_spawn, posix_spawnp, posix_spawn_file_actions_addchdir_np, system, popen, _exit,
         _Exit,
         clock_gettime, clock_gettime_nsec_np, gettimeofday, time, timespec_get,

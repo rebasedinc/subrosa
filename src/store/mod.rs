@@ -1100,7 +1100,9 @@ const LOG_NOTES: &str = "logs-v1";
 
 const LIST_NOTES: &str = "lists-v1";
 
-const HISTORY_NOTES: &str = "history-v6";
+const HISTORY_NOTES: &str = "history-v7";
+/// The passes of each launch, in the form of [`HISTORY_NOTES`].
+const LAUNCH_NOTES: &str = "launches-v7";
 const ENVIRONMENT_NOTES: &str = "test-env-v1";
 pub(crate) const ENVIRONMENT_BOUND: usize = 1 << 20;
 
@@ -1201,6 +1203,7 @@ pub(crate) enum Notes {
     /// The list of each test binary.
     List,
     History,
+    Launch,
     /// Diagnostic names and fingerprints. Only a result record can supply a pass.
     Environment,
     /// The digest of the content of a test program that a sweep of a CI store removed, under the key of its result.
@@ -1216,6 +1219,7 @@ impl Notes {
             Self::Log => (LOG_NOTES, usize::MAX),
             Self::List => (LIST_NOTES, crate::format::MAX_BYTES),
             Self::History => (HISTORY_NOTES, HISTORY_BOUND),
+            Self::Launch => (LAUNCH_NOTES, HISTORY_BOUND),
             Self::Environment => (ENVIRONMENT_NOTES, ENVIRONMENT_BOUND),
             Self::Program => (crate::sys::fs::DIGEST_NOTES, 32),
         }
@@ -1225,7 +1229,7 @@ impl Notes {
         match self {
             Self::Fetch => format!("index-v{} {key}", INDEX.1).into(),
             Self::Program => format!("program {key}").into(),
-            Self::CargoLock | Self::Log | Self::List | Self::History | Self::Environment => key.into(),
+            Self::CargoLock | Self::Log | Self::List | Self::History | Self::Launch | Self::Environment => key.into(),
         }
     }
 }

@@ -134,7 +134,8 @@ pub(super) fn spawn(
     let group = group.map(File::open).transpose()?;
     let dir = CString::new(spec.dir.as_os_str().as_bytes())?;
     let image = Image::new(
-        std::iter::once(spec.program.as_os_str()).chain(spec.args.iter().map(OsString::as_os_str)),
+        spec.program.as_os_str(),
+        spec.argv(),
         env.iter().map(|(name, value)| (name.as_os_str(), value.as_os_str())),
     )?;
     let null = super::null_file()?.as_raw_fd();

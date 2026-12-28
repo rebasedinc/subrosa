@@ -1155,25 +1155,13 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     build("12 compiled, 0 reused", &["ran, because it has no earlier result"; 8]);
     let opaque = "ran, because its last run was not tracked: `setgid` wrote no record";
     build("2 compiled, 10 reused", &[opaque, gap]);
-    // `read_to_string` reads `tool/../input.txt` and asks for the length of its open file. The record holds that reply
-    // under the name that the file has now, `input.txt`. The set of a run is in name order, and `sr why` names its first
-    // entry that changed, so the reason names `input.txt`. The same holds for `second.txt`, which the child reads.
-    scratch.write("input.txt", "two");
-    build(
-        "3 compiled, 9 reused",
-        &[opaque, gap, "ran, because the file `input.txt` changed"],
-    );
-    scratch.write("second.txt", "two");
-    build(
-        "3 compiled, 9 reused",
-        &[opaque, gap, "ran, because the file `second.txt` changed"],
-    );
-    // The Go program opens `third.txt` through a call of its own, and asks for no metadata of it.
-    scratch.write("third.txt", "two");
-    build(
-        "3 compiled, 9 reused",
-        &[opaque, gap, "ran, because the file `go/../third.txt` changed"],
-    );
+    // A script reads `input.txt`, its child reads `second.txt`, and the Go program opens `third.txt` through a call of its
+    // own. Each reason names the path that the run read, not the real name, under which a record holds the metadata.
+    for (dir, file) in [("tool", "input.txt"), ("tool", "second.txt"), ("go", "third.txt")] {
+        scratch.write(file, "two");
+        let changed = format!("ran, because the file `{dir}/../{file}` changed");
+        build("3 compiled, 9 reused", &[opaque, gap, &changed]);
+    }
 
     // subrosa in place of the program, as the tracer starts it.
     let calls = Scratch::new("calls").0.join("calls");

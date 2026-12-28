@@ -55,6 +55,7 @@ Each build can compile its own version of `welcome`.
 
 Separate projects can also share compatible outputs.
 A different compiler, target, feature, flag or input can force a new compile.
-A test that observes its working directory can run again in another worktree.
+Each worktree reuses a test pass, unless the test finds where its checkout is, such as by its working directory.
+On Windows, each test runs once in each worktree.
 
 [See what ran](explain-a-build.md) · [Check on save in Zed](zed.md)

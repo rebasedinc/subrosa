@@ -225,6 +225,9 @@ pub(crate) const LOADED: u32 = 1 << 6;
 /// ([`crate::metadata::LATER`]): one that the validator cannot reproduce, or one through a library of the start, as a
 /// proc macro with `-C prefer-dynamic` calls the standard library of rustc.
 pub(crate) const UNATTRIBUTED: u32 = 1 << 7;
+/// The image learned where its checkout is, or named a path there by its absolute name. A test that did so can give
+/// another result in another checkout.
+pub(crate) const PLACE: u32 = 1 << 8;
 /// The bit of the word of a frame whose writer has not ended its event.
 const PENDING: u32 = 1 << 31;
 /// The bit of the word of a frame that holds the event of a call before the call ([`intent`]). Its call can have its
@@ -634,13 +637,15 @@ pub(crate) static OWN: AtomicBool = AtomicBool::new(false);
 /// subrosa name its records and time its work, and no result of it holds them, so the record of this image takes no
 /// [`CLOCK`] and no [`ENTROPY`] from its calls. A child that it starts gets its own flags, and a subrosa gives those of
 /// its test cases (`sr_observe`). Risk, which the owner accepted on 2026-11-19: a test whose pass depends only on the
-/// timing that subrosa prints can be reused while its inputs do not change. `version` is the version of observation of
-/// that subrosa: another version returns 1 and changes nothing, so each flag stays. Else it returns 0.
+/// timing that subrosa prints can be reused while its inputs do not change. subrosa names each path by its absolute name,
+/// so a test that runs it has the mark [`PLACE`]. `version` is the version of observation of that subrosa: another version
+/// returns 1 and changes nothing, so each flag stays. Else it returns 0.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn sr_own(version: u64) -> u32 {
     if !same(version) {
         return 1;
     }
+    mark(PLACE);
     OWN.store(true, Relaxed);
     0
 }

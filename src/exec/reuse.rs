@@ -27,21 +27,6 @@ use crate::{
     },
 };
 
-/// The launch inputs common to the cases of a run unit: the observation version, the toolchain, and the program, the
-/// directory, and the arguments of the process. A case keys the variables that it read or the whole environment
-/// when any image could read it directly ([`Inputs::values`]).
-pub(super) fn context(toolchain: &B3, spec: &ProcessSpec) -> B3 {
-    let mut e = Encoder::new(Domain::Case);
-    // A pass recorded under another version of the key can describe another run.
-    e.u32(2);
-    e.u64(crate::format::trace::OBSERVATION);
-    e.digest(toolchain);
-    e.bytes(&native::bytes(spec.program.as_os_str()));
-    e.bytes(&native::bytes(spec.dir.as_os_str()));
-    e.seq(&spec.args, |e, arg| e.bytes(&native::bytes(arg)));
-    e.finish()
-}
-
 /// The name that an observed set gives the whole environment of a case. No variable has an empty name.
 const ENVIRONMENT: &str = "";
 
@@ -69,6 +54,8 @@ pub(super) struct Traced {
     pub(super) operation: Arc<Operation>,
     pub(super) root: PathBuf,
     pub(super) top: Option<PathBuf>,
+    /// Whether rustdoc compiles and starts the cases.
+    pub(super) doctest: bool,
     /// A seed can require tracing even when the command forbids reuse.
     pub(super) forced: Option<Reason>,
 }
@@ -107,6 +94,7 @@ reasons! {
     Invalid => "invalid-result", "Invalid result record";
     NoResult => "no-result", "No saved result";
     Context => "context-changed", "Executable or execution context changed";
+    Checkout => "other-checkout", "Saved result serves another checkout only";
     File => "file-changed", "File contents changed";
     Directory => "directory-changed", "Directory listing changed";
     Metadata => "metadata-changed", "File metadata or presence changed";
@@ -286,8 +274,12 @@ fn invocation(first: B3, reason: Reason) -> B3 {
 /// other job when `named`, a variable that names this job, is there.
 pub(super) fn stands(store: &Store, key: &B3, named: bool) -> bool {
     store.read_result(key).ok().flatten().is_some_and(|record| {
-        let whole = matches!(record.observed.env.as_slice(), [(name, _)] if name == ENVIRONMENT);
-        let pass = matches!(&record.purity, Purity::Local(id) if id == Purity::WORKSPACE);
+        let whole = matches!(record.observed.env.first(), Some((name, _)) if name == ENVIRONMENT);
+        let pass = match &record.purity {
+            Purity::Tracked => true,
+            Purity::Local(id) => id == Purity::WORKSPACE,
+            _ => false,
+        };
         record.dir.is_empty() && pass && !(named && whole)
     })
 }
@@ -306,14 +298,15 @@ fn saved(
         _ => Reason::Storage,
     })?;
     let (owner, record) = record.ok_or(Reason::Invalid)?;
-    let reason = match &record.purity {
-        Purity::Local(id) if id == Reason::Clock.id() => Reason::Clock,
-        Purity::Local(id) if id == Reason::Entropy.id() => Reason::Entropy,
-        Purity::Local(id) if id == Purity::WORKSPACE => Reason::Pass,
+    let (reason, other) = match &record.purity {
+        Purity::Tracked => (Reason::Pass, Reason::Invalid),
+        Purity::Local(id) if id == Reason::Clock.id() => (Reason::Clock, Reason::Checkout),
+        Purity::Local(id) if id == Reason::Entropy.id() => (Reason::Entropy, Reason::Checkout),
+        Purity::Local(id) if id == Purity::WORKSPACE => (Reason::Pass, Reason::Checkout),
         _ => return Err(Reason::Invalid.into()),
     };
     if !record.dir.is_empty() || record.publication_key(&owner, workspace) != Some(key) {
-        return Err(Reason::Invalid.into());
+        return Err(other.into());
     }
     if owner != invocation(first, reason) {
         return Err(Decision::miss(Reason::Context, Some(reason), None));
@@ -353,18 +346,30 @@ pub(super) fn private_variable(name: &OsStr) -> bool {
 }
 
 /// Fingerprint the ordered environment of a process, including empty and non-UTF-8 values.
-pub(super) fn block<'a>(entries: impl Iterator<Item = (&'a OsStr, &'a OsStr)>) -> B3 {
+pub(super) fn block<'a>(entries: impl Iterator<Item = (&'a OsStr, impl AsRef<OsStr>)>) -> B3 {
     let mut key = Encoder::new(Domain::Fingerprint);
     for (name, value) in entries {
         key.bytes(&native::bytes(name));
-        key.bytes(&native::bytes(value));
+        key.bytes(&native::bytes(value.as_ref()));
     }
+    key.finish()
+}
+
+/// Binds each fingerprint to its name. A note also binds it to its complete environment.
+fn fingerprint(salt: &str, name: &str, value: &OsStr) -> B3 {
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str(salt);
+    key.str(name);
+    key.bytes(&native::bytes(value));
     key.finish()
 }
 
 /// Only the launch inputs can outlive a lookup batch. Each fresh execution needs new filesystem samples.
 pub(super) struct Environment {
     root: PathBuf,
+    /// The checkout of the root. A pass serves each checkout, so its keys name the paths there from the root, and
+    /// [`Environment::marked`] takes this path out of each text.
+    checkout: PathBuf,
     workspace: Arc<str>,
     temporary: PathBuf,
     whole: OnceCell<B3>,
@@ -376,14 +381,77 @@ type Variables = FastMap<String, Option<B3>>;
 
 impl Environment {
     pub(super) fn new(exec: &Exec<'_>) -> Self {
+        let top = exec.checkout.get().and_then(Option::as_ref);
         Self {
             root: exec.root.clone(),
+            checkout: top.unwrap_or(&exec.root).clone(),
             workspace: exec.test_workspace(),
             temporary: std::env::temp_dir(),
             whole: OnceCell::new(),
             noted: Cell::new(false),
             named: RefCell::default(),
         }
+    }
+
+    fn name(&self, path: &Path) -> OsString {
+        trace::name((&self.root, Some(&self.checkout)), path)
+    }
+
+    /// The first argument of the test binary of `spec`: its path from the directory where it starts. An absolute path
+    /// would tell each test where its checkout is, and no trace shows a read of it. `None` keeps the path of the
+    /// program: outside the checkout, in a directory that a link names, and on Windows, where the standard library
+    /// gives no other.
+    pub(super) fn argument(&self, spec: &ProcessSpec) -> Option<OsString> {
+        let inside = |path: &Path| path.starts_with(&self.checkout);
+        let real = || crate::sys::fs::real(&spec.dir).is_ok_and(|dir| dir == spec.dir);
+        (cfg!(unix) && inside(&spec.program) && inside(&spec.dir) && real())
+            .then(|| trace::name((&spec.dir, Some(&self.checkout)), &spec.program))
+    }
+
+    /// The launch inputs common to the cases of a run unit: the observation version, the toolchain, and the program,
+    /// the directory, and the arguments of the process. A case keys the variables that it read or the whole environment
+    /// when any image could read it directly ([`Inputs::values`]). Each checkout gives one key: a path there takes its
+    /// name from the root, also in the arguments of rustdoc, which starts each `doctest`.
+    pub(super) fn context(&self, toolchain: &B3, spec: &ProcessSpec, doctest: bool) -> B3 {
+        let mut e = Encoder::new(Domain::Case);
+        // A pass recorded under another version of the key can describe another run.
+        e.u32(3);
+        e.u64(crate::format::trace::OBSERVATION);
+        e.digest(toolchain);
+        e.bytes(&native::bytes(&self.name(&spec.program)));
+        e.bytes(&native::bytes(&self.name(&spec.dir)));
+        e.option(spec.name.is_none().then_some(&spec.program), |e, path| {
+            e.bytes(&native::bytes(path.as_os_str()));
+        });
+        e.seq(&spec.args, |e, arg| match doctest {
+            true => e.bytes(&native::bytes(&self.marked(arg))),
+            false => e.bytes(&native::bytes(arg)),
+        });
+        e.finish()
+    }
+
+    /// `text` with a zero byte in the place of the checkout in each path. No argument and no variable can hold that byte.
+    /// A path starts the text or follows `:` or `=`.
+    fn marked(&self, text: &OsStr) -> OsString {
+        let (text, checkout) = (native::bytes(text), native::bytes(self.checkout.as_os_str()));
+        let mut marked = Vec::with_capacity(text.len());
+        for path in text.split_inclusive(|byte| b":=".contains(byte)) {
+            match path.strip_prefix(&checkout[..]) {
+                Some(rest) if matches!(rest.first(), None | Some(b'/' | b':')) => {
+                    marked.push(0);
+                    marked.extend_from_slice(rest);
+                }
+                _ => marked.extend_from_slice(path),
+            }
+        }
+        (native::name(&marked).expect("a zero byte splits no character")).into_owned()
+    }
+
+    /// Whether a shell and a program that lists its variables read the path of the checkout as one plain word. On Linux
+    /// no hook sees such a program, so a pass in a directory such as `my app` says nothing of another checkout.
+    fn plain(&self) -> bool {
+        let plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"/._-".contains(byte);
+        native::bytes(self.checkout.as_os_str()).iter().all(plain)
     }
 
     pub(super) fn inputs<'a>(&'a self, spec: &'a ProcessSpec) -> Inputs<'a> {
@@ -414,7 +482,7 @@ impl Inputs<'_> {
 
     /// A process can inspect the complete block, including PATH, without a call to getenv.
     /// Each private directory has a stable parent. Its suffix belongs to one execution.
-    fn entries(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+    fn entries(&self) -> impl Iterator<Item = (&OsStr, OsString)> {
         self.env
             .iter()
             .filter_map(|(name, value)| (!private_variable(name)).then_some((name.as_os_str(), value.as_os_str())))
@@ -423,43 +491,39 @@ impl Inputs<'_> {
                     .iter()
                     .map(|name| (OsStr::new(name), self.environment.temporary.as_os_str())),
             )
+            .map(|(name, value)| (name, self.environment.marked(value)))
     }
 
     fn whole(&self) -> B3 {
         *self.environment.whole.get_or_init(|| block(self.entries()))
     }
 
-    /// Bind each fingerprint to its name and workspace. A note also binds it to its complete environment.
-    fn fingerprint(&self, salt: &str, name: &str, value: &OsStr) -> B3 {
-        let mut key = Encoder::new(Domain::Fingerprint);
-        key.str(&self.environment.workspace);
-        key.str(salt);
-        key.str(name);
-        key.bytes(&native::bytes(value));
-        key.finish()
-    }
-
     fn named(&self, name: &str, known: &mut Variables) -> Option<B3> {
         if !known.contains_key(name) {
-            let digest = self.variable(name).map(|value| self.fingerprint("", name, value));
+            let digest = self.variable(name).map(|value| fingerprint("", name, value));
             known.insert(name.to_owned(), digest);
         }
         known[name]
     }
 
+    /// The block holds no path of the checkout. So a variable that the process read by its name, and that holds such a
+    /// path, keeps its exact value beside the block.
     fn values(&self, trace: &mut trace::Trace) -> Vec<(String, Option<B3>)> {
-        if trace.asked.environ {
-            return vec![(String::new(), Some(self.whole()))];
-        }
+        let environ = trace.asked.environ;
+        let holds = |name: &str| {
+            self.variable(name)
+                .is_some_and(|value| self.environment.marked(value) != value)
+        };
         let mut known = self.environment.named.borrow_mut();
         let mut values: Vec<_> = trace
             .variables
             .drain()
-            .filter(|name| !name.is_empty() && !same_variable(name, "RUSTC_WRAPPER"))
+            .filter(|name| !name.is_empty() && !same_variable(name, "RUSTC_WRAPPER") && (!environ || holds(name)))
             .map(|name| {
                 let value = self.named(&name, &mut known);
                 (name, value)
             })
+            .chain(environ.then(|| (ENVIRONMENT.to_owned(), Some(self.whole()))))
             .collect();
         values.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         values
@@ -476,17 +540,17 @@ impl Inputs<'_> {
         let bytes = state::bounded(Vec::new(), store::ENVIRONMENT_BOUND, |w| {
             w.seq(&entries, |w, (name, value)| {
                 w.str(name);
-                w.digest(&self.fingerprint(digest, name, value));
+                w.digest(&fingerprint(digest, name, value));
             });
         })?;
-        Some((format!("{} {digest}", self.environment.workspace), bytes))
+        Some((digest.to_owned(), bytes))
     }
 
     /// Only a proven miss reaches this comparison. No missing or damaged note changes the verdict.
     async fn changes(&self, runtime: &rt::Context, store: &Store, old: B3) -> Option<Arc<Changes>> {
         let digest = old.hex();
         let digest = digest.digits(64);
-        let key = format!("{} {digest}", self.environment.workspace);
+        let key = digest.to_owned();
         let store = store.clone();
         let bytes = runtime
             .blocking(store::ENVIRONMENT_BOUND, move || {
@@ -509,7 +573,7 @@ impl Inputs<'_> {
         for (name, value) in self.entries() {
             let name = name.to_str()?;
             match was.remove(name) {
-                Some(tag) if tag == self.fingerprint(digest, name, value) => {}
+                Some(tag) if tag == fingerprint(digest, name, &value) => {}
                 Some(_) => changed.push(name.to_owned()),
                 None => added.push(name.to_owned()),
             }
@@ -525,7 +589,7 @@ impl Inputs<'_> {
     fn named_miss(&self, observed: &Observed, reason: Reason) -> Option<Decision> {
         let mut known = self.environment.named.borrow_mut();
         let mut miss = None;
-        for (name, old) in &observed.env {
+        for (name, old) in observed.env.iter().filter(|(name, _)| name != ENVIRONMENT) {
             let value = self.named(name, &mut known);
             if value != *old {
                 let (_, [added, removed, changed]) = miss.get_or_insert_with(|| (name, Changes::default()));
@@ -631,21 +695,21 @@ impl Inputs<'_> {
                     });
                 }
                 let (origin, observed, reason) = records.next().expect("one read per history key")?;
-                if let [(name, old)] = observed.env.as_slice()
+                if let Some((name, old)) = observed.env.first()
                     && name == ENVIRONMENT
+                    && *old != Some(self.whole())
                 {
-                    if *old != Some(self.whole()) {
-                        if check.explain
-                            && let Some(old) = *old
-                        {
-                            misses.entry(old).or_default().push(at);
-                        }
-                        return Err(Decision::miss(Reason::Environment, Some(reason), None));
+                    if check.explain
+                        && let Some(old) = *old
+                    {
+                        misses.entry(old).or_default().push(at);
                     }
-                } else if let Some(miss) = self.named_miss(&observed, reason) {
-                    return Err(miss);
+                    return Err(Decision::miss(Reason::Environment, Some(reason), None));
                 }
-                Ok((origin, observed, reason))
+                match self.named_miss(&observed, reason) {
+                    Some(miss) => Err(miss),
+                    None => Ok((origin, observed, reason)),
+                }
             })
             .collect();
         for (old, indices) in misses {
@@ -782,7 +846,13 @@ impl Inputs<'_> {
             return Err(named(Reason::Recent, name));
         }
         let first = invocation(first, reason);
-        let key = store::local(&store::key(&first, &observed.digest()), &self.environment.workspace);
+        let purity = match reason {
+            Reason::Eligible if trace.asked.place || !self.environment.plain() => Purity::Tracked.in_workspace(),
+            Reason::Eligible => Purity::Tracked,
+            reason => Purity::Local(reason.id().to_owned()),
+        };
+        let key = purity.key(store::key(&first, &observed.digest()), &self.environment.workspace);
+        let key = key.expect("no pass of a test is impure");
         // The lookup already validated and held this record. A matching fresh trace needs no second publication.
         if passed && verifying == Some(key) {
             return Ok((key, observed));
@@ -802,11 +872,6 @@ impl Inputs<'_> {
             if let Some((key, bytes)) = note {
                 store.write_note(store::Notes::Environment, &key, &bytes);
             }
-            let purity = if reason == Reason::Eligible {
-                Purity::Tracked.in_workspace()
-            } else {
-                Purity::Local(reason.id().to_owned())
-            };
             let record = Recorded::without_output(&operation, observed, purity, micros);
             operation
                 .record(&store, (&key, &first), record)
@@ -992,6 +1057,7 @@ impl Exec<'_> {
             operation,
             root: self.root.clone(),
             top: self.checkout(cx).await,
+            doctest: false,
             forced: None,
         })
     }

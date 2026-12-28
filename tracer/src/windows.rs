@@ -1916,6 +1916,9 @@ unsafe extern "system" fn file_information(file: Handle, info: Handle) -> i32 {
             if !skipped(name) || serves(name) {
                 // SAFETY: only success initialized the 52-byte result.
                 unsafe { record::metadata(Some(call), (validation, late()), path, info.cast(), error) };
+                if ok != 0 {
+                    located(file, &mut Text::new());
+                }
             }
         },
     )
@@ -2021,21 +2024,16 @@ fn cover(class: u32, ok: bool) -> &'static [Call] {
 
 /// Records the reply `info` of a query of the open `file` by its handle, which succeeded when `ok` holds. `call` is
 /// the lookup of a path that gives the same fields, when one does. The file takes the name that Windows gives it
-/// now, and the validator repeats `call` there. With no such lookup, the tracer makes each lookup of `cover` there
-/// ([`covered`]). When the open named another path, a link led from there, which is an input too ([`leads`]). A pipe,
-/// the console, a device, and a path that the trace leaves out are no input: the run, or the process that started it,
-/// made the pipe for this execution, and no later run gets its fields again. Each other reply stays unverified.
+/// now ([`located`]), and the validator repeats `call` there. With no such lookup, the tracer makes each lookup of
+/// `cover` there ([`covered`]). A pipe, the console, a device, and a path that the trace leaves out are no input: the
+/// run, or the process that started it, made the pipe for this execution, and no later run gets its fields again. Each
+/// other reply stays unverified.
 fn handle_metadata(file: Handle, call: Option<Call>, cover: &[Call], info: *const u8, ok: bool, query: FileQuery) {
     if fileless(file) {
         return;
     }
     let (mut path, mut out) = (Text::new(), Text::new());
-    let located = queried(file, &mut path);
-    let named_so =
-        |(name, ..): (&[u8], _, _)| case::strip_prefix(path.as_bytes(), &name[..name.len() - 1]) == Some(b"");
-    if located && Reading::of(file).is_some_and(|opened| !opened.name().is_none_or(named_so)) {
-        leads(file, late());
-    }
+    let located = located(file, &mut path);
     match located.then(|| named(b'm', Some(path.as_bytes()), &mut out)) {
         Some(Named::Nothing) => {}
         // SAFETY: the successful query initialized the fields of `call` in the buffer of its caller.
@@ -2045,6 +2043,19 @@ fn handle_metadata(file: Handle, call: Option<Call>, cover: &[Call], info: *cons
         Some(Named::Path) if covered(cover, &out) => {}
         _ => record::unverified_query(late(), query, if located { path.as_bytes() } else { &[] }),
     }
+}
+
+/// Adds the path that Windows names for the open `file` now to `path`, and returns whether it names one. When the open
+/// named another path, a link led from there, which is an input too ([`leads`]): the identity in a reply does not tell
+/// it to a test, which ignores the identity of a file of its checkout.
+fn located(file: Handle, path: &mut Text<PATH>) -> bool {
+    let located = queried(file, path);
+    let named_so =
+        |(name, ..): (&[u8], _, _)| case::strip_prefix(path.as_bytes(), &name[..name.len() - 1]) == Some(b"");
+    if located && Reading::of(file).is_some_and(|opened| !opened.name().is_none_or(named_so)) {
+        leads(file, late());
+    }
+    located
 }
 
 /// Whether `file` is a pipe or a character device, which is no file of a volume.

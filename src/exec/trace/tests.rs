@@ -446,7 +446,7 @@ fn the_clock_read_of_gnu_ld_under_collect2_keeps_a_test_run_reusable() {
     ];
     for (parent, program, clock) in cases {
         assert_eq!(
-            traced(&link(parent, program), false, super::Scope::Test).clock,
+            traced(&link(parent, program), false, super::Scope::Test(false)).clock,
             clock,
             "{program} under {parent}"
         );
@@ -520,7 +520,7 @@ fn only_a_program_of_macos_that_the_key_covers_leaves_no_gap_in_a_build_script()
             "{program} {args:?}"
         );
     }
-    assert_eq!(asked(host, &version, true, Scope::Test), gap);
+    assert_eq!(asked(host, &version, true, Scope::Test(false)), gap);
     let locked = |program: &str| {
         asked(
             program,

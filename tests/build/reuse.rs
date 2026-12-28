@@ -6,6 +6,7 @@ use super::age;
 use super::bounded;
 use super::json::Json;
 use super::link_dir;
+use super::manifest;
 use super::pinned;
 use super::records;
 use super::store::deps;
@@ -13,7 +14,6 @@ use super::store::deps;
 use super::tag;
 use std::fs;
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -229,7 +229,7 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     // The note holds its key, its payload, then the BLAKE3 of both. A case of the payload starts 63 bytes before its
     // name with its outcome (0 passed, 1 failed), then its flags, whose bit 0 marks it flaky.
     let named = [&11_u32.to_le_bytes()[..], b"reads_input"].concat();
-    let (note, at) = (fs::read_dir(scratch.0.join("store/history-v6")).unwrap().flatten())
+    let (note, at) = (fs::read_dir(scratch.0.join("store/history-v7")).unwrap().flatten())
         .find_map(|entry| {
             let at = fs::read(entry.path())
                 .unwrap()
@@ -3241,14 +3241,14 @@ fn reuse_cases(name: &str, cases: &str) -> Scratch {
         pinned::channel()
     );
     scratch.write("subrosa.toml", &root);
-    scratch.write(
-        "util/subrosa.toml",
-        "[package]\nname = \"util\"\n\n[crates.util]\nkind = \"lib\"\ntest = false\ndoctest = false\n\n\
-         [crates.cases]\nkind = \"test\"\npath = \"cases.rs\"\n",
-    );
+    scratch.write("util/subrosa.toml", CASES);
     scratch.write("util/cases.rs", cases);
     scratch
 }
+
+/// The manifest of a package whose one test crate is `cases.rs`.
+const CASES: &str = "[package]\nname = \"util\"\n\n[crates.util]\nkind = \"lib\"\ntest = false\ndoctest = false\n\n\
+                     [crates.cases]\nkind = \"test\"\npath = \"cases.rs\"\n";
 
 /// The workspace of [`reuse_cases`] for each way of the trace: with the tracer in each program, and on Linux also with
 /// static programs, whose calls `sr` supervises (`true`).
@@ -3330,6 +3330,275 @@ fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
         text.ends_with(&format!("Incomplete trace\n  Cause      {cause}\n")),
         "{text}"
     );
+}
+
+/// The cases of [`two_worktrees_run_each_test_once`]. Each `free` case passes in each checkout. Each other one finds
+/// where its checkout is, or reads a file outside it, and fails in `second`.
+const PLACES: &str = r#"use std::{env, fs, path::Path, process::Command};
+
+/// The text of a file. The read also asks for each field of the file, and each checkout gives it another time.
+fn line(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap().trim().to_owned()
+}
+
+fn first(path: impl AsRef<Path>) {
+    let path = path.as_ref().display().to_string();
+    assert!(!path.contains("second"), "{path}");
+}
+
+#[test]
+fn free_adds() {
+    assert_eq!(1 + 1, 2);
+}
+
+#[test]
+fn free_examines() {
+    assert!(Path::new("src").is_dir());
+}
+
+#[test]
+fn free_reads() {
+    assert_eq!([line("input.txt"), line("../../shared.txt")], ["ok", "ok"]);
+}
+
+#[test]
+fn free_starts() {
+    let program = env::args_os().next().unwrap();
+    assert!(Command::new(program).arg("--list").output().unwrap().status.success());
+}
+
+#[test]
+fn free_writes() {
+    fs::write(env::temp_dir().join("free"), "ok").unwrap();
+}
+
+#[test]
+fn directory() {
+    first(env::current_dir().unwrap());
+}
+
+#[test]
+fn program() {
+    first(env::current_exe().unwrap());
+}
+
+#[test]
+fn variable() {
+    first(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+}
+
+#[test]
+fn real_path() {
+    first(fs::canonicalize("input.txt").unwrap());
+}
+
+#[test]
+fn absolute_name() {
+    assert_eq!(line(line("path.txt")), "ok");
+}
+
+#[test]
+fn outside_file() {
+    assert_eq!(line("../../../outside.txt"), "ok");
+}
+
+#[test]
+fn name_from_above() {
+    env::set_current_dir("../../..").unwrap();
+    assert_eq!(line("first/named.txt"), "ok");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shell() {
+    let output = Command::new("sh").args(["-c", "pwd"]).output().unwrap();
+    first(String::from_utf8(output.stdout).unwrap());
+}
+"#;
+
+/// The checkouts `first` and `other/second` of one commit below `scratch`, each with a workspace of `files` in `ws`. Both
+/// have the store of `scratch`.
+fn checkouts(scratch: &Scratch, files: &[(&str, &str)]) -> [PathBuf; 2] {
+    let roots = ["first", "other/second"].map(|name| {
+        fs::create_dir_all(scratch.0.join(name).join(".git")).unwrap();
+        for (path, text) in files {
+            scratch.write(&format!("{name}/ws/{path}"), text);
+        }
+        scratch.0.join(name).join("ws")
+    });
+    age(&scratch.0);
+    roots
+}
+
+/// The exit code of `sr test <args>` in the workspace at `root`, then each selected case by its name with its outcome, or
+/// with `reused` or `matched`.
+fn tested(scratch: &Scratch, root: &Path, args: &[&str]) -> (Option<i32>, Vec<(String, String)>) {
+    let mut command = scratch.command(&[&["--format", "json", "test"], args].concat());
+    let output = command.current_dir(root).output().unwrap();
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut cases: Vec<_> = (records(&stdout, "case").into_iter().map(Json::parse))
+        .filter(|case| case.get("outcome").text() != "filtered")
+        .map(|case| {
+            let reused = *case.get("reused") != Json::Null;
+            let end = match case.get("reuse").get("verification").text() {
+                "matched" => "matched",
+                _ if reused => "reused",
+                _ => case.get("outcome").text(),
+            };
+            (case.get("name").text().to_owned(), end.to_owned())
+        })
+        .collect();
+    cases.sort();
+    (output.status.code(), cases)
+}
+
+/// Contract: two worktrees of one commit run each test one time. A test that finds where its checkout is runs again in
+/// the other worktree: it asks for its directory, its program, a variable or a real path, it names a file by an absolute
+/// name or from a directory above its checkout, or it starts a shell. So does a test that reads another file outside its
+/// checkout. A failure stays in the worktree of its run. Catches a key with the path of the checkout, with the time of a
+/// file that the test reads there, or with the identity of a directory, with which each new worktree ran each test again.
+/// Catches a pass that hides what the test finds in the other place. Oracle: the text of each case, by hand. A program of
+/// Windows gets its absolute path as its first argument, and no hook sees the calls of a static program of Linux. There
+/// each test runs once in each worktree. The absolute name is the real one, because an 8.3 short name of Windows names no
+/// file of the checkout.
+#[test]
+fn two_worktrees_run_each_test_once() {
+    let bound = [
+        "absolute_name",
+        "directory",
+        "name_from_above",
+        "outside_file",
+        "program",
+        "real_path",
+        #[cfg(target_os = "linux")]
+        "shell",
+        "variable",
+    ];
+    for supervised in [false, cfg!(target_os = "linux")] {
+        let scratch = Scratch::new("two-worktrees");
+        let flags = match supervised {
+            true => "\n[target.\"cfg(all())\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n",
+            false => "",
+        };
+        let named = fs::canonicalize(&scratch.0).unwrap().join("first").join("named.txt");
+        scratch.write("outside.txt", "ok\n");
+        scratch.write("other/outside.txt", "no\n");
+        let [first, second] = checkouts(
+            &scratch,
+            &[
+                ("subrosa.toml", &manifest(&["util"], flags)),
+                ("util/subrosa.toml", CASES),
+                ("util/src/lib.rs", ""),
+                ("util/cases.rs", PLACES),
+                ("util/input.txt", "ok\n"),
+                ("util/path.txt", &format!("{}\n", named.display())),
+                ("../shared.txt", "ok\n"),
+                ("../named.txt", "ok\n"),
+            ],
+        );
+        let ends = |free: &str, ends: &str| {
+            let free =
+                ["free_adds", "free_examines", "free_reads", "free_starts", "free_writes"].map(|name| (name, free));
+            let mut cases: Vec<_> = bound.iter().map(|&name| (name, ends)).chain(free).collect();
+            cases.sort_unstable();
+            cases
+                .into_iter()
+                .map(|(name, end)| (name.to_owned(), end.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let run = |root: &Path, args: &[&str]| tested(&scratch, root, args);
+        assert_eq!(run(&first, &[]), (Some(0), ends("passed", "passed")));
+        fs::write(&named, "no\n").unwrap();
+        let free = if supervised || cfg!(windows) {
+            "passed"
+        } else {
+            "reused"
+        };
+        assert_eq!(run(&second, &[]), (Some(1), ends(free, "failed")), "{supervised}");
+        let mut failed = ends("", "failed");
+        failed.retain(|(_, end)| end == "failed");
+        assert_eq!(run(&second, &["--failed"]), (Some(1), failed));
+        let mut verified = ends("matched", "");
+        verified.retain(|(_, end)| end == "matched");
+        assert_eq!(run(&second, &["--verify-reuse", "free"]), (Some(0), verified));
+        fs::write(&named, "ok\n").unwrap();
+        assert_eq!(run(&first, &[]), (Some(0), ends("reused", "reused")), "{supervised}");
+    }
+}
+
+/// Contract: two worktrees run the doctests of a library one time, unless one of them finds where its checkout is.
+/// rustdoc names each file of the library by its absolute name, and that decides no outcome. Catches a key with an
+/// argument of rustdoc that holds the path of the checkout, and a pass that hides what a doctest finds in the other
+/// place. Oracle: the text of each doctest, by hand.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[test]
+fn two_worktrees_run_the_doctests_of_a_library_once() {
+    let scratch = Scratch::new("two-doctests");
+    let library =
+        |name: &str| format!("[package]\nname = \"{name}\"\n\n[crates.{name}]\nkind = \"lib\"\ntest = false\n");
+    let bound = "/// ```\n/// let dir = std::env::current_dir().unwrap();\n\
+                 /// assert!(!dir.display().to_string().contains(\"second\"));\n/// ```\npub fn here() {}\n";
+    let [first, second] = checkouts(
+        &scratch,
+        &[
+            ("subrosa.toml", &manifest(&["bound", "free"], "")),
+            ("bound/subrosa.toml", &library("bound")),
+            ("bound/src/lib.rs", bound),
+            ("free/subrosa.toml", &library("free")),
+            (
+                "free/src/lib.rs",
+                "/// ```\n/// free::one();\n/// ```\npub fn one() {}\n",
+            ),
+        ],
+    );
+    let ends = |bound: &str, free: &str| {
+        [
+            ("bound/src/lib.rs - here (line 1)", bound),
+            ("free/src/lib.rs - one (line 1)", free),
+        ]
+        .map(|(name, end)| (name.to_owned(), end.to_owned()))
+        .to_vec()
+    };
+    let run = |root: &Path| tested(&scratch, root, &[]);
+    assert_eq!(run(&first), (Some(0), ends("passed", "passed")));
+    assert_eq!(run(&second), (Some(1), ends("failed", "reused")));
+    assert_eq!(run(&first), (Some(0), ends("reused", "reused")));
+}
+
+/// Contract: a program that comes back finds each pass that it had, as after a revert, a merge, or a switch of the
+/// branch. A run of one test does not hide the passes of the other tests. Catches a history that names only the passes
+/// of the last program, with which each test ran again. Oracle: the order of the edits, by hand. A run of one process
+/// for some of its tests is another launch, so it runs.
+#[test]
+fn a_program_that_comes_back_finds_each_pass() {
+    for shared in [false, true] {
+        let cases = |text: &str| {
+            format!("#[test]\nfn one() {{\n    assert!(!\"{text}\".is_empty());\n}}\n\n#[test]\nfn two() {{}}\n")
+        };
+        let scratch = reuse_cases("returned", &cases("main"));
+        if shared {
+            let group = "\n[test.groups.cases]\ntests = [\"crate:cases\"]\nprocess = \"shared\"\n";
+            scratch.write("subrosa.toml", &manifest(&["util"], group));
+        }
+        age(&scratch.0);
+        let run = |args: &[&str], ends: &[(&str, &str)]| {
+            let ends = ends
+                .iter()
+                .map(|&(name, end)| (name.to_owned(), end.to_owned()))
+                .collect();
+            assert_eq!(tested(&scratch, &scratch.0, args), (Some(0), ends), "{shared} {args:?}");
+        };
+        let [passed, reused] = ["passed", "reused"].map(|end| [("one", end), ("two", end)]);
+        run(&[], &passed);
+        scratch.write("util/cases.rs", &cases("branch"));
+        run(&[], &passed);
+        scratch.write("util/cases.rs", &cases("main"));
+        run(&["one"], &[("one", if shared { "passed" } else { "reused" })]);
+        run(&[], &reused);
+        scratch.write("util/cases.rs", &cases("branch"));
+        run(&[], &reused);
+    }
 }
 
 /// A cleared environment reaches the system program exactly. A system program without
@@ -3527,7 +3796,7 @@ fn a_changed_fixture_restores_reuse_and_verification_without_a_new_binary() {
     assert_eq!(run(&[]), reused);
     // History stores the 32-byte result key 44 bytes before the case name.
     let path = scratch.0.join("store");
-    let files = fs::read_dir(path.join("history-v6")).unwrap();
+    let files = fs::read_dir(path.join("history-v7")).unwrap();
     let (history, note) = files
         .map(|entry| entry.unwrap().path())
         .map(|path| (path.clone(), fs::read(path).unwrap()))
@@ -3549,7 +3818,11 @@ fn a_changed_fixture_restores_reuse_and_verification_without_a_new_binary() {
         "invalid-result"
     );
     assert_eq!(run(&[]), reused);
-    fs::write(history, b"broken").unwrap();
+    // Each launch has a note of its passes too, for the other worktrees.
+    let launches = fs::read_dir(path.join("launches-v7")).unwrap();
+    for note in launches.map(|entry| entry.unwrap().path()).chain([history]) {
+        fs::write(note, b"broken").unwrap();
+    }
     assert_eq!(run(&[]), traced);
     assert_eq!(
         explain(&scratch, "conditional").get("previous").text(),
@@ -3668,7 +3941,9 @@ fn a_clock_a_listener_and_a_child_have_independent_decisions() {
         explain(&scratch, "reads_clock").get("previous").text(),
         "realtime-clock"
     );
-    fs::remove_dir_all(scratch.0.join("store/history-v6")).unwrap();
+    for notes in ["history-v7", "launches-v7"] {
+        fs::remove_dir_all(scratch.0.join("store").join(notes)).unwrap();
+    }
     assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
 }
 

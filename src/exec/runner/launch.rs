@@ -4,7 +4,7 @@ use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fixture, Fuzzing, Grant, Harness, History, Lone, Notes, Owned,
     Places, Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args,
     attempts, cancelled, compare, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept,
-    lines, list_note, listed_cases, noted, noted_cases, of_case, program, recorded, remember, replayed,
+    launched, lines, list_note, listed_cases, noted, noted_cases, of_case, program, recorded, remember, replayed,
     runner_identity, through, unmarked, unnamed, unstarted, without_threads,
 };
 use crate::{
@@ -426,8 +426,11 @@ struct Launch<'r> {
     jobs: usize,
     /// The files whose contents identify the list and the cases.
     identified: Option<Identified>,
-    /// The key of the history note of a run of the shared class.
+    /// The key of the history note of a run of the shared class. Then the launch of its cases, whose note holds the
+    /// passes of each worktree, and whether the run took one from there ([`Launch::adopt`]).
     history: Option<String>,
+    launch: Option<B3>,
+    adopted: bool,
     /// Whether a pass that the store holds can stand for the run of a case, and whether such a pass runs fresh in place
     /// of its reuse (`--verify-reuse`).
     reusing: bool,
@@ -627,7 +630,11 @@ impl<'r> Launch<'r> {
         let compiler = (exec.tests.get(test)).map_or(&exec.lowering.compilers[0], |test| {
             exec.lowering.compiler(&exec.units.units[test.unit()])
         });
-        let context = reuse::context(&compiler.identity, &spec);
+        let environment = reuse::Environment::new(exec);
+        if identified.is_some() && run.runner.is_none() {
+            spec.name = environment.argument(&spec);
+        }
+        let context = environment.context(&compiler.identity, &spec, doctest);
         // A campaign of `sr fuzz`, or its one input, runs in place of the replay. A campaign reads the
         // committed corpus when that directory holds an entry. The scratch corpus of `--seconds` is below `target/`,
         // and that of `--runs` is below the directory of the operation, as its found inputs are.
@@ -671,12 +678,14 @@ impl<'r> Launch<'r> {
             jobs: exec.jobs,
             identified,
             history: (tests.class == Class::Shared).then(|| exec.scheduled[test].history.clone()),
+            launch: None,
+            adopted: false,
             reusing,
             verifying: tests.verify_reuse,
             affected: tests.affected,
             target: exec.target.clone(),
             context,
-            environment: reuse::Environment::new(exec),
+            environment,
             inputs,
             campaign,
             bless: tests.bless,
@@ -841,7 +850,6 @@ impl<'r> Launch<'r> {
         let earlier = earlier.ok();
         let selection = self.selection(earlier.as_ref(), listed.listed, started)?;
         let mut chosen = (self.choose(&mut slot, (&listed, earlier.as_ref()), selection.as_deref(), started)).await?;
-        let checked = (self.checked((&listed, earlier.as_ref(), missing), &mut chosen, started)).await?;
         // A run of one process of a libtest binary that chose some of its cases runs them by their exact names, and
         // its tree takes them in its key, so a pass of each case in one process stands for no run of fewer.
         let subset =
@@ -853,11 +861,24 @@ impl<'r> Launch<'r> {
                 }
                 false => Vec::new(),
             };
+        // A case runs with its name, so its launch differs from that of a run of one process.
+        let selected = match chosen.alone {
+            true => &alone_args((self.exact, &chosen.named), ""),
+            false => &subset,
+        };
+        let launch = reuse::first(
+            &self.context,
+            identity.as_deref().unwrap_or(self.harness.as_str()),
+            &self.args,
+            selected,
+        );
+        let earlier = self.adopt(launch, earlier, &chosen).await;
+        let checked = (self.checked((&listed, earlier.as_ref(), missing), &mut chosen, started)).await?;
         let run = self.run_settings(&chosen, &listed);
         let tree = (self.tree(
-            identity.as_deref(),
+            launch,
             (&listed, earlier.as_ref(), missing),
-            (&mut chosen, &subset, run),
+            (&mut chosen, run),
             started,
         ))
         .await?;
@@ -891,14 +912,52 @@ impl<'r> Launch<'r> {
         if let Some(feed) = self.feed.as_ref().filter(|_| !alone) {
             lines(feed, &self.tested);
         }
-        remember(
-            self.runtime,
-            (&self.store, self.history.take()),
-            &mut self.tested,
-            earlier.as_ref(),
-        )
-        .await;
+        self.remember(earlier.as_ref()).await;
         Ok(())
+    }
+
+    async fn remember(&mut self, earlier: Option<&History>) {
+        let keys = (&self.store, self.history.take(), self.launch);
+        remember(self.runtime, keys, &mut self.tested, earlier).await;
+    }
+
+    /// The history `earlier` with each pass of `launch` that it lacks for a chosen case, from the last runs of the
+    /// launch in any worktree. A run that can reuse no pass takes none.
+    async fn adopt(&mut self, launch: B3, earlier: Option<History>, chosen: &Chosen) -> Option<History> {
+        if !self.reusing || self.history.is_none() {
+            return earlier;
+        }
+        self.launch = Some(launch);
+        let stands = |own: &History| match chosen.alone {
+            true => {
+                let standing = own.standing(launch);
+                (chosen.chosen.iter()).all(|&at| standing.contains(unmarked(&self.tested.cases[at].0)))
+            }
+            false => own.step_stands(launch),
+        };
+        if earlier.as_ref().is_some_and(stands) {
+            return earlier;
+        }
+        let store = self.store.clone();
+        let Some(passes) = self.runtime.blocking(0, move || launched(&store, launch)).await else {
+            return earlier;
+        };
+        let mut own = earlier.unwrap_or_else(|| History {
+            launch: Some(launch),
+            ..History::default()
+        });
+        self.adopted = own.adopt(launch, passes);
+        Some(own)
+    }
+
+    /// The end of a run whose saved passes stand for each of its cases. No process starts. The history of this worktree
+    /// changes only when it took a pass of another run.
+    async fn reused(&mut self, earlier: Option<&History>, started: Instant) -> Done {
+        self.tested.duration = rt::elapsed(started);
+        if self.adopted {
+            self.remember(earlier).await;
+        }
+        Done
     }
 
     /// The identity of the binary, with the content of its runner.
@@ -1250,13 +1309,7 @@ impl<'r> Launch<'r> {
             self.tested.duration = rt::elapsed(started);
             // An empty inventory records a known zero cost and no failures. A filtered run keeps the prior cases.
             if self.tested.cases.is_empty() && earlier.is_none_or(|last| !last.cases.is_empty()) {
-                remember(
-                    self.runtime,
-                    (&self.store, self.history.take()),
-                    &mut self.tested,
-                    earlier,
-                )
-                .await;
+                self.remember(earlier).await;
             }
             return Err(Done);
         }
@@ -1306,6 +1359,7 @@ impl<'r> Launch<'r> {
             Done
         })?;
         if let Some(traced) = &mut tracer {
+            traced.doctest = self.doctest;
             traced.forced = (!self.reusing).then_some(self.tested.decision.execution);
         } else {
             self.tested.decision.end(reuse::untraced());
@@ -1317,7 +1371,7 @@ impl<'r> Launch<'r> {
         self.environment.inputs(&self.spec)
     }
 
-    /// Match the selected cases to their history once. A complete hit starts no process and writes no history.
+    /// Match the selected cases to their history once. A complete hit starts no process.
     async fn checked<'h>(
         &mut self,
         (listed, earlier, missing): (&Listed, Option<&'h History>, Reason),
@@ -1430,8 +1484,7 @@ impl<'r> Launch<'r> {
         }
         chosen.chosen = running;
         if chosen.chosen.is_empty() {
-            self.tested.duration = rt::elapsed(started);
-            return Err(Done);
+            return Err(self.reused(earlier, started).await);
         }
         if !checked.firsts.is_empty() {
             checked.traced = self.tracer(listed.listed, started).await?;
@@ -1467,27 +1520,25 @@ impl<'r> Launch<'r> {
     }
 
     /// The tree of a run of one process, of doctests, of a custom harness, or of a libtest binary of a group with
-    /// `process = "shared"`, which is one unit of reuse: its process tree. Its first key is that of a case, with the
-    /// arguments of its process before its grant: those of rustdoc or of the runner, then those of the run, then
-    /// `subset`. The tree takes the rules of a case ([`Launch::checked`]). When the store holds a pass of the tree for
-    /// its inputs of now, and the line of history of each of its cases is that pass, it starts no process. A tree of no
-    /// case, such as the doctests of a library with none, takes the step of the history in place of the lines. Its
-    /// cases are its chosen cases, or the cases of its last run when only a run names them. A replay of a fuzz crate
-    /// takes no trace: libFuzzer reads `system_clock` inside the image of the target, so no trace of a replay can give
-    /// a reuse (owner, 2026-11-20).
+    /// `process = "shared"`, which is one unit of reuse: its process tree. Its `first` key is that of a case, with the
+    /// arguments of its process before its grant: those of rustdoc or of the runner, then those of the run, then those
+    /// that name its cases. The tree takes the rules of a case ([`Launch::checked`]). When the store holds a pass of
+    /// the tree for its inputs of now, and the line of history of each of its cases is that pass, it starts no process.
+    /// A tree of no case, such as the doctests of a library with none, takes the step of the history in place of the
+    /// lines. Its cases are its chosen cases, or the cases of its last run when only a run names them. A replay of a
+    /// fuzz crate takes no trace: libFuzzer reads `system_clock` inside the image of the target, so no trace of a
+    /// replay can give a reuse (owner, 2026-11-20).
     async fn tree(
         &mut self,
-        identity: Option<&str>,
+        first: B3,
         (listed, earlier, missing): (&Listed, Option<&History>, Reason),
-        (chosen, subset, run): (&mut Chosen, &[OsString], CaseSettings),
+        (chosen, run): (&mut Chosen, CaseSettings),
         started: Instant,
     ) -> Result<(Option<TracedTree>, Option<Verifying>), Done> {
         let harness = self.harness;
         if !chosen.shared || chosen.alone || !matches!(harness, Harness::Doctest | Harness::Custom | Harness::Libtest) {
             return Ok((None, None));
         }
-        let identity = identity.unwrap_or(harness.as_str());
-        let first = reuse::first(&self.context, identity, &self.args, subset);
         let lines: FastMap<&str, &Recorded> = (earlier.iter())
             .flat_map(|earlier| &earlier.cases)
             .map(|line| (unmarked(&line.name), line))
@@ -1604,8 +1655,7 @@ impl<'r> Launch<'r> {
                         );
                     }
                 }
-                self.tested.duration = rt::elapsed(started);
-                Err(Done)
+                Err(self.reused(earlier, started).await)
             }
             Verdict::Trace => {
                 let answer = self.tracer(listed.listed, started).await?;

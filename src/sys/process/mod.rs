@@ -649,6 +649,8 @@ pub type Round = fn(&[u8]) -> Option<u32>;
 pub struct ProcessSpec {
     /// The absolute path of the program. No search path applies.
     pub program: PathBuf,
+    /// The first argument, which names the program to itself. Else it is the path of the program, as always on Windows.
+    pub name: Option<OsString>,
     /// The arguments after the program name.
     pub args: Vec<OsString>,
     /// The complete environment. Nothing is inherited.
@@ -730,6 +732,7 @@ impl ProcessSpec {
     pub fn new(program: PathBuf, args: Vec<OsString>, env: Vec<(OsString, OsString)>, dir: PathBuf) -> Self {
         Self {
             program,
+            name: None,
             args,
             env,
             dir,
@@ -744,6 +747,13 @@ impl ProcessSpec {
             own: None,
             read_policy: None,
         }
+    }
+
+    /// The arguments of the program, the first of which names it.
+    #[cfg(unix)]
+    fn argv(&self) -> impl Iterator<Item = &std::ffi::OsStr> {
+        let name = self.name.as_deref().unwrap_or(self.program.as_os_str());
+        std::iter::once(name).chain(self.args.iter().map(OsString::as_os_str))
     }
 }
 
@@ -1517,12 +1527,12 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     #[cfg(unix)]
     let spawned = Tree::spawn(
         command,
-        (spec.terminal, helper),
+        (launch, helper),
         token.inherit(),
         workload,
         #[cfg(target_os = "linux")]
         (_case && spec.terminal && (case_start == CaseStart::Direct || helper && spec.writes.is_empty()))
-            .then_some((launch, &environment)),
+            .then_some(&environment),
     );
     #[cfg(windows)]
     let spawned = Tree::spawn(command, spec, &environment, context, token, workload)

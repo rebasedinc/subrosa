@@ -4145,7 +4145,7 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
 /// then the time, the peak, and the CPU time as `u64` each, little-endian.
 fn doctest_note(scratch: &Scratch) -> (PathBuf, Vec<u8>, usize) {
     let after = |bytes: &[u8], word: &[u8]| Some(bytes.windows(word.len()).position(|at| at == word)? + word.len());
-    (fs::read_dir(scratch.0.join("store/history-v6")).unwrap().flatten())
+    (fs::read_dir(scratch.0.join("store/history-v7")).unwrap().flatten())
         .find_map(|entry| {
             let note = fs::read(entry.path()).unwrap();
             let target = after(&note, b" doctest ")?;
@@ -4351,7 +4351,7 @@ fn an_affected_compile_fail_case_enters_the_runner_only_when_its_inputs_change()
             ]
         )
     );
-    fs::remove_dir_all(scratch.0.join("store/history-v6")).unwrap();
+    fs::remove_dir_all(scratch.0.join("store/history-v7")).unwrap();
     let (code, widened, _) = run(&["--since", "HEAD"]);
     assert_eq!((code, widened), (Some(1), full));
 }

@@ -1086,6 +1086,8 @@ async fn scope<'p>(
     if let Some(tests) = cx.lent::<Report>().and_then(|report| report.tests.as_ref()) {
         exec.tests = runner::units(units);
         exec.scheduled = runner::scheduled(&exec, tests)?;
+        // The key of a test names its paths from the top of the checkout.
+        exec.checkout(cx).await;
     }
     Ok(exec)
 }

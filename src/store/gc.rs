@@ -1677,6 +1677,7 @@ impl Scanning<'_> {
             (crate::sys::fs::TYPE_NOTES, Class::Outputs),
             (super::LIST_NOTES, Class::Outputs),
             (super::HISTORY_NOTES, Class::Outputs),
+            (super::LAUNCH_NOTES, Class::Outputs),
             (super::ENVIRONMENT_NOTES, Class::Outputs),
         ] {
             let dir = self.store.root.join(area);
@@ -1691,6 +1692,9 @@ impl Scanning<'_> {
                         self.scan.add(&path, name, Class::Staging, (false, live, false));
                     }
                     (_, true) => {}
+                    // The note of a launch serves another worktree. The own note of a run keeps its passes for the next
+                    // job.
+                    (super::LAUNCH_NOTES, false) => self.scan.add(&path, name, class, (true, false, false)),
                     (_, false) => {
                         let live = self.ci && class == Class::Outputs;
                         self.scan.add(&path, name, class, (false, live, false));
@@ -1968,6 +1972,7 @@ impl Scanning<'_> {
             crate::sys::fs::TYPE_NOTES,
             super::LIST_NOTES,
             super::HISTORY_NOTES,
+            super::LAUNCH_NOTES,
             super::ENVIRONMENT_NOTES,
         ];
         let kept = ["CACHEDIR.TAG", super::EMPTY, super::LOG_NOTES];

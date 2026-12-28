@@ -14,7 +14,7 @@ pub(super) use dispatch::Dispatch;
 use draft::Draft;
 use fuzz::{Fuzzing, Replay, fuzzed, replayed};
 pub use history::History;
-use history::{Recorded, recorded};
+use history::{Recorded, Step, recorded};
 pub(crate) use history::{histories, last_runs, programs};
 pub(in crate::exec) use list::inventory;
 pub use list::{Panic, panicked};
@@ -413,6 +413,11 @@ impl Case {
             Self::Unstarted => "unstarted",
             Self::Omitted => "omitted",
         }
+    }
+
+    /// Whether the run gave it an outcome.
+    fn ran(self) -> bool {
+        matches!(self, Self::Passed | Self::Failed | Self::Ignored)
     }
 }
 
@@ -1916,11 +1921,11 @@ async fn kept(runtime: &rt::Context, dir: &Path, tested: &mut Tested) {
     }
 }
 
-/// Writes the history note of the run `tested` under `key`, over the note `earlier`. A run that
-/// subrosa stopped, or whose output it cannot keep, records no outcome.
+/// Writes the history note of the run `tested` under `key`, over the note `earlier`, and its passes into the note of
+/// its `launch`. A run that subrosa stopped, or whose output it cannot keep, records no outcome.
 async fn remember(
     runtime: &rt::Context,
-    (store, key): (&Store, Option<String>),
+    (store, key, launch): (&Store, Option<String>, Option<B3>),
     tested: &mut Tested,
     earlier: Option<&History>,
 ) {
@@ -1928,21 +1933,37 @@ async fn remember(
     if matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed)) {
         return;
     }
-    let history = History::of(tested, earlier);
-    let mut cases = history.cases.iter().peekable();
+    let history = History::of(tested, launch, earlier);
+    // Only a run that started a process has a pass to give. A step that failed gives its key to each of its cases.
+    let launch = launch.filter(|_| tested.granted > 0 && history.step.as_ref().is_none_or(Step::serves));
+    let (mut lines, mut passes) = (history.cases.iter().peekable(), Vec::new());
     for (at, (name, outcome)) in tested.cases.iter().enumerate() {
-        let Some(line) = cases.next_if(|line| line.name == *name) else {
+        let Some(line) = lines.next_if(|line| line.name == *name) else {
             continue;
         };
         if *outcome == Case::Passed && line.flaky() {
             let decision = tested.decisions.get_mut(at).unwrap_or(&mut tested.decision);
             decision.end((Reason::Flaky, None));
         }
+        if launch.is_some() && outcome.ran() && line.serves() {
+            passes.push(line.clone());
+        }
     }
     let payload = history.bytes();
+    let passes = History {
+        launch: None,
+        cases: passes,
+        ..history
+    };
     let store = store.clone();
     let saved = runtime
         .blocking(payload.len(), move || {
+            if let Some(launch) = launch {
+                let mut shared = launched(&store, launch).unwrap_or_default();
+                if shared.adopt(launch, passes) {
+                    store.write_note(crate::store::Notes::Launch, &launch.to_string(), &shared.bytes());
+                }
+            }
             let valid = History::read(&payload).is_some();
             store
                 .keep_note(crate::store::Notes::History, &key, if valid { &payload } else { &[] })
@@ -1957,6 +1978,11 @@ async fn remember(
             }
         }
     }
+}
+
+/// The passes of `launch` that a run of any worktree left ([`History`]).
+fn launched(store: &Store, launch: B3) -> Option<History> {
+    History::read(&store.note(crate::store::Notes::Launch, &launch.to_string())?)
 }
 
 /// The history note of each `ui` crate that a run read, by its key, or `None` for a key with no note.

@@ -1,6 +1,6 @@
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use super::{Call, Event, Held, Joined, Made, Record, Start, UNSEEN_ENVIRONMENT, Validation, parse};
+use super::{Call, Event, Held, Joined, Made, Record, Start, UNSEEN_ENVIRONMENT, UNSEEN_PLACE, Validation, parse};
 
 /// The bytes of a record by hand, in the form that the tracer writes: the magic word, the length, the flags, the
 /// process 7 that started at 9, then a frame for each event: its length, the event, and zeros up to a multiple of 4.
@@ -130,6 +130,7 @@ fn a_record_reads_each_event_of_the_table() {
             environ: UNSEEN_ENVIRONMENT,
             loaded: false,
             unattributed: false,
+            place: UNSEEN_PLACE,
         })
     );
     assert!(parse(&bytes).unwrap().ended());
@@ -231,9 +232,10 @@ fn a_record_misses_an_event_by_its_flag_a_lost_page_or_a_cut_call_before_its_eve
 /// Contract (module doc): bit 1 of the flags says that the image read the realtime clock, and
 /// bit 2 that it requested system entropy, each apart from the other and from a missed event. Bit 3 says that it
 /// received metadata that no trace validates, and bit 4 that it changed a directory with no sample of it. Bit 7 says that
-/// code that the image loaded later can have received metadata that no event marks. Catches a flag read from a wrong
-/// bit, which reuses a test that read the clock, or runs each test that did not, or reuses a compile whose proc macro
-/// read metadata. Oracle: the bits by hand.
+/// code that the image loaded later can have received metadata that no event marks. Bit 8 says that the image learned
+/// where its checkout is, which each image of Windows does. Catches a flag read from a wrong bit, which reuses a test
+/// that read the clock, or runs each test that did not, or reuses a compile whose proc macro read metadata. Oracle: the
+/// bits by hand.
 #[test]
 fn a_record_says_whether_its_image_read_the_clock_or_requested_entropy() {
     let flags = |flags: u32| {
@@ -246,15 +248,18 @@ fn a_record_says_whether_its_image_read_the_clock_or_requested_entropy() {
             record.unverified,
             record.unsampled,
             record.unattributed,
+            record.place,
         )
     };
-    assert_eq!(flags(0), (false, false, false, false, false, false));
-    assert_eq!(flags(2), (false, true, false, false, false, false));
-    assert_eq!(flags(4), (false, false, true, false, false, false));
-    assert_eq!(flags(8), (false, false, false, true, false, false));
-    assert_eq!(flags(16), (false, false, false, false, true, false));
-    assert_eq!(flags(128), (false, false, false, false, false, true));
-    assert_eq!(flags(7), (true, true, true, false, false, false));
+    let place = cfg!(windows);
+    assert_eq!(flags(0), (false, false, false, false, false, false, place));
+    assert_eq!(flags(2), (false, true, false, false, false, false, place));
+    assert_eq!(flags(4), (false, false, true, false, false, false, place));
+    assert_eq!(flags(8), (false, false, false, true, false, false, place));
+    assert_eq!(flags(16), (false, false, false, false, true, false, place));
+    assert_eq!(flags(128), (false, false, false, false, false, true, place));
+    assert_eq!(flags(256), (false, false, false, false, false, false, true));
+    assert_eq!(flags(7), (true, true, true, false, false, false, place));
 }
 
 /// A build script can read all 24 bytes of a Windows file identity.

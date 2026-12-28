@@ -7,7 +7,10 @@ use crate::{
         Outcome,
         reuse::{self, Decision, Key, Reason},
     },
-    model::{Interner, hash::FastMap},
+    model::{
+        Interner,
+        hash::{FastMap, FastSet},
+    },
     plan::Units,
     store::{self, Notes, Store},
 };
@@ -102,8 +105,13 @@ impl Program {
 }
 
 /// The history note of a run unit: its last run, the step of its last run of one process, then the record of each case.
+/// A second note in the same form holds the last passes of one launch of a run unit in any worktree. A run of that
+/// launch takes from it what its own note lacks. So a new worktree, a merge, and a return to an earlier branch find
+/// each pass.
 #[derive(Debug, Default)]
 pub struct History {
+    /// The launch of each key of the note. None when a run left out a case that has a key of another launch.
+    pub(super) launch: Option<B3>,
     /// The microseconds of the last run from its grant to its end: the wall time of its processes.
     pub(super) micros: u64,
     /// The peak footprint in bytes of the one process of a run of one process, when the host observed it.
@@ -134,6 +142,11 @@ impl Step {
     /// A shared process needs one clean step and matching case records.
     pub(super) fn candidate(&self, seed: Option<u64>) -> Result<Key, Reason> {
         candidate(Some(&self.key), self.failed, self.flaky, self.seed, seed)
+    }
+
+    /// Whether another run of its launch can take it.
+    pub(super) fn serves(&self) -> bool {
+        !self.failed && !self.flaky
     }
 }
 
@@ -196,6 +209,11 @@ impl Recorded {
             self.seed,
             seed,
         )
+    }
+
+    /// Whether another run of its launch can take it: it holds a key, and no failure and no flaky outcome.
+    pub(super) fn serves(&self) -> bool {
+        self.key.is_some() && self.outcome != Case::Failed && !self.flaky && !self.shared
     }
 
     pub(super) fn ran_alone(&self) -> bool {
@@ -268,8 +286,12 @@ impl History {
     /// A shared process gives its key and seed to each case and to its step.
     /// Only a retry or different outcomes for one full result key can mark a case flaky.
     /// An untraced pass keeps the evidence that justified the skip. A failure clears that evidence.
-    pub(super) fn of(tested: &Tested, earlier: Option<&History>) -> Self {
+    /// A run that can reuse no pass names no `launch`, and leaves no key.
+    pub(super) fn of(tested: &Tested, launch: Option<B3>, earlier: Option<&History>) -> Self {
         let each = tested.each_alone();
+        let noted = earlier.and_then(|history| history.launch);
+        let whole = tested.cases.iter().all(|(_, case)| case.ran());
+        let launch = launch.or(noted).filter(|launch| whole || noted == Some(*launch));
         let reports = tested
             .reports()
             .enumerate()
@@ -320,9 +342,9 @@ impl History {
                 ..recorded
             }
         });
-        // A run of one process with no grant started no process: its step stood for it. So it keeps the times of its
-        // last run, which weigh it, and its step.
-        let last = earlier.filter(|_| !each && tested.granted == 0);
+        // A run with no grant started no process: its passes stood for it. So it keeps the times of its last run, which
+        // weigh it, and its step. An empty inventory has no pass.
+        let last = earlier.filter(|_| tested.granted == 0 && !(each && tested.cases.is_empty()));
         let step = |key| {
             let failed = tested.failed();
             let before = (previous.as_ref()).filter(|step| matches!(key, Key::Saved(_)) && step.key == key);
@@ -334,6 +356,7 @@ impl History {
             }
         };
         Self {
+            launch,
             micros: last.map_or(tested.granted, |last| last.micros),
             peak: last.map_or(tested.peak, |last| last.peak),
             cpu: last.map_or(tested.cpu, |last| last.cpu),
@@ -344,6 +367,47 @@ impl History {
             },
             cases,
         }
+    }
+
+    /// Whether the step decides for `launch`, so no run of another worktree does: it failed, or it is of that launch. A
+    /// failure with no trace leaves no step.
+    pub(super) fn step_stands(&self, launch: B3) -> bool {
+        self.failed() || self.step.is_some() && self.launch == Some(launch)
+    }
+
+    /// The cases whose line decides for `launch`, as a step does. A harness that ignores a case leaves no key.
+    pub(super) fn standing(&self, launch: B3) -> FastSet<&str> {
+        let own = self.launch == Some(launch);
+        (self.cases.iter())
+            .filter(|line| line.outcome == Case::Failed || own && (line.key.is_some() || line.outcome == Case::Ignored))
+            .map(|line| unmarked(&line.name))
+            .collect()
+    }
+
+    /// Takes the passes of `other`, the note of `launch`: a step with each of its cases, else each case that no line
+    /// here decides. Whether it took one.
+    pub(super) fn adopt(&mut self, launch: B3, mut other: Self) -> bool {
+        let tree = other.step.is_some();
+        if !tree {
+            let standing = self.standing(launch);
+            other.cases.retain(|line| !standing.contains(unmarked(&line.name)));
+        }
+        if !tree && other.cases.is_empty() {
+            return false;
+        }
+        // The cases of a step are those of its run, so no older pass stays beside them.
+        let taken: FastSet<&str> = other.cases.iter().map(|line| unmarked(&line.name)).collect();
+        (self.cases).retain(|line| !taken.contains(unmarked(&line.name)) && (!tree || line.outcome == Case::Failed));
+        other.cases.append(&mut self.cases);
+        if tree {
+            *self = Self {
+                launch: self.launch,
+                ..other
+            };
+        } else {
+            self.cases = other.cases;
+        }
+        true
     }
 
     /// The record of each case of `cases`, over the note `earlier`. A case that ran gives what `ran` makes of its place,
@@ -388,14 +452,14 @@ impl History {
             .collect()
     }
 
-    /// The payload of the note, version 6 of the area. Each integer is little-endian, and each field has one size. A
-    /// value that does not exist is zero bytes, and its flag is clear, so each note has one spelling. The header is 70
+    /// The payload of the note, version 7 of the area. Each integer is little-endian, and each field has one size. A
+    /// value that does not exist is zero bytes, and its flag is clear, so each note has one spelling. The header is 102
     /// bytes: the flags (`u8`: bit 0 a peak, 1 a CPU time, 2 a step, 3 a seed of the step, 4 a failed step, 5 a flaky
     /// step), the microseconds, the peak, and the CPU (`u64` each), the key of the step (33 bytes), its seed (`u64`),
-    /// and the count of cases (`u32`). Each case is 63 bytes and its name: its outcome (`u8`: 0 passed, 1 failed, 2
-    /// ignored), its flags (`u8`: bit 0 flaky, 1 a time, 2 a peak, 3 a key, 4 a seed, 5 a known grant, 6 the grant of
-    /// its run, 7 the mark of SR5072), its microseconds and its peak (`u64` each), its key (33 bytes), its seed (`u64`),
-    /// the length of its name (`u32`), then its name in UTF-8.
+    /// the launch (32 bytes, zero for none), and the count of cases (`u32`). Each case is 63 bytes and its name: its
+    /// outcome (`u8`: 0 passed, 1 failed, 2 ignored), its flags (`u8`: bit 0 flaky, 1 a time, 2 a peak, 3 a key, 4 a
+    /// seed, 5 a known grant, 6 the grant of its run, 7 the mark of SR5072), its microseconds and its peak (`u64`
+    /// each), its key (33 bytes), its seed (`u64`), the length of its name (`u32`), then its name in UTF-8.
     /// Each key has a tag (`u8`) and a 32-byte digest. Zero identifies a saved result or an absent key.
     /// For a launch, bits 0 through 6 identify why the last pass saved no result.
     /// Bit 7 marks two consecutive passes without results. The digest of a launch then has the length of the cause
@@ -419,6 +483,7 @@ impl History {
         }
         write_key(&mut bytes, step.map(|step| &step.key));
         bytes.extend_from_slice(&step.and_then(|step| step.seed).unwrap_or(0).to_le_bytes());
+        bytes.extend_from_slice(self.launch.unwrap_or(NONE).as_bytes());
         // A count past `u32` reads back as no note, so the note is not written.
         bytes.extend_from_slice(&u32::try_from(self.cases.len()).unwrap_or(u32::MAX).to_le_bytes());
         for case in &self.cases {
@@ -481,6 +546,7 @@ impl History {
             None if flags & (STEP_SEED | STEP_FAILED | STEP_FLAKY) == 0 => None,
             None => return None,
         };
+        let launch = Some(B3::from_bytes(field(rest)?)).filter(|launch| *launch != NONE);
         let count = u32::from_le_bytes(field(rest)?);
         let (mut cases, mut names) = (Vec::<Recorded>::new(), FastMap::default());
         for _ in 0..count {
@@ -519,6 +585,7 @@ impl History {
             cases.push(case);
         }
         rest.is_empty().then_some(Self {
+            launch,
             micros,
             peak,
             cpu,
@@ -553,8 +620,11 @@ impl History {
 }
 
 /// The bytes of the header of a note, and of a case before its name ([`History::bytes`]).
-const HEADER: usize = 70;
+const HEADER: usize = 102;
 const CASE: usize = 63;
+
+/// The launch of a note with none.
+const NONE: B3 = B3::from_bytes([0; 32]);
 
 /// The flags of the header of a note: which of its values exist, and the outcome of its step.
 const PEAK: u8 = 1;

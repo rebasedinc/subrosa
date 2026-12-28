@@ -161,15 +161,16 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    /// Starts `command` in a new process group. The child registers its group before exec closes its guardian writer.
-    /// With no `terminal`, the child also leads a new session with no controlling terminal. The program takes the default
-    /// action of each signal of an interrupt (`sys::rt::default_interrupts`), from the hook below or the start helper.
+    /// Starts `command` of `spec` in a new process group. The child registers its group before exec closes its guardian
+    /// writer. With no terminal, the child also leads a new session with no controlling terminal. The program takes the
+    /// default action of each signal of an interrupt (`sys::rt::default_interrupts`), from the hook below or the start
+    /// helper.
     pub(super) fn spawn(
         mut command: tokio::process::Command,
-        (terminal, helper): (bool, bool),
+        (spec, helper): (&super::ProcessSpec, bool),
         inherit: Option<impl FnMut() -> io::Result<()> + Send + Sync + 'static>,
         workload: Option<&super::Workload>,
-        #[cfg(target_os = "linux")] case: Option<(&super::ProcessSpec, &[(OsString, OsString)])>,
+        #[cfg(target_os = "linux")] case: Option<&[(OsString, OsString)]>,
     ) -> io::Result<super::Started> {
         let mut guardian = GUARDIAN.lock();
         let mut kept = started(&mut guardian)?.writer.try_clone()?;
@@ -178,7 +179,7 @@ impl Tree {
         #[cfg(target_os = "linux")]
         let mut inherit = inherit;
         #[cfg(target_os = "linux")]
-        if let Some((spec, env)) = case
+        if let Some(env) = case
             && let Some(started) = super::case::spawn(spec, env, memory.path(), &mut kept, inherit.as_mut())?
         {
             let group = started.id;
@@ -204,7 +205,7 @@ impl Tree {
                 command.pre_exec(inherit);
             }
         }
-        if terminal {
+        if spec.terminal {
             command.process_group(0);
         } else if helper {
             command.env(SESSION, "");
@@ -237,7 +238,7 @@ impl Tree {
         }
         // The variables of `command` are complete ([`command`]).
         if !helper {
-            direct(command.as_std_mut(), std::iter::empty());
+            direct(command.as_std_mut(), spec.name.as_deref(), std::iter::empty());
         }
         let child = command.spawn()?;
         let group = child
@@ -433,6 +434,7 @@ pub(super) fn prepare(observer: &super::Observation, original: Option<&OsStr>) -
 
 /// A program, its arguments and its variables, as `execve` takes them.
 pub(super) struct Image {
+    program: CString,
     argv: Vec<*const libc::c_char>,
     envp: Vec<*const libc::c_char>,
     _text: [Vec<CString>; 2],
@@ -446,8 +448,9 @@ unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 
 impl Image {
-    /// The first of `args` is the program. The last value of a variable counts, as in `Command`.
+    /// The first of `args` names the program to itself. The last value of a variable counts, as in `Command`.
     pub(super) fn new<'a>(
+        program: &OsStr,
         args: impl Iterator<Item = &'a OsStr>,
         vars: impl Iterator<Item = (&'a OsStr, &'a OsStr)>,
     ) -> io::Result<Self> {
@@ -464,6 +467,7 @@ impl Image {
                 .collect()
         };
         Ok(Self {
+            program: CString::new(program.as_bytes())?,
             argv: pointers(&args),
             envp: pointers(&vars),
             _text: [args, vars],
@@ -476,23 +480,30 @@ impl Image {
         // SAFETY: each list ends with null and names text that the image owns. `execve` is async-signal-safe.
         #[expect(unsafe_code, reason = "a foreign call")]
         unsafe {
-            libc::execve(self.argv[0], self.argv.as_ptr(), self.envp.as_ptr());
+            libc::execve(self.program.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr());
         }
         io::Error::last_os_error()
     }
 }
 
-/// Makes [`Image::execute`] the last step of the start of `command`, which gets the variables `env` and its own. Call it
-/// after each other change of `command`.
-pub(crate) fn direct(command: &mut std::process::Command, env: impl Iterator<Item = (OsString, OsString)>) {
+/// Makes [`Image::execute`] the last step of the start of `command`, which gets the variables `env` and its own. Its first
+/// argument is `name`, or else its program. Call it after each other change of `command`.
+pub(crate) fn direct(
+    command: &mut std::process::Command,
+    name: Option<&OsStr>,
+    env: impl Iterator<Item = (OsString, OsString)>,
+) {
     let env: Vec<(OsString, OsString)> = env
         .filter(|(name, _)| !command.get_envs().any(|(own, _)| own == name))
         .collect();
     let vars = (env.iter().map(|(name, value)| (name.as_os_str(), value.as_os_str())))
         .chain(command.get_envs().filter_map(|(name, value)| Some((name, value?))));
-    let args = std::iter::once(command.get_program()).chain(command.get_args());
+    let program = command.get_program();
+    let args = std::iter::once(name.unwrap_or(program)).chain(command.get_args());
     // The start itself reports a text that holds a NUL.
-    let Ok(image) = Image::new(args, vars) else { return };
+    let Ok(image) = Image::new(program, args, vars) else {
+        return;
+    };
     // SAFETY: the hook runs last in the child of a fork, or in place of this process. It allocates nothing.
     #[expect(unsafe_code, reason = "a hook between fork and exec")]
     unsafe {
@@ -545,7 +556,7 @@ pub(super) fn command(
     if let Some(reads) = &spec.read_policy {
         command.arg("--team-profile").arg(reads.len().to_string()).args(reads);
     }
-    command.arg(&spec.program).args(&spec.args).env_clear();
+    command.arg(&spec.program).args(spec.argv()).env_clear();
     for (name, value) in env {
         if loads(name) {
             let mut held = OsString::from(HELD);
@@ -570,8 +581,8 @@ fn loads(name: &OsStr) -> bool {
 /// group that `SUBROSA_START` names, records its process group, then executes the program that its arguments name. The
 /// program gets the null device as its input, each held variable under its own name and no other variable of the loader
 /// or of the tracer, and the default action of each signal of an interrupt (`sys::rt::default_interrupts`).
-/// The first argument counts the write directories that follow it. The next one counts the kept directories before the
-/// program. The kernel enforces their rule for each descendant.
+/// The first argument counts the write directories that follow it. The next one counts the kept directories. The kernel
+/// enforces their rule for each descendant. The program comes next, then its own arguments, the first of which names it.
 /// A session, a join, a record, or a rule that fails ends the helper with 127, so no program runs outside
 /// its session, its group, its rule, or the guardian. `None` when this process is no start helper.
 #[must_use]
@@ -644,6 +655,9 @@ pub fn helper() -> Option<std::process::ExitCode> {
     } else {
         program
     };
+    let Some(name) = args.next() else {
+        return failed("the start helper has no name for its program".to_owned());
+    };
     let mut command = std::process::Command::new(&program);
     command
         .args(args)
@@ -686,7 +700,7 @@ pub fn helper() -> Option<std::process::ExitCode> {
         }
     };
     crate::sys::rt::default_interrupts();
-    direct(&mut command, std::env::vars_os());
+    direct(&mut command, Some(&name), std::env::vars_os());
     let error = command.exec();
     failed(format!("cannot start `{}`: {error}", Path::new(&program).display()))
 }

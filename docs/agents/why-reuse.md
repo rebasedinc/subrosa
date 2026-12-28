@@ -28,6 +28,8 @@ Neither rule supplies a pass.
 For `process-leak`, wait for each child to exit before the test returns.
 For `unobserved-child` or `incomplete-trace`, find the program in `cause`. A missing trace prevents reuse even after the
 process exits.
+For `other-checkout`, the pass came from another checkout, and its test finds where its checkout is. It runs once in
+each checkout.
 For `external-write`, `cause` names one path. Include writes from nested commands when you check for other paths outside
 the private directory.
 On Linux and macOS, a directory that the run itself makes and removes is private too.

@@ -9,7 +9,8 @@ Use one checkout for compatible requests against stable files. Isolate competing
    A running build script can finish for a waiting command with the same workspace, store, invocation and environment.
    Each command checks the result against its own inputs. Private edits cannot keep a saved build running.
 3. Keep records per command. Match artifact paths and [test identities](test.md) before comparing results.
-   A different working directory can invalidate a saved test pass.
+   A saved pass serves each worktree. A test that reads its working directory, its program path or an absolute path of
+   its checkout runs again in another one. On Windows, each test does.
 4. A `waiting` record with `code="SR5029"` is progress. Keep reading the original request.
    If `SR0013` reports no free memory credits, retry after other work finishes.
    Report a blocked request separately from a failed test.

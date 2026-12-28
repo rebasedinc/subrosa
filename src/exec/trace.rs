@@ -121,21 +121,30 @@ impl Tracer {
 
     /// Configure the observer separately from the program's environment. The observer records writes under the private
     /// copy `source` of the package. It leaves out the doc directory `docs` of a local step, and the private temporary
-    /// directory `temporary` of a test. The directories of the run come first, then an empty line: a path that a link
-    /// there leads out of each prefix is in the trace.
+    /// directory of a `test`. The directories of the run come first, then an empty line: a path that a link there leads
+    /// out of each prefix is in the trace. A `test` also names its checkout ([`Asked::place`]).
     pub(super) fn observation(
         &self,
         prefix: &Path,
-        (source, docs, temporary): (Option<&Path>, Option<&Path>, Option<&Path>),
+        (source, docs, test): (Option<&Path>, Option<&Path>, Option<(&Path, &Path)>),
         seed: Option<Seed<'_>>,
     ) -> Observation {
         let lines = |dir: Option<&Path>| dir.map(sources).unwrap_or_default();
-        let own = [lines(temporary), vec![self.runs.clone(), String::new()]].concat();
+        let own = [
+            lines(test.map(|(temporary, _)| temporary)),
+            vec![self.runs.clone(), String::new()],
+        ]
+        .concat();
         let skipped = [own, vec![self.prefixes.clone()], lines(docs)].concat().join("\n");
         let mut observation = Observation::new(&self.library, prefix, skipped.into());
         let env = &mut observation.settings;
         if let Some(source) = source {
             env.push(("SUBROSA_TRACE_SOURCE".into(), sources(source).join("\n").into()));
+        }
+        // On Windows each record of an image has the mark ([`trace::UNSEEN_PLACE`]).
+        #[cfg(unix)]
+        if let Some((_, checkout)) = test {
+            env.push(("SUBROSA_TRACE_CHECKOUT".into(), sources(checkout).join("\n").into()));
         }
         if let Some(Seed { seed, case }) = seed {
             let key = B3::record(Domain::Entropy, &[&seed.to_le_bytes(), case.as_bytes()].concat());
@@ -706,14 +715,21 @@ pub(super) struct Asked {
     /// can read the environment with no call that the tracer sees. A compile keys no variable that names a path of the
     /// worktree, so such a read binds it too.
     pub(super) loaded: bool,
+    /// An image of a test learned where its checkout is ([`trace::PLACE`]), so its pass serves that checkout alone.
+    /// rustdoc and what it starts to compile a doctest use that place and give no result that depends on it. Of these
+    /// images, only code that they loaded counts, such as a proc macro.
+    pub(super) place: bool,
 }
 
 impl Asked {
-    /// What the image of `record` asked. A `linker` of the host loads a plugin of its compiler, and no code of the project.
-    fn of(record: &trace::Record<'_>, linker: bool) -> Self {
+    /// What the image of `record` asked. A `linker` of the host loads a plugin of its compiler, and no code of the
+    /// project. An image is `own` when it is code of a test, or when such code started it.
+    fn of(record: &trace::Record<'_>, linker: bool, own: bool) -> Self {
+        let loaded = record.loaded && !linker;
         Self {
             environ: record.environ,
-            loaded: record.loaded && !linker,
+            loaded,
+            place: if own { record.place } else { loaded },
         }
     }
 
@@ -721,10 +737,11 @@ impl Asked {
         Self {
             environ: self.environ || other.environ,
             loaded: self.loaded || other.loaded,
+            place: self.place || other.place,
         }
     }
 
-    /// The flags of a record that asked so.
+    /// The flags of a record that asked so. A nested subrosa marks its own place at its start (`sr_own` of the tracer).
     fn flags(self) -> u32 {
         (u32::from(self.environ) * trace::ENVIRON) | (u32::from(self.loaded) * trace::LOADED)
     }
@@ -831,7 +848,8 @@ pub(super) enum Scope<'a> {
         #[cfg(windows)]
         draft: Option<&'a crate::sys::process::DraftSource>,
     },
-    Test,
+    /// A test, and whether rustdoc compiles and starts it ([`Asked::place`]).
+    Test(bool),
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
@@ -848,7 +866,7 @@ impl Scope<'_> {
     /// from a supervisor kill. A completed frame and the event of a write survive a kill.
     /// The writer can exit during the first read. Check the bytes again after the last writer leaves.
     fn finished(&self, pid: u32, path: &Path, bytes: &[u8], budget: &rt::Budget) -> bool {
-        if !matches!(self, Self::Test) || pid == 0 {
+        if !matches!(self, Self::Test(_)) || pid == 0 {
             return false;
         }
         #[cfg(not(target_os = "linux"))]
@@ -920,8 +938,8 @@ pub(super) fn read(
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
     // subrosa gave, and each image that became the program of such a run with no end in its record.
     let (mut opened, mut closed, mut handed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut pending = vec![(b"0".to_vec(), None)];
-    while let Some((token, start)) = pending.pop() {
+    let mut pending = vec![(b"0".to_vec(), None, !matches!(scope, Scope::Test(true)))];
+    while let Some((token, start, own)) = pending.pop() {
         let Some(token_name) = native::name(&token) else {
             seen.missed("a record of its trace does not read".to_owned());
             continue;
@@ -960,7 +978,7 @@ pub(super) fn read(
                 };
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
-                    Scope::Action(_) | Scope::Test => None,
+                    Scope::Action(_) | Scope::Test(_) => None,
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
@@ -993,7 +1011,7 @@ pub(super) fn read(
             seen.clock || record.clock && !linker,
             seen.entropy || record.entropy && !named,
         );
-        seen.asked = seen.asked.and(Asked::of(&record, linker));
+        seen.asked = seen.asked.and(Asked::of(&record, linker, own));
         seen.sockets.begin(record.process);
         // The tree killed a process that ran past the linger after its first process ended. Its record
         // holds each event up to the kill, so the kill ends it. An image whose last event starts a run of another
@@ -1006,6 +1024,7 @@ pub(super) fn read(
             seen.asked = Asked {
                 environ: true,
                 loaded: true,
+                place: true,
             };
         } else if !ended && !killed.contains(&record.process) {
             match record.events.last() {
@@ -1038,7 +1057,7 @@ pub(super) fn read(
                 // Only a test runs again after an update of a library of the system. A compile or a script keeps its
                 // result, as with Cargo.
                 Event::Mapped(path) => {
-                    if matches!(scope, Scope::Test) && seen.first(b'R', path) {
+                    if matches!(scope, Scope::Test(_)) && seen.first(b'R', path) {
                         seen.path(path, Look::Content);
                     }
                 }
@@ -1171,7 +1190,7 @@ pub(super) fn read(
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
                 // each run. The test launch decides which variables the jobserver supplies.
                 Event::Variable(name, late)
-                    if matches!(scope, Scope::Test)
+                    if matches!(scope, Scope::Test(_))
                         || (name != trace::JOBSERVER_VARIABLE.as_bytes()
                             && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
                 {
@@ -1233,9 +1252,10 @@ pub(super) fn read(
                             args: start.args.iter().map(|arg| arg.to_vec()).collect(),
                             interpreter: start.interpreter.map(<[u8]>::to_vec),
                         }),
+                        own || made,
                     ));
                 }
-                Event::Took(name) => pending.push((name.to_vec(), None)),
+                Event::Took(name) => pending.push((name.to_vec(), None, own)),
                 // A process started a run of another subrosa, which gives what that run did in the events before its
                 // `O`, in the record of the process of that subrosa.
                 Event::Foreign(prefix) => opened.push((program.clone(), prefix.to_vec())),
@@ -1270,7 +1290,7 @@ pub(super) fn read(
     if draft.is_some() && seen.projected.is_none() {
         seen.missed("the compiler did not finish its protected source read".to_owned());
     }
-    let case = matches!(scope, Scope::Test);
+    let case = matches!(scope, Scope::Test(_));
     let (trace, delegated) = seen.finish(tracer, place, needed, (&skipped, served), scope);
     if let Some(events) = delegated {
         delegate(prefix, &trace, &events, case);
@@ -1903,7 +1923,7 @@ impl Seen {
         } else if developer {
             self.missed(format!("`{name}` of the developer directory wrote no record"));
         } else if own
-            || matches!(scope, Scope::Action(_) | Scope::Test)
+            || matches!(scope, Scope::Action(_) | Scope::Test(_))
             || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
         {
             self.missed(format!("`{name}` wrote no record"));
@@ -1999,7 +2019,7 @@ impl Seen {
         (skipped, served): (&[String], Option<&Path>),
         mut scope: Scope<'_>,
     ) -> (Trace, Option<Vec<u8>>) {
-        let private = if matches!(scope, Scope::Test) { skipped } else { &[] };
+        let private = if matches!(scope, Scope::Test(_)) { skipped } else { &[] };
         let gone = self.gone();
         let skips = |path: &Path| {
             tracer.skips(path, private) || !gone.is_empty() && path.ancestors().any(|dir| gone.contains(dir))
@@ -2281,7 +2301,7 @@ impl Seen {
                 // program.
                 if !listing {
                     if built(&outputs, changed) {
-                        let runs = matches!(scope, Scope::Test) && tracer.programs.contains(changed);
+                        let runs = matches!(scope, Scope::Test(_)) && tracer.programs.contains(changed);
                         if runs || placed(changed) {
                             paths.insert((name(place, changed), Look::Content));
                         }
@@ -2327,20 +2347,35 @@ impl Seen {
             }
         }
         if self.impure.is_none() {
-            // A script that reads a checkout file keys its bytes and kind. A checkout can rewrite Git HEAD
-            // with the same bytes and a new identity (owner, 2026-12-05). Keep each reply for paths the script
-            // only examined. A proc macro and a test also depend on file times.
+            // A script or a test that reads a checkout file keys its bytes and kind. A checkout can rewrite Git HEAD
+            // with the same bytes and a new identity (owner, 2026-12-05), and each worktree gives a file other times
+            // (owner, 2026-12-28). Keep each reply for a file that it only examined. A proc macro also depends on file
+            // times, and a test on those of a file outside its checkout.
+            // The reply of an open file has its real path, which a link or a `..` in the opened path hides.
+            let real = |read: &OsString| {
+                let led = metadata.get(&trace::Call::Real)?.contains_key(read);
+                let real = led.then(|| fs::real(&self::path(place.0, read)).ok()).flatten()?;
+                Some(name(place, &real))
+            };
             let read: FastSet<OsString> = match scope {
-                Scope::Action(_) => (paths.iter())
+                Scope::Action(_) | Scope::Test(_) => (paths.iter())
                     .filter(|(_, look)| *look == Look::Content)
-                    .map(|(name, _)| name.clone())
+                    .flat_map(|(name, _)| [Some(name.clone()), real(name)])
+                    .flatten()
+                    .filter(|name| matches!(scope, Scope::Action(_)) || Path::new(name).is_relative())
                     .collect(),
                 _ => FastSet::default(),
+            };
+            // Git records no field of a directory, and each checkout has its own. So a test keys only that it is one.
+            let directory = |name: &OsString| {
+                matches!(scope, Scope::Test(_))
+                    && Path::new(name).is_relative()
+                    && std::fs::symlink_metadata(self::path(place.0, name)).is_ok_and(|now| now.is_dir())
             };
             for (&call, observed) in &mut metadata {
                 if call.timed() {
                     observed.retain(|name, _| {
-                        if !read.contains(name) {
+                        if !read.contains(name) && !directory(name) {
                             return true;
                         }
                         found[Found::Entry as usize].insert(name.clone());

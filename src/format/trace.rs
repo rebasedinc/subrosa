@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | 0..4 | The magic word `SRT1` |
 //! | 4..8 | The length: the end of the bytes that the events reserved, at most [`BOUND`] |
-//! | 8..12 | [`GAP`] (bit 0), [`CLOCK`] (bit 1), [`ENTROPY`] (bit 2), [`UNVERIFIED`] (bit 3), [`UNSAMPLED`] (bit 4), [`ENVIRON`] (bit 5), [`LOADED`] (bit 6), [`UNATTRIBUTED`] (bit 7) |
+//! | 8..12 | [`GAP`] (bit 0), [`CLOCK`] (bit 1), [`ENTROPY`] (bit 2), [`UNVERIFIED`] (bit 3), [`UNSAMPLED`] (bit 4), [`ENVIRON`] (bit 5), [`LOADED`] (bit 6), [`UNATTRIBUTED`] (bit 7), [`PLACE`] (bit 8) |
 //! | 12..16 | The ID of the process that made the record |
 //! | 16..24 | The start time of that process, in the units of its host |
 //!
@@ -154,11 +154,17 @@ pub const LOADED: u32 = 1 << 6;
 /// ([`LATER`]): one that its trace cannot validate, or one through a library of the start, as a proc macro with
 /// `-C prefer-dynamic` calls the standard library of rustc.
 pub const UNATTRIBUTED: u32 = 1 << 7;
+/// The image learned where its checkout is, or named a path there by its absolute name, so its result can depend on that
+/// place. The tracer looks for it in a test only.
+pub const PLACE: u32 = 1 << 8;
 /// Whether the C library of the host gives the environment of an image in a variable that no hook sees, so that each
 /// image can read its whole environment with no call (Linux). A record then holds [`ENVIRON`] as set.
 pub const UNSEEN_ENVIRONMENT: bool = cfg!(target_os = "linux");
+/// Whether each program of the host learns where it is with no call that the tracer sees: Windows gives it its absolute
+/// path as the first argument. A record then holds [`PLACE`] as set.
+pub const UNSEEN_PLACE: bool = cfg!(windows);
 /// Each flag that the tracer sets.
-const FLAGS: u32 = GAP | CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | ENVIRON | LOADED | UNATTRIBUTED;
+const FLAGS: u32 = GAP | CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | ENVIRON | LOADED | UNATTRIBUTED | PLACE;
 /// The bit of the word of a frame whose writer did not end its event.
 const PENDING: u32 = 1 << 31;
 /// The bit of the word of a frame that holds the event of a call before the call.
@@ -194,6 +200,8 @@ pub struct Record<'a> {
     /// Whether code that the image loaded after its start can have received a metadata reply that no event marks
     /// ([`UNATTRIBUTED`]).
     pub unattributed: bool,
+    /// Whether the image learned where its checkout is ([`PLACE`], [`UNSEEN_PLACE`]).
+    pub place: bool,
 }
 
 /// One event of a record, with each path absolute.
@@ -393,6 +401,7 @@ pub fn parse(bytes: &[u8]) -> Option<Record<'_>> {
         environ: UNSEEN_ENVIRONMENT || flags & ENVIRON != 0,
         loaded: flags & LOADED != 0,
         unattributed: flags & UNATTRIBUTED != 0,
+        place: UNSEEN_PLACE || flags & PLACE != 0,
     };
     let mut at = HEADER;
     let mut first = true;

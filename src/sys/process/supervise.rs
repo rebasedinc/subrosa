@@ -285,12 +285,12 @@ pub(super) fn route(spec: &super::ProcessSpec) -> Option<super::ProcessSpec> {
         setting("SUBROSA_TRACE_ENTROPY"),
         setting("SUBROSA_TRACE_DOCUMENT"),
         program,
-        program,
     ]
-    .map(OsStr::to_owned)
     .into_iter()
-    .chain(spec.args.iter().cloned())
+    .chain(spec.argv())
+    .map(OsStr::to_owned)
     .collect();
+    routed.name = None;
     routed.observation = None;
     Some(routed)
 }
@@ -347,9 +347,9 @@ fn supervise(args: &[OsString]) -> ExitCode {
     let first = [b"H".as_slice(), token.as_bytes(), b"\0", program.as_bytes(), b"\0"].concat();
     // The server writes the record, and no kill at the end of the linger reaches it, so the record names
     // no process: its end is its own. Up to its end, the record says that the program read the clock and requested
-    // entropy.
+    // entropy. The program can take its place from its memory with no call, so each record has that mark.
     let draft = !document.is_empty();
-    let unseen = trace::CLOCK | trace::ENTROPY | if draft { trace::GAP } else { 0 };
+    let unseen = trace::CLOCK | trace::ENTROPY | trace::PLACE | if draft { trace::GAP } else { 0 };
     let first = trace::frame(&first)
         .map(|frame| [&trace::header(trace::HEADER + frame.len(), unseen, (0, 0))[..], &frame].concat());
     let file = File::options().write(true).create_new(true).open(&record);
@@ -1049,7 +1049,8 @@ impl Record {
             | flag(self.unsampled, trace::UNSAMPLED)
             | flag(self.gap, trace::GAP)
             | flag(self.clock, trace::CLOCK)
-            | flag(self.entropy, trace::ENTROPY);
+            | flag(self.entropy, trace::ENTROPY)
+            | trace::PLACE;
         let header = trace::header(self.length, flags, (0, 0));
         let written = self
             .file

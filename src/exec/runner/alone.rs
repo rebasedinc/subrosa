@@ -835,7 +835,8 @@ async fn trace_case(
     let mut bytes = [0; 8];
     let seed = given.or_else(|| crate::sys::entropy::fill(&mut bytes).then(|| u64::from_le_bytes(bytes)));
     let entropy = seed.map(|seed| trace::Seed { seed, case: unit });
-    spec.observation = Some((traced.tracer).observation(&records.prefix(), (None, None, Some(temporary)), entropy));
+    let test = Some((temporary, traced.top.as_deref().unwrap_or(&traced.root)));
+    spec.observation = Some((traced.tracer).observation(&records.prefix(), (None, None, test), entropy));
     Ok((records, seed))
 }
 
@@ -1059,6 +1060,7 @@ async fn observed_tree(
 ) -> trace::Trace {
     let tracer = Arc::clone(&traced.tracer);
     let (root, top, temporary) = (traced.root.clone(), traced.top.clone(), temporary.to_path_buf());
+    let scope = trace::Scope::Test(traced.doctest);
     let read = move || {
         trace::read(
             &tracer,
@@ -1066,7 +1068,7 @@ async fn observed_tree(
             (&root, top.as_deref()),
             &[],
             (None, Some(&temporary), None),
-            (started, trace::Scope::Test),
+            (started, scope),
         )
     };
     runtime.read_trace(read).await

@@ -38,6 +38,7 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         environ,
         loaded,
         unattributed,
+        place,
     } = record;
     let text = |tag: u8, fields: &[&[u8]]| {
         let mut event = vec![tag];
@@ -174,6 +175,7 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         (environ, trace::ENVIRON),
         (loaded, trace::LOADED),
         (unattributed, trace::UNATTRIBUTED),
+        (place, trace::PLACE),
     ]
     .into_iter()
     .filter(|&(&set, _)| set)

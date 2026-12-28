@@ -621,7 +621,8 @@ pub(crate) fn object(path: &Path) -> bool {
 /// and on Windows a name in its rename gives no file to the check of rustc. The other name goes instead
 /// (`separate_names`).
 pub(crate) fn protect(path: &Path, metadata: &fs::Metadata, run: bool) -> io::Result<bool> {
-    if (run || cfg!(windows) || cfg!(target_os = "macos") && object(path)) && links(path, metadata)? > 1 {
+    let copied = (run || cfg!(windows) || cfg!(target_os = "macos") && object(path)) && links(path, metadata)? > 1;
+    if copied {
         // `copy` writes over a file that exists, so a taken temporary name is an error.
         let mut name = path.file_name().unwrap_or_default().to_owned();
         name.push(format!(".sr-{}", std::process::id()));
@@ -649,8 +650,10 @@ pub(crate) fn protect(path: &Path, metadata: &fs::Metadata, run: bool) -> io::Re
     #[cfg(windows)]
     flush_file(path)?;
     let mut permissions = metadata.permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(path, permissions)?;
+    if copied || !permissions.readonly() {
+        permissions.set_readonly(true);
+        fs::set_permissions(path, permissions)?;
+    }
     Ok(cfg!(windows))
 }
 

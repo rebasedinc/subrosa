@@ -240,7 +240,8 @@ fn a_released_output_keeps_its_file_when_its_slot_links_it_before_the_seal() {
 }
 
 /// A reused object still names its first split debug file after an edit on stable Rust.
-/// Taking a slot must isolate compiler writes. Publishing it must restore the original link.
+/// The session of the next compile, and the copy of another worktree, keep that file. A copy of it would cost each edit
+/// a write for each unit. Publishing must keep the original link, also beside a new file of equal bytes.
 /// Otherwise collection can strand a live executable without debug information.
 #[cfg(unix)]
 #[test]
@@ -271,13 +272,15 @@ fn a_reused_split_debug_file_keeps_its_first_name_while_a_later_output_holds_it(
                 None,
             )
             .unwrap();
-        let cached = slot.state.join("unit.dwo");
+        let cached = slot.state.join("session/unit.dwo");
         if name == names[0] {
-            fs::create_dir_all(&slot.state).unwrap();
+            fs::create_dir_all(slot.state.join("session")).unwrap();
             fs::write(&cached, &bytes).unwrap();
         } else {
             assert_eq!(fs::read(&cached).unwrap(), bytes);
-            assert!(!crate::sys::fs::same(&cached, &original));
+            assert!(crate::sys::fs::same(&cached, &original));
+            assert!(fs::metadata(&cached).unwrap().permissions().readonly());
+            fs::write(out.join("crate.equal.later.rcgu.dwo"), &bytes).unwrap();
         }
         fs::hard_link(&cached, out.join(name)).unwrap();
         let changed = name.replace("unit", "other");
@@ -296,9 +299,29 @@ fn a_reused_split_debug_file_keeps_its_first_name_while_a_later_output_holds_it(
         operation.complete_slot(&slot, None).unwrap();
         assert_eq!(fs::read_to_string(split.join(changed)).unwrap(), name);
         assert!(crate::sys::fs::same(&out.join(name), &original));
-        assert!(crate::sys::fs::same(&slot.dir.join("unit.dwo"), &original));
+        assert!(crate::sys::fs::same(&slot.dir.join("session/unit.dwo"), &original));
         (out, slot.dir.clone())
     });
+    let mut pins: Vec<_> = (fs::read_dir(state.join(".subrosa-names")).unwrap())
+        .map(|pin| pin.unwrap().file_name().into_string().unwrap())
+        .collect();
+    pins.sort_unstable();
+    assert_eq!(
+        pins,
+        ["crate.equal.later.rcgu.dwo", "crate.other.later.rcgu.dwo", names[0]]
+    );
+    let peer = operation
+        .slot(
+            store,
+            (Path::new("peer/unit"), "build", true),
+            (None, true),
+            &[],
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    assert!(crate::sys::fs::same(&peer.state.join("session/unit.dwo"), &original));
+    drop(peer);
     crate::sys::fs::remove_protected(&first).unwrap();
     crate::sys::fs::remove_protected(&state).unwrap();
     assert_eq!(fs::read(&original).unwrap(), bytes);
@@ -1458,6 +1481,7 @@ fn a_seal_reads_only_the_files_that_the_compile_wrote() {
 /// between two files that the compile wrote. Oracle: `sr store verify` reads each byte of the slot on one thread, and
 /// the next take restores the bytes that the test wrote. The first seal reads `a.o`, `b.o`, and `s/c.o`. The second seal
 /// knows `b.o` from its take, and reads the new `a.o` and `c.o`. A tick before each seal lets each host settle a file.
+/// More than one thread reads `s/graph.bin`, which has more than one leaf.
 #[test]
 fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
     use std::{fs, path::Path};
@@ -1477,6 +1501,7 @@ fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
         ))
         .unwrap()
     };
+    let graph = "0123456789abcdef".repeat((1 << 16) + 1);
     let write = |slot: &super::Slot, files: &[(&str, &str)]| {
         for (name, bytes) in files {
             fs::write(slot.state.join(name), bytes).unwrap();
@@ -1489,7 +1514,12 @@ fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
         fs::create_dir_all(writer.state.join("s")).unwrap();
         write(
             &writer,
-            &[("a.o", "first a"), ("b.o", "kept b"), ("s/c.o", "first c, longer")],
+            &[
+                ("a.o", "first a"),
+                ("b.o", "kept b"),
+                ("s/c.o", "first c, longer"),
+                ("s/graph.bin", &graph),
+            ],
         );
         first.complete_slot(&writer, Some(context.tokens())).unwrap();
         drop(writer);

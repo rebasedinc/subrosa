@@ -1,7 +1,7 @@
 //! Private incremental slots and their compiler state.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -27,8 +27,11 @@ use crate::{
 
 pub(super) const AREA: &str = "incr-v1";
 
-/// Each verified snapshot pins its split debug files by digest and original name.
-const DEBUG_NAMES: &str = ".subrosa-dwo";
+/// Each verified snapshot pins its split debug files here, each by the name that its object holds.
+const DEBUG_NAMES: &str = ".subrosa-names";
+
+/// The name, the file, and the digest of a pinned debug file.
+type Pin = (OsString, Settled);
 
 /// An incremental slot: the private directory of rustc for one worktree, unit, and mode, held through its
 /// crash-released lock. A collection removes no held slot, and its scan accepts files that move. So a compile takes,
@@ -57,6 +60,8 @@ pub(crate) struct Slot {
     pub(crate) split: Option<PathBuf>,
     /// Each file that the take or private copy settled ([`Known`]).
     settled: Vec<Settled>,
+    /// Each debug file that the last snapshot pins.
+    pins: Vec<Pin>,
     /// Only a verified take by rename can return its previous snapshot.
     original: Option<Original>,
     lock: crate::sys::fs::Lock,
@@ -95,7 +100,8 @@ enum WalkKind<'a> {
 ///   directory, which moves the change time and not the bytes. So the seal knows a file of the take by its length and
 ///   modification time, and reads only the files that the compile wrote.
 ///
-/// A seed verifies every byte before the compile. A take detaches files that still share published outputs.
+/// A seed verifies every byte before the compile. A take detaches files that still share published outputs, except a
+/// debug file that is the file of its pin ([`Walk::shares`]).
 /// Both record the private file identity. A second clock check covers these new files before rustc starts.
 /// A verify always reads every byte. So does the take of a slot with no stat record of its seal.
 ///
@@ -108,8 +114,8 @@ pub(super) struct Known<'a> {
     /// Each file that an earlier walk settled.
     files: &'a [Settled],
     kind: WalkKind<'a>,
-    /// A split snapshot keeps immutable debug links outside the writable compiler state.
-    pins: bool,
+    /// A split snapshot keeps immutable debug links outside the writable compiler state. The walk adds each one.
+    pins: Option<&'a mut Vec<Pin>>,
     /// The change time that the volume gave a change before this walk ([`change_now`]). A walk with none settles no
     /// file, and a later walk then reads each one.
     floor: Option<i64>,
@@ -216,7 +222,7 @@ impl Operation {
             let saved = Snapshot::read(bytes);
             let restore = saved.filter(|s| eligible(s.operation, false));
             let mut paid = None;
-            let mut settled = Vec::new();
+            let (mut settled, mut pins) = (Vec::new(), Vec::new());
             let mut copied = false;
             let mut original = None;
             if let Ok(old) = store.sealed_charge(&dir, saved) {
@@ -237,7 +243,7 @@ impl Operation {
                     let known = Known {
                         files: &stats(&dir, saved.digest),
                         kind: WalkKind::Take(&mut branches, &mut copied),
-                        pins: split.is_some(),
+                        pins: split.is_some().then_some(&mut pins),
                         floor: change_now(&lock).ok(),
                         tokens: None,
                     };
@@ -255,6 +261,7 @@ impl Operation {
                         }
                         _ => {
                             discard(&state)?;
+                            pins.clear();
                             copied = false;
                             store.refund_snapshot(old)?;
                             false
@@ -267,7 +274,8 @@ impl Operation {
                     false
                 };
                 if seeded && !restored && (!splits || split.is_some()) {
-                    match seed(&dir, &state, |id| eligible(id, true), (&store, disk), splits, tokens) {
+                    let names = splits.then_some(&mut pins);
+                    match seed(&dir, &state, |id| eligible(id, true), (&store, disk), names, tokens) {
                         Ok(Some((charge, files))) => {
                             copied = true;
                             settled = files;
@@ -276,6 +284,7 @@ impl Operation {
                         Ok(None) => {}
                         Err(_) => {
                             discard(&state)?;
+                            pins.clear();
                         }
                     }
                 }
@@ -299,6 +308,7 @@ impl Operation {
                 libraries: None,
                 split,
                 settled,
+                pins,
                 original,
             };
             // A seed grants access before it copies. A take keeps the grant of the stable slot name.
@@ -346,10 +356,11 @@ impl Operation {
         let limit = slot.store.snapshot_room(slot.disk, current.bytes())?;
         let mut physical = 0;
         let sealed = change_now(&slot.lock).ok();
+        let mut pins = Vec::new();
         let known = Known {
             files: &slot.settled,
             kind: WalkKind::Seal(FastMap::default()),
-            pins: slot.split.is_some(),
+            pins: slot.split.is_some().then_some(&mut pins),
             floor: sealed,
             tokens,
         };
@@ -432,66 +443,70 @@ impl Slot {
             .map(|_| ())
     }
 
+    /// The digest of an output that is the file of a pin: rustc links the debug file of an unchanged unit.
+    pub(super) fn known(&self, output: &fs::Metadata) -> Option<B3> {
+        let (device, file, len, modified, ..) = Metadata::of(output).tuple;
+        (self.pins.iter())
+            .find(|(_, (tuple, _))| (tuple.0, tuple.1, tuple.2, tuple.3) == (device, file, len, modified))
+            .map(|&(_, (_, digest))| digest)
+    }
+
     /// Restores the debug name embedded in each reused object. Each retained name also goes into the next snapshot.
     pub(super) fn keep_split(&self, out: &Path, files: &[(String, B3)], written: &mut Vec<PathBuf>) -> io::Result<()> {
-        let Some(split) = &self.split else { return Ok(()) };
-        let previous = self.state.with_extension("dwo");
-        let names = self.state.is_dir().then(|| self.state.join(DEBUG_NAMES));
-        if let Some(names) = &names {
-            fs::create_dir(names).at(names)?;
+        // `<crate>.<unit>` of `<crate>.<unit>.<session>.rcgu.dwo`. A compile names one file for each unit.
+        fn unit(name: &str) -> &str {
+            name.rsplitn(4, '.').nth(3).unwrap_or(name)
         }
-        let restored = previous.try_exists()?;
+        let Some(split) = &self.split else { return Ok(()) };
+        let mut names = self.state.with_extension("dwo");
+        let retained = self.state.is_dir();
+        if retained {
+            // The next snapshot starts with each pin of the last one.
+            let next = self.state.join(DEBUG_NAMES);
+            match fs::rename(&names, &next) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&next),
+                moved => moved,
+            }
+            .at(&next)?;
+            names = next;
+        }
+        let mut pins: FastMap<_, _> = (self.pins.iter())
+            .filter_map(|(name, pin)| Some((unit(name.to_str()?), (name, pin))))
+            .collect();
         for (name, digest) in files.iter().filter(|(name, _)| name.ends_with(".dwo")) {
-            let hex = digest.hex();
-            let bucket = hex.digits(64);
             let file = out.join(name);
-            let original = if restored {
-                debug_name(&previous.join(bucket), name)?
-            } else {
-                None
-            };
-            if let Some(original) = &original {
-                // The snapshot verified the pin. Recheck its bytes before changing the sealed output's inode.
-                let pin = previous.join(bucket).join(original);
-                if !crate::sys::fs::same(&file, &pin) {
-                    if B3::read(&mut fs::File::open(&pin)?)? != *digest {
+            let pin = (pins.get(unit(name)).copied()).filter(|(_, (_, bytes))| bytes == digest);
+            let original = pin.map_or_else(|| OsStr::new(name), |(original, _)| original.as_os_str());
+            let kept = names.join(original);
+            let held = pin.is_some() && crate::sys::fs::same(&file, &kept);
+            if pin.is_some() {
+                pins.remove(unit(name));
+                if !held {
+                    // The snapshot verified the pin. Recheck its bytes before changing the sealed output's inode.
+                    if B3::read(&mut fs::File::open(&kept)?)? != *digest {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
                     #[cfg(windows)]
-                    crate::sys::fs::replace_readonly(&pin, &file).at(&file)?;
+                    crate::sys::fs::replace_readonly(&kept, &file).at(&file)?;
                     #[cfg(unix)]
-                    fs::rename(&pin, &file).at(&file)?;
+                    fs::rename(&kept, &file).at(&file)?;
                 }
             }
-            let original = original.as_deref().unwrap_or_else(|| name.as_ref());
-            super::keep_split(split, &file, original, written)?;
-            if let Some(names) = &names {
-                let group = names.join(bucket);
-                within(&group, || fs::hard_link(&file, group.join(original)))?;
+            if !held || !crate::sys::fs::same(&file, &split.join(original)) {
+                super::keep_split(split, &file, original, written)?;
+            }
+            if retained && !held {
+                fs::hard_link(&file, &kept).at(&kept)?;
+            }
+        }
+        if retained {
+            // No object of this compile holds these names.
+            for (name, _) in pins.into_values() {
+                fs::remove_file(names.join(name)).at(&names)?;
             }
         }
         Ok(())
     }
-}
-
-/// The digest selects matching bytes. The compiler names one file per code generation unit in that group.
-fn debug_name(group: &Path, name: &str) -> io::Result<Option<OsString>> {
-    // `<crate>.<unit>` of `<crate>.<unit>.<session>.rcgu.dwo`.
-    fn unit(name: &str) -> &str {
-        name.rsplitn(4, '.').nth(3).unwrap_or(name)
-    }
-    let entries = match fs::read_dir(group) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        entries => entries?,
-    };
-    let wanted = unit(name);
-    for entry in entries {
-        let known = entry?.file_name();
-        if known.to_str().map(unit) == Some(wanted) {
-            return Ok(Some(known));
-        }
-    }
-    Ok(None)
 }
 
 impl Drop for Slot {
@@ -539,7 +554,7 @@ fn seed(
     state: &Path,
     ready: impl Fn(&str) -> bool,
     (store, disk): (&Store, Budgets),
-    split: bool,
+    pins: Option<&mut Vec<Pin>>,
     tokens: Option<&Tokens>,
 ) -> io::Result<Option<(Charge, Vec<Settled>)>> {
     let (Some(workspace), Some(name)) = (dir.parent(), dir.file_name()) else {
@@ -568,7 +583,7 @@ fn seed(
             && let Some(saved) = Snapshot::read(body)
             && ready(saved.operation)
             && source.is_dir()
-            && (!split || source.join(DEBUG_NAMES).is_dir())
+            && (pins.is_none() || source.join(DEBUG_NAMES).is_dir())
         {
             best = Some((taken, source, held, saved.digest, saved.bytes));
         }
@@ -579,7 +594,7 @@ fn seed(
     let mut files = Vec::new();
     let charge = store.retain_snapshot(Some(disk), None, bytes, 0, state, |_| {
         let known = Known {
-            pins: split,
+            pins,
             tokens,
             ..Known::default()
         };
@@ -679,7 +694,8 @@ pub(super) fn contents(
         #[cfg(windows)]
         slot,
         to,
-        pins: known.pins.then(|| dir.join(DEBUG_NAMES)),
+        pins: known.pins.map(|pins| (dir.join(DEBUG_NAMES), pins)),
+        shared: FastMap::default(),
         floor: known.floor,
         tokens: known.tokens,
         settled: Vec::new(),
@@ -704,7 +720,10 @@ struct Walk<'a> {
     slot: &'a Path,
     /// The private directory that a seed fills.
     to: Option<&'a Path>,
-    pins: Option<PathBuf>,
+    /// The directory of the pins, and each pin that the walk visited.
+    pins: Option<(PathBuf, &'a mut Vec<Pin>)>,
+    /// The file of each pin, by device and file number. The sorted walk visits the pins before the compiler sessions.
+    shared: FastMap<(u64, u64), Settled>,
     floor: Option<i64>,
     tokens: Option<&'a Tokens>,
     settled: Vec<Settled>,
@@ -767,7 +786,6 @@ impl Walk<'_> {
         }
         self.hash.count(entries.len());
         if let WalkKind::Take(branches, _) = &mut self.kind
-            && self.pins.as_deref() != Some(dir)
             && entries.iter().any(|(file, _)| file.is_dir())
         {
             branches.insert(dir.to_owned(), entries.iter().map(|(_, name)| name.clone()).collect());
@@ -817,9 +835,17 @@ impl Walk<'_> {
         if let Some(target) = target {
             let (tuple, digest) = match read {
                 Some(file) => file,
-                None => copied(source, target, metadata, pinned)?,
+                None => match self.shares(metadata) {
+                    Some(digest) => {
+                        fs::hard_link(source, target)?;
+                        (Metadata::of(&fs::symlink_metadata(target)?).tuple, digest)
+                    }
+                    None => copied(source, target, metadata, pinned)?,
+                },
             };
-            if !pinned {
+            if pinned {
+                self.pin(source, tuple, digest);
+            } else {
                 self.settle(tuple, digest);
             }
             return Ok(digest);
@@ -844,7 +870,9 @@ impl Walk<'_> {
         // On Windows, rustc can link already released metadata into its cache. The seal gives that name a writable
         // copy (`sys::fs::separate_names`). Before that seal, the name shares the read-only attribute and the access
         // rule of the output directory. It keeps both when the output goes first. A new file inherits the slot's rule.
-        let detach = !pinned && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
+        let detach = !pinned
+            && self.shares(metadata).is_none()
+            && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
         let open = || file.map_or_else(|| fs::File::open(source), Ok);
         if detach && let WalkKind::Take(_, copied) = &mut self.kind {
             // Remove only the private name. The open handle supplies its bytes.
@@ -855,7 +883,8 @@ impl Walk<'_> {
             **copied = true;
             return Ok(digest);
         }
-        let (tuple, digest) = match read.or_else(|| self.known(tuple, metadata.len()).map(|digest| (tuple, digest))) {
+        let known = || self.shares(metadata).or_else(|| self.known(tuple, metadata.len()));
+        let (tuple, digest) = match read.or_else(|| known().map(|digest| (tuple, digest))) {
             Some(known) => known,
             None => {
                 // rustc links a new object from its output directory, so the object has the access rule of that
@@ -865,7 +894,18 @@ impl Walk<'_> {
                 if let WalkKind::Seal(_) = self.kind {
                     crate::sys::fs::grant_as(source, self.slot)?;
                 }
-                hash_file(open()?, metadata.len(), None)?
+                let input = open()?;
+                if metadata.len() > LEAF && self.tokens.is_some() {
+                    // Spare tokens also hash one large file, such as the dependency graph of rustc.
+                    let digest = super::content(source, metadata.len(), self.tokens)?;
+                    let read = Metadata::of_file(&input)?.tuple;
+                    if read.2 != metadata.len() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    (read, digest)
+                } else {
+                    hash_file(input, metadata.len(), None)?
+                }
             }
         };
         // The output now holds the original file. Retire its private copy only after rustc exits.
@@ -885,8 +925,30 @@ impl Walk<'_> {
                 return Ok(digest);
             }
         }
+        if pinned {
+            self.pin(source, tuple, digest);
+        }
         self.settle(tuple, digest);
         Ok(digest)
+    }
+
+    /// Keeps the pin `source` for its slot, and its file for the session file that shares it.
+    fn pin(&mut self, source: &Path, tuple: Tuple, digest: B3) {
+        if let Some((_, pins)) = &mut self.pins {
+            pins.extend(source.file_name().map(|name| (name.to_owned(), (tuple, digest))));
+        }
+        if cfg!(unix) {
+            self.shared.insert((tuple.0, tuple.1), (tuple, digest));
+        }
+    }
+
+    /// The digest of a session file that is the file of a pin. The session keeps that file, and a seed links it: it is
+    /// read-only, and rustc links it or replaces its name, and never writes in place. A copy would cost each edit a
+    /// write of the debug file of each unit.
+    fn shares(&self, file: &fs::Metadata) -> Option<B3> {
+        let tuple = Metadata::of(file).tuple;
+        let &(pin, digest) = self.shared.get(&(tuple.0, tuple.1))?;
+        (pin == tuple).then_some(digest)
     }
 
     /// The digest of the file of `tuple` and `len` bytes that an earlier walk settled ([`Known`]). A seal knows a file
@@ -900,7 +962,7 @@ impl Walk<'_> {
 
     /// Whether the file `source` is a pinned debug name, which a copy takes as a hard link.
     fn pinned(&self, source: &Path) -> bool {
-        self.pins.as_ref().is_some_and(|dir| source.starts_with(dir))
+        (self.pins.as_ref()).is_some_and(|(dir, _)| source.starts_with(dir))
     }
 
     /// Reads each file of `entries` of `dir` that no earlier walk settled, on the spare tokens of [`Known::tokens`] at
@@ -922,7 +984,10 @@ impl Walk<'_> {
         let mut bytes = 0_u64;
         let mut reads = Vec::new();
         for (at, (file, _)) in entries.iter().enumerate() {
-            if file.is_file() && (to.is_some() || self.known(Metadata::of(file).tuple, file.len()).is_none()) {
+            if file.is_file()
+                && self.shares(file).is_none()
+                && (to.is_some() || self.known(Metadata::of(file).tuple, file.len()).is_none())
+            {
                 bytes = bytes.saturating_add(file.len());
                 reads.push(at);
             }

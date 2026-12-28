@@ -1718,7 +1718,7 @@ fn incremental_edits_give_the_results_of_a_clean_build() {
     for slot in ["build", "check"] {
         let crates: Vec<String> = (fs::read_dir(util(slot)).unwrap())
             .map(|entry| entry.unwrap())
-            .filter(|entry| entry.file_type().unwrap().is_dir() && entry.file_name() != ".subrosa-dwo")
+            .filter(|entry| entry.file_type().unwrap().is_dir() && entry.file_name() != ".subrosa-names")
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         assert!(

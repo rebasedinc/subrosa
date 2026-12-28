@@ -1595,7 +1595,8 @@ fn split_names(binary: &Path, root: &Path) -> Vec<(PathBuf, String)> {
 /// of the current build of a live workspace finds each file (disk spec D7). The test holds the activity lock of the
 /// workspace for that sweep, as a command that runs there. The sweep that removes each output directory removes each
 /// file. Catches a binary that holds the debug information of each member, a reused object whose name names no file, a
-/// name that an undo or the removal of a slot loses, and split debug files that no sweep removes. Oracle: `readelf` of
+/// name that an undo or the removal of a slot loses, and split debug files that no sweep removes. The compile of an edit
+/// shares these files, so the test also catches one that writes in a file of the result before it. Oracle: `readelf` of
 /// binutils on the binary and on each `.dwo` file, for the name and the DWO ID of each unit.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1636,9 +1637,12 @@ fn a_slot_unit_keeps_its_debug_information_in_split_files_that_each_name_finds()
     }
 
     // An edit of one module: rustc compiles its unit again, and reuses each other object under its first name.
+    let bytes = || -> Vec<Vec<u8>> { first.iter().map(|(path, _)| fs::read(path).unwrap()).collect() };
+    let before = bytes();
     scratch.write("util/src/a.rs", &fa.replace("x + 1", "x + 7"));
     let (report, second, _) = build();
     assert_eq!(report, "profile=dev · 2 compiled, 0 reused\n");
+    assert!(bytes() == before, "the edit changed a file of the first build");
     let reused = second.iter().filter(|name| first.contains(name)).count();
     let again = first.iter().filter(|name| !second.contains(name)).count();
     assert!(reused > 0 && again > 0, "{first:?}\n{second:?}");

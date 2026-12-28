@@ -2179,23 +2179,28 @@ fn walk(
                 }
                 None => false,
             };
+            let slot = top.as_ref().and_then(|top| top.slot);
+            let read = || match slot.and_then(|slot| slot.known(&metadata)) {
+                Some(digest) => Ok(digest),
+                None => content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path),
+            };
             let digest = match (released, key, verified) {
                 (Some((_, digest)), ..) => *digest,
                 (_, Some(key), _) if metadata.len() > digest::LEAF || crate::sys::fs::object(&path) => {
                     named(key, name, metadata.len())
                 }
                 (_, _, Some(digest)) => digest,
-                _ => content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path)?,
+                _ => read()?,
             };
             nodes.push((encoded, Node::File(executable(&metadata), metadata.len(), digest)));
             if let Some(top) = top.as_mut() {
-                // A final link can name a large file by its action. Debug reuse always checks its bytes.
+                // A final link can name a large file by its action. Debug reuse needs the digest of its bytes.
                 let digest = if key.is_some()
                     && metadata.len() > digest::LEAF
-                    && top.slot.is_some_and(|s| s.split.is_some())
+                    && slot.is_some_and(|s| s.split.is_some())
                     && path.extension().is_some_and(|ext| ext == "dwo")
                 {
-                    content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path)?
+                    read()?
                 } else {
                     digest
                 };

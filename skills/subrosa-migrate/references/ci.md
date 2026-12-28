@@ -9,10 +9,85 @@ A shadow job runs alongside the required job until the team accepts its results.
    Look in `.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`, `.buildkite/`, and the project's other CI files.
 2. Record each job's OS, architecture, compiler, packages, features, selectors, external services, and outputs.
    Include path filters, required check names, partitioning, cache access, and artifact consumers.
-3. For each job, map each step to a native check or record why the old step stays.
+3. For each job, map each step to a native check or record why the old step stays. Use the tables below.
    Preserve compiler-version matrices, coverage thresholds, Cargo consumers, and required reports.
 4. Check release support for the actual runner architecture and system libraries.
    Keep Cargo for unsupported hosts or toolchains. Confirm protected branch requirements with the team.
+
+## Replace each variable, flag and tool
+
+No build, check or test of `sr` takes a setting from a variable of Cargo. So a variable without its native form loses its check.
+
+1. Write the native form of each variable, flag and tool that the workflow uses.
+2. Run the check once with the old variables still set, such as `RUSTFLAGS="-D warnings" sr ci --locked`.
+   `SR4037` names a check that the run does not make, and gives the text for the manifest.
+   `SR4004` names a variable that adds no check.
+3. When no `SR4037` is left, remove the variables. Keep them only in the `env` of a job that still runs Cargo.
+4. For each job that you want to remove, make a defect that it finds, such as a wrong format.
+   Run `sr --format json ci --locked`. The `obligation` record of the new check must have the status `failed`.
+   Then restore the file, and remove the job with its actions.
+
+| Variable | Native form |
+| --- | --- |
+| `RUSTFLAGS="-D warnings"`, `CARGO_BUILD_WARNINGS=deny` | `[lints]` with `warnings = "deny"` |
+| `RUSTDOCFLAGS="-D warnings"` | The same key, and `"doc"` in `[policy] required`. Without the key, a broken link is only a warning. |
+| `RUSTFLAGS="--cfg loom"` | `[profile.loom]` with `inherits = "test"` and `cfg = ["loom"]`. Run `sr test --profile loom`. |
+| `RUSTDOCFLAGS="--cfg docsrs"` | `[profile.docsrs]` with `inherits = "dev"` and `cfg = ["docsrs"]`. Run `sr doc --profile docsrs`. |
+| `RUSTFLAGS="-C target-cpu=native"` | `rustflags = ["-C", "target-cpu=apple-m1"]` in the profile, with the name of your CPU |
+| `RUSTFLAGS="-Zsanitizer=address"` | `--sanitize address` or `--sanitize leak`. Keep Cargo for each other sanitizer. |
+| Another flag of `RUSTFLAGS` | The key that `SR4037` or `SR4004` names, such as `debug` or `rustflags` of a profile |
+| `CARGO_BUILD_TARGET` | `--target TRIPLE`, or `default-target` in the root. To check more targets, list them in `[toolchain] targets` and require `"targets"`. |
+| `CARGO_PROFILE_DEV_PANIC`, `_OVERFLOW_CHECKS`, `_DEBUG_ASSERTIONS` | `panic`, `overflow-checks` or `debug-assertions` in `[profile.dev]` |
+| Another `CARGO_PROFILE_*` | Delete it, because it changes only speed and output. If the job ships the output, write the key in the profile. |
+| `CARGO_TARGET_<TRIPLE>_RUNNER`, `_LINKER` | `runner = ["PROGRAM", "ARGUMENT"]` or `linker = "PROGRAM"` in `[target.TRIPLE]` |
+| `RUSTUP_TOOLCHAIN` | `channel` in `[toolchain]` |
+| `RUST_TEST_THREADS=1` | `[test.groups.serial]` with `tests = ["package:greet"]` and `threads = 1` |
+| `RUST_BACKTRACE` | Keep it. A failed test then prints its frames. Saved passes stay valid. |
+| `CARGO_REGISTRY_TOKEN` | Keep it for `sr publish`. |
+| `CARGO_TERM_COLOR=always` | Delete it. Add `--color always` to the command. |
+| `CARGO_NET_OFFLINE=true`, `CARGO_BUILD_JOBS=2` | `--offline`, `-j 2` |
+| `CARGO_INCREMENTAL`, `CARGO_TARGET_DIR`, each other `CARGO_NET_*` and `CARGO_HTTP_*` | Delete them. |
+| `RUSTC_WRAPPER`, `SCCACHE_*` | Delete them. Keep a cache that also serves C, C++ or CUDA. |
+| A variable that your code reads | [Replace a shell variable](https://subrosa.sh/docs/replace-a-shell-variable) |
+
+| Flag | Native form |
+| --- | --- |
+| `--workspace`, `--package`, `--features`, `--target`, `--profile`, `--release`, `--locked`, `--offline` | The same. Of these, `sr ci` takes only `--locked` and `--offline`. |
+| `--all`, `--frozen` | `--workspace`, `--locked --offline` |
+| `--all-targets` | Delete it for `sr ci` and `sr test`. `sr check` and `sr build` take `--kind lib --kind bin --kind test --kind bench --kind example`. |
+| `--lib`, `--bins`, `--tests`, `--benches`, `--examples` | `--kind lib`, `bin`, `test`, `bench` or `example` for `sr check` and `sr build` |
+| `--all-features` | The same for one command. For `sr ci`, write `features = ["mode:all"]` and `test-features = ["mode:all"]` in `[policy]` of the package. |
+| `--no-default-features` | The same for one command. For `sr ci`, use `"mode:none"` in the same keys. |
+| `--exclude NAME` | Name each other member with `--package`. `sr ci` takes each member. Give a program for another target or compiler its own [lock domain](https://subrosa.sh/docs/embed-a-program). |
+| `--no-fail-fast`, `--keep-going` | Delete them. This is the default. |
+| `--message-format json` | `--format json`, which writes native records |
+| `--test NAME`, `--doc` | `crate:NAME`, `kind:doctest` |
+| `-- --ignored`, `-- --include-ignored` | The same for `sr test` |
+| `-- --skip NAME`, a default filter of Nextest | `'!NAME'` for one command. For each run, `[test]` with `select = ["!test:*NAME*"]` in the root. |
+| `-- --nocapture`, `-- --test-threads=1` | `--no-capture`, the test group of `RUST_TEST_THREADS=1` |
+| `clippy -- -W clippy::NAME` | `[lints.clippy]` with `NAME = "warn"` |
+
+In the next table, a name in quotation marks is an entry of `[policy] required` in the root `subrosa.toml`.
+`sr ci --locked` runs all entries in one job. Keep one job for each operating system.
+
+| Step | Native form |
+| --- | --- |
+| A toolchain action, `rustup toolchain install` | Delete it. `sr` gets the compiler, components and targets of `[toolchain]`. |
+| A cache action for `target/`, `~/.cargo` or sccache | Delete it. Subrosa Action restores and saves the store. |
+| `taiki-e/install-action`, `cargo install` | Delete it with the last tool that it installs. |
+| `cargo fmt` | `"fmt"` |
+| `cargo clippy` | `"check"`, and `[lints.clippy]` with `all = "warn"`. Clippy runs only if this table names a lint. |
+| `cargo test`, `cargo nextest run` | `"test"` |
+| `cargo hack --each-feature` | `"features"`, and `features = ["mode:none", "mode:each", "mode:all"]` in `[policy]` of the package. Keep `--feature-powerset`. |
+| `cargo msrv verify`, a job with the oldest compiler | `"msrv"`. Run `sr check --msrv --workspace` once, and commit `subrosa.lock`. |
+| A job with a beta or another nightly compiler | Keep Cargo. Each run takes the compiler of the lock. |
+| `cargo doc` | `"doc"`. `SR4027` names each crate that it leaves out. |
+| `cargo deny`, `cargo audit` | `"supply-chain"` |
+| `cargo udeps`, `cargo machete` | `"features"`, which fails with `SR4017` on an unused dependency |
+| `cargo llvm-cov` | `sr test --locked --coverage lcov` writes `target/coverage/lcov.info`. Add `"llvm-tools"` to `components`. Keep a step for Cobertura or a minimum coverage. |
+| `cargo semver-checks` | Keep it. It reads the exported `Cargo.toml` files. |
+| An action that shows Clippy findings on GitHub | Delete it. `sr` writes the annotations and the job summary. |
+| Another check, such as Miri, `actionlint` or a benchmark service | Keep it. |
 
 ## Select checks and reports
 
@@ -24,7 +99,6 @@ A shadow job runs alongside the required job until the team accepts its results.
 | Verify a reused test pass | Use `sr test --verify-reuse` or `sr ci --verify-reuse` at the frequency the team chooses. |
 | Verify a reused compile | Use `sr build --verify-reuse` or `sr test --no-run --verify-reuse`. A difference gives SR5084. |
 | JUnit | Run `sr test --locked --junit <file>` for the intended scope. Preserve the upload on failure. Configure the CI reporter to read that path. |
-| Coverage | Use `sr test --locked --coverage lcov` for an lcov consumer. Keep another step for Cobertura or minimum coverage when required. |
 | Machine-readable output | Read one record per line from `sr --format json ci --locked`. Use the process exit status for the job result. |
 | Dependency updates | Use the native scheduled update workflow for matching Cargo schedules. Keep alerts, other ecosystems, and custom policies until their replacements work. |
 
@@ -53,8 +127,8 @@ A shadow job runs alongside the required job until the team accepts its results.
    Compare the shadow job's named cases, reports, artifacts, and exit status with the existing job.
    For a GitLab cache, set `SUBROSA_STORE` below `CI_PROJECT_DIR` and exclude that directory from version control and workspace globs.
    Use a read-only cache policy in merge requests. Attach JUnit output with `artifacts:reports:junit`.
-4. Check the installed release before you replace a team cache. Version 0.1.0 shares native macOS Arm64 release libraries.
-   This checkout also supports GNU/Linux x64 and Arm64 and Windows x64 with MSVC.
+4. Before you replace a team cache, check what a team store shares.
+   It holds eligible native libraries of macOS Arm64, GNU/Linux x64 and Arm64, and Windows x64 with MSVC.
    Confirm a signed hit in a fresh store on each host before you remove its existing cache.
 5. Select a supported signed-record endpoint and blob store. Options include S3-compatible storage, Azure Blob, Google Cloud Storage, and a shared directory.
    An OCI registry holds blobs. Keep the signing key with the trusted publisher. Preserve read-only access for pull requests.

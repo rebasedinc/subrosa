@@ -43,10 +43,12 @@ required = ["check", "test", "features", "targets", "doc"]
 | `features` | An error in a feature set that the package declares |
 | `targets` | An error on a target of `[toolchain] targets` |
 | `msrv` | An error with the `rust-version` of a package |
-| `doc` | A broken link or another denied lint in the documentation |
+| `doc` | A denied lint in the documentation, such as a broken link with `warnings = "deny"` |
 | `fmt` | A file that `sr fmt` would change |
 | `supply-chain` | A dependency that [your policy refuses](require-an-audit.md) |
 
+`check` runs Clippy only if `[lints.clippy]` names a lint, such as `all = "warn"`.
+Before you require `msrv`, run `sr check --msrv --workspace` once and commit `subrosa.lock`.
 The warning `SR4038` names each target and each fuzz crate that no check of the list covers.
 
 ## Check and test optional features

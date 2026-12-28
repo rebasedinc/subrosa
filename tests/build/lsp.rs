@@ -4051,7 +4051,8 @@ fn completion_lists_the_members_of_a_receiver() {
     let app = "mod shapes {\n    pub struct Square {\n        pub side: u32,\n        hidden: u32,\n    }\n\n    \
                impl Square {\n        pub fn new(side: u32) -> Self {\n            Square { side, hidden: side }\n        \
                }\n\n        pub fn area(&self) -> u32 {\n            self.side * self.secret()\n        }\n\n        \
-               fn secret(&self) -> u32 {\n            self.hidden\n        }\n    }\n}\n\noak_tree::grown!(Elm);\n\ntrait Describe {\n    \
+               fn secret(&self) -> u32 {\n            self.hidden\n        }\n    }\n}\n\noak_tree::grown!(Elm);\n\n\
+               include!(concat!(env!(\"OUT_DIR\"), \"/fern.rs\"));\n\ntrait Describe {\n    \
                fn describe(&self) -> String;\n}\n\nimpl Describe for shapes::Square {\n    fn describe(&self) -> String \
                {\n        format!(\"{}\", self.area())\n    }\n}\n\nstruct Pair {\n    left: shapes::Square,\n    \
                names: Vec<String>,\n    r#type: u8,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
@@ -4064,6 +4065,11 @@ fn completion_lists_the_members_of_a_receiver() {
                drop(pair.titled(\"b\"));\n    \
                println!(\"{} {} {} {:?} {} {} {} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
                make(3).area(), pair.ready(), pair.views().count(), pair.r#type, Elm.rings());\n}\n";
+    root.write(
+        "one/build.rs",
+        "fn main() {\n    let code = \"pub struct Fern; impl Fern { pub fn fronds(&self) -> u32 { 3 } }\";\n    \
+         std::fs::write(std::env::var(\"OUT_DIR\").unwrap() + \"/fern.rs\", code).unwrap();\n}\n",
+    );
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
     let body = "println!";
@@ -4104,13 +4110,21 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "\"abc\".char", &[("char_indices", 2), ("chars", 2)], false),
         (body, "pair.total().pow", &[("pow", 2)], false),
         (body, "Elm.", &[("rings", 2)], true),
+        (body, "Fern.", &[("fronds", 2)], true),
         (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], true),
         (body, "leaf::inner::Thing::new().", &[("into", 2)], true),
         (area, "Self::", &[("new", 2), ("from", 2), ("try_from", 2)], false),
         (
             area,
             "super::",
-            &[("shapes", 9), ("Describe", 8), ("Elm", 22), ("Pair", 22), ("main", 3)],
+            &[
+                ("shapes", 9),
+                ("Describe", 8),
+                ("Elm", 22),
+                ("Fern", 22),
+                ("Pair", 22),
+                ("main", 3),
+            ],
             false,
         ),
         (

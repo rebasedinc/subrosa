@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use super::{
     krate::{self, CrateLint, Report},
-    record,
+    record::{self, Run},
 };
 use crate::{
     digest::B3,
@@ -13,7 +13,7 @@ use crate::{
     plan::Units,
     project::Root,
     sys::fs::{normal, slashed},
-    toolchain::{Found, Lowering},
+    toolchain::Lowering,
 };
 
 /// One entry per affected compilation. An absent proof cannot authorize an edit.
@@ -78,7 +78,7 @@ pub(crate) async fn check(
     plan: (&Units, &Lowering),
     store: &Path,
     (index, unit, invocation): (usize, B3, B3),
-    script: impl Fn(u32) -> Option<Arc<Found>>,
+    script: impl Fn(u32) -> Option<Run>,
 ) -> Option<Edits> {
     // A build after the replayed one can replace the plan.
     plan.0.units.get(index).filter(|planned| planned.id == unit)?;
@@ -101,8 +101,13 @@ impl Edits {
     /// change the edit in another file.
     pub(crate) fn matches(&self, unit: B3, invocation: B3, files: &[(String, B3)]) -> bool {
         let read: BTreeMap<&str, B3> = files.iter().map(|(path, digest)| (path.as_str(), *digest)).collect();
-        let same = |file: &krate::Checked| read.get(slashed(&file.path).as_str()) == Some(&file.digest);
-        self.unit == unit && self.invocation == invocation && self.report.files.iter().all(same)
+        let same = |path: &Path, digest| read.get(slashed(path).as_str()) == Some(digest);
+        // The invocation names the output of the build script.
+        let mut others = self.report.others.iter().filter(|(path, _)| path.is_relative());
+        self.unit == unit
+            && self.invocation == invocation
+            && self.report.files.iter().all(|file| same(&file.path, &file.digest))
+            && others.all(|(path, digest)| same(path, digest))
     }
 
     pub(crate) fn verify(&self, report: &Reported) -> Option<Verified> {

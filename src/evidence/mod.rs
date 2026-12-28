@@ -55,8 +55,8 @@ pub struct Record {
     pub missing: Option<String>,
     /// Producers that must complete first, by unit ID and build-script-run status.
     pub needs: Vec<(B3, bool)>,
-    /// What the run of this unit found, for a build script.
-    pub(crate) found: Option<Found>,
+    /// What the run of this unit found, and its output directory below the store, for a build script.
+    pub(crate) run: Option<(Found, String)>,
 }
 
 /// The canonical payload of a fact.
@@ -301,5 +301,5 @@ persist!(Record {
     producer,
     missing,
     needs,
-    found
+    run
 });

@@ -186,10 +186,11 @@ impl Outcome {
         durations
     }
 
-    /// What the run `run` of a build script discovered.
+    /// What the run `run` of a build script discovered, and its output directory.
     #[cfg(feature = "toolchain")]
-    pub(crate) fn found(&self, run: u32) -> Option<Arc<Found>> {
-        self.actions.get(run as usize)?.as_ref()?.found.clone()
+    pub(crate) fn script(&self, run: u32) -> Option<project::lint::record::Run> {
+        let done = self.actions.get(run as usize)?.as_ref()?;
+        Some((done.found.clone()?, done.dir.clone()))
     }
 
     /// The result of each action that has one, in plan order.
@@ -1297,7 +1298,7 @@ pub(crate) async fn replay(
                 (&units, &lowering),
                 store,
                 (index, done.unit, done.invocation),
-                |run| outcome.found(run),
+                |run| outcome.script(run),
             )
             .await;
             report.checked_edits.insert(index, checked);
@@ -1440,7 +1441,7 @@ impl Exec<'_> {
             (self.units, self.lowering),
             self.store.root(),
             (index, self.identity(index).0, self.invocation(index)),
-            |run| self.found(run),
+            |run| Some((self.found(run)?, self.dir(run as usize)?.to_owned())),
         )
         .await;
         report(cx, |r| {

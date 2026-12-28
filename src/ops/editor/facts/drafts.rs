@@ -278,7 +278,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<
     let mut next = Some(Question::default());
     while next.is_some() {
         let load = |path: &Path| files.borrow_mut().load(normal(&root.join(path)));
-        code.read(types.clone(), load, |_, source, types| {
+        code.read(store, types.clone(), load, |_, source, types| {
             let files = &mut *files.borrow_mut();
             let names = source.files().map(|name| (code.file(root, name), name));
             let names: BTreeMap<PathBuf, &str> = names.collect();
@@ -377,7 +377,8 @@ impl Facts {
             let known = &self.known;
             let script = |run: u32| {
                 let (unit, _) = lowering.unit(run as usize);
-                known.get(unit)?.record.found.clone().map(Arc::new)
+                let (found, dir) = known.get(unit)?.record.run.clone()?;
+                Some((Arc::new(found), dir))
             };
             let cx = &mut At {
                 runtime,

@@ -26,7 +26,7 @@ use super::{
     check_error,
     compare::member_config,
     level_name, member, normal,
-    record::{self, Code, File, Records},
+    record::{self, Code, File, Records, Run},
     slashed,
 };
 use crate::{
@@ -41,7 +41,7 @@ use crate::{
     plan::{Lowered, Plan, Units},
     project::{CLIPPY, CrateKind, Load},
     sys::rt,
-    toolchain::{Lowering, Mode, lower, lower::ordered_lints},
+    toolchain::{Lowering, Mode, lower::ordered_lints},
 };
 
 /// The lint of rustc that rsc also decides from source alone.
@@ -78,6 +78,9 @@ pub(crate) struct Report {
     /// What rsc cannot decide in this crate. A missing finding proves nothing, because rsc does not run each rule of Clippy.
     pub(crate) partial: Option<String>,
     pub(crate) files: Vec<Checked>,
+    /// Each other file that the crate reads, such as one that it includes, with its digest. One that its build script
+    /// wrote has its absolute path.
+    pub(super) others: Vec<(PathBuf, B3)>,
     /// The record of a library.
     pub(super) record: Option<B3>,
     /// The digest of the configuration of Clippy.
@@ -114,6 +117,7 @@ pub(crate) struct Finding {
 persist!(Report {
     partial,
     files,
+    others,
     record,
     config
 });
@@ -151,8 +155,7 @@ impl Query for CrateLint {
         let work = move |load: &mut dyn FnMut(&Path) -> File| {
             let config: &[u8] = config.as_deref().map_or(&[], |bytes| bytes);
             let last = last.as_deref().filter(|last| last.config == B3::of(config));
-            let linked = inputs.code.linked(&store);
-            check(&inputs, config, linked, load, last.map_or(&[], |last| &last.files))
+            check(&inputs, config, &store, inputs.code.linked(&store), load, last)
         };
         let (mut report, record) = record::files(cx, root, work).await??;
         if let Some(record) = record {
@@ -186,18 +189,20 @@ fn levels(inputs: &Inputs) -> Result<(BTreeMap<String, Level>, Level), Failure> 
     Ok((levels, cap))
 }
 
-/// The findings of a crate, and the record of a library. `types` and `macros` are those of [`Code::linked`].
-/// `last` holds the files of an earlier check with equal inputs. A file whose bytes stay keeps its findings and needs
-/// only its outline, while the outline of each other file stays too.
+/// The findings of a crate, and the record of a library. `types` and `macros` are those of [`Code::linked`] for `store`.
+/// `last` is an earlier check with equal inputs. A file whose bytes stay keeps its findings and needs only its outline,
+/// while the outline of each other file stays too.
 fn check(
     inputs: &Inputs,
     config: &[u8],
+    store: &Path,
     (types, macros): (Store, Vec<String>),
     load: &mut dyn FnMut(&Path) -> File,
-    last: &[Checked],
+    last: Option<&Report>,
 ) -> Result<(Report, Option<Vec<u8>>), Failure> {
     let (levels, cap) = levels(inputs)?;
-    let known: BTreeMap<&Path, &Checked> = last.iter().map(|file| (&*file.path, file)).collect();
+    let known = last.iter().flat_map(|last| &last.files);
+    let known: BTreeMap<&Path, &Checked> = known.map(|file| (&*file.path, file)).collect();
     let digests = RefCell::new(BTreeMap::new());
     let kept = |path: &Path, digest: B3| known.get(path).copied().filter(|file| file.digest == digest);
     let text = |path: &Path| -> Option<Arc<dyn AsRef<[u8]>>> {
@@ -208,12 +213,13 @@ fn check(
             None => Some(bytes),
         }
     };
-    let checked = inputs.code.read(types, text, |facts, code, types| {
+    let checked = inputs.code.read(store, types, text, |facts, code, types| {
         let (mut files, mut asked) = (BTreeMap::new(), BTreeSet::new());
-        let (digests, mut bodies) = (digests.borrow(), code.bodies(facts));
+        let (mut digests, mut bodies) = (digests.take(), code.bodies(facts));
         for (path, tree) in facts.files() {
             let place = inputs.code.place(path);
-            let Some(&digest) = digests.get(&place).filter(|_| !files.contains_key(path)) else {
+            // A file can have several trees.
+            let Some(digest) = digests.remove(&place) else {
                 continue;
             };
             let file = kept(&place, digest).cloned().unwrap_or_else(|| {
@@ -230,8 +236,11 @@ fn check(
             });
             files.insert(path, file);
         }
+        let others: Vec<(PathBuf, B3)> = digests.into_iter().collect();
         let same = |file: &Checked| known.get(&*file.path).is_some_and(|last| last.outline == file.outline);
-        if !last.is_empty() && (files.len() != last.len() || !files.values().all(same)) {
+        if last
+            .is_some_and(|last| last.others != others || last.files.len() != files.len() || !files.values().all(same))
+        {
             return Err(Box::new(types));
         }
         let (settings, problems) = ClippyConfig::read(config);
@@ -282,13 +291,14 @@ fn check(
         let report = Report {
             partial,
             files,
+            others,
             record: None,
             config,
         };
         Ok((report, record))
     });
     // An edit that another file can see needs each file.
-    checked.or_else(|types| check(inputs, config, (*types, macros), load, &[]))
+    checked.or_else(|types| check(inputs, config, store, (*types, macros), load, None))
 }
 
 fn finding(level: Level, hit: verified::Finding) -> Finding {
@@ -332,7 +342,7 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
     };
     let built = (root.clone(), key.1.clone(), (key.2, store.clone()));
     let built = engine.saved::<Built>(runtime, &built).await;
-    let script = |run| built.as_deref()?.found(run);
+    let script = |run| built.as_deref()?.script(run);
     let linted = |index: usize| {
         let unit = &units.units[index];
         // A build after the check can replace the plan alone. The package at the index then has no such crate.
@@ -374,7 +384,7 @@ pub(super) async fn inputs(
     plan: (&Units, &Lowering),
     records: &Records,
     index: usize,
-    script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
+    script: &impl Fn(u32) -> Option<Run>,
 ) -> Result<Option<Inputs>, Failure> {
     let code = Code::of(&cx.names().read(), plan, records, index, script);
     let Some(code) = code else { return Ok(None) };

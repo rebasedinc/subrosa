@@ -1367,6 +1367,70 @@ fn native_lint_comparison_shares_feature_links() {
     );
 }
 
+/// Contract: `sr lint` knows the code that a crate includes: a file that its build script wrote, and a file of its
+/// package. A crate that links the library knows this code too.
+/// Catches a type of such code that stays unknown, and a finding that stays after an edit of an included file.
+/// Oracle: the pinned Clippy through the comparison, and the documentation of `clone_on_copy`, which needs the type of
+/// its receiver: `u32` is `Copy`, and `String` is not.
+#[test]
+fn native_lint_types_the_code_that_a_crate_includes() {
+    let scratch = Scratch::new("lint-include");
+    scratch.root(&["util", "app"], "\n[lints.clippy]\nclone_on_copy = \"warn\"\n");
+    scratch.write("util/subrosa.toml", "[package]\nname = \"util\"\n");
+    scratch.write("app/subrosa.toml", "[package]\nname = \"app\"\n\n[deps]\nutil = true\n");
+    scratch.write(
+        "util/build.rs",
+        "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+         std::fs::write(out + \"/made.rs\", \"pub fn made() -> u32 { 1 }\").unwrap();\n}\n",
+    );
+    scratch.write(
+        "util/src/lib.rs",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\ninclude!(\"kept.in\");\n\npub fn f() {\n    \
+         let _ = made().clone();\n    let _ = kept().clone();\n}\n",
+    );
+    scratch.write("util/src/kept.in", "pub fn kept() -> u32 { 2 }\n");
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    util::f();\n    let _ = util::made().clone();\n    let _ = util::kept().clone();\n}\n",
+    );
+    scratch.collects();
+    // The code of each finding, and each difference from Clippy.
+    let run = |args: &[&str]| -> Vec<String> {
+        let stdout = String::from_utf8(scratch.sr(args).stdout).unwrap();
+        let mut found = Vec::new();
+        for krate in records(&stdout, "lint-crate").into_iter().map(Json::parse) {
+            for file in krate.get("files").items() {
+                let text = std::fs::read_to_string(scratch.0.join(file.get("path").text())).unwrap();
+                for finding in file.get("findings").items() {
+                    let [start, end] = ["start", "end"].map(|key| match finding.get(key) {
+                        Json::Number(at) => usize::try_from(*at).unwrap(),
+                        _ => panic!("{finding:?}"),
+                    });
+                    found.push(text.get(start..end).unwrap().to_owned());
+                }
+            }
+            let other = ["native", "compiler"].map(|side| krate.get("comparison").get(side).items());
+            found.extend(other.into_iter().flatten().map(|other| format!("{other:?}")));
+        }
+        found.sort();
+        found
+    };
+    assert_eq!(
+        run(&["lint", "--check", "--format", "json"]),
+        [
+            "kept().clone()",
+            "made().clone()",
+            "util::kept().clone()",
+            "util::made().clone()"
+        ]
+    );
+    scratch.write("util/src/kept.in", "pub fn kept() -> String { String::new() }\n");
+    assert_eq!(
+        run(&["lint", "--format", "json"]),
+        ["made().clone()", "util::made().clone()"]
+    );
+}
+
 /// Contract: a check with Clippy compiles each first-party crate once. The facts of a crate that passed and the
 /// provisional result of rsc for each crate then need no process. The levels come from `[lints]` and the source, the
 /// thresholds and the disallowed items from `clippy.toml`, the format macros from the libraries, and the code from the

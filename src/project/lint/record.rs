@@ -15,7 +15,7 @@ use rsc_lint::{
     clippy::verified::format_macros,
     resolve::{
         Crate, Input,
-        expand::{Arena, Expanded},
+        expand::{Arena, Expanded, OUT_DIR},
     },
 };
 
@@ -46,6 +46,9 @@ const LOADS: u32 = 64;
 /// The most threads that make records. They take no slot of the machine, as those of the native format check.
 const THREADS: usize = 6;
 
+/// What the run of a build script found, and the directory of its output below the store.
+pub(crate) type Run = (Arc<lower::Found>, String);
+
 /// What rustc compiles as one crate, but its sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Code {
@@ -60,6 +63,8 @@ pub(crate) struct Code {
     cfg: Vec<(String, Option<String>)>,
     /// Whether `cfg` holds each custom option. The run of a build script can set more.
     custom: bool,
+    /// `OUT_DIR` of that run, below the store. Two runs with equal output share it.
+    out: Option<String>,
     /// Whether `cfg` holds each target feature. A flag can select another processor.
     features: bool,
     /// The fact collector that wrote the record of its standard library. `None` for the record of the rsc of this program.
@@ -74,6 +79,7 @@ persist!(Code {
     externs,
     cfg,
     custom,
+    out,
     features,
     standard
 });
@@ -103,7 +109,7 @@ impl Code {
         (units, lowering): (&Units, &Lowering),
         records: &Records,
         index: usize,
-        script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
+        script: &impl Fn(u32) -> Option<Run>,
     ) -> Option<Self> {
         let unit = &units.units[index];
         let facts = lowering.target_facts(unit)?;
@@ -122,8 +128,12 @@ impl Code {
         cfg.extend((unit.kind == CrateKind::ProcMacro).then(|| alone("proc_macro")));
         cfg.extend(unit.harness.then(|| alone("test")));
         cfg.extend((unit.features.iter()).map(|&(name, _)| ("feature".to_owned(), Some(text(name)))));
-        let run = lowering.run_of[index].map(script);
-        let set = run.iter().flatten().flat_map(|found| &found.cfgs);
+        let run = lowering.run_of[index].map(|run| {
+            let (found, mut out) = script(run)?;
+            lowering.out_dir(units, names, run, |below| out.push_str(&below.concat()));
+            Some((found, out))
+        });
+        let set = run.iter().flatten().flat_map(|(found, _)| &found.cfgs);
         let written = (unit.cfg.iter().map(|&cfg| names.text(cfg)))
             .chain(cfgs(codegen.flags(names)))
             .chain(set.clone().map(|part| &*part.text));
@@ -138,6 +148,7 @@ impl Code {
                 .collect(),
             cfg,
             custom: !matches!(run, Some(None)) && set.clone().all(|part| part.at.is_none()),
+            out: run.flatten().map(|(_, out)| out),
             // rustc adds a feature to a Wasm crate that unwinds.
             features: codegen.rustflags.is_empty() && !facts.has("target_family", Some("wasm")),
             standard: records.standard,
@@ -188,9 +199,11 @@ impl Code {
     }
 
     /// What `work` makes of the crate as its files write it, of the code that its macros give, and of `types`, the types
-    /// and the macros of the other crates. `load` gives the bytes of a path below the base, and it gets each path one time.
+    /// and the macros of the other crates. `load` gives the bytes of a path below the base, or of a file in `store` that
+    /// the build script wrote. It gets each path one time.
     pub(crate) fn read<B: AsRef<[u8]> + ?Sized, T>(
         &self,
+        store: &Path,
         types: store::Store,
         mut load: impl FnMut(&Path) -> Option<Arc<B>>,
         work: impl FnOnce(&Crate<'_>, &analysis::Source<'_>, store::Store) -> T,
@@ -207,8 +220,12 @@ impl Code {
             if self.path.as_os_str().is_empty() {
                 return Some(&[][..]);
             }
+            let place = match path.strip_prefix(OUT_DIR) {
+                Some(file) => store.join(normal(Path::new(&format!("{}{file}", self.out.as_ref()?)))),
+                None => self.place(path),
+            };
             let index = loads.len();
-            let (count, bytes) = loads.entry(self.place(path)).or_insert_with_key(|path| {
+            let (count, bytes) = loads.entry(place).or_insert_with_key(|path| {
                 let bytes = files.set(index, load(path)).ok().and_then(Option::as_deref);
                 (0, bytes.map(AsRef::as_ref))
             });
@@ -254,7 +271,7 @@ impl Code {
 
     /// The record of the crate, from its sources alone.
     fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> Vec<u8> {
-        self.read(self.linked(store).0, load, |facts, code, types| {
+        self.read(store, self.linked(store).0, load, |facts, code, types| {
             recorded(facts, typed::record(&self.name, code, types).ok())
         })
     }
@@ -382,7 +399,7 @@ pub(crate) async fn records(
     (units, lowering): (&Units, &Lowering),
     store: &Path,
     of: Vec<usize>,
-    script: &impl Fn(u32) -> Option<Arc<lower::Found>>,
+    script: &impl Fn(u32) -> Option<Run>,
 ) -> Result<Records, Failure> {
     let macros = |index: usize| units.units[index].kind == CrateKind::ProcMacro;
     let (mut next, mut needed) = (of, BTreeSet::new());
@@ -414,7 +431,7 @@ pub(crate) async fn records(
         for index in level {
             if lowering.run_of[index]
                 .and_then(script)
-                .is_some_and(|found| found.private)
+                .is_some_and(|(found, _)| found.private)
             {
                 continue;
             }

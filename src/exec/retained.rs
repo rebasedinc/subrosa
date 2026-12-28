@@ -87,7 +87,7 @@ impl Query for Retained {
                 continue;
             }
             if run {
-                records[unit].found = reused.done.found.as_deref().cloned();
+                records[unit].run = reused.done.found.as_deref().cloned().zip(Some(reused.done.dir.clone()));
             } else {
                 bind(
                     &mut records[unit],
@@ -120,7 +120,7 @@ fn records(units: &Units, names: &Interner) -> Vec<Record> {
             producer: None,
             missing: Some("producer".to_owned()),
             needs: Vec::new(),
-            found: None,
+            run: None,
         })
         .collect()
 }

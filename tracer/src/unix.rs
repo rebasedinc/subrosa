@@ -110,6 +110,7 @@ mod host {
     pub(crate) const GLOB_ALTDIRFUNC: c_int = 0x40;
     pub(crate) const GLOB_ABORTED: c_int = -2;
     pub(crate) const F_GETPATH: c_int = 50;
+    pub(crate) const AT_REALDEV: c_int = 0x200;
     /// macOS routes no program (see `supervised`).
     pub(crate) const ELF: usize = 0;
 
@@ -4019,7 +4020,18 @@ unsafe extern "C" fn fstatat_at(
     at: usize,
 ) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    stat_relative((&NEXT, c"fstatat"), (dirfd, path), (buffer, at), flags)
+    let name = c"fstatat";
+    #[cfg(target_os = "macos")]
+    if flags & host::AT_REALDEV != 0 {
+        // Cargo asks so when it takes its target directory out of the backups. The flag changes only the device of the
+        // reply, which follows from the plain reply. The validator repeats the plain call.
+        let mut fields = [0u64; 32];
+        let plain = (fields.as_mut_ptr().cast(), at);
+        stat_relative((&NEXT, name), (dirfd, path), plain, flags & !host::AT_REALDEV);
+        // SAFETY: the type is that of `fstatat`, and the caller keeps its contract.
+        return unsafe { call(&NEXT, name, -1, |next: AtBuffer| next(dirfd, path, buffer, flags)) };
+    }
+    stat_relative((&NEXT, name), (dirfd, path), (buffer, at), flags)
 }
 
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]

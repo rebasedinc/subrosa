@@ -6,10 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::action::{Exec, Failed, Miss, Value};
+use super::action::{Exec, Failed, Miss, keyed};
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Cx, Failure, inputs::EnvOs},
+    digest::B3,
+    engine::{Cx, Failure, inputs::Shell},
     format::{
         directives::{self, Directive, Scope},
         json::Reader,
@@ -292,10 +293,11 @@ impl Exec<'_> {
                 continue;
             }
             // A tool setting can already carry this value, including the selected developer directory.
-            if let Some(value) = &*cx.get::<EnvOs>(name).await?
-                && super::link::xcode_var(&tools, name).flatten().as_ref() != Some(value)
+            cx.get::<Shell>(name).await?;
+            if let Some(value) = cx.shell(name)
+                && super::link::xcode_var(&tools, name).flatten().as_ref() != Some(&value)
             {
-                undeclared.push((name.clone(), value.clone()));
+                undeclared.push((name.clone(), value));
             }
         }
         Ok(undeclared)
@@ -344,12 +346,13 @@ impl Exec<'_> {
         // Declared variables retain the run's effective values in environment-layer order. Uses host values, then
         // declared run values, then Xcode tools supplied by subrosa.
         let tools = self.xcode_vars(index);
-        let mut env: Vec<(String, Value)> = Vec::new();
+        let mut env: Vec<(String, Option<B3>)> = Vec::new();
         for name in &said.declared {
             if !sets(&miss.lines, name) && env.iter().all(|(known, _)| known != name) {
                 let declared = (miss.declared.iter()).find_map(|(known, value)| (known == name).then(|| value.clone()));
                 let tool = || super::link::xcode_var(&tools, name).flatten();
-                env.push((name.clone(), self.given(name).unwrap_or_else(|| declared.or_else(tool))));
+                let value = self.given(name).unwrap_or_else(|| declared.or_else(tool));
+                env.push((name.clone(), keyed(&value)));
             }
         }
         let (answers, placed) = self.answers(cx, index, miss).await?;
@@ -595,8 +598,8 @@ fn part(mut text: String, places: &[(Option<&str>, Symbol)]) -> Part {
 
 /// Whether the process of `miss` got the variable `name`: its invocation sets it, or `env`, each variable that its record
 /// keys, holds a value of it.
-pub(super) fn got(miss: &Miss, env: &[(String, Value)], name: &str) -> bool {
-    let holds = |(known, value): &(String, Value)| value.is_some() && process::same_variable(known, name);
+pub(super) fn got(miss: &Miss, env: &[(String, Option<B3>)], name: &str) -> bool {
+    let holds = |(known, value): &(String, Option<B3>)| value.is_some() && process::same_variable(known, name);
     sets(&miss.lines, name) || env.iter().any(holds)
 }
 

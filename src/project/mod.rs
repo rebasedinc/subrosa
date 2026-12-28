@@ -1938,6 +1938,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<DirEntries>(),
     Kind::of::<Env>(),
     Kind::of::<EnvOs>(),
+    Kind::of::<inputs::Shell>(),
     Kind::of::<inputs::Home>(),
     Kind::of::<RealPath>(),
     Kind::of::<Digest>(),

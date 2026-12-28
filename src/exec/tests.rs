@@ -1386,7 +1386,7 @@ fn a_damaged_record_is_discarded_and_its_action_runs_again() {
     ] {
         let (first, _) = scratch.build(&one);
         let done = first.actions[0].as_ref().unwrap();
-        let path = scratch.dir.join("store/results-v14");
+        let path = scratch.dir.join("store/results-v15");
         let name = store::key(&done.invocation, &done.observed).hex();
         let path = path.join(name.digits(32));
         let mut bytes = fs::read(&path).unwrap();
@@ -2048,7 +2048,7 @@ fn independent_actions_run_at_once_and_a_failure_stops_only_its_dependents() {
         (vec![], &["bad".to_owned()][..])
     );
     assert_eq!(spans.len(), 4);
-    let published = fs::read_dir(scratch.dir.join("store/results-v14")).unwrap().count();
+    let published = fs::read_dir(scratch.dir.join("store/results-v15")).unwrap().count();
     assert_eq!(published, 3 + TRACER);
     let parallel = std::thread::available_parallelism().unwrap().get() > 1;
     assert_eq!(most_at_once(&spans) > 1, parallel, "{spans:?}");
@@ -2323,7 +2323,7 @@ fn an_interrupt_keeps_each_output_that_a_record_names() {
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
     let root = scratch.write("recorded", &files);
     scratch.plan(&root);
-    let records = || fs::read_dir(scratch.dir.join("store/results-v14")).map_or(0, Iterator::count);
+    let records = || fs::read_dir(scratch.dir.join("store/results-v15")).map_or(0, Iterator::count);
     let (set, counts) = scratch.set();
     let request = scratch.request(&root, &set, &counts);
     rt::Runtime::new().unwrap().run(async |runtime| {
@@ -2420,7 +2420,7 @@ fn fail_fast_starts_no_action_that_becomes_ready_later() {
     started.sort_unstable();
     assert_eq!(started, ["bad", "slow"]);
     // `slow` alone published. No action needs a trace, so the build writes the tracer only under an outer run.
-    for area in ["out", "results-v14"] {
+    for area in ["out", "results-v15"] {
         let entries = fs::read_dir(scratch.dir.join("store").join(area)).unwrap().count();
         assert_eq!(entries, 1 + outer_tracer(), "{area}");
     }
@@ -3077,7 +3077,7 @@ fn peer_metadata_releases_consumers_and_retries_different_inputs() {
             .flat_map(|entry| {
                 let bytes = fs::read(entry.path()).unwrap();
                 // A result record starts with ten header bytes, then its full key.
-                assert_eq!(&bytes[..10], b"sr-store\x01\x0e");
+                assert_eq!(&bytes[..10], b"sr-store\x01\x0f");
                 let key = B3::from_bytes(bytes[10..42].try_into().unwrap());
                 store.result(&key).unwrap().artifacts.into_iter().map(|(name, _)| name)
             })
@@ -3782,7 +3782,7 @@ fn a_producer_that_fails_after_its_metadata_stops_its_consumers() {
     }
     assert!(events_of(&build, "user").iter().any(|(_, kind)| *kind == Kind::Start));
     assert_eq!(outputs(&scratch.dir), Vec::<PathBuf>::new());
-    let records = (fs::read_dir(scratch.dir.join("store/results-v14"))
+    let records = (fs::read_dir(scratch.dir.join("store/results-v15"))
         .into_iter()
         .flatten())
     .count();
@@ -3858,7 +3858,7 @@ fn a_consumer_whose_seal_ends_after_its_producer_failed_leaves_no_output() {
     let quick: Vec<Kind> = events_of(&build, "quick").into_iter().map(|(_, kind)| kind).collect();
     assert!(matches!(quick.last(), Some(Kind::End(End::Skipped, _))), "{quick:?}");
     assert_eq!(outputs(&scratch.dir), Vec::<PathBuf>::new());
-    let records = (fs::read_dir(scratch.dir.join("store/results-v14"))
+    let records = (fs::read_dir(scratch.dir.join("store/results-v15"))
         .into_iter()
         .flatten())
     .count();
@@ -5502,7 +5502,7 @@ fn a_consumer_of_equal_metadata_reuses_its_result_and_waits_for_its_producer() {
         .unwrap();
     let done = first.actions[action].as_ref().unwrap();
     let key = store::key(&done.invocation, &done.observed).hex();
-    fs::remove_file(scratch.dir.join("store/results-v14").join(key.digits(32))).unwrap();
+    fs::remove_file(scratch.dir.join("store/results-v15").join(key.digits(32))).unwrap();
     scratch.plan(&root);
     let (again, spans) = gated(
         &scratch,
@@ -8741,10 +8741,8 @@ fn main() {
                 _ => std::env::consts::DLL_SUFFIX,
             };
             let digest = Scratch::artifact(&checked, unit.index(), extension).hex();
-            assert!(
-                read.iter()
-                    .any(|(_, value)| value.as_deref() == Some(digest.digits(64).as_ref()))
-            );
+            let value = B3::of(digest.digits(64).as_bytes());
+            assert!(read.iter().any(|(_, held)| *held == Some(value)));
         }
     }
     let (cold, _) = scratch.build(&root);
@@ -10030,7 +10028,7 @@ fn a_failing_build_script_fails_with_its_messages_and_stops_only_its_dependents(
             ),
         ]
     );
-    let published = fs::read_dir(scratch.dir.join("store/results-v14")).unwrap().count();
+    let published = fs::read_dir(scratch.dir.join("store/results-v15")).unwrap().count();
     assert_eq!(
         published,
         10 + TRACER,

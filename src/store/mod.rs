@@ -100,7 +100,7 @@ use crate::{
     toolchain::Found,
 };
 
-const RESULT: (Kind, u8) = (Kind::Result, 14);
+const RESULT: (Kind, u8) = (Kind::Result, 15);
 const INVOCATION: (Kind, u8) = (Kind::Invocation, 4);
 pub(crate) const INDEX: (Kind, u8) = (Kind::Index, 1);
 const CHECKED: (Kind, u8) = (Kind::Checked, 1);
@@ -227,8 +227,9 @@ pub(crate) struct Observed {
     /// Paths in observation order, absolute or root-relative with `/`, each by its exact name. An absent path has no
     /// digest.
     pub(crate) paths: Vec<(OsString, Look, Option<B3>)>,
-    /// Variables outside the invocation key, by name. Tests store digests. Build actions store exact values.
-    pub(crate) env: Vec<(String, Option<OsString>)>,
+    /// Each variable outside the invocation key, by its name, with the digest of its value ([`variable`]), or none when it
+    /// is unset. A value can be a secret, so no record holds one.
+    pub(crate) env: Vec<(String, Option<B3>)>,
 }
 
 /// An [`Observed`] set without values. An invocation record keeps path sets, so an edit of a file that a run read
@@ -382,7 +383,8 @@ impl Observed {
             Self::encode_path(e, path, *look, digest.as_ref());
         });
         e.seq(&self.env, |e, (name, value)| {
-            Self::encode_variable(e, name, value.as_deref());
+            e.str(name);
+            e.option(value.as_ref(), Encoder::digest);
         });
         e.finish()
     }
@@ -392,11 +394,11 @@ impl Observed {
         e.tag(look.tag());
         e.option(value, Encoder::digest);
     }
+}
 
-    pub(crate) fn encode_variable(e: &mut Encoder<digest::Hashing>, name: &str, value: Option<&OsStr>) {
-        e.str(name);
-        e.option(value.as_ref(), |e, value| e.bytes(&native::bytes(value)));
-    }
+/// The digest of the exact value of a variable, for an [`Observed`] set.
+pub(crate) fn variable(value: &OsStr) -> B3 {
+    B3::of(&native::bytes(value))
 }
 
 /// The workspace ID of the project rooted at `root`: the first 16 bytes of the digest of its real path, in hex. Each

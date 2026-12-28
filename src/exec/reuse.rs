@@ -357,12 +357,12 @@ pub(super) struct Environment {
     root: PathBuf,
     workspace: Arc<str>,
     temporary: PathBuf,
-    whole: OnceCell<OsString>,
+    whole: OnceCell<B3>,
     noted: Cell<bool>,
     named: RefCell<Variables>,
 }
 
-type Variables = FastMap<String, Option<OsString>>;
+type Variables = FastMap<String, Option<B3>>;
 
 impl Environment {
     pub(super) fn new(exec: &Exec<'_>) -> Self {
@@ -415,10 +415,8 @@ impl Inputs<'_> {
             )
     }
 
-    fn whole(&self) -> &OsStr {
-        self.environment
-            .whole
-            .get_or_init(|| block(self.entries()).hex().digits(64).into())
+    fn whole(&self) -> B3 {
+        *self.environment.whole.get_or_init(|| block(self.entries()))
     }
 
     /// Bind each fingerprint to its name and workspace. A note also binds it to its complete environment.
@@ -431,19 +429,17 @@ impl Inputs<'_> {
         key.finish()
     }
 
-    fn named<'a>(&self, name: &str, known: &'a mut Variables) -> Option<&'a OsStr> {
+    fn named(&self, name: &str, known: &mut Variables) -> Option<B3> {
         if !known.contains_key(name) {
-            let digest = self
-                .variable(name)
-                .map(|value| self.fingerprint("", name, value).hex().digits(64).into());
+            let digest = self.variable(name).map(|value| self.fingerprint("", name, value));
             known.insert(name.to_owned(), digest);
         }
-        known[name].as_deref()
+        known[name]
     }
 
-    fn values(&self, trace: &mut trace::Trace) -> Vec<(String, Option<OsString>)> {
+    fn values(&self, trace: &mut trace::Trace) -> Vec<(String, Option<B3>)> {
         if trace.asked.environ {
-            return vec![(String::new(), Some(self.whole().to_owned()))];
+            return vec![(String::new(), Some(self.whole()))];
         }
         let mut known = self.environment.named.borrow_mut();
         let mut values: Vec<_> = trace
@@ -451,7 +447,7 @@ impl Inputs<'_> {
             .drain()
             .filter(|name| !name.is_empty() && !same_variable(name, "RUSTC_WRAPPER"))
             .map(|name| {
-                let value = self.named(&name, &mut known).map(OsStr::to_owned);
+                let value = self.named(&name, &mut known);
                 (name, value)
             })
             .collect();
@@ -461,7 +457,8 @@ impl Inputs<'_> {
 
     /// One optional note per environment, outside every case record. The store checks its key and checksum.
     fn note(&self) -> Option<(String, Vec<u8>)> {
-        let digest = self.whole().to_str()?;
+        let digest = self.whole().hex();
+        let digest = digest.digits(64);
         let entries = self
             .entries()
             .map(|(name, value)| Some((name.to_str()?, value)))
@@ -476,8 +473,9 @@ impl Inputs<'_> {
     }
 
     /// Only a proven miss reaches this comparison. No missing or damaged note changes the verdict.
-    async fn changes(&self, runtime: &rt::Context, store: &Store, old: &OsStr) -> Option<Arc<Changes>> {
-        let digest = old.to_str()?;
+    async fn changes(&self, runtime: &rt::Context, store: &Store, old: B3) -> Option<Arc<Changes>> {
+        let digest = old.hex();
+        let digest = digest.digits(64);
         let key = format!("{} {digest}", self.environment.workspace);
         let store = store.clone();
         let bytes = runtime
@@ -519,7 +517,7 @@ impl Inputs<'_> {
         let mut miss = None;
         for (name, old) in &observed.env {
             let value = self.named(name, &mut known);
-            if value != old.as_deref() {
+            if value != *old {
                 let (_, [added, removed, changed]) = miss.get_or_insert_with(|| (name, Changes::default()));
                 match (old, value) {
                     (None, _) => added.push(name.clone()),
@@ -610,7 +608,7 @@ impl Inputs<'_> {
         let read = move |(key, first, timeout)| saved(&held, &workspace, key, first, timeout);
         let mut records = each_read((runtime, "records"), keys, read).await.into_iter();
         // Reject a changed launch before collecting any paths. Other records may still need the same paths.
-        let mut misses = FastMap::<OsString, Vec<usize>>::default();
+        let mut misses = FastMap::<B3, Vec<usize>>::default();
         let mut saved: Vec<_> = checks
             .into_iter()
             .enumerate()
@@ -622,13 +620,13 @@ impl Inputs<'_> {
                         Decision::miss(Reason::Context, Some(why.0), None)
                     });
                 }
-                let (origin, mut observed, reason) = records.next().expect("one read per history key")?;
-                if let [(name, old)] = observed.env.as_mut_slice()
+                let (origin, observed, reason) = records.next().expect("one read per history key")?;
+                if let [(name, old)] = observed.env.as_slice()
                     && name == ENVIRONMENT
                 {
-                    if old.as_deref() != Some(self.whole()) {
+                    if *old != Some(self.whole()) {
                         if check.explain
-                            && let Some(old) = old.take()
+                            && let Some(old) = *old
                         {
                             misses.entry(old).or_default().push(at);
                         }
@@ -641,7 +639,7 @@ impl Inputs<'_> {
             })
             .collect();
         for (old, indices) in misses {
-            if let Some(changes) = self.changes(runtime, store, &old).await {
+            if let Some(changes) = self.changes(runtime, store, old).await {
                 for at in indices {
                     if let Err(miss) = &mut saved[at] {
                         miss.changes = Some(Arc::clone(&changes));
@@ -818,9 +816,7 @@ pub(super) fn differences(was: &Observed, now: &Observed) -> Vec<String> {
     let paths: FastMap<(&OsStr, Look), Option<B3>> = (now.paths.iter())
         .map(|(name, look, digest)| ((name.as_os_str(), *look), *digest))
         .collect();
-    let variables: FastMap<&str, Option<&OsStr>> = (now.env.iter())
-        .map(|(name, value)| (name.as_str(), value.as_deref()))
-        .collect();
+    let variables: FastMap<&str, Option<B3>> = (now.env.iter()).map(|(name, value)| (name.as_str(), *value)).collect();
     let changed = (was.paths.iter()).filter_map(|(name, look, digest)| {
         let now = paths.get(&(name.as_os_str(), *look))?;
         let name = name.to_string_lossy();
@@ -832,7 +828,7 @@ pub(super) fn differences(was: &Observed, now: &Observed) -> Vec<String> {
     });
     let set = (was.env.iter()).filter_map(|(name, value)| {
         let now = variables.get(name.as_str())?;
-        (*now != value.as_deref()).then(|| match name.as_str() {
+        (now != value).then(|| match name.as_str() {
             ENVIRONMENT => "the environment".to_owned(),
             name => format!("the variable `{name}`"),
         })

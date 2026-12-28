@@ -254,6 +254,35 @@ fn a_build_that_passes_names_each_withheld_shell_variable() {
     assert_eq!(given, ("fast told macro crate".to_owned(), Vec::new()));
 }
 
+/// Contract (the record of a step): the store holds the name of each shell variable that a step asked for, and no value.
+/// Catches a secret of the shell that stays on disk after the build, in the result of a script and in the state of the
+/// workspace. Oracle: the length that the script prints, by hand, shows that it got the value. The value itself, in the
+/// bytes of each file of the store.
+#[test]
+fn no_file_of_the_store_holds_the_value_of_a_shell_variable() {
+    let scratch = Scratch::new("kept-value");
+    let script = "fn main() {\n    println!(\"cargo::rerun-if-env-changed=APP_LABEL\");\n    \
+                  println!(\"cargo::rustc-env=LENGTH={}\", std::env::var(\"APP_LABEL\").unwrap().len());\n}\n";
+    scratch.write("app/build.rs", script);
+    scratch.write("app/src/main.rs", "fn main() { println!(\"{}\", env!(\"LENGTH\")); }\n");
+    let value = "a value of one shell only";
+    let ran = scratch.command(&["run"]).env("APP_LABEL", value).output().unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    assert_eq!(printed.trim_end(), "25", "{}", String::from_utf8_lossy(&ran.stderr));
+    let (mut dirs, mut holders) = (vec![scratch.0.join("store")], Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                dirs.push(path);
+            } else if String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).contains(value) {
+                holders.push(path);
+            }
+        }
+    }
+    assert_eq!(holders, Vec::<PathBuf>::new());
+}
+
 /// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
 /// `USERPROFILE` on Windows, and the homes of Cargo and rustup, as below Cargo. They are the defaults when the host sets
 /// none, as rustup gives them to Cargo, so a build below Cargo reuses each result of a shell. Catches a script that

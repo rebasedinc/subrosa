@@ -23,7 +23,8 @@ use crate::{
     engine::{
         Cx, Failure, Mark, Moment, Query,
         inputs::{
-            Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes, kind_value,
+            Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Shell, Tree, Writes,
+            kind_value,
         },
     },
     evidence::collected::Collected,
@@ -247,6 +248,11 @@ impl Compiler {
 
 /// The exact value of a variable that an action gets, or `None` when it is unset.
 pub(super) type Value = Option<OsString>;
+
+/// The digest that an observed set holds for the value `value`.
+pub(super) fn keyed(value: &Value) -> Option<B3> {
+    value.as_deref().map(store::variable)
+}
 
 /// The digest now of the path `name` below `root`, which a run observed as `look`: its content, its
 /// tree, its entries, its kind, its rights, the program that a search of `PATH` finds, the SDK that `xcrun` finds, or
@@ -801,7 +807,7 @@ impl Persist for Recalled {
 }
 
 /// The digest of the values `env` of the variables of an observed set, which a recall compares ([`Recalled`]).
-fn values(env: Vec<(String, Value)>) -> B3 {
+fn values(env: Vec<(String, Option<B3>)>) -> B3 {
     Observed { paths: Vec::new(), env }.digest()
 }
 
@@ -1079,7 +1085,7 @@ impl Exec<'_> {
         cx: &mut Cx<'_>,
         recall: &<Recall as Query>::Key,
         (done, key, tree): (&Done, B3, B3),
-        (names, env): (&[String], Vec<(String, Value)>),
+        (names, env): (&[String], Vec<(String, Option<B3>)>),
         since: Mark,
     ) -> Result<(), Failure> {
         // A rejected check replays its diagnostic record. Only successful actions can enter build history.
@@ -1266,7 +1272,7 @@ impl Exec<'_> {
             invocation,
             prediction,
             sets,
-            mut checked,
+            checked,
         } = match earlier {
             Ok(reused) => return Ok(Ok(reused.done)),
             Err(keyed) => keyed,
@@ -1386,9 +1392,13 @@ impl Exec<'_> {
         };
         // A script gets the values that keyed its newest set. The host and project already supply their own.
         let mut declared = Vec::new();
-        if let (true, Some(newest)) = (self.lowering.unit(index).1, checked.first_mut()) {
-            let values = newest.env.drain(..).filter(|(name, _)| self.given(name).is_none());
-            declared.extend(values.filter_map(|(name, value)| Some((name, value?))));
+        if let (true, Some(newest)) = (self.lowering.unit(index).1, checked.first()) {
+            let names = newest
+                .env
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| self.given(name).is_none());
+            declared.extend(names.filter_map(|name| Some((name.clone(), cx.shell(name)?))));
         }
         let store = self.store.clone();
         let dir = cx
@@ -1987,7 +1997,12 @@ impl Exec<'_> {
     }
 
     /// Each of the variables `names` that action `index` gets now, with its value now ([`Exec::current`]).
-    async fn env_now(&self, cx: &mut Cx<'_>, index: usize, names: &[String]) -> Result<Vec<(String, Value)>, Failure> {
+    async fn env_now(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        names: &[String],
+    ) -> Result<Vec<(String, Option<B3>)>, Failure> {
         let mut env = Vec::with_capacity(names.len());
         let mut unkeyed = None;
         for name in names {
@@ -2001,7 +2016,7 @@ impl Exec<'_> {
         Ok(env)
     }
 
-    /// The value of the variable `name` that action `index` gets now, when subrosa gives it now. Host and Xcode tool
+    /// The digest of the variable `name` that action `index` gets now, when subrosa gives it now. Host and Xcode tool
     /// variables, and each build-script declaration, take their current values. Compile variables that name worktree
     /// paths take their current values, so another worktree recompiles a crate that embeds one with
     /// `env!("CARGO_MANIFEST_DIR")`. `CARGO_PRIMARY_PACKAGE`, which the invocation does not key, has its value for the
@@ -2014,18 +2029,18 @@ impl Exec<'_> {
         index: usize,
         name: &String,
         unkeyed: &mut Option<UnkeyedEnv>,
-    ) -> Result<Option<Value>, Failure> {
+    ) -> Result<Option<Option<B3>>, Failure> {
         let tool = || super::link::xcode_var(&self.xcode_vars(index), name);
         if let Some(given) = self.given(name).or_else(tool) {
-            return Ok(Some(given));
+            return Ok(Some(keyed(&given)));
         }
         if self.lowering.unit(index).1 {
-            return Ok(Some((*cx.get::<EnvOs>(name).await?).clone()));
+            return Ok(Some(*cx.get::<Shell>(name).await?));
         }
         let unkeyed = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
         let now =
             (unkeyed.paths.iter().chain(&unkeyed.selected)).find(|(known, _)| process::same_variable(known, name));
-        Ok(now.map(|(_, now)| now.clone()))
+        Ok(now.map(|(_, now)| keyed(now)))
     }
 
     /// Whether the process of action `index` gets a path of the worktree: in a variable of its invocation, or in an
@@ -3836,17 +3851,17 @@ impl Exec<'_> {
         self.checkout.get_or_init(|| top).clone()
     }
 
-    /// Host and Xcode tool variables read by action `index` among `variables`, with their received values, and each
+    /// Host and Xcode tool variables read by action `index` among `variables`, with their received digests, and each
     /// variable that its invocation does not key at all, such as `CARGO_PRIMARY_PACKAGE` that a proc macro reads.
     /// Excludes names in `env` and names the trace does not key.
     pub(super) fn variables(
         &self,
         index: usize,
         variables: &FastSet<String>,
-        env: &[(String, Value)],
-    ) -> Vec<(String, Value)> {
+        env: &[(String, Option<B3>)],
+    ) -> Vec<(String, Option<B3>)> {
         let (mut unkeyed, tools) = (None, self.xcode_vars(index));
-        let mut read: Vec<(String, Value)> = (variables.iter())
+        let mut read: Vec<(String, Option<B3>)> = (variables.iter())
             .filter(|name| trace::keyed(name) && env.iter().all(|(known, _)| known != *name))
             .filter_map(|name| {
                 let tool = || super::link::xcode_var(&tools, name);
@@ -3854,7 +3869,7 @@ impl Exec<'_> {
                     let unkeyed: &UnkeyedEnv = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
                     Some(unkeyed.selected.iter().find(|(known, _)| known == name)?.1.clone())
                 };
-                Some((name.clone(), self.given(name).or_else(tool).or_else(selected)?))
+                Some((name.clone(), keyed(&self.given(name).or_else(tool).or_else(selected)?)))
             })
             .collect();
         read.sort();
@@ -3865,7 +3880,7 @@ impl Exec<'_> {
     /// passed action `index` read each one and did not get it.
     pub(super) fn withhold<'n>(&self, cx: &Cx<'_>, index: usize, read: impl Iterator<Item = &'n String>) {
         let mut withheld = self.withheld.borrow_mut();
-        for name in read.filter(|name| trace::keyed(name) && !super::session(name) && cx.has_variable(name)) {
+        for name in read.filter(|name| trace::keyed(name) && !super::session(name) && cx.shell(name).is_some()) {
             withheld.entry(name.clone()).or_insert(index);
         }
     }

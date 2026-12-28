@@ -727,10 +727,10 @@ impl From<FastMap<String, String>> for Variables {
 }
 
 impl Cx<'_> {
-    /// Whether the caller supplied `name`. No result reads it: it only explains a read of a process.
-    pub(crate) fn has_variable(&self, name: &str) -> bool {
-        let env = &self.engine.env;
-        var(&env.vars, name).is_some() || env.refused(name).is_some()
+    /// The exact value of the shell variable `name`, with no input. A caller that lets the value reach a result reads its
+    /// [`Shell`] too.
+    pub(crate) fn shell(&self, name: &str) -> Option<OsString> {
+        self.engine.env.exact(name)
     }
 }
 
@@ -768,6 +768,22 @@ impl Query for EnvOs {
 
     async fn compute(cx: &mut Cx<'_>, name: &String) -> Result<Option<OsString>, Failure> {
         Ok(cx.engine.env.exact(name))
+    }
+}
+
+/// The digest of the exact value of a shell variable that the code of a build asks for by its name. The value can be a
+/// secret, so no saved state holds it: `Cx::shell` gives it to the process that asks.
+#[derive(Debug)]
+pub struct Shell;
+
+impl Query for Shell {
+    const NAME: &'static str = "Shell";
+    const INPUT: bool = true;
+    type Key = String;
+    type Value = Option<B3>;
+
+    async fn compute(cx: &mut Cx<'_>, name: &String) -> Result<Option<B3>, Failure> {
+        Ok(cx.shell(name).as_deref().map(crate::store::variable))
     }
 }
 

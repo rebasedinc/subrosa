@@ -287,7 +287,7 @@ struct PendingFailure {
 /// Reports names that a build script, a proc macro, or `env!` read without receiving a value.
 pub(super) fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
     let names: BTreeSet<_> = (missing.iter())
-        .filter(|name| cx.has_variable(name))
+        .filter(|name| cx.shell(name).is_some())
         .map(|name| format!("`{}`", name.escape_debug()))
         .collect();
     let names: Vec<_> = names.into_iter().take(trace::REFUSED).collect();

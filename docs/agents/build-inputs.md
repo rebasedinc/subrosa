@@ -25,7 +25,9 @@ Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, 
 
 Native commands can write under `target/` and use the machine store.
 Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
-Build scripts and programs can write elsewhere. Treat their output as data.
+Programs and the build scripts of the workspace can write elsewhere. Treat their output as data.
+The build script of a registry or git package writes only its package, `OUT_DIR` and its temporary directory.
+When it keeps a cache below `HOME`, it gets a `HOME` of its own in the store. That cache serves each checkout of the machine.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.
@@ -54,6 +56,7 @@ Equal inputs give equal bytes, so a build script gets no time and no random orde
 | `SR4037` error | The shell asks for a check that the run does not make, such as `RUSTFLAGS="-D warnings"`. Use the option or the manifest text of its `help`. Unset the variable only when nobody needs the check. |
 | `SR4004` warning | The named variables add no check. Unset them. |
 | `SR5086` warning | A dependency or a procedural macro asked for a credential of the shell, such as `API_TOKEN`, and got no value. Each build repeats the warning. Ask the user before you permit it with the `--set` of its `help`. Write no secret in `[env]`. |
+| `SR5087` warning | The build script of a dependency passed after the system refused its write. When a later step misses the named file, give the script another path through a variable that it reads, in the root `[env]`. |
 
 For a Windows GNU x64 or gnullvm x64 or ARM64 cross-link, managed Rust supplies `rust-mingw` and `rust-lld`.
 An explicit linker takes precedence for plain triples. A glibc suffix conflicts with a linker override (`SR4031`). MSVC cross-links need `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::action::{Exec, Failed, Miss, Seen};
+use super::action::{self, Exec, Failed, Miss, Seen};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
@@ -160,7 +160,8 @@ impl Exec<'_> {
     }
 
     /// What the run of action `index` in `miss` observed and said, from `result`, what its process gave, or `None` when it
-    /// must start again: it lacks a variable of the shell ([`Exec::lacks`]) or a source ([`Exec::lacks_sources`]).
+    /// must start again: it lacks a variable of the shell ([`Exec::lacks`]), a source ([`Exec::lacks_sources`]), or a home
+    /// of its own ([`Exec::homeless`]).
     pub(super) async fn ran(
         &self,
         cx: &mut Cx<'_>,
@@ -182,7 +183,12 @@ impl Exec<'_> {
             return Ok(None);
         }
         let declared = env_changed(&directives);
-        let trace = self.trace(cx, index, miss, &[]).await?;
+        let mut trace = self.trace(cx, index, miss, &[]).await?;
+        let refused_writes = (trace.as_mut()).map_or_else(Vec::new, |trace| std::mem::take(&mut trace.refused));
+        let refused_writes = action::refused(refused_writes, &miss.rule.0, &miss.rule.1);
+        if self.homeless(index, miss, &refused_writes) {
+            return Ok(None);
+        }
         // The run is a program of the project, so it keys each variable that it gets, read by name or not.
         let read = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
         let env = (self.variables(cx, (index, miss), &declared, trace.as_ref(), read)).await?;
@@ -203,6 +209,18 @@ impl Exec<'_> {
                 said.facts = true;
                 said.warnings.push(Reported::native_warning(&diagnostic));
             }
+        }
+        if let Some(refusal) = self.refusal(index, &refused_writes) {
+            let at = self.lowering.unit(index).0;
+            let package = self.names.read().text(self.units.units[at].package).to_owned();
+            let warning = format!("the build script of `{package}` passed, but {refusal}");
+            let warning = Diagnostic::warning("SR5087", warning)
+                .note(format!(
+                    "`{package}` is a dependency: {}",
+                    self.units.path(&self.names.read(), at)
+                ))
+                .help("when a later step misses the file, this write is the cause");
+            said.warnings.push(Reported::native_warning(&warning));
         }
         let named = !declared.is_empty();
         let seen = (self.observe_run(cx, index, miss, (&said, named, env), trace)).await?;
@@ -257,7 +275,7 @@ impl Exec<'_> {
             .map(|directives| env_changed(&directives))
             .unwrap_or_default();
         let asked = (declared.iter().map(|name| (name, false))).chain(missing.iter().map(|(name, late)| (name, *late)));
-        if self.lacks(cx, index, asked) || self.lacks_sources(index, miss) {
+        if self.lacks(cx, index, asked) || self.lacks_sources(index, miss) || self.homeless(index, miss, refused) {
             return Ok(None);
         }
         self.run_failed(cx, index, &result, refused).await.map(Some)

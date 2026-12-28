@@ -10,6 +10,7 @@ mod doc;
 mod editor;
 mod feed;
 mod fmt;
+mod home;
 mod layout;
 mod library;
 mod link;
@@ -1052,6 +1053,7 @@ async fn scope<'p>(
         writable: std::cell::OnceCell::new(),
         unruled: std::cell::Cell::new(false),
         wanted: Default::default(),
+        homes: Default::default(),
         spent: FastMap::default(),
         withheld: Default::default(),
         complete: Default::default(),

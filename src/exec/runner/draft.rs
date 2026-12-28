@@ -82,8 +82,9 @@ impl Draft {
         let (budget, writes, keeps) = (runtime.buffers().clone(), spec.writes.clone(), spec.keeps.clone());
         let read = move || {
             let paths = trace::refused(&prefix, false, &budget, |_, _| {});
-            let ruled = action::refused(&paths, &writes, &keeps);
-            (ruled.into_iter().next(), paths.len() == trace::REFUSED)
+            let more = paths.len() == trace::REFUSED;
+            let refused = action::refused(paths, &writes, &keeps);
+            (refused.first().map(|path| action::resolved(path)), more)
         };
         let message = match runtime.read_trace(read).await {
             (Some(path), _) => format!("a run of {} could not write `{}`", self.unit, path.display()),

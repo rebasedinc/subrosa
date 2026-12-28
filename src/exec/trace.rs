@@ -683,6 +683,8 @@ pub(super) struct Trace {
     /// Each path outside the store and the sysroot that a process wrote, created, renamed, or removed, relative to the
     /// root with `/` or absolute.
     pub(super) written: Vec<OsString>,
+    /// Each path whose write the host refused, as the process named it, at most [`REFUSED`].
+    pub(super) refused: Vec<PathBuf>,
     /// Each input that a process linked, which is a name of `paths`.
     pub(super) linked: Vec<OsString>,
     /// Each variable that a process read.
@@ -1211,10 +1213,13 @@ pub(super) fn read(
                 Event::Written(path, _)
                     if (skipped.iter()).any(|dir| after(path, dir.trim_end_matches('/').as_bytes()) == Some(b"")) => {}
                 Event::RefusedWrite(path) => {
-                    if seen.first(b'V', path)
-                        && let Some(events) = &mut seen.delegated
-                    {
-                        put(events, b'V', path);
+                    if seen.first(b'V', path) {
+                        if let Some(events) = &mut seen.delegated {
+                            put(events, b'V', path);
+                        }
+                        if seen.refused.len() < REFUSED {
+                            seen.refused.extend(native::name(path).map(|path| PathBuf::from(&*path)));
+                        }
                     }
                     // A generator can handle a failed write. Its exit status cannot establish a verdict for the draft.
                     // The lock of the index is optional for a Git that only reads, such as `git describe --dirty`.
@@ -1222,7 +1227,7 @@ pub(super) fn read(
                         && refused.is_none()
                         && let Some(path) = seen.exact(path)
                         && !path.ends_with("index.lock")
-                        && !super::action::refused(std::slice::from_ref(&path), writes, keeps).is_empty()
+                        && !super::action::refused(vec![path.clone()], writes, keeps).is_empty()
                     {
                         **refused = Some(
                             Diagnostic::error(
@@ -1620,6 +1625,8 @@ struct Seen {
     outside: Vec<(String, PathBuf)>,
     /// Each open of a file to read it and to change it: the path, what the open gave of the file, and the program.
     updates: Vec<(PathBuf, trace::Held, String)>,
+    /// As in [`Trace::refused`].
+    refused: Vec<PathBuf>,
     /// Each path that a process linked: an input whose change time the run moved.
     linked: FastSet<PathBuf>,
     variables: FastSet<String>,
@@ -2595,6 +2602,7 @@ impl Seen {
             .map(|path| name(place, path))
             .collect();
         let trace = Trace {
+            refused: self.refused,
             process: self.process,
             paths: paths.into_iter().collect(),
             written,

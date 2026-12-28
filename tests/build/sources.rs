@@ -3796,6 +3796,64 @@ fn a_dependency_build_script_writes_no_other_package_of_its_tree() {
     assert!(stderr.contains(&note), "{stderr}");
 }
 
+/// Contract (the write rule, a script that passes with Cargo): a build script of a dependency that keeps a cache below the
+/// home of the user gets a home of its own in its output, where it finds each entry of the real one. `ort-sys` keeps ONNX
+/// Runtime below `~/.cache` so, and names that directory to the linker also when its write there failed. The home of the
+/// user stays as it was, and the output holds the cache. So another checkout runs no script, and `sr store verify`
+/// passes. A file of the home that the script read is an input, also when it read it through its own home.
+///
+/// Catches a refused write that the script ignores, so a later step fails with no cause. Catches a result that serves one
+/// checkout, a cache in the home, and an edit of the settings that no run takes. Oracle: the fixture by hand. The
+/// program prints the word of the cache, which the script took from `~/.settings`. `.cache` of the home is a link, as on
+/// a machine with a small home.
+#[cfg(unix)]
+#[test]
+fn a_dependency_build_script_keeps_its_cache_in_a_home_of_its_own() {
+    let scratch = Scratch::new("script-home");
+    let script = r#"use std::{env, fs, path::PathBuf};
+
+fn main() {
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let word = fs::read_to_string(home.join(".settings")).unwrap();
+    let cache = home.join(".cache/words/1.0");
+    let made = fs::create_dir_all(&cache).map_or_else(|_| env::var_os("OUT_DIR").unwrap().into(), |()| cache.clone());
+    fs::write(made.join("word.txt"), word).unwrap();
+    println!("cargo:rustc-env=WORD={}", cache.join("word.txt").display());
+}
+"#;
+    let lib = "pub const WORD: &str = include_str!(env!(\"WORD\"));\n";
+    let (url, _) = scripted(&scratch, &[("words", script, &[("src/lib.rs", lib)])]);
+    let dep = format!("words = {{ git = \"{url}\", branch = \"main\" }}\n");
+    scratch.write(
+        "app/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\n{dep}"),
+    );
+    scratch.write("app/src/main.rs", "fn main() {\n    print!(\"{}\", words::WORD);\n}\n");
+    let [home, large] = ["home", "large"].map(|name| scratch.0.with_extension(name));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&large).unwrap();
+    fs::write(home.join(".settings"), "one").unwrap();
+    std::os::unix::fs::symlink(&large, home.join(".cache")).unwrap();
+    let two = scratch.0.join("two");
+    let trace = scratch.0.with_extension("trace.json");
+    let run = |dir: &Path| {
+        let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "run"]);
+        let ran = command.current_dir(dir).env("HOME", &home).output().unwrap();
+        let (stdout, stderr) = [ran.stdout, ran.stderr].map(|text| String::from_utf8(text).unwrap()).into();
+        assert_eq!(ran.status.code(), Some(0), "{stderr}");
+        assert!(!stderr.contains("warning"), "{stderr}");
+        (stdout, script_runs(&trace))
+    };
+    assert_eq!(run(&scratch.0).0, "one");
+    assert!(super::entries(&large).is_empty());
+    super::store::copy_workspace(&scratch, &two, &["app/src/main.rs", "subrosa.lock"]);
+    assert_eq!(run(&two), ("one".to_owned(), 0));
+    fs::write(home.join(".settings"), "two").unwrap();
+    assert_eq!(run(&scratch.0).0, "two");
+    fs::remove_file(&trace).unwrap();
+    assert_eq!(scratch.sr(&["store", "verify"]).status.code(), Some(0));
+}
+
 /// Contract (the write rule): the `xcrun` that a build script of a dependency starts answers with no error, as under
 /// Cargo, and no other dependency chooses its answers. `xcrun` adds each new answer to a cache in the temporary directory
 /// of the user, which no `TMPDIR` moves and which the rule keeps read-only. So each script gets its own cache.
@@ -3973,11 +4031,13 @@ pub fn asset(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     passed(&["store", "verify"]);
 }
 
-/// Contract (the write rule, SR5078): each command that runs the code of a dependency either keeps the write rule or
-/// tells one time that this host keeps none. Catches a host with no rule that tells nothing, a warning for each action,
-/// and a warning on a host that keeps the rule. Oracle: the fixture by hand. The build scripts of `one` and `two` each
-/// try a write into `sibling`, the next package of their repository, and pass. The files in the store show whether the
-/// kernel refused the writes. A Linux kernel refuses them from Landlock of ABI 2, and each other host refuses them.
+/// Contract (the write rule, SR5078, SR5087): each command that runs the code of a dependency either keeps the write rule
+/// or tells one time that this host keeps none. A script that passes after a refused write names it, because a later step
+/// can miss the file. Catches a host with no rule that tells nothing, a warning for each action, and a warning on a host
+/// that keeps the rule. Catches a refused write that only a failed script tells. Oracle: the fixture by hand. The build
+/// scripts of `one` and `two` each try a write into `sibling`, the next package of their repository, and pass. The files
+/// in the store show whether the kernel refused the writes. A Linux kernel refuses them from Landlock of ABI 2, and each
+/// other host refuses them.
 #[test]
 fn a_build_keeps_the_write_rule_or_tells_one_time_that_the_host_has_none() {
     let scratch = Scratch::new("script-unruled");
@@ -4010,6 +4070,16 @@ fn a_build_keeps_the_write_rule_or_tells_one_time_that_the_host_has_none() {
         .count();
     let expected = if wrote[0] { (1, [true; 2]) } else { (0, [false; 2]) };
     assert_eq!((told, wrote), expected, "{stderr}");
+    let sibling = real(&sibling);
+    let named = ["one", "two"].map(|name| {
+        let file = sibling.join(format!("{name}.rs"));
+        let told = format!(
+            "warning[SR5087]: the build script of `{name}` passed, but the write rule refused its write of `{}`",
+            file.display()
+        );
+        stderr.matches(&told).count()
+    });
+    assert_eq!(named, wrote.map(|wrote| usize::from(!wrote)), "{stderr}");
 }
 
 /// The real path of `path`, in the form that a diagnostic names: on Windows with no `\\?\` before it.

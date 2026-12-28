@@ -178,6 +178,8 @@ pub(super) struct Exec<'p> {
     pub(super) unruled: Cell<bool>,
     /// The variables of the shell that each action gets at its start ([`Exec::declared`]).
     pub(super) wanted: RefCell<FastMap<usize, BTreeSet<String>>>,
+    /// What the run of each build script writes below a directory of the shell ([`Exec::homeless`]).
+    pub(super) homes: RefCell<FastMap<usize, super::home::Homes>>,
     /// The microseconds that the runs of each build script took in this build ([`Exec::lacked`]).
     pub(super) spent: FastMap<usize, u64>,
     /// Each package whose code asked for a credential of the shell in this build, with that name (SR5086).
@@ -444,6 +446,9 @@ pub(super) struct Miss {
     /// The notes of the compilers of this run of a build script, and their place when it ends well (`programs.rs`).
     #[cfg(target_os = "linux")]
     pub(super) programs: Option<[PathBuf; 2]>,
+    /// The write rule of the run of a build script of a dependency: what it may write, and what the rule keeps
+    /// ([`refused`]).
+    pub(super) rule: (Vec<PathBuf>, Vec<PathBuf>),
     /// Both the editor and the compiler trace must verify the same protected read.
     #[cfg(windows)]
     pub(super) draft: Option<Arc<process::DraftSource>>,
@@ -1454,6 +1459,7 @@ impl Exec<'_> {
                 trace: None,
                 #[cfg(target_os = "linux")]
                 programs: None,
+                rule: Default::default(),
                 #[cfg(windows)]
                 draft: None,
                 workspace: self.workspace.clone(),
@@ -2652,14 +2658,16 @@ impl Exec<'_> {
     /// ([`ProcessSpec::writes`]): the output directory, the incremental slot of a compile, the temporary directory and
     /// the reports of the operation, the private directory of the machine admission, and the devices. So no process
     /// writes the store beside them, also through a link. A unit of the workspace also writes the workspace, but no
-    /// store below it ([`beside`]).
+    /// store below it ([`super::home::beside`]).
     fn writes(&self, unit: usize, miss: &Miss) -> Vec<PathBuf> {
         let (each, workspace) = self.writable.get_or_init(|| {
             let mut each: Vec<PathBuf> = crate::sys::rt::process_namespace().into_iter().collect();
             if cfg!(unix) {
                 each.push(PathBuf::from("/dev"));
             }
-            (each, beside(&self.root, self.store.root()))
+            let [root, store] = [&self.root, self.store.root()]
+                .map(|dir| crate::sys::fs::real(dir).unwrap_or_else(|_| dir.to_path_buf()));
+            (each, super::home::beside(&root, &[store]))
         });
         let mut writes = vec![
             self.store.path(&miss.dir),
@@ -2736,7 +2744,10 @@ impl Exec<'_> {
     /// `refused` ([`Ran::refused`]): the paths, and what the rule lets the action write. `None` with no path. The note of
     /// a compile follows the name of its crate.
     pub(super) fn refusal(&self, index: usize, refused: &[PathBuf]) -> Option<String> {
-        let paths: Vec<String> = refused.iter().map(|path| format!("`{}`", path.display())).collect();
+        let paths: Vec<String> = refused
+            .iter()
+            .map(|path| format!("`{}`", resolved(path).display()))
+            .collect();
         if paths.is_empty() {
             return None;
         }
@@ -2790,11 +2801,11 @@ impl Exec<'_> {
         Some(process::Own { top, from, to })
     }
 
-    /// Whether a real path of `refused` is in the `OUT_DIR` that the build script of action or doc step `index` left.
+    /// Whether a path of `refused` is in the `OUT_DIR` that the build script of action or doc step `index` left.
     pub(super) fn writes_out_dir(&self, index: usize, refused: &[PathBuf]) -> bool {
         let own = self.own_out_dir(&self.names.read(), self.lowering.unit(index).0, Path::new(""));
         own.and_then(|own| crate::sys::fs::real(&own.from).ok())
-            .is_some_and(|left| refused.iter().any(|path| path.starts_with(&left)))
+            .is_some_and(|left| refused.iter().any(|path| resolved(path).starts_with(&left)))
     }
 
     /// The ID of the unit of action `index`, and whether the action runs its build script.
@@ -2981,6 +2992,7 @@ impl Exec<'_> {
             }
         }
         env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
+        let homes = self.homes(index, miss, &mut env);
         self.loader(index, &mut env);
         if observe_loader {
             // Only rustc loads the backend. Rustc reports loader logs from the linker as warnings.
@@ -3128,6 +3140,9 @@ impl Exec<'_> {
         let candidate = candidate.map(|candidate| (candidate, writes.clone()));
         // A compile-fail case fails by its contract, so it reads no trace for that.
         let rule = (self.rule(index, miss, &writes, &keeps)).filter(|_| !self.ui(index) && (run || !writes.is_empty()));
+        if let Some(rule) = rule.as_ref().filter(|_| run && self.others(index)) {
+            miss.rule = (rule.writes.clone(), rule.kept.clone());
+        }
         let output = miss
             .slot
             .as_ref()
@@ -3206,6 +3221,10 @@ impl Exec<'_> {
                         }
                         crate::sys::fs::tag(&top).at(&top)
                     };
+                    runtime.blocking(0, make).await?;
+                }
+                if !homes.is_empty() {
+                    let make = move || homes.iter().try_for_each(super::home::Home::make);
                     runtime.blocking(0, make).await?;
                 }
                 if let Some(proof) = proof {
@@ -4349,28 +4368,6 @@ pub(super) fn argument_file(operation: &Operation, args: &mut Vec<OsString>) -> 
     Some((path, text))
 }
 
-/// The entries at or below `root` that hold no path of the store at `store`: `root` itself when the store is not below
-/// it, else each other entry of each directory from `root` down to the store. Both take their real paths. An entry that
-/// a directory of that walk gains later is in none of them, and a directory that does not list gives none.
-fn beside(root: &Path, store: &Path) -> Vec<PathBuf> {
-    let real = |path: &Path| crate::sys::fs::real(path).unwrap_or_else(|_| path.to_path_buf());
-    let (root, store) = (real(root), real(store));
-    let Ok(below) = store.strip_prefix(&root) else {
-        return vec![root];
-    };
-    let (mut entries, mut dir) = (Vec::new(), root.clone());
-    for level in below.components() {
-        let listed = std::fs::read_dir(&dir).into_iter().flatten().flatten();
-        entries.extend(
-            listed
-                .filter(|entry| entry.file_name() != level.as_os_str())
-                .map(|entry| entry.path()),
-        );
-        dir.push(level);
-    }
-    entries
-}
-
 /// Whether the compile whose output directory is `dir` ran on its own copy of `OUT_DIR` ([`Exec::own`]). It blocks.
 fn owns(store: &Store, dir: &str) -> bool {
     store.path(dir).join(OWN).is_dir()
@@ -4421,34 +4418,35 @@ impl Rule {
                     missing.insert(name.to_owned(), late);
                 }
             });
-            let paths = if rule.writes.is_empty() || !process::contains() {
-                Vec::new()
-            } else {
-                refused(&paths, &rule.writes, &rule.kept)
-            };
-            (paths, missing.into_iter().collect())
+            (refused(paths, &rule.writes, &rule.kept), missing.into_iter().collect())
         };
         runtime.read_trace(read).await
     }
 }
 
-/// The real path of each path of `paths` below no directory of `writes`, which the write rule of an action lets it write
-/// ([`ProcessSpec::writes`]): the kernel refused its write for the rule. The rights of a path below them refused it. A
-/// rule that keeps only the directories of `kept`, as that of Windows keeps the store and that of a draft keeps the
+/// The real path of `path`, or `path` when its directory is gone.
+pub(super) fn resolved(path: &Path) -> PathBuf {
+    crate::sys::fs::real_name(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Each path of `paths` whose real path is below no directory of `writes`, which the write rule of an action lets it
+/// write ([`ProcessSpec::writes`]): the kernel refused its write for the rule. The rights of a path below them refused
+/// it. A rule that keeps only the directories of `kept`, as that of Windows keeps the store and that of a draft keeps the
 /// saved workspace, refuses no path outside them either. The kernel checks the real path, so a path into the output
-/// directory can lead through a link into a tree of the store.
-pub(super) fn refused(paths: &[PathBuf], writes: &[PathBuf], kept: &[PathBuf]) -> Vec<PathBuf> {
-    let real = |path: &Path| crate::sys::fs::real_name(path).unwrap_or_else(|| path.to_path_buf());
-    let [writes, kept] = [writes, kept].map(|dirs| dirs.iter().map(|dir| real(dir)).collect::<Vec<PathBuf>>());
-    let mut outside: Vec<PathBuf> = Vec::new();
-    for path in paths.iter().map(|path| real(path)) {
-        let ruled = (kept.is_empty() || kept.iter().any(|dir| path.starts_with(dir)))
-            && !writes.iter().any(|dir| path.starts_with(dir));
-        if ruled && !outside.contains(&path) {
-            outside.push(path);
-        }
+/// directory can lead through a link into a tree of the store. With no rule, the kernel refused none.
+pub(super) fn refused(mut paths: Vec<PathBuf>, writes: &[PathBuf], kept: &[PathBuf]) -> Vec<PathBuf> {
+    if paths.is_empty() || writes.is_empty() && kept.is_empty() || !process::contains() {
+        return Vec::new();
     }
-    outside
+    let [writes, kept] = [writes, kept].map(|dirs| dirs.iter().map(|dir| resolved(dir)).collect::<Vec<PathBuf>>());
+    let mut outside = FastSet::default();
+    paths.retain(|path| {
+        let path = resolved(path);
+        (kept.is_empty() || kept.iter().any(|dir| path.starts_with(dir)))
+            && !writes.iter().any(|dir| path.starts_with(dir))
+            && outside.insert(path)
+    });
+    paths
 }
 
 /// The other file of the module file `name`, which rustc also looks for: `a/m/mod.rs` for `a/m.rs`, and `a/m.rs` for

@@ -1731,6 +1731,7 @@ impl Exec<'_> {
             trace: None,
             #[cfg(target_os = "linux")]
             programs: None,
+            rule: Default::default(),
             #[cfg(windows)]
             draft: None,
             workspace: self.workspace.clone(),

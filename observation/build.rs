@@ -13,10 +13,11 @@ mod blake3;
 /// Each source, or directory of sources, that changes what a run observes or what its output holds: the tracer and its
 /// build, the supervisor of a static program, the format of a record, and the code that reads records into observed
 /// sets. A source that changes neither, such as a lock or a flush, is not here.
-const SOURCES: [&str; 40] = [
+const SOURCES: [&str; 41] = [
     "build.rs",
     "src/digest.rs",
     "src/exec/action.rs",
+    "src/exec/home.rs",
     "src/exec/link.rs",
     "src/exec/link/windows.rs",
     "src/exec/mod.rs",

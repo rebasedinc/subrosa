@@ -1774,6 +1774,17 @@ pub(super) const CODES: &[Code] = &[
                       registry.",
     },
     Code {
+        code: "SR5087",
+        summary: "a build script passed after a refused write",
+        explanation: "The build script of a dependency writes only its package, `OUT_DIR`, its temporary directory, and a \
+                      home of its own. A script can try to write below the home of the user, or below another directory \
+                      that a variable such as `XDG_CACHE_HOME` names. subrosa then runs it again, and that variable \
+                      names a directory of its output. The kernel refuses each other write. This script ignored the \
+                      error and passed, so a later step can miss the file that the message names. When a compile or a \
+                      link misses it, give the script another path through a variable that it reads, in the root \
+                      `[env]`. Report the write to the author of the package.",
+    },
+    Code {
         code: "SR6001",
         summary: "a registry serves no publish time",
         explanation: "`[policy] min-publish-age` holds back each version that is newer than its span. \

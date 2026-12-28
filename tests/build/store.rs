@@ -2622,8 +2622,9 @@ fn running_executable_stays_present() {
 /// Contract (disk spec D7): a worktree whose last command ran a bundle (`sr test --run-bundle`) is a root whose state a
 /// sweep reads. Past its budget, the sweep demotes it while no command runs there. Catches a state that holds a kind of
 /// query that no kind table names, such as the run of a bundle: no load reads it, so the sweep holds each item of the
-/// store and demotes no root. Oracle: the test of an idle and a live worktree above, by hand: `two` runs the tests of
-/// its bundle, which places its test binaries in `deps/`.
+/// store and demotes no root. Also catches a bundle that cannot replace the test binaries of an earlier `sr test`, which
+/// are read-only on Windows. Oracle: the test of an idle and a live worktree above, by hand: `two` runs its tests, then
+/// the tests of its bundle, which places its test binaries in `deps/`.
 #[test]
 fn a_sweep_reads_the_state_of_a_bundle_run_and_demotes_its_idle_worktree() {
     let scratch = Scratch::new("demote-bundle");
@@ -2647,7 +2648,8 @@ fn a_sweep_reads_the_state_of_a_bundle_run_and_demotes_its_idle_worktree() {
     git::run(&two, &["commit", "-q", "-m", "two"]);
     let bundle = scratch.0.join("bundle.tar");
     let bundle = bundle.to_str().unwrap();
-    for args in [&["test", "--bundle", bundle][..], &["test", "--run-bundle", bundle]] {
+    let (build, run) = (["test", "--bundle", bundle], ["test", "--run-bundle", bundle]);
+    for args in [&["test"][..], &build, &run] {
         let output = scratch.command(args).current_dir(&two).output().unwrap();
         assert_eq!(
             output.status.code(),

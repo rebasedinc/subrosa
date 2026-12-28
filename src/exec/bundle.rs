@@ -844,16 +844,17 @@ impl Placing<'_> {
         let places = self.places.remove(&digest).unwrap_or_default();
         if let (Some((temporary, file)), Some(((first, executable), rest))) = (part, places.split_first()) {
             drop(file);
-            // Each other place gets a copy, then the first place gets the temporary file.
+            // Each other place gets a copy, then the first place gets the temporary file. Both replace a read-only link
+            // that an earlier run of the tests left there, also on Windows.
             let copied = |path: &Path, executable: bool| {
-                std::fs::create_dir_all(path.parent().unwrap_or(path))?;
-                std::fs::copy(&temporary, path)?;
+                crate::sys::fs::materialize(&temporary, path, None)?;
                 runnable(path, executable)
             };
             let placed = (rest.iter())
                 .try_for_each(|(path, executable)| copied(path, *executable).map_err(|error| (path.clone(), error)))
                 .and_then(|()| {
-                    let moved = runnable(&temporary, *executable).and_then(|()| std::fs::rename(&temporary, first));
+                    let moved =
+                        runnable(&temporary, *executable).and_then(|()| crate::sys::fs::rename_over(&temporary, first));
                     moved.map_err(|error| (first.clone(), error))
                 });
             if let Err(failed) = placed {

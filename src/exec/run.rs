@@ -188,27 +188,20 @@ impl Exec<'_> {
         let env = (self.variables(cx, (index, miss), &declared, trace.as_ref(), read)).await?;
         let Some(env) = env else { return Ok(None) };
         let mut said = self.said(index, miss, directives)?;
-        let mut commands = refused(miss, index);
         let wrote = trace.as_ref().is_some_and(|trace| trace.source);
-        // A nested build of the Cargo of `PATH` ran, and only the trace shows it. The user can change the script of a
-        // member alone.
+        // The trace shows each nested build, by `$CARGO` or by the Cargo of `PATH`, and a proxy of rustup starts it twice.
+        // The user can change the script of a member alone.
         let member = self.units.units[self.lowering.unit(index).0].member();
+        let mut commands: Vec<&[String]> = Vec::new();
         for args in trace.iter().filter(|_| member).flat_map(|trace| &trace.cargo) {
-            let command = Refused {
-                args: args.clone(),
-                cause: view::cargo::ANSWERED.to_owned(),
-            };
-            if command.nested() && commands.iter().all(|known| known.args != command.args) {
-                commands.push(command);
+            if builds(args) && !commands.contains(&&**args) {
+                commands.push(args);
             }
         }
-        for command in commands {
-            if let Some(diagnostic) = self.nested_build(cx, index, &command).await? {
+        for args in commands {
+            if let Some(diagnostic) = self.nested_build(cx, index, args).await? {
                 said.facts = true;
                 said.warnings.push(Reported::native_warning(&diagnostic));
-            } else {
-                let warning = format!("ran `{}`, which fails: {} (SR5011)", command.text(), command.cause);
-                said.warnings.push(self.warning(index, &warning));
             }
         }
         let named = !declared.is_empty();
@@ -261,15 +254,13 @@ impl Exec<'_> {
         if self.lacks(cx, index, asked) || self.lacks_sources(index, miss) {
             return Ok(None);
         }
-        self.run_failed(cx, index, miss, &result, refused).await.map(Some)
+        self.run_failed(cx, index, &result, refused).await.map(Some)
     }
 
     /// Whether run `index` in `miss` must start again with the complete Cargo metadata: it asked `$CARGO` for a locked
     /// source that its first view does not hold.
     fn lacks_sources(&self, index: usize, miss: &Miss) -> bool {
-        miss.metadata.is_none()
-            && refused(miss, index).iter().any(Refused::needs_sources)
-            && self.complete.borrow_mut().insert(index)
+        miss.metadata.is_none() && !reported(miss, index, '-').is_empty() && self.complete.borrow_mut().insert(index)
     }
 
     /// The inputs that the run of action `index` in `miss` observed, its purity, a path that its trace shows
@@ -383,54 +374,17 @@ impl Exec<'_> {
         Ok((Observed { paths, env }, purity, drifted))
     }
 
-    /// SR5009: the run of action `index` in `miss` ended with `result`, which is no success. The diagnostic holds each
-    /// path of `refused_writes` that its write rule refused, and the head of its standard output and error. A run that ran
-    /// `$CARGO` gives SR5011 with each command: each one failed, so it is the cause.
+    /// SR5009: the run of action `index` ended with `result`, which is no success. The diagnostic holds each path of
+    /// `refused_writes` that its write rule refused, and the head of its standard output and error.
     async fn run_failed(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
-        miss: &Miss,
         result: &ProcessResult,
         refused_writes: &[PathBuf],
     ) -> Result<Diagnostic, Failure> {
         if let Some(cause) = super::exhausted(result.memory) {
             return Ok(self.script_failed(index, &cause));
-        }
-        let commands = refused(miss, index);
-        if !commands.is_empty() {
-            let unit = &self.units.units[self.lowering.unit(index).0];
-            let package = self.names.read().text(unit.package).to_owned();
-            let message = format!("the build script of `{package}` failed after it ran Cargo");
-            let mut failed = Diagnostic::error("SR5011", message);
-            let mut nested = false;
-            for command in &commands {
-                if let Some(mut diagnostic) = self.nested_build(cx, index, command).await? {
-                    failed.message = std::mem::take(&mut diagnostic.message);
-                    failed.notes.append(&mut diagnostic.notes);
-                    failed.help.append(&mut diagnostic.help);
-                    nested = true;
-                } else {
-                    failed = failed.note(format!("it ran `{}`, which failed: {}", command.text(), command.cause));
-                }
-            }
-            if nested {
-                return Ok(failed);
-            }
-            // A command that only Cargo runs, as `cargo build`, needs a declaration in its place.
-            return Ok(
-                match commands
-                    .iter()
-                    .any(|command| command.cause == crate::view::cargo::ANSWERED)
-                {
-                    true => failed
-                        .note(
-                            "subrosa answers only `metadata`, `locate-project`, and `--version`, so each other command failed",
-                        )
-                        .help("declare built files with `artifact` in `[deps]`, `[test-deps]`, or `[build-deps]`"),
-                    false => failed,
-                },
-            );
         }
         let mut failed = self.script_failed(index, &result.status.ended(None));
         if let Some(refusal) = self.refusal(index, refused_writes) {
@@ -454,16 +408,14 @@ impl Exec<'_> {
         Ok(failed)
     }
 
-    /// A nested command's artifact recipe. The resolved view supplies package facts only at this boundary.
+    /// SR5011 for the nested build `args` of the script of action `index`, with its artifact recipe. The resolved view
+    /// supplies package facts only at this boundary. `None` when that view does not hold the package of the script.
     async fn nested_build(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
-        command: &Refused,
+        args: &[String],
     ) -> Result<Option<Diagnostic>, Failure> {
-        if command.cause != view::cargo::ANSWERED || !command.nested() {
-            return Ok(None);
-        }
         let facts = cx.get::<view::Facts>(&self.project).await?;
         let Some(view) = view::read::shared(&facts) else {
             return Ok(None);
@@ -484,7 +436,10 @@ impl Exec<'_> {
             return Ok(None);
         };
         let host = &self.lowering.compiler(unit).facts[0].1.target;
-        Ok(Some(nested_need(command, consumer, &view, &dir, host)))
+        Ok(Some(nested_need(args, consumer, &view, &dir, host).help(
+            "a lock domain gives the package a compiler, a target, and a profile of its own: `[domains.<name>]` in the root \
+             `subrosa.toml`",
+        )))
     }
 
     /// SR5009: the build script of action `index` failed, for `reason`.
@@ -572,7 +527,7 @@ fn env_changed(directives: &Result<Vec<Directive>, directives::Invalid>) -> Vec<
 }
 
 /// The command report for action `index` in `miss`, in the reports of the operation. subrosa as `$CARGO` writes one
-/// command's arguments per line.
+/// line for each question ([`view::cargo::serve`]).
 pub(super) fn cargo_report(miss: &Miss, index: usize) -> PathBuf {
     let file = format!("{index}.cargo");
     match &miss.metadata {
@@ -581,8 +536,8 @@ pub(super) fn cargo_report(miss: &Miss, index: usize) -> PathBuf {
     }
 }
 
-/// Report lines for action `index` in `miss` that start with `mark`, in order, without duplicates. `+`
-/// marks answered `$CARGO` queries. `-` marks unsupported Cargo commands, followed by a tab and cause.
+/// Report lines for action `index` in `miss` that start with `mark`, in order, without duplicates. `+` marks each answered
+/// `$CARGO` query, and `-` one that lacked a source of the lock.
 pub(super) fn reported(miss: &Miss, index: usize, mark: char) -> Vec<String> {
     let report = std::fs::read_to_string(cargo_report(miss, index)).unwrap_or_default();
     let mut lines: Vec<String> = Vec::new();
@@ -594,29 +549,9 @@ pub(super) fn reported(miss: &Miss, index: usize, mark: char) -> Vec<String> {
     lines
 }
 
-/// One Cargo command that subrosa refused, or that ran a nested build, with its argument boundaries and its cause.
-#[derive(Debug)]
-struct Refused {
-    args: Vec<String>,
-    cause: String,
-}
-
-impl Refused {
-    fn needs_sources(&self) -> bool {
-        self.args.first().is_some_and(|word| word == "metadata") && self.cause.ends_with(view::cargo::NEEDS_SOURCES)
-    }
-
-    /// Whether its first word requests a nested build.
-    fn nested(&self) -> bool {
-        self.args
-            .first()
-            .is_some_and(|word| matches!(word.as_str(), "build" | "rustc" | "check" | "run" | "test" | "install"))
-    }
-
-    /// The command as the diagnostic displays it.
-    fn text(&self) -> String {
-        format!("cargo {}", self.args.join(" ").replace(['\t', '\n', '\r'], " "))
-    }
+/// Whether the Cargo command `args` builds.
+fn builds(args: &[String]) -> bool {
+    (args.first()).is_some_and(|word| matches!(word.as_str(), "build" | "rustc" | "check" | "run" | "test" | "install"))
 }
 
 /// The selectors of one nested Cargo command. Each value retains its argument boundary.
@@ -634,9 +569,9 @@ struct Nested<'a> {
 }
 
 impl<'a> Nested<'a> {
-    fn of(command: &'a Refused) -> Self {
+    fn of(command: &'a [String]) -> Self {
         let mut need = Self::default();
-        let mut args = command.args.iter().skip(1).map(String::as_str);
+        let mut args = command.iter().skip(1).map(String::as_str);
         while let Some(arg) = args.next() {
             let (option, inline) = arg
                 .split_once('=')
@@ -659,7 +594,7 @@ impl<'a> Nested<'a> {
                     need.kind = Some(if option == "--bin" { "bin" } else { "example" });
                     need.krate = value();
                 }
-                "--crate-type" if command.args.first().is_some_and(|verb| verb == "rustc") => need.kind = value(),
+                "--crate-type" if command.first().is_some_and(|verb| verb == "rustc") => need.kind = value(),
                 _ => {}
             }
         }
@@ -960,8 +895,8 @@ impl Nested<'_> {
     }
 }
 
-/// The copyable artifact declaration and variable read for a refused build.
-fn nested_need(command: &Refused, consumer: &ViewPackage, view: &View, cwd: &Path, host: &str) -> Diagnostic {
+/// The copyable artifact declaration and variable read that replace the nested build `command`.
+fn nested_need(command: &[String], consumer: &ViewPackage, view: &View, cwd: &Path, host: &str) -> Diagnostic {
     let need = Nested::of(command);
     let builder = BUILDERS.iter().find(|builder| {
         consumer
@@ -977,7 +912,10 @@ fn nested_need(command: &Refused, consumer: &ViewPackage, view: &View, cwd: &Pat
         "SR5011",
         format!("the build script of `{}` runs a nested build of Cargo", consumer.name),
     )
-    .note(format!("it ran `{}`", command.text()));
+    .note(format!(
+        "it ran `cargo {}`",
+        command.join(" ").replace(['\t', '\n', '\r'], " ")
+    ));
     if let Some(profile) = need.profile {
         diagnostic = diagnostic.note(format!(
             "it requests Cargo profile `{profile}`. The artifact uses the selected native profile"
@@ -1019,23 +957,4 @@ fn nested_need(command: &Refused, consumer: &ViewPackage, view: &View, cwd: &Pat
         );
     };
     need.artifact_help(diagnostic, consumer, package, view, builder, (kind, host))
-}
-
-/// Unsupported Cargo commands from action `index` in `miss`, with causes. Preserves report order and removes
-/// duplicates.
-fn refused(miss: &Miss, index: usize) -> Vec<Refused> {
-    reported(miss, index, '-')
-        .into_iter()
-        .map(|line| {
-            let (words, cause) = line.split_once('\t').unwrap_or((&line, crate::view::cargo::ANSWERED));
-            let args = Reader::new(words.as_bytes())
-                .ok()
-                .and_then(|mut reader| reader.next_strings())
-                .unwrap_or_else(|| vec![words.to_owned()]);
-            Refused {
-                args,
-                cause: cause.to_owned(),
-            }
-        })
-        .collect()
 }

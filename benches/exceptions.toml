@@ -9,12 +9,6 @@ workspace = "dev-bins"
 cause = "SR1011. The workspace has members outside its directory."
 until = 2027-03-31
 
-[[migration]]
-project = "rust-lang/rust-analyzer"
-workspace = "."
-cause = "SR5011. The build script of `proc-macro-test` starts a nested build of Cargo."
-until = 2027-03-31
-
 [[supply-chain]]
 project = "anza-xyz/agave"
 workspace = "."
@@ -29,12 +23,6 @@ until = 2027-03-31
 
 # `cargo xtask compat build` and `cargo xtask resolve-compare`. `loses` names what Cargo has and `sr` does not: `the graph`,
 # `the build`, `each test`, or the tests by their names. A `*` stands for any text.
-
-[[comparison]]
-project = "rust-lang/rust-analyzer"
-loses = ["the build"]
-cause = "SR5011. The build script of `proc-macro-test` starts a nested build of Cargo."
-until = 2027-03-31
 
 [[comparison]]
 project = "jobserver"

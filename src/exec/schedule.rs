@@ -1803,7 +1803,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 // A build script that fails in a second run gives another result, which is no error of the build.
                 if let Some(again) = self.exec.again.get_mut(&index)
                     && self.unpublished.dirs[index].is_some()
-                    && let Some(error) = failure.pop_if(|error| matches!(error.code, "SR5009" | "SR5011"))
+                    && let Some(error) = failure.pop_if(|error| error.code == "SR5009")
                 {
                     let mut shown = vec![format!("the second run failed: {}", error.message)];
                     shown.extend(error.notes.iter().cloned());

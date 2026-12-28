@@ -149,8 +149,12 @@ pub(super) const ENV: &[EnvVar] = &[
     },
     EnvVar {
         name: "SUBROSA_CARGO_REPORT",
-        summary: "Set for build-time code: subrosa as `$CARGO` answers a query of Cargo, or writes its arguments to this \
-                  file and fails",
+        summary: "Set for build-time code: subrosa as `$CARGO` writes each query of Cargo that it answers to this file",
+    },
+    EnvVar {
+        name: "SUBROSA_TOOLCHAIN_CARGO",
+        summary: "Set for build-time code: the Cargo of the toolchain, which takes each command that subrosa as `$CARGO` \
+                  does not answer",
     },
     EnvVar {
         name: "CARGO_REGISTRY_TOKEN",

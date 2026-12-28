@@ -250,82 +250,97 @@ impl Ask {
     }
 }
 
-/// subrosa as `$CARGO`, when `SUBROSA_CARGO_REPORT` names the report of an action: answers `args` from the facts
-/// beside the report. It appends `+<query>` for an answer, or `-<JSON arguments>` with a tab and the cause
-/// for each other command. The command exits 1 and writes its cause to stderr, as Cargo does. Both its caller and the
-/// build can report the cause. Returns the exit code.
+/// subrosa as `$CARGO`, when `SUBROSA_CARGO_REPORT` names the report of an action. It answers `args` from the facts beside
+/// the report, and appends `+<query>` to the report. The Cargo of the toolchain takes each other command in the place of
+/// this process (`SUBROSA_TOOLCHAIN_CARGO`), so a library that builds through `$CARGO` works as under Cargo. A query of a
+/// view that lacks a source of the lock appends `-`. The build then starts its action again with each source, so this run
+/// gets the cause and exit code 1. Returns the exit code.
 #[must_use]
 pub fn serve(args: &[OsString]) -> Option<u8> {
     let report = PathBuf::from(std::env::var_os(crate::exec::CARGO_REPORT)?);
-    let reservation = crate::sys::rt::cargo_reservation();
-    let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
-    let answered = args
-        .as_deref()
-        .ok_or_else(|| "an argument is not UTF-8".to_owned())
-        .and_then(|args| {
-            reservation
-                .as_ref()
-                .map_err(|error| format!("cannot use the inherited CPU reservation: {error}"))?;
-            let facts = report.with_file_name("facts");
-            let unread = |cause: String| format!("cannot read the facts of the action, `{}`: {cause}", facts.display());
-            let (ask, manifest) = Ask::arguments(args)?;
-            let view = match ask {
-                Ask::Version => std::fs::File::open(&facts).and_then(super::read::toolchain),
-                _ => std::fs::read_to_string(&facts).map(|text| match ask {
-                    Ask::Metadata { .. } => read(&text),
-                    _ => places(&text),
-                }),
-            }
-            .map_err(|error| unread(error.to_string()))?
-            .ok_or_else(|| unread("they are not facts of subrosa".to_owned()))?;
-            let ask = if ask == Ask::Version {
-                ask
-            } else {
-                let cwd =
-                    std::env::current_dir().map_err(|error| format!("cannot read the current directory: {error}"))?;
-                let mut ask = ask.at(manifest, &cwd, &view)?;
-                // Clippy runs at the workspace root. Its package can belong to a separate Cargo workspace.
-                if manifest.is_none()
-                    && let Ask::Metadata { deps: false, at, .. } = &mut ask
-                    && at.is_empty()
-                    && std::env::var_os("CLIPPY_CONF_DIR").is_some()
-                    && let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR")
-                    && let Some(relative) = relative(&view.root, Path::new(&dir))
-                    && view.packages.iter().any(|p| p.separate && p.dir == relative)
-                {
-                    *at = relative;
-                }
-                ask
-            };
-            let text = answer(&view, &ask, &view.root)?;
-            let printed = io::stdout().lock().write_all(text.as_bytes());
-            printed.map_err(|error| format!("cannot write the answer: {error}"))?;
-            Ok(ask)
-        });
+    let answered = answered(args, &report);
     let line = match &answered {
         Ok(ask) => format!("+{}\n", ask.text()),
-        Err(cause) => {
-            let asked = args.as_deref().map_or_else(String::new, |args| args.join(" "));
-            writeln!(
-                io::stderr(),
-                "error: subrosa as `$CARGO` does not answer `cargo {asked}`: {cause}"
-            )
-            .unwrap_or_default();
-            // JSON preserves each argument. One tab separates the array from the cause.
-            let mut words = Writer::new();
-            words.array_start();
-            for arg in args.iter().flatten() {
-                words.string(arg);
+        Err(cause) if cause.ends_with(NEEDS_SOURCES) => {
+            writeln!(io::stderr(), "error: {cause}").unwrap_or_default();
+            "-\n".to_owned()
+        }
+        Err(_) => {
+            let cargo = std::env::var_os(crate::exec::TOOLCHAIN_CARGO).unwrap_or_default();
+            let mut command = std::process::Command::new(&cargo);
+            // Cargo gives its own `CARGO` to each program that it starts, and the facts of this action are of no other one.
+            command.args(args).env("CARGO", &cargo);
+            for name in [
+                crate::exec::CARGO_REPORT,
+                crate::exec::TOOLCHAIN_CARGO,
+                crate::exec::BUILD_FACTS,
+            ] {
+                command.env_remove(name);
             }
-            words.array_end();
-            let cause = cause.replace(['\t', '\n', '\r'], " ");
-            format!("-{}\t{cause}\n", words.finish())
+            let error = crate::sys::process::replace(command);
+            writeln!(io::stderr(), "error: cannot start `{}`: {error}", cargo.display()).unwrap_or_default();
+            return Some(1);
         }
     };
     let file = std::fs::OpenOptions::new().create(true).append(true).open(report);
     file.and_then(|mut file| file.write_all(line.as_bytes()))
         .unwrap_or_default();
     Some(u8::from(answered.is_err()))
+}
+
+/// Writes the answer to `args` from the facts beside `report` to stdout. Gives the question.
+///
+/// # Errors
+///
+/// Why subrosa does not answer `args`.
+fn answered(args: &[OsString], report: &Path) -> Result<Ask, String> {
+    let _reservation = crate::sys::rt::cargo_reservation()
+        .map_err(|error| format!("cannot use the inherited CPU reservation: {error}"))?;
+    let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+    let (ask, manifest) = Ask::arguments(&args.ok_or("an argument is not UTF-8")?)?;
+    let facts = report.with_file_name("facts");
+    let unread = |cause: String| format!("cannot read the facts of the action, `{}`: {cause}", facts.display());
+    let view = match ask {
+        Ask::Version => std::fs::File::open(&facts).and_then(super::read::toolchain),
+        _ => std::fs::read_to_string(&facts).map(|text| match ask {
+            Ask::Metadata { .. } => read(&text),
+            _ => places(&text),
+        }),
+    }
+    .map_err(|error| unread(error.to_string()))?
+    .ok_or_else(|| unread("they are not facts of subrosa".to_owned()))?;
+    let ask = if ask == Ask::Version {
+        ask
+    } else {
+        let cwd = std::env::current_dir().map_err(|error| format!("cannot read the current directory: {error}"))?;
+        if manifest.is_none()
+            && let Some(at) = relative(&view.root, &cwd)
+        {
+            // Cargo takes the nearest manifest. Below the package that holds this directory, it is of another project.
+            let package = current(&view, &at);
+            let mut below = (Path::new(&at).ancestors()).take_while(|dir| *dir != Path::new(&package));
+            if below.any(|dir| view.root.join(dir).join("Cargo.toml").is_file()) {
+                return Err(ANSWERED.to_owned());
+            }
+        }
+        let mut ask = ask.at(manifest, &cwd, &view)?;
+        // Clippy runs at the workspace root. Its package can belong to a separate Cargo workspace.
+        if manifest.is_none()
+            && let Ask::Metadata { deps: false, at, .. } = &mut ask
+            && at.is_empty()
+            && std::env::var_os("CLIPPY_CONF_DIR").is_some()
+            && let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR")
+            && let Some(relative) = relative(&view.root, Path::new(&dir))
+            && view.packages.iter().any(|p| p.separate && p.dir == relative)
+        {
+            *at = relative;
+        }
+        ask
+    };
+    let text = answer(&view, &ask, &view.root)?;
+    let printed = io::stdout().lock().write_all(text.as_bytes());
+    printed.map_err(|error| format!("cannot write the answer: {error}"))?;
+    Ok(ask)
 }
 
 /// The canonical observation of the selected toolchain release.
@@ -464,7 +479,7 @@ const STORE: &str = "{store}/";
 
 /// The cause of a command of Cargo that subrosa as `$CARGO` does not answer: it answers only `metadata`, `locate-project`,
 /// and `--version`.
-pub(crate) const ANSWERED: &str = "subrosa answers only the queries of Cargo";
+const ANSWERED: &str = "subrosa answers only the queries of Cargo";
 
 /// Cargo metadata requests the source of a package that has a lock binding.
 pub(crate) const NEEDS_SOURCES: &str = "Run `sr fetch` to acquire its sources";

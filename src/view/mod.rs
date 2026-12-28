@@ -550,6 +550,10 @@ pub(crate) fn publish(
         });
         if !placed {
             written(&mut writer, &path, text).map_err(refused)?;
+            // The builder of Polkadot copies the lock, and its Cargo then updates the copy.
+            if name == "Cargo.lock" {
+                writer.writable().map_err(refused)?;
+            }
         }
     }
     written(&mut writer, "facts", facts).map_err(refused)?;

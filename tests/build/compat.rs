@@ -4,6 +4,7 @@ use super::Scratch;
 use super::await_file;
 use super::bounded;
 use super::exit_of;
+use super::json::Json;
 use super::manifest;
 use super::pinned;
 use super::summary;
@@ -159,78 +160,83 @@ fn own_machine_the_first_commands_of_four_builds_start_at_the_same_time() {
     }
 }
 
-/// Contract (warnings, and `cargo`): build scripts run subrosa through `$CARGO`. Unanswered commands
-/// add their arguments to the build report and fail. A script that goes on keeps its result, and the
-/// build warns with SR5011 for each command, once. A script that then fails fails with SR5011, which names each
-/// command, and the build exits 1. Only Cargo runs these commands, so SR5011 names the commands that subrosa answers. It
-/// helps to declare the built files. Catches `$CARGO` values other than subrosa, reports retaining only the last command
-/// or repeating commands, and unread reports. Also catches handled script failures failing builds, incorrectly
-/// blamed scripts, and a failure without its note and help. Oracle: the rules above, by hand from the fixture.
+/// Contract (`view::cargo::serve`): `$CARGO` works in a build script as under Cargo. subrosa answers each question about the
+/// project. The Cargo of the toolchain takes each other command, also after the script removes the variables of Cargo and
+/// of rustup, as the builder of RISC Zero does: a nested build, and a question about a package that is no member, by its
+/// manifest or by its directory. As the builder of Polkadot does, the script copies the package and the lock of the
+/// project, and Cargo updates that lock. The build warns for the nested build, once, and an unchanged build runs no
+/// script. An edit of the nested package runs the script again. A script that fails shows the text of Cargo in SR5009.
+/// Catches a refused command, an answer about the project in place of the nested package, a served lock whose copy Cargo
+/// cannot write, a stale nested result, and a nested build that repeats with no change. Oracle: the fixture, by hand, and
+/// the text of the pinned Cargo for a manifest that does not exist.
 #[test]
-fn a_build_script_that_runs_cargo_is_a_compatibility_case() {
+fn a_build_script_builds_with_cargo() {
     let scratch = Scratch::new("cargo");
-    let script = |then: &str| {
-        format!(
-            "fn main() {{\n    let cargo = std::env::var(\"CARGO\").unwrap();\n    \
-             let run = |args: &[&str]| std::process::Command::new(&cargo).args(args).status().unwrap().success();\n    \
-             let ran = run(&[\"fmt\"]) | run(&[\"fmt\"]) | run(&[\"fmt\", \"--check\"]);\n    \
-             {then}\n}}\n"
+    scratch.write(
+        "guest/Cargo.toml",
+        "[package]\nname = \"guest\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    let guest = |says: &str| {
+        scratch.write(
+            "guest/src/main.rs",
+            &format!("fn main() {{\n    print!(\"{says}\");\n}}\n"),
         )
     };
-    let commands = ["fmt", "fmt --check"];
-    scratch.write("util/build.rs", &script("println!(\"cargo::rustc-env=RAN={ran}\");"));
-    let output = scratch.sr(&["build"]);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-    for command in commands {
-        let warning = format!(
-            "warning: util@0.0.0: ran `cargo {command}`, which fails: subrosa answers only the queries of Cargo (SR5011)\n"
-        );
-        assert_eq!(stderr.matches(&warning).count(), 1, "{stderr}");
-    }
-    scratch.write("util/build.rs", &script("assert!(ran, \"cargo failed\");"));
-    let output = scratch.sr(&["build"]);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    let error = "error[SR5011]: the build script of `util` failed after it ran Cargo\n";
-    let note =
-        "note: subrosa answers only `metadata`, `locate-project`, and `--version`, so each other command failed\n";
-    let help = "help: declare built files with `artifact` in `[deps]`, `[test-deps]`, or `[build-deps]`\n";
-    for text in [error, note, help] {
-        assert!(stderr.contains(text), "{stderr}");
-    }
-    for command in commands {
-        assert_eq!(
-            stderr.matches(&format!("it ran `cargo {command}`")).count(),
-            1,
-            "{stderr}"
-        );
-    }
+    scratch.write(
+        "util/src/lib.rs",
+        "pub fn greet() -> &'static str {\n    env!(\"GUEST\")\n}\n",
+    );
+    let script = r##"fn cargo(dir: &str, args: &[&str]) -> String {
+    let mut command = std::process::Command::new(std::env::var_os("CARGO").unwrap());
+    command.args(args).current_dir(dir).env_remove("CARGO").env_remove("RUSTUP_TOOLCHAIN");
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
 }
 
-/// Contract: unanswered `$CARGO` questions exit 1 with causes on stderr. Builds repeat the cause in SR5011 warnings,
-/// preventing silent `$CARGO` failures. Catches exit 1 without stderr, lost causes, and causes misreported as
-/// Cargo-only commands. Oracle: the facts of the operation, which the script removes before it asks, by hand.
-#[test]
-fn a_question_that_sr_as_cargo_cannot_answer_names_its_cause() {
-    let scratch = Scratch::new("cargo-cause");
+fn main() {
+    let question = ["metadata", "--no-deps", "--format-version", "1"];
+    let manifest = ["--manifest-path", "../guest/Cargo.toml"];
+    assert!(cargo(".", &question).contains(r#""name":"util""#));
+    let answer = cargo(".", &[&question[..], &manifest].concat());
+    assert!(answer.contains(r#""name":"guest""#));
+    assert_eq!(cargo("../guest/src", &question), answer);
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::create_dir(format!("{out}/src")).unwrap();
+    std::fs::copy("../guest/src/main.rs", format!("{out}/src/main.rs")).unwrap();
+    std::fs::copy("../guest/Cargo.toml", format!("{out}/Cargo.toml")).unwrap();
+    std::fs::copy("../Cargo.lock", format!("{out}/Cargo.lock")).unwrap();
+    println!("cargo::rustc-env=GUEST={}", cargo(&out, &["run"]));
+}
+"##;
+    scratch.write("util/build.rs", script);
+    let build = |reused: bool, says: &str| {
+        let output = scratch.sr(&["build", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        let warnings: Vec<_> = stdout.lines().filter(|line| line.contains("\"SR5011\"")).collect();
+        assert_eq!(warnings.len(), 1, "{stdout}");
+        assert_eq!(Json::parse(warnings[0]).get("reused"), &Json::Bool(reused), "{stdout}");
+        assert_eq!(
+            String::from_utf8(scratch.sr(&["run"]).stdout).unwrap(),
+            format!("{says}\n")
+        );
+    };
+    guest("one");
+    build(false, "one");
+    build(true, "one");
+    guest("two");
+    build(false, "two");
     scratch.write(
         "util/build.rs",
-        "fn main() {\n    let report = std::path::PathBuf::from(std::env::var(\"SUBROSA_CARGO_REPORT\").unwrap());\n    \
-         std::fs::remove_file(report.with_file_name(\"facts\")).unwrap();\n    \
-         let output = std::process::Command::new(std::env::var(\"CARGO\").unwrap())\n        \
-         .args([\"metadata\", \"--format-version\", \"1\"])\n        .output()\n        .unwrap();\n    \
-         assert_eq!(output.status.code(), Some(1));\n    \
-         println!(\"cargo::warning={}\", String::from_utf8(output.stderr).unwrap().trim());\n}\n",
+        &script.replace("../guest/Cargo.toml", "../none/Cargo.toml"),
     );
     let output = scratch.sr(&["build"]);
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-    let asked = "`cargo metadata --format-version 1`";
-    let cause = "cannot read the facts of the action, `";
-    let child = format!("error: subrosa as `$CARGO` does not answer {asked}: {cause}");
-    let build = format!("ran {asked}, which fails: {cause}");
-    assert!(stderr.contains(&child) && stderr.contains(&build), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    for text in ["error[SR5009]", "manifest path `../none/Cargo.toml` does not exist"] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
 }
 
 /// Contract: proc macros obtain workspace roots through `$CARGO metadata --no-deps`, as `sqlx::query!` does. They read

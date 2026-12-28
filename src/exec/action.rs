@@ -13,7 +13,7 @@ use std::{
 };
 
 use super::{
-    BUILD_FACTS, CARGO_REPORT, Done, HOST, run,
+    BUILD_FACTS, CARGO_REPORT, Done, HOST, TOOLCHAIN_CARGO, run,
     schedule::{Runs, Unpublished},
     store_error, trace,
 };
@@ -2975,10 +2975,14 @@ impl Exec<'_> {
             .copy
             .map(|_| self.package_at(&names, unit, Some(Symbol::Out), &out));
         // Build-time code receives action facts. subrosa `$CARGO` answers from operation facts and writes to the action
-        // report. No key holds these paths, and the key holds each fact of the file.
+        // report. No key holds these paths. The key holds each fact of the file and the identity of the toolchain.
         let facts = asks.then(|| {
             let path = miss.operation.dir().join(format!("{index}.facts"));
             env.push((CARGO_REPORT.into(), run::cargo_report(miss, index).into_os_string()));
+            env.push((
+                TOOLCHAIN_CARGO.into(),
+                self.compiler(unit).tool("cargo").into_os_string(),
+            ));
             env.push((BUILD_FACTS.into(), path.clone().into_os_string()));
             // The package of a run on its private copy is that copy, which no result names yet.
             let dir = |at| match (&source, at == unit) {

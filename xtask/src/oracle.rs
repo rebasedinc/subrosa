@@ -21,9 +21,8 @@
 //! the import report. Cargo unifies whole-build features, and gives proc-macro-member dependencies target features. It
 //! builds the test of a proc macro on the host, as subrosa does. It gives a proc-macro member that the request names
 //! the profile of the target, where subrosa gives each host unit the profile of the host in each request
-//! (`plan::profile`). Scripts building through `$CARGO` are refused by subrosa (SR5011).
-//! Their packages and linking crates build only with Cargo. On a Linux host, each host unit of rustix uses libc, so that
-//! the tracer sees its calls (`plan::units`). [`KNOWN`] lists other explained differences and reasons.
+//! (`plan::profile`). On a Linux host, each host unit of rustix uses libc, so that the tracer sees its calls
+//! (`plan::units`). [`KNOWN`] lists other explained differences and reasons.
 //! Any other difference fails the command, and so does an entry of [`KNOWN`] that explains nothing.
 
 use std::{
@@ -697,7 +696,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             };
             let only_sr: Names = failed
                 .difference(&failed_cargo)
-                .filter(|name| !unified(name) && !plan.refused.contains(*name))
+                .filter(|name| !unified(name))
                 .cloned()
                 .collect();
             if !only_sr.is_empty() || !failed_cargo.is_subset(&failed) {
@@ -1112,11 +1111,6 @@ struct Plan {
     /// Whether each unit whose compile has the `-C metadata` of the key is on the host. A host library and its twin on
     /// the target have one invocation, so the build runs one compile for both.
     hosts: BTreeMap<String, BTreeSet<bool>>,
-    /// Each package whose build script ran `$CARGO` and went on (SR5011).
-    cases: BTreeSet<String>,
-    /// Each package whose build script failed after it ran `$CARGO`, as for a nested build, which subrosa refuses
-    /// (SR5011).
-    refused: BTreeSet<String>,
 }
 
 /// The `sr build` of each member of `copy`, with the store `store`, the arguments `toolchain` of [`recording_toolchain`],
@@ -1158,8 +1152,6 @@ fn plan(
         crates: Vec::new(),
         members: BTreeSet::new(),
         hosts: BTreeMap::new(),
-        cases: BTreeSet::new(),
-        refused: BTreeSet::new(),
     };
     // Each planned compile once, with the path of the root for its symbol, as the shim records it in a build. A host
     // library and its twin on the target have one invocation ([`Plan::roles`]).
@@ -1235,9 +1227,8 @@ fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 /// Builds `copy` with [`recording_toolchain`]'s `toolchain` arguments, recording rustc runs in `records` and in the
 /// output directory of each compile ([`record`]). A fresh store forces every action to run. Loads executed compiles
-/// into `plan`. SR5011 warnings identify packages whose build scripts run `$CARGO` and continue. Errors identify
-/// scripts that then fail. A compile stands for each unit of `plan` with its `-C metadata`, in the role of that
-/// unit. Returns each crate that failed.
+/// into `plan`. A compile stands for each unit of `plan` with its `-C metadata`, in the role of that unit. Returns each
+/// crate that failed.
 fn sr_build(
     (sr, toolchain): (&Path, &[String]),
     copy: &Path,
@@ -1270,20 +1261,6 @@ fn sr_build(
             .filter_map(|line| line.split_once("the build script of `")?.1.split_once('`'))
             .map(|(package, _)| normal_name(package)),
     );
-    // `warning: <package>@<version>: ran `cargo …`, which fails: sr answers only the queries of Cargo (SR5011)`
-    let cases = (text.lines())
-        .filter(|line| line.ends_with("(SR5011)"))
-        .filter_map(|line| line.strip_prefix("warning: ")?.split_once('@'))
-        .map(|(package, _)| package.to_owned())
-        .collect();
-    // `error[SR5011]: the build script of `p` runs a nested build of Cargo`
-    let refused = (text.lines())
-        .filter_map(|line| {
-            line.strip_prefix("error[SR5011]: the build script of `")?
-                .split_once("` runs a nested build of Cargo")
-        })
-        .map(|(package, _)| normal_name(package))
-        .collect();
     let vendor = copy.with_file_name("vendor");
     // Each output directory of the store is in `out` (`Store::create_out`). The private directory of the operation holds
     // a copy of some of them until its end, which can come after the end of `sr`.
@@ -1296,7 +1273,7 @@ fn sr_build(
             env.keys().filter(|name| !planned(name)).cloned().collect()
         },
     )?;
-    (plan.crates, plan.cases, plan.refused) = (plan.roles(crates), cases, refused);
+    plan.crates = plan.roles(crates);
     Ok(failed)
 }
 
@@ -1464,6 +1441,7 @@ const TOOLS: &[&str] = &[
     "SUBROSA_TRACE_SUPERVISOR",
     "SUBROSA_TRACE_SERVE",
     "SUBROSA_CARGO_REPORT",
+    "SUBROSA_TOOLCHAIN_CARGO",
     "SUBROSA_MAC_LINKER",
     "SUBROSA_MAC_OUT",
     "SUBROSA_MAC_RELATIVE_OUT",
@@ -2145,11 +2123,6 @@ fn compare(
         Some(kind) => (key.0, key.1, key.2, kind.clone(), key.4),
         None => key,
     };
-    // Each crate of Cargo that a refused build script keeps from subrosa: a crate of its package, or one that links it.
-    let refused: BTreeSet<&str> = (cargo.iter())
-        .filter(|krate| plan.refused.contains(&normal_name(&krate.package)))
-        .map(|krate| krate.name.as_str())
-        .collect();
     let mut keys: BTreeMap<_, (Vec<&Crate>, Vec<&Crate>)> = BTreeMap::new();
     for krate in &cargo {
         keys.entry(krate.key()).or_default().0.push(krate);
@@ -2212,8 +2185,8 @@ fn compare(
     let reached: BTreeSet<_> = reached.into_iter().map(|unit| &graph.keys[unit]).collect();
     let dropped: BTreeSet<_> = dropped.into_iter().map(|unit| &graph.keys[unit]).collect();
     let (mut unexplained, mut varied) = (0, BTreeSet::new());
-    // What explained each difference: KNOWN, the unit graph of Cargo, the import report, and a compatibility case of subrosa.
-    let mut by = [0; 4];
+    // What explained each difference: KNOWN, the unit graph of Cargo, and the import report.
+    let mut by = [0; 3];
     // Compare a rejected Cargo declaration at the same granularity as rustc, for the member that reported it.
     let mut rejected: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for line in report.lines().filter_map(|line| line.strip_prefix("warning[SR3002]: ")) {
@@ -2233,15 +2206,14 @@ fn compare(
         let planned = graph.crates.get(&this);
         let contexts = |known: usize| planned.map_or(0, Vec::len) == known;
         // Whether the features of the pair differ. Its build script then ran with other features, and a part that it
-        // discovered can differ. So can each part of a package whose build script ran `$CARGO` (SR5011), which fails.
+        // discovered can differ.
         let features = Cell::new(false);
         // Whether subrosa gives the pair the `debuginfo` and `strip` that Cargo gives the crate when the request names no
         // target.
         let untargeted = Cell::new(false);
-        let case = plan.cases.contains(&package);
         // Explains one difference, or prints it. `derived` holds for a part that a build script can discover.
         let mut explain = |field: &str, item: &str, side: Side, manifest: Option<&str>, derived: bool| {
-            let (by_features, by_case) = (derived && features.get(), derived && case);
+            let by_features = derived && features.get();
             let known =
                 (KNOWN.iter()).position(|known| known.host && known.field == field && known.items.contains(&item));
             let by_workspace = side == Side::Cargo
@@ -2328,7 +2300,6 @@ fn compare(
                 None if by_tracer => by[0] += 1,
                 None if by_workspace || by_unified || by_features => by[1] += 1,
                 None if by_import => by[2] += 1,
-                None if by_case => by[3] += 1,
                 None => {
                     unexplained += 1;
                     eprintln!("   {label}: {field} `{item}` {}", side.name());
@@ -2366,12 +2337,6 @@ fn compare(
                 by[1] += 1;
             } else if by_report {
                 by[2] += 1;
-            } else if side == Side::Cargo
-                && in_sr.is_empty()
-                && !refused.is_empty()
-                && !linked(&name, &cargo).is_disjoint(&refused)
-            {
-                by[3] += 1;
             } else {
                 explain("contexts", &name, side, None, false);
             }
@@ -2531,9 +2496,8 @@ fn compare(
         }
     }
     eprintln!(
-        "   {compared} crates; explained by KNOWN {}, the unit graph of Cargo {}, the import report {}, a compatibility \
-         case {}",
-        by[0], by[1], by[2], by[3]
+        "   {compared} crates; explained by KNOWN {}, the unit graph of Cargo {}, the import report {}",
+        by[0], by[1], by[2]
     );
     (unexplained, varied)
 }

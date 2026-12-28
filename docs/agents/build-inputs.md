@@ -30,6 +30,8 @@ A build script also runs again when the checkout no longer holds what that run l
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.
 A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
+A build script can build with `$CARGO`. The Cargo of the locked toolchain runs the nested build, and an edit of a file that it read runs the script again.
+`SR5011` warns for a nested build of a member. Its `help` gives the `artifact` entry that replaces it.
 
 ### Shell variables
 

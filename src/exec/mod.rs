@@ -1134,9 +1134,12 @@ impl Query for Severity {
     }
 }
 
-/// The variable that names an action's report. subrosa as `$CARGO` writes answers there. For
-/// unsupported commands, it records arguments and fails.
+/// The variable that names an action's report. subrosa as `$CARGO` writes each question that it answers there.
 pub(crate) const CARGO_REPORT: &str = "SUBROSA_CARGO_REPORT";
+
+/// The variable that names the Cargo of the toolchain of an action. It takes each command that subrosa as `$CARGO` does
+/// not answer. A script can change `RUSTUP_TOOLCHAIN` and `PATH`, which choose no other `$CARGO` under Cargo either.
+pub(crate) const TOOLCHAIN_CARGO: &str = "SUBROSA_TOOLCHAIN_CARGO";
 
 /// The variable that names the facts of an action for its build-time code: a JSON file.
 /// The name names no tool, so any build tool can serve it.

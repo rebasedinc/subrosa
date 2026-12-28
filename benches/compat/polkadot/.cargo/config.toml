@@ -1,0 +1,3 @@
+# The builder looks for `Cargo.lock` above `OUT_DIR`, and Subrosa keeps that directory in its store.
+[env]
+WASM_BUILD_WORKSPACE_HINT = { value = ".", relative = true }

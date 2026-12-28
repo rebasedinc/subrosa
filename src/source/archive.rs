@@ -591,6 +591,19 @@ impl Writer {
         }
     }
 
+    /// Lets its owner write the file of the last entry. A program that copies the file copies its mode too.
+    ///
+    /// # Errors
+    ///
+    /// The host refuses the change.
+    pub(crate) fn writable(&mut self) -> Result<(), Refused> {
+        let Some(file) = &self.file else { return Ok(()) };
+        let file = file.out.get_ref();
+        file.metadata()
+            .and_then(|metadata| file.set_permissions(crate::sys::fs::writable(metadata.permissions())))
+            .map_err(Refused::Io)
+    }
+
     /// Clones directory `source` to top-level `dir` in one [`crate::sys::fs::clone_dir`] call. Omits files in `gone`.
     /// A later entry in `dir` takes the place of its file in the clone. The tree digest omits cloned files. Thus,
     /// only trees without digest requirements use clones: project views. A failure leaves no directory.

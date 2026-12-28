@@ -1922,7 +1922,7 @@ fn classes(stderr: &str, fixture: &Path) -> [usize; 3] {
             continue;
         };
         let class = match code {
-            "SR1020" | "SR3002" | "SR3003" | "SR5011" => 0,
+            "SR1020" | "SR3002" | "SR3003" => 0,
             "SR3006" | "SR3009" | "SR3010" | "SR3011" => 1,
             "SR3004" | "SR3008" => 2,
             _ => continue,
@@ -2081,10 +2081,10 @@ fn tree(dir: &Path) -> Vec<(String, Option<String>)> {
 /// Contract: subrosa `$CARGO` answers `metadata`, with or without `--no-deps`,
 /// `locate-project`, and `--version` from resolved-view facts. Matches pinned Cargo for imported workspaces:
 /// packages, crate types, dependencies, edges, and paths. Omits `build_directory`. Each node lists its active features. An option that
-/// changes no answer changes nothing. A command that builds fails, and so does the manifest of a directory with no
-/// member. The report names each, with its cause. Catches dropped, renamed, or reordered Cargo fields, incorrect
-/// package IDs, omitted path packages, and incorrect current packages. Catches forbidden command answers and refusals
-/// with missing or mismatched causes. Also catches a refused `--features`, `-v`, or `--message-format json`, and a
+/// changes no answer changes nothing. The Cargo of the toolchain takes each other command, also a question about a package
+/// that is no member, with its output and its exit code. Catches dropped, renamed, or reordered Cargo fields, incorrect
+/// package IDs, omitted path packages, and incorrect current packages. Catches a refused command, and an answer about the
+/// project for a package that is no member. Also catches a refused `--features`, `-v`, or `--message-format json`, and a
 /// dropped `default-run`, `publish` list, or library name of an edge. For path packages, catches absent `publish`
 /// treated as private, incorrect dependency paths, and missing edges in views or locks, also the edge of a package to
 /// itself. Catches unescaped package-ID
@@ -2094,8 +2094,7 @@ fn tree(dir: &Path) -> Vec<(String, Option<String>)> {
 /// Cargo gives with `_` and rejects in a served `[lib]` (wasmtime). Catches the native `dep/fast` on the optional
 /// `dep` given to Cargo as written, where it turns `dep` on, in place of `dep?/fast`, and a publication key
 /// or the `[package.metadata]` of a member that the answer drops or names apart from Cargo. Oracle: pinned
-/// Cargo on the same workspace and the served manifest and report formats of the Cargo view. Answers use `+<query>`. Other commands use `-<arguments>`, tab,
-/// and cause.
+/// Cargo on the same workspace and the served manifest and report formats of the Cargo view. Answers use `+<query>`.
 #[test]
 fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     let dir = scratch::Scratch::new("cargo").unwrap();
@@ -2288,46 +2287,54 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         cargo.starts_with(&format!("{} (", version.trim_end())),
         "{version}{cargo}"
     );
-    // Build commands and unknown Cargo commands fail. Nonmember manifests also fail, including cargo-fuzz's separate
-    // `fuzz/` workspace.
-    for args in [
-        &["build"][..],
-        &["build", "--manifest-path", "two words/Cargo.toml"],
-        &["metadata=1", "--format-version", "1"],
-        &["metadata", "--no-deps", "--manifest-path", "fuzz/Cargo.toml"],
+    // The Cargo of the toolchain takes each other command: one that builds, an unknown one, and a question about a package
+    // that is no member, by its manifest or by its directory, as the workspace `fuzz/` of cargo-fuzz.
+    let fuzz = "[package]\nname = \"fuzz\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n";
+    fs::create_dir_all(ws.join("fuzz/src")).unwrap();
+    fs::write(ws.join("fuzz/Cargo.toml"), fuzz).unwrap();
+    fs::write(ws.join("fuzz/src/lib.rs"), "").unwrap();
+    for (args, cwd) in [
+        (&["build", "--manifest-path", "two words/Cargo.toml"][..], ""),
+        (&["metadata=1", "--format-version", "1"], ""),
+        (
+            &[
+                "metadata",
+                "--format-version=1",
+                "--no-deps",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+            ],
+            "",
+        ),
+        (&["metadata", "--format-version=1", "--no-deps"], "fuzz/src"),
     ] {
-        let refused = Command::new(sr)
-            .args(args)
-            .current_dir(&ws)
-            .env("SUBROSA_CARGO_REPORT", dir.join("op/0.cargo"))
-            .output()
-            .unwrap();
-        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        let [ours, theirs] = [sr, &cargo::path()].map(|program| {
+            let mut command = Command::new(program);
+            command.args(args).current_dir(ws.join(cwd));
+            host(&mut command);
+            let command = command
+                .env("SUBROSA_CARGO_REPORT", dir.join("op/0.cargo"))
+                .env("RUSTC_WRAPPER", "");
+            let output = command.env("SUBROSA_TOOLCHAIN_CARGO", cargo::path()).output().unwrap();
+            let [stdout, stderr] = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap());
+            (output.status.code(), stdout, stderr)
+        });
+        assert_eq!(ours, theirs, "{args:?} in `{cwd}`");
     }
-    // Each refused command keeps its JSON argument array and its cause after a tab. The root is the real path, with no `\\?\` before the drive.
-    let root = ws.display().to_string();
-    let root = root.strip_prefix(r"\\?\").unwrap_or(&root);
-    let fuzz = Path::new(root).join("fuzz");
+    // The report names each answered question, and no command that Cargo took.
     assert_eq!(
         fs::read_to_string(dir.join("op/0.cargo")).unwrap(),
-        format!(
-            "+cargo metadata --format-version 1 --no-deps in .\n\
-             +cargo metadata --format-version 1 --all-features in app/mac\n\
-             +cargo metadata --format-version 1 in .\n\
-             +cargo metadata --format-version 1 --no-default-features in .\n\
-             +cargo metadata --format-version 1 --features=quick in .\n\
-             +cargo metadata --format-version 1 --features=dep/fast in .\n\
-             +cargo metadata --format-version 1 --features=extra,quick in .\n\
-             +cargo metadata --format-version 1 --no-default-features --features=app/x in util\n\
-             +cargo locate-project --message-format json in app\n\
-             +cargo locate-project --workspace --message-format plain\n\
-             +cargo --version\n\
-             -[\"build\"]\tsubrosa answers only the queries of Cargo\n\
-             -[\"build\",\"--manifest-path\",\"two words/Cargo.toml\"]\tsubrosa answers only the queries of Cargo\n\
-             -[\"metadata=1\",\"--format-version\",\"1\"]\tsubrosa answers only the queries of Cargo\n\
-             -[\"metadata\",\"--no-deps\",\"--manifest-path\",\"fuzz/Cargo.toml\"]\t`{}` is no package of the project at `{root}`\n",
-            fuzz.display()
-        )
+        "+cargo metadata --format-version 1 --no-deps in .\n\
+         +cargo metadata --format-version 1 --all-features in app/mac\n\
+         +cargo metadata --format-version 1 in .\n\
+         +cargo metadata --format-version 1 --no-default-features in .\n\
+         +cargo metadata --format-version 1 --features=quick in .\n\
+         +cargo metadata --format-version 1 --features=dep/fast in .\n\
+         +cargo metadata --format-version 1 --features=extra,quick in .\n\
+         +cargo metadata --format-version 1 --no-default-features --features=app/x in util\n\
+         +cargo locate-project --message-format json in app\n\
+         +cargo locate-project --workspace --message-format plain\n\
+         +cargo --version\n"
     );
 
     // Cargo lowers the files that subrosa serves to the same packages, and takes the lock that subrosa serves as it is.

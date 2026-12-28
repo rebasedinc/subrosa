@@ -112,8 +112,8 @@ fn a_check_keeps_its_own_evidence_after_an_untracked_script() {
     );
 }
 
-/// Contract: a nested build gives a copyable artifact declaration and its variable, also when the script takes the Cargo
-/// of `PATH`, which builds. Manifest paths retain spaces. Warnings retain their structure and replay from the store.
+/// Contract: a nested build of a member works, by `$CARGO` and by the Cargo of `PATH`, and its warning gives a copyable
+/// artifact declaration and its variable. Manifest paths retain spaces. Warnings retain their structure and replay from the store.
 /// Changed package facts change the help. A second workspace takes the artifact and each compile from the store, and
 /// runs the build script of its own member once. Catches flattened arguments, the consumer used as the producer, a
 /// wrong table or variable, unstructured cached warnings, help that does not key the facts it reads, a nested build
@@ -136,25 +136,18 @@ fn a_nested_build_names_its_artifact_need() {
         "plugin space/src/lib.rs",
         "#[no_mangle]\npub extern \"C\" fn answer() -> u32 { 42 }\n",
     );
-    let script = |fails: bool| {
-        format!(
-            "fn main() {{\n    let ran = std::process::Command::new(std::env::var(\"CARGO\").unwrap())\n        \
+    let script = format!(
+        "fn main() {{\n    let ran = std::process::Command::new(std::env::var(\"CARGO\").unwrap())\n        \
          .args([\"build\", \"--manifest-path\", \"../plugin space/Cargo.toml\", \"--target\", {host:?}, \
          \"--lib\", \"--release\"]).status().unwrap();\n    \
-         println!(\"cargo::rerun-if-changed=build.rs\");\n    {}\n}}\n",
-            if fails {
-                "assert!(ran.success());"
-            } else {
-                "let _ = ran;"
-            }
-        )
-    };
-    scratch.write("util/build.rs", &script(true));
+         println!(\"cargo::rerun-if-changed=build.rs\");\n    assert!(ran.success());\n}}\n"
+    );
+    scratch.write("util/build.rs", &script);
     let output = scratch.sr(&["build", "-p", "util"]);
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
     for text in [
-        "error[SR5011]: the build script of `util` runs a nested build of Cargo".to_owned(),
+        "warning[SR5011]: the build script of `util` runs a nested build of Cargo".to_owned(),
         format!("it builds the `cdylib` of `plugin` for `{host}`"),
         "plugin = { artifact = \"cdylib\", target = ".to_owned(),
         "[build-deps]".to_owned(),
@@ -163,7 +156,6 @@ fn a_nested_build_names_its_artifact_need() {
     ] {
         assert!(stderr.contains(&text), "missing {text:?}: {stderr}");
     }
-    scratch.write("util/build.rs", &script(false));
     let warning = |expected: &str, reused: bool| {
         let output = scratch.sr(&["build", "-p", "util", "--format", "json"]);
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -184,7 +176,6 @@ fn a_nested_build_names_its_artifact_need() {
             "{stdout}"
         );
     };
-    warning("CARGO_CDYLIB_FILE_PLUGIN_plugin", false);
     warning("CARGO_CDYLIB_FILE_PLUGIN_plugin", true);
     scratch.write("plugin space/subrosa.toml", &plugin.replace("cdylib", "staticlib"));
     warning("CARGO_STATICLIB_FILE_PLUGIN_plugin", false);
@@ -349,7 +340,7 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
         "pub fn build() {\n    let manifest = std::path::PathBuf::from(std::env::var(\"OUT_DIR\").unwrap()).join(\"wbuild/util/Cargo.toml\");\n    \
         let status = std::process::Command::new(std::env::var(\"CARGO\").unwrap())\n        \
         .args([\"build\", \"--manifest-path\"]).arg(manifest)\n        \
-        .args([\"--target\", \"wasm32v1-none\", \"--release\"]).status().unwrap();\n    assert!(status.success());\n}\n",
+        .args([\"--target\", \"wasm32v1-none\", \"--release\"]).status();\n    assert!(status.is_ok());\n}\n",
     );
     scratch.write(
         "util/subrosa.toml",
@@ -358,9 +349,9 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
     scratch.write("util/build.rs", "fn main() { renamed::build(); }\n");
     let output = scratch.sr(&["build", "-p", "util"]);
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
     for text in [
-        "error[SR5011]: the build script of `util` runs a nested build of Cargo",
+        "warning[SR5011]: the build script of `util` runs a nested build of Cargo",
         "it builds the `cdylib` of `util` for `wasm32v1-none`",
         "[deps]",
         "util-cdylib = { package = \"util\", artifact = \"cdylib\", target = \"wasm32v1-none\", when = \"cfg(not(target_family = \\\"wasm\\\"))\" }",

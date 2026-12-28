@@ -141,7 +141,7 @@ fn the_workspace_metadata_goes_to_the_served_root_and_to_cargo_metadata() {
 /// as its tree. With dependencies, each reachable registry record needs its tree, which a member of the same name and
 /// version is not. Catches a path in the store that is no tree taken as a tree, a tree answered with dependencies, and
 /// a member taken as the tree of a record. Also catches a private copy, or the directory of the program of a build
-/// script, taken as no place of the project (SR5011), and the question of a tree that reads back as one of the root.
+/// script, taken as no place of the project, and the question of a tree that reads back as one of the root.
 /// `proc-macro-crate` asks for the workspace of the crate that it expands. Catches the root as the workspace of a crate of
 /// a registry or of git: the derives of `borsh` then read another manifest than under Cargo, and each checkout compiles
 /// their crates again. Catches a crate of git as its own workspace, whose manifest lacks the names of

@@ -120,7 +120,8 @@ export SUBROSA_STORE_SIZE=$size XDG_STATE_HOME="$PWD/results"
     },
     // Real repositories keep their graph through an import and an export, and then build. Each system exposed defects of its
     // own. No pinned repository has a `configure` script, whose shell macOS protects, so two crates bring one. As on the Mac
-    // of a user, another program changes the temporary directory while they build.
+    // of a user, another program changes the temporary directory while they build. No pinned repository has a runtime of
+    // Polkadot, whose builder runs `$CARGO`, so a small one stands for it.
     Check {
         name: "migrate",
         jobs: &[
@@ -132,6 +133,9 @@ export SUBROSA_STORE_SIZE=$size XDG_STATE_HOME="$PWD/results"
         command: r#"case "$TARGET $PART" in *darwin\ 1)
   for _ in {1..600}; do sleep 1; rmdir "$(mktemp -d)"; done &> /dev/null &
   cargo xtask migrate tikv-jemalloc-sys,libffi-sys --sr "archives/subrosa-$TARGET/sr" ;;
+*linux-gnu\ 1)
+  rustup target add wasm32-unknown-unknown
+  cargo xtask migrate ./benches/compat/polkadot --sr "archives/subrosa-$TARGET/sr" ;;
 esac
 cargo xtask migrate "pinned:$PART/3" --sr "archives/subrosa-$TARGET/sr""#,
     },

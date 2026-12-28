@@ -1131,15 +1131,15 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR5011",
-        summary: "a build script ran a command of Cargo",
-        explanation: "The build script of a package ran a command of `$CARGO` that subrosa does not answer. subrosa \
-                      answers `metadata`, `locate-project`, and `--version` from the facts of the build, and fails \
-                      each other command. When the script then fails, this error names each command. When the script \
-                      goes on, its result stands, and the build warns for each command. A member that takes Cargo \
-                      from `PATH` gets the Cargo of the host. Its nested build runs, and the build warns for it. The \
-                      help names the package, target, features, artifact entry, and variable that replace a nested \
-                      build. A known builder crate gets its recipe. Use native `artifact` dependencies for built \
-                      files.",
+        summary: "a build script runs a nested build of Cargo",
+        explanation: "The build script of a member built with Cargo, through `$CARGO` or the `cargo` of `PATH`. The \
+                      build goes on, and the result is that of Cargo. subrosa as `$CARGO` answers `metadata`, \
+                      `locate-project`, and `--version` of the project from the facts of the build, and the Cargo of \
+                      the toolchain takes each other command. The script runs again after a change of a file that the \
+                      nested build read. An `artifact` entry then compiles only the changed crates, and each checkout \
+                      shares the result. The help names the package, target, features, entry, and variable that \
+                      replace the nested build. A known builder crate gets its recipe. A lock domain gives the \
+                      package a compiler, a target, and a profile of its own.",
     },
     Code {
         code: "SR5012",

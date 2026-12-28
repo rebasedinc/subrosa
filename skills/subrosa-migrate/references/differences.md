@@ -47,7 +47,10 @@ SR3012 gives the manifest and line of each lost use.
 Keep `sr` for that package, or keep a nightly toolchain. Report the export as incomplete for each package in an SR3012 warning.
 `sr package` and `sr publish` stop at a normal or build dependency of this kind (SR4011), as no registry holds it.
 
-Check SR5011 for a build script that runs a Cargo command, and SR4023 for an undeclared cfg.
+Check SR4023 for an undeclared cfg.
+SR5011 names a build script that builds with Cargo. The nested build works, and the help gives the native form.
+For a package that uses `substrate-wasm-builder`, write `WASM_BUILD_WORKSPACE_HINT = { path = "." }` into the root `[env]`.
+The builder then finds the lock of the project. Without this line, the runtime gets the newest versions.
 SR4037 stops a run when the shell asks for a check, such as `RUSTFLAGS="-D warnings"`. Use the native form of its help, and remove the variable.
 SR5086 names a credential of the shell that a dependency or a procedural macro asked for and did not get. Ask the user before you permit it with the `--set` of its help.
 SR5072 reports a test that failed alone and passed after another test. Check shared state and intermittent failures.

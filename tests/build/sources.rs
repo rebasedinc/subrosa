@@ -1810,9 +1810,9 @@ fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
 }
 
 /// Contract: `$CARGO locate-project --workspace` finds the project from the directory of the program of a build script,
-/// because Cargo keeps that directory below the root. A run that got this path serves its checkout alone. Catches SR5011
-/// for the build script of `system-deps` 10.0.0, and a second project on the store that takes the path of the first
-/// one. Oracle: Cargo 1.101, whose script runs from `target/debug/build/<name>`, and the directory of each project.
+/// because Cargo keeps that directory below the root. A run that got this path serves its checkout alone. Catches a
+/// refused question of the build script of `system-deps` 10.0.0, and a second project on the store that takes the path of
+/// the first one. Oracle: Cargo 1.101, whose script runs from `target/debug/build/<name>`, and the directory of each project.
 #[test]
 fn a_registry_build_script_finds_the_project_from_the_directory_of_its_program() {
     let scratch = Scratch::new("own-program");

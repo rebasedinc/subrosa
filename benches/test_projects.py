@@ -169,16 +169,16 @@ class Projects(unittest.TestCase):
             self.assertEqual(judged([("github:o/r 0a", lost, "why")], entries, today), result)
 
     def test_build_judge(self):
-        """Cargo excuses a failed build of `sr` only with the same errors. A full disk stopped Cargo too, which hid `SR5011`."""
+        """Cargo excuses a failed build of `sr` only with the same errors. A full disk stopped Cargo too, which hid `SR5009`."""
         def error(stage, message, code=""):
             return {"stage": stage, "diagnostic": {"severity": "error", "code": code, "message": message}}
 
         count = error("build", "build failed · 1 crate had errors (example-diesel-postgres)", "SR5003")
         link = error("build", "linking with `sr.exe` failed: exit code: 1")
-        nested = error("build", "the build script of `proc-macro-test` runs a nested build of Cargo", "SR5011")
+        script = error("build", "the build script of `proc-macro-test` failed: exit code: 101", "SR5009")
         same = error("cargo", "linking with `link.exe` failed: exit code: 1181")
         full = error("cargo", "failed to write `full.rmeta`: Disk quota exceeded (os error 122)")
-        for issues, excused in (([count, link, same, full], True), ([count, link, full], False), ([nested, link, same], False),
+        for issues, excused in (([count, link, same, full], True), ([count, link, full], False), ([script, link, same], False),
                                 ([count, full], False), ([count, link], False)):
             self.assertEqual(same_errors(issues), excused, issues)
 
@@ -486,7 +486,7 @@ error: 1 target failed:
                                  ran("buck2WithBuildScripts")),
                                 ("github:o/r 0a", ran("cargo", passed=9), ran("sr", passed=9)),
                                 ("slow 1.0.0", ran("cargo", reason="tests · too long"), ran("sr", reason="tests · too long"))],
-            "build-windows-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", "fails", reason="sr SR5011 · a nested build"))],
+            "build-windows-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", "fails", reason="sr SR5009 · a build script failed"))],
         }
         counts = {"works": 5, "needsRule": 0, "fails": 1, "unusedInLock": 2}
         graphs = {"crates": 6, "noDependencies": 1, "against": {}, "popular": {}, "differences": [],
@@ -582,7 +582,7 @@ error: 1 target failed:
                             "buck2": None, "buck2WithBuildScripts": None}})
         self.assertEqual(found["builds"]["differences"], [
             {"crate": "a", "version": "1.0.0", "platform": "windows-x64",
-             "results": {"cargo": "works", "sr": "fails", "buck2": None}, "reason": "sr SR5011 · a nested build"}])
+             "results": {"cargo": "works", "sr": "fails", "buck2": None}, "reason": "sr SR5009 · a build script failed"}])
         self.assertEqual([(row["name"], row["version"]) for row in found["builds"]["projects"]], [("o/r", "0a")])
         self.assertEqual(found["performance"], {
             "revision": "0b", "date": "2026-12-25", "run": "https://runs/2", "machine": "speed-linux-x64",

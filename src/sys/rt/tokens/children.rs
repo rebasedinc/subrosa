@@ -133,15 +133,16 @@ impl Children {
 }
 
 /// The pool of spare machine slots that the actions of one root lend to their children. It borrows each slot that is
-/// spare, and the child that needs a token takes it. A machine recall takes each token back as it returns. A child that dies
-/// with a token keeps its slot until the last action leaves the lender, which then gives each slot back.
+/// spare, and the child that needs a token takes it. While a request waits for a slot, the lender takes each token back as
+/// it returns. A child that dies with a token keeps its slot until the last action leaves the lender, which then gives each
+/// slot back.
 #[derive(Debug)]
 pub(super) struct Lender {
     pool: host::Pool,
     dir: std::path::PathBuf,
     stopped: AtomicBool,
     events: Arc<machine::Spares>,
-    /// Local requests that still wait for quota. A machine recall takes every loan.
+    /// Local requests that still wait for quota.
     waiters: AtomicUsize,
     finished: AtomicBool,
     done: tokio::sync::Notify,
@@ -219,18 +220,26 @@ impl Lender {
         }
     }
 
-    async fn stopping(&self, local: bool) {
+    /// Whether a request of this root or of the machine waits for a slot that the lender holds.
+    fn recalled(&self) -> bool {
+        self.events.recall.load(Ordering::Acquire) || self.waiters.load(Ordering::Acquire) > 0
+    }
+
+    /// Waits until the lender stops. With `recall`, the wait also ends when no request waits for a loan.
+    async fn stopping(&self, recall: bool) {
         loop {
             let mut wake = std::pin::pin!(self.events.wake.notified());
             wake.as_mut().enable();
-            if self.stopped.load(Ordering::Acquire) || local && self.waiters.load(Ordering::Acquire) == 0 {
+            if self.stopped.load(Ordering::Acquire) || recall && !self.recalled() {
                 return;
             }
             wake.await;
         }
     }
 
-    async fn returned(&self, runtime: &Context, local: bool) -> io::Result<()> {
+    /// Waits until a child gives a token back, or until no request waits for one. The children of `cc` take each token
+    /// again at once, so a wait for each loan lasts until their script ends.
+    async fn returned(&self, runtime: &Context) -> io::Result<()> {
         #[cfg(windows)]
         self.pool.reset()?;
         let pool = self.pool.clone();
@@ -251,7 +260,7 @@ impl Lender {
                     })
                 },
                 async {
-                    self.stopping(local).await;
+                    self.stopping(true).await;
                     // The Windows semaphore waits on this event. Unix interrupts the read in its native helper.
                     #[cfg(windows)]
                     self.pool.cancel();
@@ -269,9 +278,8 @@ impl Lender {
             if self.stopped.load(Ordering::Acquire) {
                 break;
             }
-            let machine = self.events.recall.swap(false, Ordering::AcqRel);
-            while !loans.is_empty() && (machine || self.waiters.load(Ordering::Acquire) > 0) {
-                match self.returned(runtime, !machine).await {
+            while !loans.is_empty() && self.recalled() {
+                match self.returned(runtime).await {
                     Ok(()) => drop(loans.pop()),
                     Err(error) => {
                         if error.kind() != io::ErrorKind::Interrupted {
@@ -282,15 +290,12 @@ impl Lender {
                 }
             }
             if self.events.available.swap(false, Ordering::AcqRel) {
-                while !self.stopped.load(Ordering::Acquire) && !self.events.recall.load(Ordering::Acquire) {
+                while !self.stopped.load(Ordering::Acquire) && !self.recalled() {
                     // The last action stops the lender. The stop drops the request, and the drop cancels it. So the
                     // end waits for no answer of the service.
                     match until(self.stopping(false), runtime.tokens.optional()).await {
                         Ok(Ok(Some(token))) => {
-                            if self.stopped.load(Ordering::Acquire)
-                                || self.events.recall.load(Ordering::Acquire)
-                                || self.waiters.load(Ordering::Acquire) > 0
-                            {
+                            if self.stopped.load(Ordering::Acquire) || self.recalled() {
                                 drop(token);
                                 break;
                             }

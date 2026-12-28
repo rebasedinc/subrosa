@@ -124,9 +124,12 @@ fn a_wide_build_holds_a_slot_only_for_each_running_compile() {
 
 /// A build script can use every spare job slot while other compilers start and finish. A recall for one compiler
 /// must let the script keep its other slots. The gate holds one compile while the script takes every spare token.
-/// The next compile marks its start. When it ends, the script can take its slot without returning any token.
+/// Another build then takes the one token that the script gives back. The next compile marks its start.
+/// When both end, the script can take their slots without returning any other token.
 /// The machine has two active actions before the gate opens and one after the last compile ends.
-/// The fixture uses the jobserver that the build script receives.
+/// The fixture uses the jobserver that the build script receives. Catches a recall that lasts until each slot is back:
+/// the children of a script that take each token again at once then keep to their end the few that they had, five of 15
+/// for `spirv-tools-sys` (2026-12-28).
 #[test]
 fn own_machine_a_build_script_takes_each_free_slot_beside_a_compile() {
     let scratch = Scratch::new("script-slots");
@@ -219,6 +222,9 @@ fn main() {
     let ack = std::fs::File::open(@ACK@).unwrap();
     ack.lock().unwrap();
     std::fs::write(@HELD@, held.len().to_string()).unwrap();
+    // The recall for the other build takes the token.
+    let mut offered = held.pop();
+    while let Some(token) = offered { give(&[token]); pause(); offered = take(); }
     // On one CPU, the next compile starts after this script ends.
     if @ALONE@ == 0 { assert!(held.is_empty()); return; }
     let mark = std::fs::File::open(@STARTED@).unwrap();
@@ -265,6 +271,16 @@ fn main() {
         );
         assert!(std::time::Instant::now() < deadline, "the build script gives no count");
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // With two slots or fewer, the script has no token to give back.
+    if cores > 2 {
+        scratch.write("other/subrosa.toml", &manifest(&["one"], ""));
+        scratch.write("other/one/subrosa.toml", "[package]\nname = \"one\"\n");
+        scratch.write("other/one/src/lib.rs", "");
+        let other = (scratch.command(&["build"]).current_dir(scratch.0.join("other"))).output();
+        let other = other.unwrap();
+        let stderr = String::from_utf8_lossy(&other.stderr);
+        assert_eq!(other.status.code(), Some(0), "{stderr}");
     }
     gate.open();
     let output = build.0.take().unwrap().wait_with_output().unwrap();

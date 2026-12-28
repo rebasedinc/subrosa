@@ -76,7 +76,7 @@ struct Core {
     control: Mutex<Option<host::Stream>>,
 }
 
-/// Events for one child jobserver. A recall takes priority over a spare-capacity notification.
+/// Events for one child jobserver. A recall lasts until the service has spare slots again.
 #[derive(Debug, Default)]
 pub(in crate::sys::rt) struct Spares {
     pub(in crate::sys::rt) available: AtomicBool,
@@ -750,12 +750,12 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
             let recall = matches!(message, Message::Recall);
             core.listeners.lock().retain(|weak| {
                 let Some(listener) = weak.upgrade() else { return false };
-                if recall {
-                    listener.recall.store(true, Ordering::Release);
-                } else {
+                listener.recall.store(recall, Ordering::Release);
+                if !recall {
                     listener.available.store(true, Ordering::Release);
                 }
-                listener.wake.notify_one();
+                // The lender can wait at two places: for an event, and for a token that a child gives back.
+                listener.wake.notify_waiters();
                 true
             });
         }

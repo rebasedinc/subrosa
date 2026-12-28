@@ -264,11 +264,14 @@ def collect(plan, jobs, parts, out, examples=None):
             for project, row in sorted(rows.items()):
                 results = {tool: row.get(tool, "unavailable") for tool in TOOLS}
                 errors = {i["stage"]: cause([i]) for i in reversed(row["issues"]) if i.get("diagnostic", {}).get("severity") != "warning"}
-                for tool, result in results.items():
+                answers = [(tool, result, row.get("tests", {}).get(tool), errors.get(tool) or errors.get("tests"))
+                           for tool, result in results.items()]
+                answers += [(tool, result, None, reason) for tool, (result, reason) in row.get("buck2", {}).items()]
+                for tool, result, tests, reason in answers:
                     print(json.dumps({"project": project, "platform": jobs[0]["platform"], "tool": tool, "result": result,
-                                      "tests": row.get("tests", {}).get(tool), "reason": errors.get(tool) or errors.get("tests"),
-                                      "lock": row.get("lock")}, separators=(",", ":")), file=stream)
+                                      "tests": tests, "reason": reason, "lock": row.get("lock")}, separators=(",", ":")), file=stream)
                 outcomes[", ".join(f"{tool} {result}" for tool, result in results.items())] += 1
+                outcomes.update(f"{tool} {result}" for tool, (result, _) in row.get("buck2", {}).items())
                 if set(results.values()) == {"works"}:
                     outcomes["tests not compared" if "tests" not in row else "tests differ" if "tests" in errors else "tests equal"] += 1
         summary["counts"] = dict(outcomes)
@@ -390,8 +393,8 @@ def report(plan, parts, out):
     if "rustsec" in plan:
         lines.append(f"RustSec `{plan['rustsec']}`. Compare decisions in audits.jsonl. Review policy changes in issues.jsonl.")
     if any("cargo_only" in s for s in summaries.values()):
-        lines.append("builds.jsonl holds one row for each project and tool. Both build the same lock and run its tests, but a crate of "
-                     "`graphs` has no lock, so each tool uses its own graph.")
+        lines.append("builds.jsonl holds one row for each project and tool. Cargo and `sr` build the same lock and run its tests, but a "
+                     "crate of `graphs` has no lock, so each tool uses its own graph. Buck2 runs no test.")
     if "index" in plan:
         lines.append(f"Registry commit `{plan['index']}`. resolution.csv.gz holds a line for each crate.")
     (out / "summary.md").write_text("\n".join(lines + details) + "\n", encoding="utf-8")

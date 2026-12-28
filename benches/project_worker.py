@@ -19,6 +19,7 @@ from functools import reduce
 from operator import and_, or_
 from pathlib import Path
 
+import buck2
 from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
 from migration import migrate, records, twin, workspaces
@@ -281,13 +282,14 @@ def build(row, plan, operation, tree, cargo, sr, env, run):
             path.write_text(text + "\n", encoding="utf-8")
             row.setdefault("toolchain_files", []).append(name)
     if not row["project"].startswith("github:"):
-        # Users build a crate as a dependency. There no lint of Cargo or of a later compiler stops the build.
+        # Users build a crate as a dependency. There no lint of Cargo or of a later compiler stops the build, and Cargo reads no
+        # `.cargo` of the crate.
         manifest, config = tree / "Cargo.toml", tree / ".cargo"
         text = manifest.read_text(encoding="utf-8")
         manifest.write_text(re.sub(r"^\[lints\.cargo[].].*\n(?:[^\[\n].*\n|\n)*", "", text, flags=re.M), encoding="utf-8")
-        if not config.exists():
-            config.mkdir()
-            (config / "config.toml").write_text('[build]\nrustflags = ["--cap-lints=warn"]\n', encoding="utf-8")
+        shutil.rmtree(config, ignore_errors=True)
+        config.mkdir()
+        (config / "config.toml").write_text('[build]\nrustflags = ["--cap-lints=warn"]\n', encoding="utf-8")
     lock = tree / "Cargo.lock"
     if operation == "graphs":
         # Most crates carry the lock of their author, which decides the graph of both tools.
@@ -445,6 +447,8 @@ def compare(plan, operation, project, sysroot, jobs):
 
             if operation in BUILDS:
                 build(row, plan, operation, tree, cargo, sr, env, run)
+                if operation == "build" and "buck2" in plan and not project.startswith("github:"):
+                    row["buck2"] = buck2.compare(run, project, tree / "Cargo.lock", work / "buck2", Path(plan["programs"]), jobs)
             else:
                 if operation == "supply-chain":
                     shutil.copytree(Path(plan["reference"]) / "store", work / "store")

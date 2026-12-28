@@ -5,8 +5,11 @@ import re
 import sys
 import tempfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
+import buck2
+import programs
 from benchmark_checks import ROOT
 from project_report import assigned, batch_size, label, report
 from project_worker import CHANNEL, INDEX, XTASK, execute, packages, resolution
@@ -81,7 +84,20 @@ def plan(operation, selection):
             raise ValueError("The selector returned an empty or duplicate project list")
     if operation in ("resolution", "all"):
         data["index"] = revision(INDEX, os.environ.get("INDEX", "HEAD"))
+    if operation in ("build", "all") and host == "linux-x64" and "published" in data:
+        data["buck2"] = f"{programs.version('buck2')} with Reindeer {programs.version('reindeer')}"
     return data | {"projects": projects, "jobs": batches(operation, host, len(projects))}
+
+
+def prepare(directory):
+    """Get Buck2 and Reindeer. A program without a crate must build, so no crate gets an error of this host."""
+    for name in ("buck2", "reindeer"):
+        programs.install(name, directory)
+    run, control = partial(execute, with_status=True), directory / "control"
+    buck2.start(run, control, directory)
+    result, reason = buck2.build(run, control, directory, os.cpu_count() or 1)
+    if result != "works":
+        raise ValueError(f"Buck2 builds no program on this host. {reason}")
 
 
 def main(operation, selection):
@@ -91,6 +107,8 @@ def main(operation, selection):
     base.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix=label(data) + "_", dir=base))
     with tempfile.TemporaryDirectory() as temp:
+        if "buck2" in data:
+            prepare(Path(temp))
         for job in data["jobs"]:
             part = Path(temp) / ("part-" + job["id"])
             part.mkdir()
@@ -102,7 +120,7 @@ def main(operation, selection):
                         data["jobs"].append({"id": f"graphs-{job['platform']}-0", "operation": "graphs", "platform": job["platform"],
                                              "projects": crates, "published": published})
                 else:
-                    packages(data | job, job["operation"], assigned(data, job), part)
+                    packages(data | job | {"programs": temp}, job["operation"], assigned(data, job), part)
             except (OSError, RuntimeError, ValueError) as error:
                 print(f"{job['id']} failed. {error}", file=sys.stderr)
         report(data, Path(temp), out)

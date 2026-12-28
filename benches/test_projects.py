@@ -5,6 +5,7 @@ import json
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from contextlib import nullcontext, redirect_stdout
@@ -13,6 +14,7 @@ from itertools import repeat
 from pathlib import Path
 from unittest.mock import patch
 
+import buck2
 from format import difference, layout, lost, reasons, spread, switch
 from migration import changed_files, policy_changes, same_errors
 from project_report import EXCEPTIONS, assigned, collect, judged, label, losses, report, verdict
@@ -329,6 +331,68 @@ error: 1 target failed:
             with self.assertRaisesRegex(RuntimeError, r"sr does not build the tests\. SR5009 exit 1$"):
                 sr_tests("\n".join(map(json.dumps, build + failure)))
 
+    def test_buck2(self):
+        """The website says how many crates Buck2 builds, how many wait for a rule of a person, and how many do not compile. Buck2 also
+        ends with 0 when it builds nothing, and it takes a wrong checksum for an error of the user. Such an end is no result of the crate.
+        Another graph than that of Cargo is none too. A build script that a rule starts can need the rule of another package."""
+        locked = '[[package]]\nname = "a"\nversion = "1.0.0"\n'
+
+        def reindeer(*groups, lock=locked, error=""):
+            def answer(rules):
+                """Name the first packages without the rule that runs a script as Cargo does. No rule helps the package `refused`."""
+                ruled = {file.parent.name for file in rules.glob("*/fixups.toml") if tomllib.loads(file.read_text()) == {
+                    "buildscript": {"run": {"env": {"DEBUG": "true", "NUM_JOBS": "1", "PROFILE": "debug", "RUSTDOC": "rustdoc"}}}}} - {"refused"}
+                asked = next((group - ruled for group in groups if group - ruled), ())
+                return int(bool(asked or error)), lock, error + "".join(
+                    f"[ERROR reindeer::fixups] {name} v1.0.7 has a build script, but fixups/{name}/fixups.toml does not say what to do with it. "
+                    "Add `buildscript.run = false` or `buildscript.run = true`\n" for name in asked)
+            return answer
+
+        def errors(category, text=None):
+            action = {"key": {"owner": "root//third-party:bincode-3 (prelude//platforms:default#9cddb5969014779c)"}, "stderr_content": "1"}
+            error = {"error_category": category, "action_error": action if text else None}
+            return {"success": "FAIL", "configured": {"prelude//platforms:default#9cddb5969014779c": {"errors": [error]}}, "text": text}
+        done, clean = {"success": "SUCCESS", "configured": {}}, reindeer()
+        works, fails = ["works", None], ["fails", "bincode-3 · error: https://xkcd.com/2347/"]
+        compiler = "warning: old\nerror: https://xkcd.com/2347/\n"
+        script = "\nthread 'main' (7) panicked at third-party/a.crate/build.rs:111:5:\nmissing DEP_AWS_LC_ include\nstack backtrace:\n   0: main\n"
+        cases = [(clean, 0, done, works, works), (clean, 3, errors("USER", compiler), fails, fails),
+                 (clean, 0, None, "unavailable", "unavailable"), (clean, 3, errors("USER"), "unavailable", "unavailable"),
+                 (clean, 2, errors("ENVIRONMENT"), "unavailable", "unavailable"),
+                 (clean, 12, errors("INFRA", compiler), "unavailable", "unavailable"),
+                 (clean, TimeoutError("buck2 exceeded 900 seconds"), None, "unavailable", "unavailable"),
+                 (reindeer(error="error: failed to download"), 0, done, "unavailable", "unavailable"),
+                 (reindeer(lock=locked.replace("1.0.0", "1.0.1")), 0, done, "unavailable", "unavailable"),
+                 (reindeer({"quote", "ring"}, {"libc"}), 0, done, ["needsRule", "quote, ring"], works),
+                 (reindeer({"ring"}), 3, errors("USER", script), ["needsRule", "ring"],
+                  ["fails", "bincode-3 · panicked at third-party/a.crate/build.rs:111:5: missing DEP_AWS_LC_ include"]),
+                 (reindeer({"libc"}), 3, errors("USER"), ["needsRule", "libc"], "unavailable"),
+                 (reindeer({"refused"}), 0, done, ["needsRule", "refused"], "unavailable")]
+        with tempfile.TemporaryDirectory() as temp:
+            temp, commands = Path(temp), []
+            (temp / "Cargo.lock").write_text(locked)
+
+            def run(command, directory, seconds=0):
+                commands.append(command[1])
+                if command[1] == "init":
+                    (command[2] / "toolchains").mkdir(parents=True)
+                elif command[1] == "build":
+                    if isinstance(status, TimeoutError):
+                        raise status
+                    program = {} if target is None else {"root//project:test": target}
+                    command[4].write_text(json.dumps({"results": program, "strings": {"1": (target or {}).get("text")}}))
+                    return status, "", "the end"
+                elif command[1] == "--third-party-dir":
+                    code, lock, text = answer(directory / "third-party/fixups")
+                    (directory / "third-party/Cargo.lock").write_text(lock)
+                    return code, "", text
+                return 0, "", ""
+            for number, (answer, status, target, *expected) in enumerate(cases):
+                found = buck2.compare(run, "a 1.0.0", temp / "Cargo.lock", temp / str(number), temp, 1)
+                self.assertEqual(list(found), ["buck2", "buck2WithBuildScripts"])
+                self.assertEqual([one if type(other) is list else one[0] for one, other in zip(found.values(), expected)], expected, number)
+            self.assertEqual(commands.count("build"), commands.count("kill"))
+
     def test_resolution(self):
         """Each crate counts one time for each tool and group, and a lost, repeated or stopped crate is no result."""
         def tool(**fields):
@@ -376,7 +440,8 @@ error: 1 target failed:
                 result(rows[:3] + rows[:1])
 
     def test_build_evidence(self):
-        """Two successful builds still need a lock digest, and the tests of both tools or the reason that there are none."""
+        """Two successful builds still need a lock digest, and the tests of both tools or the reason that there are none. A crate that
+        Buck2 does not build stops no release."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan = selection("build")
@@ -392,25 +457,33 @@ error: 1 target failed:
             with self.assertRaisesRegex(ValueError, "Missing test results for b"):
                 collect(plan, plan["jobs"], root, root / "out")
             rows[1]["tests"] = dict.fromkeys(("cargo", "sr"), {"passed": 1, "failed": 0, "ignored": 0})
+            rows[1]["buck2"] = {"buck2": ["needsRule", "libc"], "buck2WithBuildScripts": ["fails", "b-2 · error: no `x`"]}
             (part / "rows.jsonl").write_text("\n".join(json.dumps(r | {"lock": LOCK}) for r in rows))
             with redirect_stdout(None):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertNotIn("migration_failures", summary)
             self.assertEqual(summary["results"]["build-linux-x64"]["counts"],
-                             {"cargo works, sr works": 2, "tests not compared": 1, "tests equal": 1})
+                             {"cargo works, sr works": 2, "tests not compared": 1, "tests equal": 1,
+                              "buck2 needsRule": 1, "buck2WithBuildScripts fails": 1})
+            row = {"project": "b 2.0.0", "platform": "linux-x64", "tests": None, "lock": LOCK}
+            self.assertEqual([json.loads(line) for line in (root / "out/builds.jsonl").read_text().splitlines()][4:], [
+                {**row, "tool": "buck2", "result": "needsRule", "reason": "libc"},
+                {**row, "tool": "buck2WithBuildScripts", "result": "fails", "reason": "b-2 · error: no `x`"}])
 
     def test_published_results(self):
         """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, a hidden
         difference, or a time in another unit makes a number wrong. So does the lost project or count of a second machine, or a
         number for a tool that did not run. The owner must read each slowdown before the publication. A release with the same input
         must not give `cargo fmt` more texts of `sr fmt` to change than the last one. One project with many differences must not hide
-        those of the others. A reader follows the link of a section to the run that measured it."""
+        those of the others. A reader follows the link of a section to the run that measured it. A rule that Buck2 needs is no
+        difference between Cargo and `sr`."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
             return {"tool": tool, "result": result, "tests": tests, "reason": reason}
         parts = {
-            "build-linux-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", passed=3)),
+            "build-linux-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", passed=3), ran("buck2", "needsRule", reason="libc"),
+                                 ran("buck2WithBuildScripts")),
                                 ("github:o/r 0a", ran("cargo", passed=9), ran("sr", passed=9)),
                                 ("slow 1.0.0", ran("cargo", reason="tests · too long"), ran("sr", reason="tests · too long"))],
             "build-windows-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", "fails", reason="sr SR5011 · a nested build"))],
@@ -427,7 +500,8 @@ error: 1 target failed:
             for group, items in [(group, {group: {}}) for group in (*parts, "migration-linux-x64")] + [("resolution-linux-arm64", resolved)]:
                 folder = root / "results/1" / group / "benchmark_results/projects" / group
                 folder.mkdir(parents=True)
-                (folder / "summary.json").write_text(json.dumps(plan | {"results": items}))
+                used = {"buck2": "1 with Reindeer 2"} if group == "build-linux-x64" else {}
+                (folder / "summary.json").write_text(json.dumps(plan | used | {"results": items}))
                 folder = folder / group if len(items) > 1 else folder
                 folder.mkdir(exist_ok=True)
                 (folder / "resolution.csv.gz").write_text("table")
@@ -479,7 +553,7 @@ error: 1 target failed:
             found = json.loads((root / "out/report.json").read_text())
             self.assertEqual((root / "out/resolution.csv.gz").read_text(), "table")
             with gzip.open(root / "out/builds.jsonl.gz", "rt") as rows:
-                self.assertEqual(len(rows.readlines()), 8)
+                self.assertEqual(len(rows.readlines()), 10)
             with gzip.open(root / "out/format.csv.gz", "rt") as rows:
                 self.assertEqual(rows.readlines()[::60], ["project,file,line,tool,group,before,after\n", 'part 2,29.rs,7,cargo,changes,"a, b",\n'])
             layout[2].write_text(layout[2].read_text().replace('"changes": 30', '"changes": 31'))
@@ -497,11 +571,15 @@ error: 1 target failed:
         self.assertEqual(found["resolution"]["tools"], {"cargo": {"version": "1.101.0"} | counts})
         self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
         self.assertEqual(found["resolution"]["tested"], {"crates": 8, "same": 6})
-        sr, cargo = ({"version": version, "needsRule": 0} for version in ("0.4.0", "cargo 1.101.0"))
-        absent = {"buck2": None, "buck2WithPublicRules": None}
+
+        def counted(version, tests, **results):
+            return {"version": version, "works": 0, "needsRule": 0, "fails": 0, "unavailable": 0, "tests": tests} | results
         self.assertEqual(found["builds"]["platforms"], {
-            "linux-x64": absent | {"cargo": cargo | {"works": 2, "fails": 0, "tests": 3}, "sr": sr | {"works": 2, "fails": 0, "tests": 3}},
-            "windows-x64": absent | {"cargo": cargo | {"works": 1, "fails": 0, "tests": 3}, "sr": sr | {"works": 0, "fails": 1, "tests": 0}}})
+            "linux-x64": {"cargo": counted("cargo 1.101.0", 3, works=2), "sr": counted("0.4.0", 3, works=2),
+                          "buck2": counted("1 with Reindeer 2", None, needsRule=1),
+                          "buck2WithBuildScripts": counted("1 with Reindeer 2", None, works=1)},
+            "windows-x64": {"cargo": counted("cargo 1.101.0", 3, works=1), "sr": counted("0.4.0", 0, fails=1),
+                            "buck2": None, "buck2WithBuildScripts": None}})
         self.assertEqual(found["builds"]["differences"], [
             {"crate": "a", "version": "1.0.0", "platform": "windows-x64",
              "results": {"cargo": "works", "sr": "fails", "buck2": None}, "reason": "sr SR5011 · a nested build"}])

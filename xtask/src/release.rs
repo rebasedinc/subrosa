@@ -150,7 +150,7 @@ cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
     },
     // The builds and each test of Cargo and `sr` on the 1,000 crates with the most downloads and on real repositories. The
     // musl `sr` takes the last quarter of them, and Windows the first one on three machines. A build or a passed test that only
-    // Cargo has stops a release. Each other difference only reports.
+    // Cargo has stops a release. Each other difference only reports, and so does Buck2, which builds the crates on Linux.
     Check {
         name: "builds",
         jobs: &[

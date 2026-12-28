@@ -74,7 +74,8 @@ Commands
   compat build PROJECTS [--sr PATH]
                             Compare the builds and each test of Cargo and Subrosa. Use top:N, a list such as
                             tokio,serde@1.0.228, or the part K of N of the crates of `compat list` and the pinned
-                            repositories (list:K/N). A build or a passed test that only Cargo has fails
+                            repositories (list:K/N). A build or a passed test that only Cargo has fails. On Linux x64, Buck2
+                            builds the crates too. It needs clang, lld and zstd
   compat pull-request (ripgrep | tokio) --sr PATH
                             Compare the time, CPU time, disk space and cache of one pull request with `sr ci`, with the commands of
                             Cargo, with cargo-nextest alone and with sccache. Start it on Linux x64 with

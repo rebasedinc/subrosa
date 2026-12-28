@@ -43,24 +43,27 @@ def resolution(item, graphs):
 
 
 def builds(rows, versions):
-    """Count the crates of each platform and tool. Each repository and each difference has its own row."""
+    """Count the crates of each platform and tool. Each repository has its own row, and each difference between Cargo and `sr`. Buck2
+    runs no test."""
     platforms, differences, projects = {}, [], []
     for (project, platform), group in groupby(rows, key=lambda row: (row["project"], row["platform"])):
         group = {row["tool"]: row for row in group}
         name, version = project.split()[:2]
-        results = dict.fromkeys(TOOLS) | {tool: row["result"] for tool, row in group.items()}
-        row = {"version": version, "platform": platform, "results": results,
-               "reason": next((row["reason"] for row in group.values() if row["reason"]), "")[:200]}
+        both = group["cargo"], group["sr"]
+        row = {"version": version, "platform": platform, "results": {tool: group.get(tool, {}).get("result") for tool in TOOLS},
+               "reason": next((row["reason"] for row in both if row["reason"]), "")[:200]}
         if name.startswith("github:"):
             projects.append({"name": name.removeprefix("github:")} | row)
             continue
-        tools = platforms.setdefault(platform, dict.fromkeys((*TOOLS, "buck2WithPublicRules")))
+        tools = platforms.setdefault(platform, dict.fromkeys((*TOOLS, "buck2WithBuildScripts")))
         for tool, result in group.items():
-            count = tools[tool] = tools[tool] or {"version": versions[tool], "works": 0, "needsRule": 0, "fails": 0, "tests": 0}
+            count = tools[tool] = tools[tool] or {"version": versions[tool], "works": 0, "needsRule": 0, "fails": 0, "unavailable": 0,
+                                                  "tests": 0 if tool in ("cargo", "sr") else None}
             count[result["result"]] += 1
-            count["tests"] += (result["tests"] or {}).get("passed", 0)
+            if result["tests"]:
+                count["tests"] += result["tests"].get("passed", 0)
         # Two tools that build a crate can still differ in a test. Without tests of Cargo, the reason only says why none ran.
-        if len({row["result"] for row in group.values()}) > 1 or (row["reason"] and group["cargo"]["tests"]):
+        if len({row["result"] for row in both}) > 1 or (row["reason"] and group["cargo"]["tests"]):
             differences.append({"crate": name} | row)
     return {"platforms": platforms, "differences": differences, "projects": projects}
 
@@ -182,7 +185,9 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     with gzip.open(out / "builds.jsonl.gz", "wt", encoding="utf-8") as stream:
         stream.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
     chosen = [{"name": "The 1,000 crates with the most downloads", "date": summary["published"]}]
-    report["builds"] = source | {"list": chosen} | builds(rows, {"sr": version, "cargo": summary["host"]["cargo"]})
+    used = next((part["buck2"] for _, part, *_ in runs["build"] if "buck2" in part), None)
+    versions = {"sr": version, "cargo": summary["host"]["cargo"], "buck2": used, "buck2WithBuildScripts": used}
+    report["builds"] = source | {"list": chosen} | builds(rows, versions)
 
     speeds = {}
     for path in sorted(results.rglob("speed.json")):

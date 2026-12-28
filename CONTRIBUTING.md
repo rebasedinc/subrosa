@@ -382,9 +382,18 @@ Cargo runs no test when one test program does not compile. The report then says 
 A test run stops after 10 minutes. When only `sr` gives no test result, the tests differ. `sr` replaces a trybuild test with one test for each of its files, and Cargo prints the same names.
 Both tools use the repository compiler. The worker sets that channel in each root toolchain file in the two copies.
 The `toolchain_overrides` field of `summary.json` lists each affected project and file. Migration retains the original toolchain files.
-No lint stops a crate in either copy, as in a build of a dependency: rustc gets `--cap-lints=warn`, and the manifest loses `[lints.cargo]`.
+Both copies of a crate build as a dependency does. They lose the `.cargo` directory of the crate and `[lints.cargo]` of its manifest, and
+rustc gets `--cap-lints=warn`.
 If the project has no lock, Cargo generates one at the selection cutoff.
 `cargo xtask compat list` renews the list of the 1,000 crates from crates.io.
+
+On Linux x64, Builds also gives each crate to Buck2. Reindeer writes the build files, and `benches/programs.py` pins both programs.
+The project is the one of `buck2 init`, with a program that depends on the crate. The crate has its default features and the same lock.
+Reindeer stops at a package with a build script until a person writes a rule for it. So Buck2 has two results for a crate.
+The first one is without a rule, and then the crate needs one. In the second one, each such package has the rule that runs its script.
+Reindeer writes no target for a test, so Buck2 runs none. No result of Buck2 stops a release.
+When a download or the server of Buck2 fails, the result is unavailable. It says nothing about the crate.
+The machine needs `clang`, `lld` and `zstd`.
 
 These two checks fail when Cargo has a graph, a build or a passed test that `sr` does not have. An entry in
 `benches/exceptions.toml` excuses the losses that it names, with their cause, until its last day.

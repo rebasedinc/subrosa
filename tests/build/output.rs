@@ -17,48 +17,28 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Contract: rustc diagnostics arrive once while actions still run. Includes non-terminal
-/// stderr. JSON gets its record the same way. A warm no-op prints the diagnostics of its records once. Catches
-/// diagnostics delayed until action or build completion in either format. Catches duplicate diagnostics and warm
-/// no-op builds losing diagnostics. Oracle: parentheses in `one` cause an early lint before seconds-long constant
-/// evaluation. rustc writes `slow` metadata only after that evaluation.
+/// Contract: a rustc diagnostic arrives while its compile still runs, in JSON and in human output, also when no terminal
+/// reads it. A build prints it once, and so does a warm no-op from its record. Catches a diagnostic that waits for the end
+/// of its compile or of the build, a repeated one, and a warm no-op that loses it. Oracle: the parentheses in `one` cause
+/// an early lint. After it, the constant takes rustc minutes, so a build of it ends only when the test stops it.
 #[test]
 fn each_diagnostic_prints_as_it_comes() {
     use std::io::BufRead;
 
     let scratch = Scratch::new("diagnostics");
-    let slow = "#![allow(long_running_const_eval)]\n\npub fn one() -> u64 {\n    (1)\n}\n\npub const SLOW: u64 = {\n    let (mut \
-                sum, mut i) = (0u64, 0u64);\n    while i < 1_000_000 {\n        sum = sum.wrapping_add(i);\n        i += 1;\n    }\n    \
-                sum\n};\n";
+    // The parentheses are the one diagnostic. After some million turns, rustc writes its own, so each turn is slow.
+    let slow = "pub fn one() -> u64 {\n    (1)\n}\n\npub const SLOW: u64 = {\n    let mut i = 0;\n    while i < 1_000_000 {\n        \
+                let _large = [0u8; 1 << 24];\n        i += 1;\n    }\n    i\n};\n";
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     scratch.write("subrosa.toml", &root.replace("\"util\", \"app\"", "\"slow\""));
     scratch.write("slow/subrosa.toml", "[package]\nname = \"slow\"\n");
     scratch.write("slow/src/lib.rs", slow);
     let warning = "warning: unnecessary parentheses around block return value";
-    // The parentheses are the one diagnostic of `slow`.
     let record = r#"{"type":"diagnostic","reason":"compiler-message","package_id":"#;
-    for json in [true, false] {
-        fs::remove_dir_all(scratch.0.join("store")).unwrap_or_default();
-        let (args, wanted): (&[&str], _) = match json {
-            true => (&["build", "--format", "json"], record),
-            false => (&["build"], warning),
-        };
-        let mut command = scratch.command(args);
-        let piped = || std::process::Stdio::piped();
-        let mut child = reaped::Reaped(Some(
-            if json {
-                command.stdout(piped())
-            } else {
-                command.stderr(piped())
-            }
-            .spawn()
-            .unwrap(),
-        ));
-        let spawned = child.0.as_mut().unwrap();
-        let output: Box<dyn std::io::Read + Send> = match json {
-            true => Box::new(spawned.stdout.take().unwrap()),
-            false => Box::new(spawned.stderr.take().unwrap()),
-        };
+    for (args, wanted) in [(&["build", "--format", "json"][..], record), (&["build"], warning)] {
+        let (output, stream) = std::io::pipe().unwrap();
+        let child = (scratch.command(args).stdout(stream.try_clone().unwrap()).stderr(stream)).spawn();
+        let mut build = reaped::Reaped(Some(child.unwrap()));
         let (sender, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(output).lines() {
@@ -67,18 +47,14 @@ fn each_diagnostic_prints_as_it_comes() {
         });
         let limit = std::time::Duration::from_secs(60);
         while !lines.recv_timeout(limit).unwrap().starts_with(wanted) {}
-        let written: Vec<PathBuf> = (scratch.outputs().iter())
-            .flat_map(|dir| fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()))
-            .filter(|path| path.extension().is_some_and(|extension| extension == "rmeta"))
-            .collect();
-        let rest: Vec<String> = lines.iter().collect();
-        assert!(child.0.take().unwrap().wait().unwrap().success(), "{rest:?}");
-        assert_eq!(written, Vec::<PathBuf>::new(), "the diagnostic came after the metadata");
-        assert!(!rest.iter().any(|line| line.starts_with(wanted)), "{rest:?}");
+        super::stop(build.0.take().unwrap());
     }
-    let warm = String::from_utf8(scratch.sr(&["build"]).stderr).unwrap();
-    assert_eq!(warm.matches(warning).count(), 1, "{warm}");
-    assert!(warm.ends_with("  1 unit reused\n"), "{warm}");
+    scratch.write("slow/src/lib.rs", &slow.replace("1_000_000", "1"));
+    for work in ["  1 unit compiled\n", "  1 unit reused\n"] {
+        let stderr = String::from_utf8(scratch.sr(&["build"]).stderr).unwrap();
+        assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+        assert!(stderr.ends_with(work), "{stderr}");
+    }
 }
 
 /// Contract: JSON builds emit each unit diagnostic as a Cargo

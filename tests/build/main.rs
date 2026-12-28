@@ -402,6 +402,21 @@ fn signal(process: u32, signal: &str) {
     assert!(sent.unwrap().success());
 }
 
+/// Stops `child`, a running `sr`, and waits for its end.
+#[cfg(unix)]
+fn stop(child: std::process::Child) {
+    use std::os::unix::process::ExitStatusExt;
+    signal(child.id(), "INT");
+    assert_eq!(exit_of(child, "a stopped `sr`").signal(), Some(libc::SIGINT));
+}
+
+/// As on Unix. Windows sends no interrupt to another process, so a kill ends `child`.
+#[cfg(windows)]
+fn stop(mut child: std::process::Child) {
+    child.kill().unwrap();
+    assert_eq!(exit_of(child, "a stopped `sr`").code(), Some(1));
+}
+
 /// The report of `output`: each line of its lock and its summary line ([`summary_of`]).
 fn summary(output: &Output) -> String {
     summary_of(&String::from_utf8_lossy(&output.stderr))

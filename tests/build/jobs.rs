@@ -853,19 +853,7 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
     let mut owner = reaped::Reaped(Some(command().stdout(std::process::Stdio::null()).spawn().unwrap()));
     gate.reached();
     let readers = [(); 2].map(|()| Waiting::start(command(), "build-script-build"));
-    let owner = owner.0.take().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        super::signal(owner.id(), "INT");
-        assert_eq!(super::exit_of(owner, "publisher").signal(), Some(libc::SIGINT));
-    }
-    #[cfg(windows)]
-    {
-        let mut owner = owner;
-        owner.kill().unwrap();
-        assert_eq!(super::exit_of(owner, "publisher").code(), Some(1));
-    }
+    super::stop(owner.0.take().unwrap());
     gate.open();
     for reader in readers {
         let (output, records) = reader.end();
@@ -891,8 +879,6 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
 #[cfg(target_os = "macos")]
 #[test]
 fn own_machine_canceling_the_first_editor_preserves_the_shared_compile() {
-    use std::os::unix::process::ExitStatusExt;
-
     let scratch = Scratch::new("editor-cancel");
     let mut gate = Gate::new(&scratch);
     // The macro inspects the ancestors of the gate. Keep them outside the saved workspace.
@@ -945,9 +931,7 @@ fn own_machine_canceling_the_first_editor_preserves_the_shared_compile() {
         waiting,
         &output(2),
     );
-    let owner = first.0.take().unwrap();
-    super::signal(owner.id(), "INT");
-    assert_eq!(super::exit_of(owner, "first editor").signal(), Some(libc::SIGINT));
+    super::stop(first.0.take().unwrap());
     assert_eq!(fs::read(output(1)).unwrap(), b"");
     let original = gate.reached.as_ref().unwrap().try_lock();
     gate.open();

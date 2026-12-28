@@ -426,9 +426,12 @@ fn messages(
             }
             w.array_end();
             w.key("executable");
-            if matches!(u.kind, CrateKind::Bin | CrateKind::Example)
-                && let Some(path) = paths.first()
-            {
+            let program = u.harness
+                || matches!(
+                    u.kind,
+                    CrateKind::Bin | CrateKind::Example | CrateKind::Test | CrateKind::Bench | CrateKind::Fuzz
+                );
+            if program && let Some(path) = paths.first() {
                 w.display(path.display());
             } else {
                 w.null();

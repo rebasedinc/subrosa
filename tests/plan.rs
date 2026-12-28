@@ -7,7 +7,8 @@ use crate::support::{cargo, pinned, scratch, unwaited};
 
 /// External Cargo clients locate a runnable binary, identify a cache hit, and receive rustc errors as JSON.
 /// Maturin requests the cached binary with `cargo rustc`. The invalid source has a literal type mismatch, E0308.
-/// A profiler reads the debug level, which Cargo gives as 0, 1, 2 or the name of a line-only level.
+/// A profiler reads the debug level, which Cargo gives as 0, 1, 2 or the name of a line-only level. A step of CI starts
+/// each test program that `executable` names (the Cargo book, Build scripts and external tools: null only for no program).
 #[test]
 fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
     let fixture = Scratch::new("cargo-build-messages");
@@ -16,6 +17,16 @@ fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
         "subrosa.toml",
         &root.replace(r#"debug = "none""#, r#"debug = "line-tables""#),
     );
+    let executable = |messages: &str, target: &str| {
+        let line = messages.lines().find(|line| line.contains(target)).unwrap();
+        let mut record = subrosa::format::json::Reader::new(line.as_bytes()).unwrap();
+        while let Some(event) = record.next_event().unwrap() {
+            if matches!(event, subrosa::format::json::Event::Key(key) if key.raw() == "executable") {
+                break;
+            }
+        }
+        fs::canonicalize(record.next_string::<String>().unwrap()).unwrap()
+    };
     let args = ["build", "--message-format=json", "--package", "app", "--bin", "app"];
     for fresh in [false, true] {
         let mut command = args;
@@ -41,19 +52,19 @@ fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
             .0
             .join("target/debug")
             .join(format!("app{}", std::env::consts::EXE_SUFFIX));
-        let mut record = subrosa::format::json::Reader::new(app.as_bytes()).unwrap();
-        while let Some(event) = record.next_event().unwrap() {
-            if matches!(event, subrosa::format::json::Event::Key(key) if key.raw() == "executable") {
-                break;
-            }
-        }
-        let path = record.next_string::<String>().unwrap();
-        assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(binary).unwrap());
+        assert_eq!(
+            executable(&messages, r#""kind":["bin"]"#),
+            fs::canonicalize(binary).unwrap()
+        );
         assert_eq!(
             messages.lines().last(),
             Some(r#"{"reason":"build-finished","success":true}"#)
         );
     }
+    let tests = fixture.sr(&["build", "--message-format=json", "--package", "app", "--kind", "test"]);
+    let program = executable(&String::from_utf8(tests.stdout).unwrap(), r#""kind":["test"]"#);
+    let ran = std::process::Command::new(program).output().unwrap();
+    assert!(String::from_utf8(ran.stdout).unwrap().contains("running 0 tests"));
     fixture.write("app/src/main.rs", "fn main() { let _: u32 = false; }");
     let failed = fixture.sr(&args);
     assert_eq!(failed.status.code(), Some(101));

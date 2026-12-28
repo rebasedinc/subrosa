@@ -432,9 +432,9 @@ async fn ran(
         return Ok(result);
     }
     let error = failed(result.status.ended(None));
-    Err(match super::run::head(&result.stderr) {
-        Some(head) => error.note(format!("its standard error begins:\n{head}")),
-        None => error,
+    Err(match result.stderr.end() {
+        end if end.is_empty() => error,
+        end => error.note(format!("its standard error ends:\n{end}")),
     })
 }
 

@@ -9843,7 +9843,8 @@ const SCRIPT_FAILURES: &[(&str, &str)] = &[
     ("exits/subrosa.toml", "[package]\nname = \"exits\"\n"),
     (
         "exits/build.rs",
-        "fn main() {\n    println!(\"cargo::warning=half done\");\n    eprintln!(\"boom\");\n    \
+        "fn main() {\n    println!(\"cargo::warning=half done\");\n    \
+         (1..=400).for_each(|step| eprintln!(\"progress {step:03}\"));\n    eprintln!(\"boom\");\n    \
          std::process::exit(3);\n}\n",
     ),
     ("exits/src/lib.rs", "pub fn exits() {}\n"),
@@ -9902,15 +9903,15 @@ const SCRIPT_FAILURES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Contract: nonzero exits report SR5009 with stdout and stderr heads. `cargo::error` reports
-/// SR5009 with each message. Cargo-rejected directives and non-directive lines also fail. A member's cfg for an
-/// external package requires a manifest or run declaration. Otherwise, it reports SR1014 after the run.
-/// `rustc-check-cfg` declarations satisfy this check. A failure stops only the crates after it: an independent
-/// library still publishes. Catches failures without script output, lost `error` messages, and link arguments for
-/// absent crates. A binary with another name or a same-name crate of another kind does not satisfy the target. Also
-/// catches accepted unknown keys and run failures reported as compile failures. Catches accepted undeclared cfgs and
-/// rejected run-declared cfgs. Oracle: the build script rules, the solver, and `BuildOutput::parse` of the pinned
-/// Cargo, by hand from the fixture.
+/// Contract: nonzero exits report SR5009 with the last lines of stdout and stderr, because a nested build writes its
+/// error after its progress. `cargo::error` reports SR5009 with each message. Cargo-rejected directives and
+/// non-directive lines also fail. A member's cfg for an external package requires a manifest or run declaration.
+/// Otherwise, it reports SR1014 after the run. `rustc-check-cfg` declarations satisfy this check. A failure stops only
+/// the crates after it: an independent library still publishes. Catches failures without script output or with only its
+/// first lines, lost `error` messages, and link arguments for absent crates. A binary with another name or a same-name
+/// crate of another kind does not satisfy the target. Also catches accepted unknown keys and run failures reported as
+/// compile failures. Catches accepted undeclared cfgs and rejected run-declared cfgs. Oracle: the build script rules,
+/// the solver, and `BuildOutput::parse` of the pinned Cargo, by hand from the fixture.
 #[test]
 fn a_failing_build_script_fails_with_its_messages_and_stops_only_its_dependents() {
     let scratch = Scratch::new();
@@ -9949,8 +9950,12 @@ fn a_failing_build_script_fails_with_its_messages_and_stops_only_its_dependents(
                 "SR5009",
                 note("the build script of `exits` failed: it exited with code 3"),
                 vec![
-                    note("its standard output begins:\ncargo::warning=half done"),
-                    note("its standard error begins:\nboom"),
+                    note("its standard output ends:\ncargo::warning=half done"),
+                    // 400 lines of 13 bytes and `boom\n` are 5205 bytes. The last 4096 begin in line 86.
+                    (87..=400)
+                        .map(|step| format!("progress {step:03}\n"))
+                        .fold(note("its standard error ends:\nress 086\n"), |text, line| text + &line)
+                        + "boom",
                 ]
             ),
             (

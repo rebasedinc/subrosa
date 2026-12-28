@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    io::{self, BufReader, Read as _},
+    io::{self, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -404,7 +404,7 @@ impl Exec<'_> {
     }
 
     /// SR5009: the run of action `index` ended with `result`, which is no success. The diagnostic holds each path of
-    /// `refused_writes` that its write rule refused, and the head of its standard output and error.
+    /// `refused_writes` that its write rule refused, and the end of its standard output and error.
     async fn run_failed(
         &self,
         cx: &mut Cx<'_>,
@@ -419,9 +419,9 @@ impl Exec<'_> {
         if let Some(refusal) = self.refusal(index, refused_writes) {
             failed = failed.note(refusal);
         }
-        for (stream, capture) in [("output", &result.stdout), ("error", &result.stderr)] {
-            if let Some(head) = head(capture) {
-                failed = failed.note(format!("its standard {stream} begins:\n{head}"));
+        for (stream, end) in [("output", result.stdout.end()), ("error", result.stderr.end())] {
+            if !end.is_empty() {
+                failed = failed.note(format!("its standard {stream} ends:\n{end}"));
             }
         }
         // A run that found no standard library of a target that the view lacks names the key that adds it.
@@ -528,17 +528,6 @@ fn part(mut text: String, places: &[(Option<&str>, Symbol)]) -> Part {
         Some((u32::try_from(at).ok()?, symbol))
     });
     Part { text, at }
-}
-
-/// The first 4 KiB of `capture` as text, without white space at its end, or `None` when it is empty.
-pub(super) fn head(capture: &Capture) -> Option<String> {
-    let mut bytes = Vec::new();
-    capture
-        .reader()
-        .and_then(|reader| reader.take(4096).read_to_end(&mut bytes))
-        .ok()?;
-    let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-    (!text.is_empty()).then_some(text)
 }
 
 fn captured_directives(capture: &Capture) -> io::Result<Result<Vec<Directive>, directives::Invalid>> {

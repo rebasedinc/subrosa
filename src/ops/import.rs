@@ -853,16 +853,14 @@ async fn child(
     }
     if !diagnostics.iter().any(|line| line.severity == Severity::Error) {
         // A child that fails with no error crashed. Include any standard error available.
-        let mut stderr = Vec::new();
-        drop((ran.stderr.reader()).and_then(|reader| reader.take(4096).read_to_end(&mut stderr)));
         let ended = ran.status.ended(None);
         let crashed = Diagnostic::error(
             "SR9001",
             format!("`sr {command}` failed in the copy with no error: {ended}"),
         );
-        let crashed = match String::from_utf8_lossy(&stderr).trim_end() {
-            "" => crashed,
-            head => crashed.note(format!("its standard error begins:\n{head}")),
+        let crashed = match ran.stderr.end() {
+            end if end.is_empty() => crashed,
+            end => crashed.note(format!("its standard error ends:\n{end}")),
         };
         diagnostics.push(crashed);
     }

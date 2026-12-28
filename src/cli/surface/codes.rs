@@ -1125,7 +1125,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a build script failed",
         explanation: "The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a \
                       line that Cargo refuses. A kernel memory kill reports the observed peak. \
-                      The diagnostic holds each message and the head of the output of the \
+                      The diagnostic holds each message and the end of the output of the \
                       script. When the kernel refused a write of the script, a note names each path and what the \
                       script can write. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), \
                       as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it. \

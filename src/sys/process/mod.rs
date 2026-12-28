@@ -1017,6 +1017,24 @@ impl Capture {
         self.complete
     }
 
+    /// The last 4 KiB as text, without white space at its end. A process that fails writes its error last. Empty when
+    /// the capture is empty or does not read.
+    #[must_use]
+    pub fn end(&self) -> String {
+        const MOST: usize = 4096;
+        let mut last = Vec::new();
+        let read = self.reader().and_then(|mut reader| {
+            while reader.by_ref().take(MOST as u64).read_to_end(&mut last)? > 0 {
+                last.drain(..last.len().saturating_sub(MOST));
+            }
+            Ok(())
+        });
+        match read {
+            Ok(()) => String::from_utf8_lossy(&last).trim_end().to_owned(),
+            Err(_) => String::new(),
+        }
+    }
+
     /// Reads the captured bytes from the start: the head, then the spool. With a tail, the head, then one line
     /// `[subrosa left out <n> bytes of this output]` when bytes went between them, then the tail.
     ///

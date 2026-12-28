@@ -1230,7 +1230,10 @@ async fn indexes(
         .await
         .map_err(failed)?;
     if result.status != Status::Exited(0) {
-        let detail = super::run::head(&result.stderr).unwrap_or_else(|| result.status.ended(spec.deadline));
+        let detail = match result.stderr.end() {
+            end if end.is_empty() => result.status.ended(spec.deadline),
+            end => end,
+        };
         return Err(failed(std::io::Error::other(detail)));
     }
     let to = dir.to_owned();

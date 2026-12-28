@@ -641,7 +641,7 @@ fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key()
     let output = installing(&scratch, &project, "build").output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let diagnostics: Vec<Json> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
-    // The note of the target comes after the head of each stream of the script.
+    // The note of the target comes after the end of each stream of the script.
     let said: Vec<_> = (diagnostics.iter())
         .filter(|diagnostic| diagnostic.get("code").text() == "SR5009")
         .map(|failed| (failed.get("notes").texts().last().copied(), failed.get("help").texts()))

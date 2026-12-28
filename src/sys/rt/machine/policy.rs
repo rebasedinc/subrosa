@@ -66,7 +66,7 @@ impl Queued {
 }
 
 /// The bytes that new grants can take: under the host ceiling, and under each live limit of a root.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Room {
     pub(super) host: u64,
     /// Each live limit of a root, and the bytes free under it.
@@ -84,10 +84,15 @@ impl Room {
 
     /// Debits each controller that accounts for this grant.
     pub(super) fn take(&mut self, limits: &[Limit], bytes: u64) {
-        self.host = self.host.saturating_sub(bytes);
+        self.change(limits, |free| free.saturating_sub(bytes));
+    }
+
+    /// Changes the free bytes of each controller that accounts for the grants of a root with `limits`.
+    fn change(&mut self, limits: &[Limit], change: impl Fn(u64) -> u64) {
+        self.host = change(self.host);
         for (scope, under) in &mut self.limits {
             if limits.iter().any(|&limit| scope.covers(limit)) {
-                *under = under.saturating_sub(bytes);
+                *under = change(*under);
             }
         }
     }
@@ -240,9 +245,15 @@ impl Policy {
         Some(self.pending[index].alternatives.iter().map(|&(case, _)| case).collect())
     }
 
-    /// The bytes that `queued` can take now. A test gets none while only tests of its command keep an action of the
-    /// command from its memory. So the action waits at most for the tests that run now. While other work holds that
-    /// memory, the action waits in each case, and tests start.
+    /// Whether the command of the connection `client` holds a grant.
+    fn holds(&self, client: usize) -> bool {
+        self.active.iter().any(|grant| grant.key.client == client)
+    }
+
+    /// The bytes that `queued` can take now. A test gets none while only tests of its command keep other work from its
+    /// memory: an action of the command, or the request of a command that holds no grant. So that work waits at most for
+    /// the tests that run now. While other grants hold that memory, it waits in each case, and tests start. A command
+    /// that runs no test starts its next one in each case, so a test that waits for another command ends.
     fn free(&self, queued: &Queued, room: &Room) -> u64 {
         let free = room.free(&queued.limits);
         if queued.demand.cores > 0 {
@@ -253,17 +264,25 @@ impl Policy {
         for memory in (self.active.iter().filter(|grant| grant.key.client == client)).filter_map(|grant| grant.test) {
             (tests, bytes) = (tests + 1, bytes.saturating_add(memory));
         }
-        let mut actions = (self.pending.iter()).filter(|other| other.key.client == client && other.demand.cores > 0);
-        let kept = actions.any(|action| match action.alone() {
-            true => tests > 0 && tests == self.held.len(),
-            false => action.memory() > free && action.memory() <= free.saturating_add(bytes),
+        if tests == 0 {
+            return free;
+        }
+        let mut after = room.clone();
+        after.change(&queued.limits, |free| free.saturating_add(bytes));
+        let mut waiting = self.pending.iter().filter(|other| match other.key.client == client {
+            true => other.demand.cores > 0,
+            false => !self.holds(other.key.client),
+        });
+        let kept = waiting.any(|other| match other.alone() {
+            true => tests == self.held.len(),
+            false => other.memory() > room.free(&other.limits) && other.memory() <= after.free(&other.limits),
         });
         if kept { 0 } else { free }
     }
 
-    /// Selects eligible work. A request that waits withholds no capacity, except from the tests of its own command
-    /// ([`Policy::free`]). Each request that fits can start beside an older request that does not fit, such as an
-    /// exclusive one. So a holder that waits for another command, which needs a grant, cannot stop the machine.
+    /// Selects eligible work. A request that waits withholds no capacity, except from tests ([`Policy::free`]). Each
+    /// request that fits can start beside an older request that does not fit, such as an exclusive one. So a holder that
+    /// waits for another command, which needs a grant, cannot stop the machine.
     pub(super) fn next(&self, room: &Room, pressure: bool) -> Option<Grant> {
         if pressure || self.exclusive() {
             return None;
@@ -312,7 +331,15 @@ impl Policy {
                     true => queued.demand.class != Class::Interactive,
                     false => queued.demand.class == Class::Interactive,
                 };
-                (preferred, queued.demand.priority, std::cmp::Reverse(queued.sequence))
+                // The critical path of a small command is always the shorter one. So a command that holds no grant goes
+                // before each command that holds one, and only then does the longest path win.
+                let first = !self.holds(queued.key.client);
+                (
+                    preferred,
+                    first,
+                    queued.demand.priority,
+                    std::cmp::Reverse(queued.sequence),
+                )
             })
         })?;
         let count = match picked.demand.class {

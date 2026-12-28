@@ -515,6 +515,42 @@ fn an_action_waits_only_for_the_tests_that_run() {
     }
 }
 
+/// Contract: a command that holds no grant takes the next free capacity, and only the tests that run can keep it from its
+/// memory. So a small command waits for the next test of a large `sr test` that ends, or for the few tests whose memory
+/// it needs. Catches an order by the critical path alone: each compile of the small command then waits for nine tests.
+/// Also catches tests that take each freed byte: a compile that needs more than one test gives back then waits for the
+/// whole run. Also catches a rule that stops a command that runs no test: a running test that waits for that command
+/// then never ends. Oracle: 1000 bytes. Three tests of 300 bytes run, and a fourth one with the longest path waits. A
+/// compile of 300 bytes starts after one test, and one of 600 bytes after two. A test of a third command starts at once.
+#[test]
+fn a_command_that_holds_no_grant_waits_only_for_the_tests_that_run() {
+    let test = |memory| Demand {
+        cores: 0,
+        ..demand(Class::Ordinary, 100, memory)
+    };
+    for (needed, ends) in [(300, 1), (600, 2)] {
+        let mut policy = Policy::new(2, Vec::new(), 1000);
+        for request in 1..=4 {
+            policy.ask(key(request), test(300), Vec::new()).unwrap();
+        }
+        for request in 1..=3 {
+            assert_eq!(take(&mut policy, 300).0, request);
+        }
+        let [small, nested] = [2, 3].map(|client| Key { client, request: 1 });
+        policy
+            .ask(small, demand(Class::Ordinary, 1, needed), Vec::new())
+            .unwrap();
+        policy.ask(nested, test(100), Vec::new()).unwrap();
+        assert_eq!(policy.next(&room(100), false).unwrap().key, nested);
+        policy.release(nested);
+        for ended in 1..=ends {
+            assert!(policy.next(&room(300 * ended - 200), false).is_none());
+            policy.release(key(ended));
+        }
+        assert_eq!(policy.next(&room(300 * ends + 100), false).unwrap().key, small);
+    }
+}
+
 /// Contract: the starvation bound holds beside a waiter that does not fit. After eight other grants, the
 /// oldest waiter that fits wins one grant, also while an older exclusive request waits. Catches a fair grant that goes
 /// to the oldest waiter only, and only when that one fits. A bench that waits then ends the bound of each other

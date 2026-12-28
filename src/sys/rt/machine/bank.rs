@@ -47,6 +47,7 @@ impl Bank {
                 bank.at(offset).store(0, Ordering::SeqCst);
             }
             bank.at(24).store(0, Ordering::Relaxed);
+            bank.at(32).store(0, Ordering::Relaxed);
             bank.at(8).store(memory, Ordering::Relaxed);
             bank.at(16)
                 .store(u64::try_from(cores).map_err(io::Error::other)?, Ordering::Relaxed);
@@ -96,6 +97,12 @@ impl Bank {
         0..usize::try_from(rows.min(MOST_TOKENS as u64)).expect("a bounded row fits usize")
     }
 
+    /// A root publishes its row before its first charge ([`Self::register`]). The service has the last row.
+    fn roots(&self) -> impl Iterator<Item = usize> {
+        let rows = self.at(32).load(Ordering::SeqCst).min(CLIENTS as u64 - 1);
+        (0..usize::try_from(rows).expect("a bounded row fits usize")).chain([CLIENTS - 1])
+    }
+
     fn root(&self, row: usize, word: usize) -> &AtomicU64 {
         assert!(row < CLIENTS && word < 8, "a registered root has one credit row");
         self.at(HEADER + row * ROW + word * 8)
@@ -140,7 +147,7 @@ impl Bank {
 
     /// Published credits include a provisional increase until that increase commits or rolls back.
     fn reserved(&self) -> u64 {
-        let roots = (0..CLIENTS).map(|row| self.root(row, 0).load(Ordering::SeqCst));
+        let roots = self.roots().map(|row| self.root(row, 0).load(Ordering::SeqCst));
         let slots = self.slots().map(|slot| self.granted(slot));
         roots.chain(slots).fold(0, u64::saturating_add)
     }
@@ -170,6 +177,9 @@ impl Bank {
                 io::ErrorKind::InvalidData,
                 "the controller chain exceeds the ledger row",
             ));
+        }
+        if row < CLIENTS - 1 {
+            self.at(32).fetch_max(row as u64 + 1, Ordering::SeqCst);
         }
         for (level, limit) in limits.iter().enumerate() {
             let at = Self::controller(row, level);
@@ -211,7 +221,7 @@ impl Bank {
         }
         let unnamed = slots.remove(&0).unwrap_or(0);
         let mut limits = std::collections::BTreeMap::new();
-        for row in 0..CLIENTS {
+        for row in self.roots() {
             let credits = self.root(row, 0).load(Ordering::SeqCst);
             total = total.saturating_add(credits);
             let chain = self.limits(row)?;

@@ -465,12 +465,12 @@ fn helper<'a>(role: &[&'a OsStr]) -> Vec<&'a OsStr> {
         .collect()
 }
 
+/// Sends `message` in one write, so its reader wakes one time.
 fn send(stream: &mut host::Stream, message: &Message) -> io::Result<()> {
     let bytes = admission::write(message)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid machine admission message"))?;
     let size = u32::try_from(bytes.len()).map_err(io::Error::other)?.to_le_bytes();
-    stream.write_all(&size)?;
-    stream.write_all(&bytes)
+    stream.write_all(&[&size[..], &bytes].concat())
 }
 
 fn receive(stream: &mut host::Stream) -> io::Result<Message> {

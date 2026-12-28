@@ -62,7 +62,6 @@ struct Core {
     namespace: host::Namespace,
     custody: Mutex<Option<Arc<custody::Client>>>,
     credits: Arc<Credits>,
-    wake: host::Wake,
     commands: mpsc::Sender<Command>,
     pending: Mutex<FastMap<u64, Pending>>,
     stopped: AtomicBool,
@@ -144,7 +143,6 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.core.send(Message::Returned(self.request));
-        self.core.wake.post();
     }
 }
 
@@ -400,13 +398,12 @@ impl Client {
             .map(|bytes| crate::format::admission::Limit { id: 0, bytes })
             .into_iter()
             .collect();
-        let credits = Arc::new(Credits::new(bank, row, lease, Some(lifetime), wake.clone(), &limit)?);
+        let credits = Arc::new(Credits::new(bank, row, lease, Some(lifetime), wake, &limit)?);
         let (commands, queued) = mpsc::channel();
         let core = Arc::new(Core {
             namespace,
             custody: Mutex::default(),
             credits,
-            wake,
             commands,
             pending: Mutex::default(),
             stopped: AtomicBool::new(false),

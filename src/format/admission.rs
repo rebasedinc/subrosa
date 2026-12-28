@@ -9,7 +9,7 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 24;
+pub const WIRE: u32 = 25;
 
 /// The most additional case identities in one offer for a waiting local place.
 pub const CASES: usize = 64;
@@ -121,11 +121,12 @@ pub struct Ledger {
     pub rows: u16,
 }
 
-/// One complete ledger header. Reserved bytes must be zero.
+/// One complete ledger header. The word at byte 32 holds the highest published root row plus one. Reserved bytes must be
+/// zero.
 #[must_use]
 pub fn ledger(bytes: &[u8]) -> Option<Ledger> {
     let bytes: &[u8; LEDGER_HEADER] = bytes.try_into().ok()?;
-    if bytes[..8] != LEDGER_MAGIC.to_le_bytes() || bytes[32..].iter().any(|&byte| byte != 0) {
+    if bytes[..8] != LEDGER_MAGIC.to_le_bytes() || bytes[40..].iter().any(|&byte| byte != 0) {
         return None;
     }
     let memory = u64::from_le_bytes(bytes[8..16].try_into().ok()?);

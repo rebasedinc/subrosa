@@ -26,7 +26,8 @@ fn a_delegation_name_never_selects_another_directory() {
 
 /// Contract: the shared ledger has a fixed ABI, bounded CPU count, and zero reserved words.
 /// Catches native-endian fields, a changed offset, accepted reserved data, and truncated mappings.
-/// Oracle: 64 bytes with `sr-ledg3`, 128 little-endian memory bytes, two CPU slots, seven native rows, then zeros.
+/// Oracle: 64 bytes with `sr-ledg3`, 128 little-endian memory bytes, two CPU slots, seven native rows, five root rows, then
+/// zeros.
 #[test]
 fn a_ledger_header_names_one_bounded_layout() {
     let mut bytes = [0; 64];
@@ -34,6 +35,7 @@ fn a_ledger_header_names_one_bounded_layout() {
     bytes[8] = 128;
     bytes[16] = 2;
     bytes[24] = 7;
+    bytes[32] = 5;
     assert_eq!(
         ledger(&bytes),
         Some(Ledger {
@@ -51,7 +53,7 @@ fn a_ledger_header_names_one_bounded_layout() {
     for end in 0..64 {
         assert_eq!(ledger(&bytes[..end]), None);
     }
-    for offset in 32..64 {
+    for offset in 40..64 {
         let mut changed = bytes;
         changed[offset] = 1;
         assert_eq!(ledger(&changed), None, "reserved byte {offset}");

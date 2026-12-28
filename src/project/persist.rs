@@ -54,6 +54,76 @@ const CLASSES: [DepClass; 3] = [DepClass::Normal, DepClass::Test, DepClass::Buil
 const ROLES: [Role; 3] = [Role::Workspace, Role::Lone, Role::Member];
 
 persist!(super::cargo::Member { dir, name, version });
+persist!(super::cargo::CargoPatch {
+    source,
+    key,
+    replace,
+    dep
+});
+persist!(super::cargo::CargoLint {
+    tool,
+    name,
+    level,
+    priority,
+    check_cfg
+});
+persist!(super::cargo::CargoDep {
+    name,
+    class,
+    platform,
+    version,
+    registry,
+    registry_index,
+    artifact,
+    artifact_target,
+    lib,
+    git,
+    path,
+    package,
+    features,
+    default_features,
+    optional,
+    public,
+    workspace
+});
+persist!(super::cargo::CargoWorkspace {
+    members,
+    default_members,
+    exclude,
+    fields,
+    publish,
+    readme,
+    lists,
+    license_file,
+    dependencies,
+    lints,
+    metadata
+});
+
+impl Persist for super::cargo::Publish {
+    fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        self.clone().registries().encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        Some(Option::decode(d)?.map_or(Self::On, Self::To))
+    }
+}
+
+impl Persist for super::cargo::Shared {
+    fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        self.0.workspace.encode(e);
+        self.0.patches.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        Some(Self(super::cargo::CargoManifest {
+            workspace: Option::decode(d)?,
+            patches: Vec::decode(d)?,
+            ..Default::default()
+        }))
+    }
+}
 
 impl Persist for Edition {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {

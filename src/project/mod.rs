@@ -1969,6 +1969,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::source::Acquired>(),
     // The lowering of a trial and of `sr import` keeps its facts in the state too, so a later load knows each kind.
     Kind::of::<import::CargoMembership>(),
+    Kind::of::<import::CargoShared>(),
     Kind::of::<import::CargoMember>(),
     Kind::of::<import::CargoPaths>(),
     Kind::of::<import::TrialLowering>(),

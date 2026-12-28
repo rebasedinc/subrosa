@@ -10,7 +10,7 @@ use crate::{
     format::{state::persist, toml::edit::Comments},
     project::{
         Crate, CrateKind, Inside, Package,
-        cargo::{self, CargoManifest, Context, load},
+        cargo::{self, CargoManifest, Context, Shared, load},
         discover::display,
         rooted,
     },
@@ -396,6 +396,26 @@ pub(super) fn glob(pattern: &str, name: &str) -> bool {
     pattern.chars().all(|ch| ch == '*')
 }
 
+/// The tables of the root manifest that each member reads. All members share one parse of the root, and an edit of another
+/// table there lowers no member again.
+#[derive(Debug)]
+pub(in crate::project) struct CargoShared;
+
+impl Query for CargoShared {
+    const NAME: &'static str = "CargoShared";
+    type Key = PathBuf;
+    type Value = Shared;
+
+    async fn compute(cx: &mut Cx<'_>, root: &PathBuf) -> Result<Shared, Failure> {
+        let CargoManifest { workspace, patches, .. } = load(cx, root, Path::new("")).await?;
+        Ok(Shared(CargoManifest {
+            workspace,
+            patches,
+            ..CargoManifest::default()
+        }))
+    }
+}
+
 /// A Cargo workspace member at an absolute root, lowered as a first-party package. Fields inherit from
 /// the workspace. Path dependencies on members name them. The key holds the directory of the member, and the path of the
 /// configuration file of the root that Cargo reads ([`walk`](super::walk::walk)). Its `[patch]` goes over that of the root manifest.
@@ -413,7 +433,7 @@ impl Query for CargoMember {
         cx: &mut Cx<'_>,
         (root, dir, config): &(PathBuf, String, Option<String>),
     ) -> Result<Package, Failure> {
-        let root_manifest = load(cx, root, Path::new("")).await?;
+        let root_manifest = &cx.get::<CargoShared>(root).await?.0;
         let members = cx.get::<CargoMembership>(root).await?;
         let manifest = load(cx, root, Path::new(dir)).await?;
         let config = match config {
@@ -423,8 +443,8 @@ impl Query for CargoMember {
             }
             None => CargoManifest::default(),
         };
-        let own = apart(&root_manifest, dir, &manifest);
-        let holder = if own { &manifest } else { &root_manifest };
+        let own = apart(root_manifest, dir, &manifest);
+        let holder = if own { &manifest } else { root_manifest };
         let mut spelled = Vec::new();
         for dir in cargo::absolute(root, [&manifest, holder, &config]) {
             let name = cx.get::<Inside>(&(Arc::from(root.as_path()), dir.clone())).await?;

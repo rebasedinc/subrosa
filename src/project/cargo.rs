@@ -290,12 +290,12 @@ pub(super) struct CargoWorkspace {
     pub(super) default_members: Option<Vec<String>>,
     pub(super) exclude: Vec<String>,
     /// `[workspace.package]`: each of [`FIELDS`] that it writes, and `publish`.
-    pub(super) fields: Vec<(&'static str, String)>,
+    pub(super) fields: Vec<(String, String)>,
     pub(super) publish: Option<Publish>,
     /// `readme` of `[workspace.package]`, as `readme` of `[package]` writes it.
     pub(super) readme: Option<Option<String>>,
     /// Each of [`LISTS`] that `[workspace.package]` writes, and its `license-file`.
-    pub(super) lists: Vec<(&'static str, Vec<String>)>,
+    pub(super) lists: Vec<(String, Vec<String>)>,
     pub(super) license_file: Option<String>,
     pub(super) dependencies: Vec<CargoDep>,
     pub(super) lints: Vec<CargoLint>,
@@ -335,6 +335,10 @@ pub(super) struct CargoManifest {
     /// The path of each key outside the schema, such as `package.metadata` or `badges`.
     pub(super) facts: Vec<String>,
 }
+
+/// A root manifest with only the tables that each member reads: `[workspace]` and `[patch]`.
+#[derive(Debug)]
+pub(super) struct Shared(pub(super) CargoManifest);
 
 /// One Cargo patch, with the source that it replaces and its dependency fields.
 #[derive(Debug)]
@@ -1275,13 +1279,13 @@ impl<'d, 'a> Read<'_, 'd, 'a> {
                             workspace.publish = self.publish(node);
                         } else if key == "readme" {
                             workspace.readme = self.readme(node);
-                        } else if let Some(list) = LISTS.into_iter().find(|list| *list == key) {
-                            workspace.lists.push((list, self.texts(node, list)));
+                        } else if LISTS.contains(&key.as_str()) {
+                            let list = self.texts(node, &key);
+                            workspace.lists.push((key, list));
                         } else if key == "license-file" {
                             workspace.license_file = self.reader.string(node, &key).map(str::to_owned);
                         } else if let Some(text) = self.reader.string(node, &key) {
-                            let field = FIELDS.into_iter().find(|name| *name == key).unwrap_or_default();
-                            workspace.fields.push((field, text.to_owned()));
+                            workspace.fields.push((key, text.to_owned()));
                         }
                     }
                 }

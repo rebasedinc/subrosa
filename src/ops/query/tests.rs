@@ -5546,6 +5546,42 @@ fn a_command_reads_the_trial_that_another_command_lowers() {
     });
 }
 
+/// Contract (overview §3.3, "Trial"): a member of a Cargo workspace reads only `[workspace]` and `[patch]` of the root
+/// manifest. An edit of another table there lowers no member again. The next command reads these two tables from the state
+/// file. Catches a member that parses the root itself, so a check of bevy parsed 5,000 rows once for each member. Catches a
+/// table that the state file loses, because `a` then has no version and no `b`. Oracle: the manifests, read by hand.
+#[test]
+fn an_edit_of_a_cargo_root_lowers_only_the_members_that_read_it() {
+    let root = concat!(
+        "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nversion = \"0.2.0\"\npublish = false\n\n",
+        "[workspace.dependencies]\nb = { path = \"b\" }\n",
+    );
+    let a = concat!(
+        "[package]\nname = \"a\"\nversion.workspace = true\npublish.workspace = true\n\n",
+        "[dependencies]\nb.workspace = true\n",
+    );
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", root),
+        ("a/Cargo.toml", a),
+        ("a/src/lib.rs", ""),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\n"),
+        ("b/src/lib.rs", ""),
+    ]);
+    let lowered = || {
+        let check = async |runtime: &_| super::fmt(runtime, &scratch.request(), true).await;
+        let answer = rt::Runtime::new().unwrap().run(check);
+        answer.result.unwrap();
+        let mut queries = scratch.normalize(answer.run.recomputed);
+        queries.retain(|query| query.starts_with("CargoMember("));
+        queries
+    };
+    assert_eq!(lowered(), ["CargoMember((R, a, None))", "CargoMember((R, b, None))"]);
+    scratch.write("Cargo.toml", &format!("{root}\n[profile.dev]\ndebug = false\n"));
+    assert_eq!(lowered(), [""; 0], "a profile of the root");
+    scratch.write("a/Cargo.toml", &a.replace("\n\n", "\nedition = \"2024\"\n\n"));
+    assert_eq!(lowered(), ["CargoMember((R, a, None))"], "a member");
+}
+
 /// Contract (overview §12.5, Configuration): a relative `store` of the machine config file names a directory below the
 /// directory of that file, also when a command runs in another directory. Catches a relative store of the file that
 /// each command takes below its own working directory, so each project gets another store, and a build fails with

@@ -159,6 +159,9 @@ pub fn glibc(stderr: &[u8], backend: &Path, process: u32) -> Option<BTreeSet<Pat
                 "base:",
                 "entry:",
                 "activating NODELETE for ",
+                // glibc 2.43 names why it left the last candidate.
+                "(no such file)",
+                "(incompatible ELF class)",
             ]
             .iter()
             .any(|prefix| event.starts_with(prefix))
@@ -224,7 +227,7 @@ mod tests {
     #[test]
     fn glibc_requires_the_complete_load_of_the_selected_library() {
         let log =
-            b" 1: initialize program: /rustc\n 1: file=/backend [0]; dynamically loaded by /rustc [0]\n 1:   dynamic: 0x1  base: 0x2   size: 0x3\n 1:     entry: 0x2  phdr: 0x4  phnum: 11\n 1: trying file=/first/helper\n 1: trying file=/second/helper\n 1: calling init: /backend\n";
+            b" 1: initialize program: /rustc\n 1: file=/backend [0]; dynamically loaded by /rustc [0]\n 1:   dynamic: 0x1  base: 0x2   size: 0x3\n 1:     entry: 0x2  phdr: 0x4  phnum: 11\n 1: trying file=/first/helper\n 1:     (no such file)\n 1: trying file=/second/helper\n 1:     (incompatible ELF class)\n 1: calling init: /backend\n";
         let backend = Path::new("/backend");
         assert_eq!(glibc(log, backend, 1), None);
         let complete = [&log[..], b" 1: calling fini: /backend [0]\n"].concat();

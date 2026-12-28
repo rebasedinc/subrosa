@@ -233,7 +233,7 @@ impl Code {
             bytes.filter(|_| *count <= LOADS)
         };
         let root = slashed(&self.path);
-        let expanded = Expanded::read("", &root, input, &|path| types.macro_at(path), &mut load, || false);
+        let expanded = Expanded::read("", &root, input, &types, &mut load, || false);
         let code = expanded.as_ref().ok().map(Expanded::facts);
         let facts = match (&expanded, &code) {
             (Ok(expanded), Some(code)) => expanded.written(code),

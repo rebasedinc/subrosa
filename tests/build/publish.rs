@@ -955,10 +955,12 @@ fn sr_publish_sends_the_archive_that_cargo_builds() {
     publishing(&scratch, &local.index);
     // An index history larger than a query key cannot become part of that key.
     let history: String = (0..2048)
-        .map(|patch| format!(
-            "{{\"name\":\"util\",\"vers\":\"0.0.{patch}\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":false}}\n",
-            "0".repeat(64)
-        ))
+        .map(|patch| {
+            format!(
+                "{{\"name\":\"util\",\"vers\":\"0.0.{patch}\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":false}}\n",
+                "0".repeat(64)
+            )
+        })
         .collect();
     local.write("util", &history);
     let publish = |args: &[&str]| {

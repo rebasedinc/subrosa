@@ -1291,10 +1291,13 @@ fn a_resolve_guesses_the_features_that_each_edge_enables() {
         ("zeta", "ze/ta/zeta", zeta.as_str(), r#"{"default":["dep:iota"]}"#),
     ];
     for (name, path, deps, features) in rows {
-        scratch.write(&format!("registry/{path}"), &format!(
-            r#"{{"name":"{name}","vers":"1.0.0","deps":[{deps}],"cksum":"{}","features":{features},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
-            "0".repeat(64),
-        ));
+        scratch.write(
+            &format!("registry/{path}"),
+            &format!(
+                r#"{{"name":"{name}","vers":"1.0.0","deps":[{deps}],"cksum":"{}","features":{features},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
+                "0".repeat(64),
+            ),
+        );
     }
     let (alpha, zeta) = (Arc::new(Hold::default()), Arc::new(Hold::default()));
     alpha.arm("/al/ph/alpha", Duration::from_secs(20));
@@ -1396,9 +1399,12 @@ fn a_resolve_resumes_guesses_after_the_budget_fills() {
     };
     let checksum = "0".repeat(64);
     let write = |name: &str, path: &str, deps: &str| {
-        scratch.write(&format!("registry/{path}"), &format!(
-            r#"{{"name":"{name}","vers":"1.0.0","deps":[{deps}],"cksum":"{checksum}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
-        ));
+        scratch.write(
+            &format!("registry/{path}"),
+            &format!(
+                r#"{{"name":"{name}","vers":"1.0.0","deps":[{deps}],"cksum":"{checksum}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
+            ),
+        );
     };
     let mut records = vec![
         ("aaaa".to_owned(), Vec::new()),
@@ -1640,10 +1646,13 @@ fn a_resolve_starts_at_most_128_reads_of_an_index_at_a_url() {
     let names: Vec<String> = (0..130).map(|at| format!("p{at:03}")).collect();
     let mut deps = String::new();
     for name in &names {
-        scratch.write(&format!("registry/{}/{}/{name}", name.get(..2).unwrap(), name.get(2..).unwrap()), &format!(
-            r#"{{"name":"{name}","vers":"1.0.0","deps":[],"cksum":"{}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
-            "0".repeat(64),
-        ));
+        scratch.write(
+            &format!("registry/{}/{}/{name}", name.get(..2).unwrap(), name.get(2..).unwrap()),
+            &format!(
+                r#"{{"name":"{name}","vers":"1.0.0","deps":[],"cksum":"{}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
+                "0".repeat(64),
+            ),
+        );
         writeln!(deps, "{name} = \"1\"").unwrap();
     }
     scratch.write(
@@ -1684,9 +1693,12 @@ fn records_that_wait_for_config_json_write_in_batches() {
     let (mut deps, mut expected) = (String::new(), String::new());
     for at in 0..400 {
         let name = format!("p{at:03}");
-        scratch.write(&format!("registry/{}/{}/{name}", name.get(..2).unwrap(), name.get(2..).unwrap()), &format!(
-            r#"{{"name":"{name}","vers":"1.0.0","deps":[],"cksum":"{checksum}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
-        ));
+        scratch.write(
+            &format!("registry/{}/{}/{name}", name.get(..2).unwrap(), name.get(2..).unwrap()),
+            &format!(
+                r#"{{"name":"{name}","vers":"1.0.0","deps":[],"cksum":"{checksum}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}"#,
+            ),
+        );
         writeln!(deps, "{name} = \"1\"").unwrap();
         writeln!(
             expected,
@@ -1746,9 +1758,11 @@ fn a_read_that_waits_for_its_config_holds_back_no_other_read() {
     let scratch = Scratch::new("waiting", "p000 = \"1\"\n");
     let line = |name: &str, version: &str, deps: &[(&str, &str)]| {
         let deps: Vec<String> = (deps.iter())
-            .map(|(dep, req)| format!(
-                r#"{{"name":"{dep}","req":"{req}","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}}"#
-            ))
+            .map(|(dep, req)| {
+                format!(
+                    r#"{{"name":"{dep}","req":"{req}","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}}"#
+                )
+            })
             .collect();
         format!(
             r#"{{"name":"{name}","vers":"{version}","deps":[{}],"cksum":"{}","features":{{}},"yanked":false,"pubtime":"2020-01-01T00:00:00Z"}}{}"#,

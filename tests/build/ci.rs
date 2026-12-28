@@ -4245,11 +4245,14 @@ fn supply_chain_keeps_graph_features_and_versioned_defaults() {
     )
     .unwrap();
     let check = |version: &str, expected: &[&str]| {
-        scratch.root(&["util"], &format!(
-            "[policy.supply-chain]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n\
+        scratch.root(
+            &["util"],
+            &format!(
+                "[policy.supply-chain]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n\
              graph-features=['extra']\nworkspace-default-features='deny'\n\
              features=[{{package='util',version='{version}',allow=['default'],deny=['extra']}}]\n"
-        ));
+            ),
+        );
         assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
         let (code, out) = scratch.sr_in("policy", &["audit", "--offline", "--format", "json"]);
         let messages: Vec<_> = records(&out, "diagnostic")
@@ -4286,9 +4289,12 @@ fn signed_advisories_protect_a_warm_build_and_preserve_the_last_complete_set() {
         "util/subrosa.toml",
         "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n",
     );
-    scratch.root(&["util"],&format!(
-        "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nadvisory-sources=['https://team.example/one','https://team.example/two']\nsnapshot={{source='fixed.gz',sha256='{B}'}}\n"
-    ));
+    scratch.root(
+        &["util"],
+        &format!(
+            "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nadvisory-sources=['https://team.example/one','https://team.example/two']\nsnapshot={{source='fixed.gz',sha256='{B}'}}\n"
+        ),
+    );
     fs::write(
         scratch.0.join("fixed.gz"),
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),

@@ -418,15 +418,19 @@ impl Exec<'_> {
                 return Ok(failed);
             }
             // A command that only Cargo runs, as `cargo build`, needs a declaration in its place.
-            return Ok(match commands
-                .iter()
-                .any(|command| command.cause == crate::view::cargo::ANSWERED)
-            {
-                true => failed
-                    .note("subrosa answers only `metadata`, `locate-project`, and `--version`, so each other command failed")
-                    .help("declare built files with `artifact` in `[deps]`, `[test-deps]`, or `[build-deps]`"),
-                false => failed,
-            });
+            return Ok(
+                match commands
+                    .iter()
+                    .any(|command| command.cause == crate::view::cargo::ANSWERED)
+                {
+                    true => failed
+                        .note(
+                            "subrosa answers only `metadata`, `locate-project`, and `--version`, so each other command failed",
+                        )
+                        .help("declare built files with `artifact` in `[deps]`, `[test-deps]`, or `[build-deps]`"),
+                    false => failed,
+                },
+            );
         }
         let mut failed = self.script_failed(index, &result.status.ended(None));
         if let Some(refusal) = self.refusal(index, refused_writes) {

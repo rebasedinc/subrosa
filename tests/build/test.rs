@@ -272,9 +272,12 @@ fn doctests_use_the_target_linker_and_keep_raw_rustc_flags_private() {
 fn a_doctest_uses_the_default_linker() {
     let scratch = Scratch::new("doctest-default-linker");
     let binary = scratch.0.parent().unwrap().join("linked-doctest");
-    scratch.write("util/src/lib.rs", &format!(
-        "/// ```\n/// std::fs::copy(std::env::current_exe().unwrap(), {binary:?}).unwrap();\n/// ```\npub fn example() {{}}\n"
-    ));
+    scratch.write(
+        "util/src/lib.rs",
+        &format!(
+            "/// ```\n/// std::fs::copy(std::env::current_exe().unwrap(), {binary:?}).unwrap();\n/// ```\npub fn example() {{}}\n"
+        ),
+    );
     let test = scratch.sr(&["test", "-p", "util", "kind:doctest"]);
     assert_eq!(test.status.code(), Some(0), "{}", String::from_utf8_lossy(&test.stderr));
     let dump = Command::new("readelf")

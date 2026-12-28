@@ -1478,6 +1478,10 @@ pub struct TargetFlags {
     /// The program that starts each test of the target, by its path from the root, its absolute path or its name in
     /// `PATH`, then its arguments. Empty for none.
     pub runner: Vec<String>,
+    /// The custom toolchain of `[toolchains]` that compiles each crate for the target. The condition is its triple.
+    pub toolchain: Option<String>,
+    /// The profile of each crate for the target, in place of that of the command. The condition is its triple.
+    pub profile: Option<String>,
 }
 
 /// `[toolchain]`: what the lock cannot choose by itself. Without a channel, the
@@ -1800,8 +1804,8 @@ impl Query for Selected {
     }
 }
 
-/// The compiler that a context names, with the record in the lock of its domain for a channel of Rust. `None` for a
-/// context that takes the compiler of the project. The context of a crate is its lock domain.
+/// The compiler that a context names (`Outline::context`), with the record in the lock of its domain for a channel of
+/// Rust. `None` for a context that takes the compiler of the project.
 #[derive(Debug)]
 pub struct NamedCompiler;
 
@@ -1819,7 +1823,8 @@ impl Query for NamedCompiler {
         let pin = match custom {
             Some(_) => None,
             None => {
-                let file = crate::resolve::file(*context, &outline.domains[*context].name);
+                let domain = *context % outline.domains.len();
+                let file = crate::resolve::file(domain, &outline.domains[domain].name);
                 crate::resolve::pinned(cx, root, &file, Some(channel)).await?
             }
         };
@@ -1829,6 +1834,26 @@ impl Query for NamedCompiler {
             custom,
             ..toolchain::Selection::default()
         }))
+    }
+}
+
+/// The compiler of the crates of a project for a target: that of its `[target]` entry, else that of the project. No other
+/// compiler has to know the target.
+#[derive(Debug)]
+pub struct TargetCompiler;
+
+impl Query for TargetCompiler {
+    const NAME: &'static str = "TargetCompiler";
+    type Key = (Root, String);
+    type Value = toolchain::Selection;
+
+    async fn compute(cx: &mut Cx<'_>, (root, target): &(Root, String)) -> Result<Self::Value, Failure> {
+        let context = cx.get::<Load>(root).await?.context(0, target);
+        let named = cx.get::<NamedCompiler>(&(root.clone(), context)).await?;
+        Ok(match &*named {
+            Some(selection) => selection.clone(),
+            None => (*cx.get::<Selected>(root).await?).clone(),
+        })
     }
 }
 
@@ -1928,6 +1953,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Probe>(),
     Kind::of::<Selected>(),
     Kind::of::<NamedCompiler>(),
+    Kind::of::<TargetCompiler>(),
     Kind::of::<crate::resolve::Stable>(),
     Kind::of::<toolchain::Find>(),
     Kind::of::<toolchain::inventory::Borrowed>(),
@@ -2845,10 +2871,71 @@ impl Outline {
         if self.domains[domain].root.is_some() { domain } else { 0 }
     }
 
-    /// The toolchain and the profile that `context` names, each `None` for that of the request.
+    /// The context of the crates of `domain` for the target `triple`: what names their compiler and their profile. It
+    /// is the domain, with the `[target]` entry of the triple when that entry names one of them. The context 0 is that
+    /// of the project.
+    pub(crate) fn context(&self, domain: usize, triple: &str) -> usize {
+        let entry = self.settings.targets.iter().position(|entry| {
+            (entry.toolchain.is_some() || entry.profile.is_some())
+                && matches!(&entry.condition, Condition::Target(target) if target == triple)
+        });
+        domain + entry.map_or(0, |at| at + 1) * self.domains.len()
+    }
+
+    /// `target`, or `None` when its `[target]` entry names a toolchain: the compiler of the project can lack its facts.
+    pub(crate) fn shared<'t>(&self, target: Option<&'t str>) -> Option<&'t str> {
+        target.filter(|triple| self.named(self.context(0, triple)).0.is_none())
+    }
+
+    /// The context of the crates of `domain` for the target that the domain names.
+    pub(crate) fn own(&self, domain: usize) -> usize {
+        (self.domains[domain].target.as_ref()).map_or(domain, |triple| self.context(domain, triple))
+    }
+
+    /// The context of the project, then those of each lock domain and of each `[target]` entry with a toolchain. Each
+    /// custom toolchain comes once.
+    pub(crate) fn contexts(&self) -> Vec<usize> {
+        let entries = (1..)
+            .zip(&self.settings.targets)
+            .filter(|(_, entry)| entry.toolchain.is_some());
+        let mut contexts: Vec<usize> = (0..self.domains.len()).map(|domain| self.own(domain)).collect();
+        contexts.extend(entries.map(|(at, _)| at * self.domains.len()));
+        let mut known = FastSet::default();
+        contexts.retain(|&context| self.custom(context).is_none() || known.insert(self.named(context).0));
+        contexts
+    }
+
+    /// The lock domain of `context` and its `[target]` entry.
+    fn parts(&self, context: usize) -> (&Domain, Option<&TargetFlags>) {
+        let entry = (context / self.domains.len()).checked_sub(1);
+        (
+            &self.domains[context % self.domains.len()],
+            entry.map(|at| &self.settings.targets[at]),
+        )
+    }
+
+    /// The toolchain and the profile that `context` names, each `None` for that of the request. The `[target]` entry
+    /// comes before the domain, because it holds for the crates of one target alone.
     pub(crate) fn named(&self, context: usize) -> (Option<&String>, Option<&String>) {
-        let domain = &self.domains[context];
-        (domain.toolchain.as_ref(), domain.profile.as_ref())
+        let (domain, entry) = self.parts(context);
+        (
+            (entry.and_then(|entry| entry.toolchain.as_ref())).or(domain.toolchain.as_ref()),
+            (entry.and_then(|entry| entry.profile.as_ref())).or(domain.profile.as_ref()),
+        )
+    }
+
+    /// Whether the crates of `context` build with a named toolchain that is not that of `domain`.
+    pub(crate) fn apart(&self, domain: usize, context: usize) -> bool {
+        let (toolchain, _) = self.named(context);
+        toolchain.is_some() && toolchain != self.named(self.own(domain)).0
+    }
+
+    /// The table of the root manifest that names the profile of `context`.
+    pub(crate) fn table(&self, context: usize) -> String {
+        match self.parts(context) {
+            (_, Some(entry)) if entry.profile.is_some() => format!("[target.{}]", entry.condition),
+            (domain, _) => format!("[domains.{}]", domain.name),
+        }
     }
 
     /// The custom toolchain that `context` names. `None` for a context with a channel of Rust.
@@ -2858,11 +2945,12 @@ impl Outline {
         Some(custom)
     }
 
-    /// The declared targets of `domain`: `[toolchain] targets`. A domain with a custom toolchain has none, because only its
-    /// own `rustc` knows its target.
+    /// The declared targets of `domain`: `[toolchain] targets`. A project with a target of a custom toolchain has none,
+    /// because only the `rustc` of that toolchain knows the target. Nor has such a domain.
     pub(crate) fn targets(&self, domain: usize) -> &[String] {
+        let custom = self.settings.targets.iter().any(|entry| entry.toolchain.is_some());
         match &self.settings.toolchain {
-            Some(toolchain) if self.custom(domain).is_none() => &toolchain.targets,
+            Some(toolchain) if !custom && self.custom(domain).is_none() => &toolchain.targets,
             _ => &[],
         }
     }

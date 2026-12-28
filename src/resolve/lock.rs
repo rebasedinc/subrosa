@@ -877,7 +877,8 @@ async fn lock_toolchain(
     inputs: &mut Lock,
 ) -> Result<Option<Version>, Failure> {
     let selected = cx.get::<project::Selected>(root).await?;
-    let named = cx.get::<project::NamedCompiler>(&(root.clone(), domain)).await?;
+    let own = outline.own(domain);
+    let named = cx.get::<project::NamedCompiler>(&(root.clone(), own)).await?;
     let selection = (*named).as_ref().unwrap_or(&selected);
     if domain == 0 {
         let sides = sides(read);
@@ -2550,7 +2551,7 @@ async fn reach(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Resu
             }
         }
         // A domain with its own compiler builds its files with it for each user.
-        to.retain(|&(of, _)| of == domain || outline.domains[of].toolchain.is_none());
+        to.retain(|&(of, _)| of == domain || outline.named(outline.own(of)).0.is_none());
         reach.edges.insert((domain, member), to);
     }
     for bound in bounds {

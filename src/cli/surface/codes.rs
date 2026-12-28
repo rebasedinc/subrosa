@@ -417,8 +417,8 @@ pub(super) const CODES: &[Code] = &[
                       lack a `rustc` for this host, or no dist serves this host. With no channel, a \
                       `rust-version` above the stable release gives this error. So does a key `toolchains.<name>` \
                       that names a directory with no `lib/rustlib`, and an MSRV context with no toolchain of its \
-                      `rust-version`. Set the key `dist`, or name a sysroot with `toolchains.<channel>`. A lock \
-                      domain with a custom toolchain needs an archive for this host. Add \
+                      `rust-version`. Set the key `dist`, or name a sysroot with `toolchains.<channel>`. A custom \
+                      toolchain of a lock domain or of a `[target]` entry needs an archive for this host. Add \
                       `[toolchains.<name>.archives.<host>]` to the root `subrosa.toml`, or run the command on a host \
                       that has an archive.",
     },
@@ -464,9 +464,8 @@ pub(super) const CODES: &[Code] = &[
                       lints name Clippy. subrosa installs each with a toolchain that it installs, unless the channel \
                       manifest of the lock lacks it. A local toolchain, which a machine key names, can lack it: \
                       install its `rustfmt` or `clippy` component. So can the sysroot of rustup, whose minimal \
-                      profile installs neither: run the `rustup component add` command of the help. The archive of a \
-                      custom toolchain can lack each one. Name an archive that holds it, or set \
-                      `[lints] workspace = false` in each package of its domain.",
+                      profile installs neither: run the `rustup component add` command of the help. Clippy reads no \
+                      crate of a custom toolchain, which takes the lints of `rustc` alone.",
     },
     Code {
         code: "SR2006",
@@ -490,7 +489,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`--sanitize <kind>` probes each target of the plan with `rustc --print cfg -Zsanitizer=<kind>` \
                       before any compile. The toolchain refuses the sanitizer for the target, and \
                       the note gives the line of rustc. LeakSanitizer has no support on macOS. No sanitizer works \
-                      with the static libc of a musl target. Build for another target, or with another sanitizer.",
+                      with the static libc of a musl target, or for the target of a custom toolchain. Build for \
+                      another target, or with another sanitizer.",
     },
     Code {
         code: "SR2009",
@@ -694,8 +694,9 @@ pub(super) const CODES: &[Code] = &[
                       lock holds the requirements of those targets alone. A build for another target, also the \
                       target of an artifact dependency or of a lock domain, could need a requirement that the lock \
                       lacks. Add the target to `[toolchain] targets`, or build for a declared one. A build script and \
-                      a proc macro build for the host, whose set stays open. The set bounds no lock domain with a \
-                      custom toolchain, because only its own `rustc` knows its targets.",
+                      a proc macro build for the host, whose set stays open. Only the `rustc` of a custom toolchain \
+                      knows its targets. So the set bounds no lock domain with such a toolchain, and nothing in a \
+                      project whose `[target]` entry names one.",
     },
     Code {
         code: "SR4006",
@@ -845,7 +846,9 @@ pub(super) const CODES: &[Code] = &[
         explanation: "An MSRV context reaches a member or a path package whose `rust-version` is above the \
                       compiler of the context. The users of the root package build that package \
                       with that compiler too, so the root package breaks its promise. Raise the `rust-version` \
-                      of the root package, or lower that of the package.",
+                      of the root package, or lower that of the package. A program can also link a package that needs a \
+                      newer Rust than the toolchain of its `[target]` entry. The program takes the versions of the lock, \
+                      so move that package with `sr update <name> --precise <version>`, or name a newer toolchain.",
     },
     Code {
         code: "SR4021",
@@ -909,7 +912,8 @@ pub(super) const CODES: &[Code] = &[
                       of the target the coverage of libFuzzer. Its `--profile` must name `fuzz` or a custom profile \
                       that inherits it, because libFuzzer finds no new input with no coverage. \
                       Remove the profile override to use the default coverage or fuzz profile. The `profile` of a lock \
-                      domain also replaces both, so put a package with such tests into another domain.",
+                      domain or of a `[target]` entry also replaces both, so put a package with such tests into another \
+                      domain, or run them for another target.",
     },
     Code {
         code: "SR4027",

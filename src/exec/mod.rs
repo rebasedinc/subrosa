@@ -762,26 +762,27 @@ async fn executor<'p>(
         (!tests.coverage.is_empty(), tests.fuzz.is_some())
     });
     let outline = cx.get::<project::Load>(root).await?;
-    // A lock domain can name the profile of its crates in place of the command.
-    let mut domains = (units.roots.iter()).map(|root| &outline.domains[units.units[root.index()].compiler]);
-    let fuzzes = |domain: &&project::Domain| {
-        let profile = domain.profile.as_ref().unwrap_or(&request.profile);
+    // A lock domain or a `[target]` entry can name the profile of its crates in place of the command.
+    let mut contexts = (units.roots.iter()).map(|root| units.units[root.index()].compiler);
+    let named = |context: usize| outline.named(context).1;
+    let fuzzes = |context: usize| {
+        let profile = named(context).unwrap_or(&request.profile);
         let chain = crate::plan::profile::chain(&outline.settings.profiles, profile);
         chain.is_some_and(|(base, ..)| base == "fuzz")
     };
     let refused = match (asked && !instrumented, fuzzed) {
-        (true, _) => Some((domains.next(), "coverage", "sr test --coverage <format>", "coverage")),
+        (true, _) => Some((contexts.next(), "coverage", "sr test --coverage <format>", "coverage")),
         (_, true) => {
-            (domains.find(|domain| !fuzzes(domain))).map(|domain| (Some(domain), "fuzzing", "sr fuzz", "fuzz"))
+            (contexts.find(|&context| !fuzzes(context))).map(|context| (Some(context), "fuzzing", "sr fuzz", "fuzz"))
         }
         _ => None,
     };
-    if let Some((domain, what, command, builtin)) = refused {
-        let own = domain.and_then(|domain| Some((&domain.name, domain.profile.as_ref()?)));
-        let profile = own.map_or(&request.profile, |(_, profile)| profile);
+    if let Some((context, what, command, builtin)) = refused {
+        let own = context.and_then(|context| Some((outline.table(context), named(context)?)));
+        let profile = own.as_ref().map_or(&request.profile, |(_, profile)| profile);
         let message = format!("the profile `{profile}` instruments no unit for {what}");
         let help = match own {
-            Some((name, _)) => format!("`[domains.{name}]` names this profile: put the package into another domain"),
+            Some((table, _)) => format!("`{table}` names this profile, in place of that of the command"),
             None => format!("run `{command}` with no `--profile`, or name a profile that inherits `{builtin}`"),
         };
         return Err(vec![Diagnostic::error("SR4026", message).help(help)]);

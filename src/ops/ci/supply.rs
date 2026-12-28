@@ -492,16 +492,16 @@ async fn assess(
     if targets.is_empty() {
         targets.push(None)
     }
-    // The compiler of the project, and that of each lock domain that names one.
+    // The compiler of the project, and that of each lock domain and `[target]` entry that names one.
     let named = match needs_plan || toolchain_issues.is_empty() {
-        true => 0,
-        false => project.domains.len(),
+        true => Vec::new(),
+        false => (session.engine.get::<project::Load>(runtime, root).await?).contexts(),
     };
-    for domain in 0..named {
-        let selected = match domain {
+    for context in named {
+        let selected = match context {
             0 => Some((*session.engine.get::<project::Selected>(runtime, root).await?).clone()),
             _ => {
-                let key = (root.clone(), domain);
+                let key = (root.clone(), context);
                 (*session.engine.get::<project::NamedCompiler>(runtime, &key).await?).clone()
             }
         };

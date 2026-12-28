@@ -53,8 +53,9 @@ impl Query for Request {
             && project::import::native_policy(cx, root, settings).await?
         {
             // As the audit judges them. A target that rustc does not know leaves each target judged, and the audit reports it.
+            // So does the target of a custom toolchain: a lock is equal on each host, also on one that has no archive of it.
             if !policy.full_lock || policy.graph_filter() {
-                judged = policy.judged(cx, &selection).await.unwrap_or_default();
+                judged = policy.judged(cx, &selection, None).await.unwrap_or_default();
             }
             // A scoped exception leaves the linked-context check to decide its dependents.
             let after = |package: &str, rule: &str| {

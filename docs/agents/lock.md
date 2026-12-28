@@ -7,6 +7,7 @@ Resolution can fetch inputs. `--offline` requires local inputs. [Preview manual 
 
 A domain with a `toolchain` in `[domains.NAME]` resolves for that compiler.
 `subrosa.NAME.lock` pins a Rust release. The root `[toolchains]` pins a custom toolchain, so no lock records it.
+A `toolchain` in `[target.TRIPLE]` changes no lock. When a build gives `SR4020`, move the named package with `sr update NAME --precise VERSION`.
 
 Root `[policy] min-publish-age` defaults to seven days for new registry selections.
 Locked versions, staged versions, exact first-party requirements, exceptions and precise updates can bypass that filter.

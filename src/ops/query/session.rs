@@ -616,8 +616,11 @@ impl Session {
             Some(target) => target.to_owned(),
             None => self.engine.get::<Find>(runtime, &selection).await?.host.clone(),
         };
+        let compiler = (self.engine)
+            .get::<project::TargetCompiler>(runtime, &(root.clone(), target.clone()))
+            .await?;
         let facts = (self.engine)
-            .get::<crate::toolchain::Target>(runtime, &((*selection).clone(), target, None))
+            .get::<crate::toolchain::Target>(runtime, &((*compiler).clone(), target, None))
             .await?;
         let names = Arc::clone(self.engine.names());
         let about = ((&outline.settings, plan), (&*facts, &*selection));

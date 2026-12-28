@@ -1289,19 +1289,20 @@ fn a_lock_domain_builds_its_program_with_its_own_compiler() {
     assert!(code == Some(1) && stderr.contains(refusal), "{stderr}");
 }
 
-/// Contract: the root pins a custom toolchain, by its release and by an archive for each host, and a lock domain selects it.
-/// A build of the program of the domain gets the archive of this host, and compiles the program with it. An unchanged build,
-/// an edit of the application, another profile of the command, and a second checkout get and compile nothing of the domain,
-/// which names its own profile. `sr lock`, an update, and a command that needs no file of the domain get nothing, also on a
-/// host with no archive. There, a build of the program is SR2001 before a compile. An archive with another SHA-256 or
-/// another release than the manifest is SR2004. The target set of the project does not bound the domain. An archive can have
-/// no Clippy, and SR2005 then names the key that takes a package out of the lints of the root. The list of the toolchains
-/// names it, and the removal of unused ones keeps it.
-/// Catches a download for a command that needs none, a result that only one checkout or one profile can take, an archive
-/// that the manifest does not name, a compile before a refusal, SR4005 for the target of a guest, a list that fails on an
-/// archive with the files of rustup, and a request to the dist for a channel with the name of the toolchain.
-/// Oracle: the release and the commit in the `rustc -vV` of the packed toolchain, the SHA-256 of the archive, the log of the
-/// origin, and the actions by hand.
+/// Contract: the root pins a custom toolchain, by its release and by an archive for each host, and a lock domain
+/// selects it. A build of the program of the domain gets the archive of this host, and compiles the program with it. An
+/// unchanged build, an edit of the application, another profile of the command, and a second checkout get and compile
+/// nothing of the domain, which names its own profile. `sr lock`, an update, and a command that needs no file of the
+/// domain get nothing, also on a host with no archive. There, a build of the program is SR2001 before a compile. An
+/// archive with another SHA-256 or another release than the manifest is SR2004. The target set of the project does not
+/// bound the domain. An archive can have no Clippy, and a check of the program then takes the lints of `rustc` alone. A
+/// sanitizer of the command does not reach the program. A `[target]` entry selects the toolchain for its target with no
+/// domain. The list of the toolchains names it, and the removal of unused ones keeps it. Catches a download for a
+/// command that needs none, a result that only one checkout or one profile can take, an archive that the manifest does
+/// not name, a compile before a refusal, SR4005 for the target of a guest, a list that fails on an archive with the
+/// files of rustup, and a request to the dist for a channel with the name of the toolchain. Also catches SR2005 and
+/// SR2008 for a toolchain that has no Clippy and takes no sanitizer. Oracle: the release and the commit in the `rustc
+/// -vV` of the packed toolchain, the SHA-256 of the archive, the log of the origin, and the actions by hand.
 #[test]
 fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     let (release, old) = super::old_rustc();
@@ -1327,11 +1328,12 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     let hash = stored(tar.stdout.take().unwrap(), &archive).hex().digits(64).to_owned();
     assert!(tar.wait().unwrap().success());
     let (url, log) = origin::origin(move |_| (200, Vec::new(), fs::read(&archive).unwrap()));
-    let root = |(release, target, sha256): (&str, &str, &str), more: &str| {
+    let domain = "[domains.guest]\nmembers = [\"guest\"]\ntoolchain = \"nightly-vm\"\nprofile = \"release\"\n";
+    let root = |(release, target, sha256): (&str, &str, &str), selection: &str| {
         let own = format!(
             "targets = [\"{host}\"]\n\n[toolchains.nightly-vm]\nrelease = \"{release}\"\n\n\
              [toolchains.nightly-vm.archives.{target}]\nurl = \"{url}/{target}.tar.gz\"\nsha256 = \"{sha256}\"\n\n\
-             [domains.guest]\nmembers = [\"guest\"]\ntoolchain = \"nightly-vm\"\nprofile = \"release\"\n{more}"
+             {selection}"
         );
         scratch.root(&["util", "app", "guest"], &own);
     };
@@ -1342,7 +1344,7 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     let program = "static GUEST: &[u8] = include_bytes!(env!(\"CARGO_BIN_FILE_GUEST\"));\n\n\
                    fn main() {\n    println!(\"{} {}\", util::greet(), GUEST.len());\n}\n";
     let vendor = (release, &*host, &*hash);
-    root(vendor, "");
+    root(vendor, domain);
     embedded("{ artifact = \"bin\" }");
     scratch.write("app/src/main.rs", program);
     scratch.write(
@@ -1392,6 +1394,7 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     }
     passes(&build, &[], &[]);
     passes(&[&build[..], &["--release"]].concat(), &["app", "util"], &[]);
+    passes(&[&build[..], &["--sanitize", "address", "--plan"]].concat(), &[], &[]);
     let second = beside.join("second");
     for file in [
         "subrosa.toml",
@@ -1425,18 +1428,21 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     let library = "the toolchain `nightly-vm` has no standard library for `riscv32im-risc0-zkvm-elf`";
     let help = format!("name an archive that holds it in `[toolchains.nightly-vm.archives.{host}]`");
     fails(&build, &[], ("SR2003", library), &help);
+    root(
+        vendor,
+        "[target.riscv32im-risc0-zkvm-elf]\ntoolchain = \"nightly-vm\"\n",
+    );
+    fails(&build, &[], ("SR2003", library), &help);
     embedded("{ artifact = \"bin\" }");
-    root(vendor, "\n[lints.clippy]\nall = \"deny\"\n");
-    let clippy = "the toolchain `nightly-vm` has no `clippy`";
-    let help = format!("{help}, or set `[lints] workspace = false` in each package that it compiles");
-    fails(&["check", "-p", "guest"], &[], ("SR2005", clippy), &help);
+    root(vendor, &format!("{domain}\n[lints.clippy]\nall = \"deny\"\n"));
+    passes(&["check", "-p", "guest"], &["guest"], &[]);
 
-    root(("1.77", &host, &hash), "");
+    root(("1.77", &host, &hash), domain);
     let other = format!("the archive of `nightly-vm` for `{host}` holds rustc {release}, not rustc 1.77.0");
     let help = format!("set `release = \"{release}\"` in `[toolchains.nightly-vm]`, or name an archive of the release");
     fails(&build, &[], ("SR2004", &other), &help);
     let zero = "0".repeat(64);
-    root((release, &host, &zero), "");
+    root((release, &host, &zero), domain);
     let refused = format!(
         "the archive of `nightly-vm` for `{host}` is refused: the archive has the checksum sha256:{hash}, not sha256:{zero}"
     );
@@ -1444,7 +1450,7 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     fails(&build, &asked, ("SR2004", &refused), &from);
 
     let there = "x86_64-unknown-vendor";
-    root((release, there, &hash), "");
+    root((release, there, &hash), domain);
     passes(&["lock"], &[], &[]);
     passes(&["check", "-p", "util"], &[], &[]);
     let missing = format!("the toolchain `nightly-vm` has no archive for `{host}`");

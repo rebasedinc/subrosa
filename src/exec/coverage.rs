@@ -188,15 +188,14 @@ pub(super) async fn merge(cx: &mut Cx<'_>, request: &Request, exec: &Exec<'_>) -
     let outline = cx.get::<Load>(&exec.project).await?;
     for unit in apart {
         let package = exec.names.read().text(unit.package).to_owned();
-        let domain = &outline.domains[unit.compiler];
         let warning = Diagnostic::warning(
             "SR4034",
             format!("the report holds no coverage of the tests of `{package}`"),
         );
-        merged.diagnostics.push(match &domain.profile {
+        merged.diagnostics.push(match outline.named(unit.compiler).1 {
             Some(profile) => warning.note(format!(
-                "`[domains.{}]` builds them in the profile `{profile}`",
-                domain.name
+                "`{}` builds them in the profile `{profile}`",
+                outline.table(unit.compiler)
             )),
             None => warning
                 .note("another compiler builds them, and one report holds the counters of one compiler")

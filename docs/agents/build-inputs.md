@@ -12,14 +12,14 @@ Record the revision, edits, directory, command, selected packages, features, too
 | `-p NAME` or `--package NAME` | Repeat to select packages. Default is the current member or workspace defaults. |
 | `--workspace` | Select all members and ignore `-p`. Unavailable for `run`. |
 | `--target TRIPLE` | Use the project default or host if omitted. Linux GNU x64 and ARM64 accept suffixes from `.2.17` through `.2.44`. Keep the full target in the output path. |
-| `--profile NAME` | Default is `dev` for build, check, run and doc, `test` for test and `bench` for bench. |
+| `--profile NAME` | Default is `dev` for build, check, run and doc, `test` for test and `bench` for bench. The `profile` of `[target.TRIPLE]` replaces it for each crate of that target, and that of `[domains.NAME]` for each crate of the domain. |
 | `-r` or `--release` | Select `release`. Combining with `--profile` gives `SR0005`. |
 | `-F LIST` or `--features LIST` | Repeat or use commas to add root features. `--all-features` enables all. `--no-default-features` disables root defaults. |
 | `--isolated` | Limit third-party features to this request. |
 | `--fail-fast` | Stop starting actions after a failure. Inspect unfinished work. |
 
 Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, `cdylib`, `staticlib` or `fuzz`.
-`--sanitize` accepts `address` or `leak` on nightly for build, check, run, test and bench.
+`--sanitize` accepts `address` or `leak` on nightly for build, check, run, test and bench. No crate of a custom toolchain takes it.
 
 `--locked` prevents lock changes but can still require downloads. `--offline` requires local inputs.
 

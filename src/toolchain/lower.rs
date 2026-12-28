@@ -2015,9 +2015,11 @@ impl Lowering {
         self.compilers.iter().flat_map(|compiler| &compiler.facts)
     }
 
-    /// The sanitizer of the facts of `unit`: that of the request for the target role, and none for the host role.
+    /// The sanitizer of the facts of `unit`: that of the request for the target role, and none for the host role or for
+    /// a custom toolchain, as in the walk of the plan.
     pub(crate) fn sanitizer_of(&self, unit: &Unit) -> Option<Sanitizer> {
-        self.sanitizer.filter(|_| unit.role == Role::Target)
+        let takes = |_: &Sanitizer| unit.role == Role::Target && self.compiler(unit).selection.custom.is_none();
+        self.sanitizer.filter(takes)
     }
 
     /// The variables of the package of the unit at `unit`, by name. A run also takes the

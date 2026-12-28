@@ -1050,7 +1050,7 @@ pub async fn last_build(runtime: &rt::Context, request: &Request<'_>) -> Answer<
     (session.answer(runtime, found.ok().as_deref(), request.explain, (result, Vec::new()))).await
 }
 
-/// The host and `target` facts of the toolchain that the project at `root` selects.
+/// The facts of the host from the toolchain of the project at `root`, and those of `target` from its own compiler.
 async fn platforms(
     runtime: &rt::Context,
     engine: &mut Engine,
@@ -1059,11 +1059,10 @@ async fn platforms(
 ) -> Result<Platforms, Vec<Diagnostic>> {
     let selection = (*engine.get::<project::Selected>(runtime, root).await?).clone();
     let host = engine.get::<Find>(runtime, &selection).await?.host.clone();
-    let host = (*engine.get::<Target>(runtime, &(selection.clone(), host, None)).await?).clone();
-    let target = (*engine
-        .get::<Target>(runtime, &(selection, target.to_owned(), None))
-        .await?)
-        .clone();
+    let host = (*engine.get::<Target>(runtime, &(selection, host, None)).await?).clone();
+    let key = (root.clone(), target.to_owned());
+    let compiler = (*engine.get::<project::TargetCompiler>(runtime, &key).await?).clone();
+    let target = (*engine.get::<Target>(runtime, &(compiler, key.1, None)).await?).clone();
     Ok(Platforms { host, target })
 }
 

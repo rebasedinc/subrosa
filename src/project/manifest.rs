@@ -987,6 +987,16 @@ const TARGET: &[ManifestKey] = &[
         "The program that starts each test of the target, and then its arguments. A relative path starts at the \
          workspace root. A program name uses PATH.",
     ),
+    key(
+        "toolchain",
+        "The custom toolchain of `[toolchains]` that compiles each crate for the target, such as `sbpfv3-solana-solana`. \
+         The versions stay those of the lock of the package. The entry names the triple of the target.",
+    ),
+    key(
+        "profile",
+        "The profile of each crate for the target, in each command. The default is that of the lock domain, else that of \
+         the command. The entry names the triple of the target.",
+    ),
 ];
 /// The keys of `[format]`.
 const FORMAT: &[ManifestKey] = &[key(
@@ -1642,7 +1652,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         domains
     }
 
-    /// The `profile` of a lock domain. SR1003 for a profile that does not exist.
+    /// The `profile` of a lock domain or of a `[target]` entry. SR1003 for a profile that does not exist.
     fn profile_of(&mut self, node: &'d Node<'a>) -> Option<String> {
         let name = self.read.string(node, "profile")?;
         if BUILTIN_PROFILES.contains(&name) || self.declares("profile", name) {
@@ -2826,7 +2836,9 @@ impl<'d, 'a> Cx<'d, 'a> {
         flags.into_iter().map(|(flag, _)| flag).collect()
     }
 
-    /// Reads the linker, compiler flags, and test runner for each target.
+    /// Reads the linker, compiler flags, test runner, toolchain, and profile for each target. SR1003 for a toolchain or
+    /// a profile of a `cfg(…)` condition: only the compiler knows the facts of a target, and the entry selects the
+    /// compiler.
     fn targets(&mut self, node: &'d Node<'a>) -> Vec<TargetFlags> {
         let mut targets = Vec::new();
         let Some(table) = self.read.table(node, "target") else {
@@ -2840,8 +2852,24 @@ impl<'d, 'a> Cx<'d, 'a> {
             };
             let mut linker = None;
             let (mut rustflags, mut runner) = (Vec::new(), Vec::new());
+            let (mut toolchain, mut profile) = (None, None);
             for (key, node) in self.entries(table, TARGET, &context) {
                 match &*key.name {
+                    name @ ("toolchain" | "profile") if !matches!(condition, Some(Condition::Target(_))) => {
+                        let message =
+                            format!("`{name}` of `{context}` needs the triple of one target, not a condition");
+                        self.read
+                            .push(self.read.error("SR1003", node.span, message, "needs a triple"));
+                    }
+                    "profile" => profile = self.profile_of(node),
+                    "toolchain" => {
+                        toolchain = self.read.string(node, "toolchain").map(str::to_owned);
+                        if let Some(name) = toolchain.as_ref().filter(|name| !self.declares("toolchains", name)) {
+                            let message = format!("`[toolchains]` has no toolchain `{name}`");
+                            self.read
+                                .push(self.read.error("SR1003", node.span, message, "no such toolchain"));
+                        }
+                    }
                     "linker" => {
                         linker = self.read.string(node, "linker").and_then(|value| {
                             if value.is_empty() || value.contains('\0') {
@@ -2863,6 +2891,8 @@ impl<'d, 'a> Cx<'d, 'a> {
                     linker,
                     rustflags,
                     runner,
+                    toolchain,
+                    profile,
                 });
             }
         }
@@ -3851,7 +3881,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         );
         let error = self.read.error("SR1003", span, message, "invalid toolchain");
         self.read
-            .push(error.help("a lock domain can also name a custom toolchain of `[toolchains]`"));
+            .push(error.help("a lock domain or a `[target]` entry can also name a custom toolchain of `[toolchains]`"));
         false
     }
 }

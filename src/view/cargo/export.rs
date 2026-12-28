@@ -22,7 +22,7 @@ use crate::{
     plan::profile::{Codegen, Packages, chain, resolve},
     project::{
         self, BUILTIN_PROFILES, CrateKind, GitRef, Lint, Outline, ProfileSettings, Settings, Source, THIRD_PARTY,
-        TestSettings, between,
+        TargetFlags, TestSettings, between,
     },
     sys::fs::{normal, slashed},
     view::read::{Bind, Dep, Package, Target, View, cargo_fuzz},
@@ -540,12 +540,17 @@ impl<'v> Form<'v> {
                     let named = domain.and_then(|domain| domain.toolchain.as_ref());
                     (inputs.settings.toolchains.iter()).any(|(name, _)| Some(name) == named)
                 };
+                let vendor = |triple: &String| {
+                    let entry =
+                        |entry: &TargetFlags| entry.toolchain.is_some() && entry.condition.to_string() == *triple;
+                    inputs.settings.targets.iter().any(entry)
+                };
                 let deps = (view.packages.iter())
                     .filter(|package| package.member)
                     .flat_map(|package| &package.deps)
                     .filter(|dep| !custom(dep));
                 for target in deps.filter_map(|dep| dep.artifact.as_ref()?.target.as_ref()) {
-                    if !matches!(target.as_str(), "host" | "target") && !targets.contains(target) {
+                    if !matches!(target.as_str(), "host" | "target") && !vendor(target) && !targets.contains(target) {
                         targets.push(target.clone());
                     }
                 }

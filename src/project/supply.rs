@@ -1,6 +1,9 @@
 //! The native policy for packages in a CI plan.
 
-use super::manifest::{ManifestKey, has, key};
+use super::{
+    Load, NamedCompiler, Root,
+    manifest::{ManifestKey, has, key},
+};
 use crate::{
     digest::{B3, Sha256},
     engine::{Cx, Failure},
@@ -661,15 +664,24 @@ impl Supply {
             || !self.target_features.is_empty()
     }
 
-    /// The facts of each target of the policy, with the CPU features that the policy lists for it.
+    /// The facts of each target of the policy, with the CPU features that the policy lists for it. The compiler of
+    /// `selection` gives them. With `root`, the one that the `[target]` entry of a target names gives those of that target.
     pub(crate) async fn judged(
         &self,
         cx: &mut Cx<'_>,
         selection: &toolchain::Selection,
+        root: Option<&Root>,
     ) -> Result<Vec<toolchain::Facts>, Failure> {
         let mut targets = Vec::with_capacity(self.targets.len());
         for target in &self.targets {
-            let mut facts = toolchain::probed(cx, selection, target, None).await?;
+            let named = match root {
+                Some(root) => {
+                    let context = cx.get::<Load>(root).await?.context(0, target);
+                    (*cx.get::<NamedCompiler>(&(root.clone(), context)).await?).clone()
+                }
+                None => None,
+            };
+            let mut facts = toolchain::probed(cx, named.as_ref().unwrap_or(selection), target, None).await?;
             if let Some((_, features)) = self.target_features.iter().find(|(name, _)| name == target) {
                 facts.cfg.retain(|(name, _)| name != "target_feature");
                 let features = features.iter().map(|feature| Some(feature.clone()));

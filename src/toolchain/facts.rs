@@ -268,8 +268,8 @@ pub(super) async fn borrowed(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> R
     files(cx, dir, |name| !dev.contains(name)).await
 }
 
-/// SR2008 for each error of the failed probe of `sanitizer` on `target`: each note gives the line of rustc.
-fn refused(sanitizer: Sanitizer, target: &str, errors: &[Diagnostic]) -> Failure {
+/// SR2008 for `sanitizer` on `target`. Each note gives the line of rustc in the `errors` of its probe.
+pub(crate) fn refused(sanitizer: Sanitizer, target: &str, errors: &[Diagnostic]) -> Failure {
     let message = format!(
         "the toolchain refuses the sanitizer `{}` for `{target}`",
         sanitizer.as_str()

@@ -91,14 +91,14 @@ Only a file crosses the two compilers. A crate that links a library of the other
 Name a library that both sides use by its path in `guest/subrosa.toml`, such as `codec = { path = "../codec" }`.
 The domain then builds a copy of its own from `codec/Cargo.toml`, which `sr export` writes.
 
-## Build the program with a custom toolchain
+## Build the program with the compiler of a vendor
 
 A program for a virtual machine can need the `rustc` of its vendor, which no release of Rust holds.
 
 1. Find the release of the compiler, its archive for each host that builds the program, and the SHA-256 of each archive.
    An archive is a `.tar.gz` file of at most 1 GiB. It holds `bin/rustc` at its top or in one directory.
-   It also holds the standard library of each target of the program.
-2. Pin the toolchain in the root `subrosa.toml`, and select it by its name:
+   It also holds the standard library of the target.
+2. Pin the toolchain in the root `subrosa.toml`:
 
    ```toml
    [toolchains.vendor]
@@ -111,21 +111,35 @@ A program for a virtual machine can need the `rustc` of its vendor, which no rel
    [toolchains.vendor.archives.x86_64-unknown-linux-gnu]
    url = "https://example.com/rust-x86_64-unknown-linux-gnu.tar.gz"
    sha256 = "<64 hex digits>"
+   ```
 
+3. Name the toolchain where the program gets its target. For a program that builds only for that target, use its lock
+   domain. Its dependencies then resolve for `release`:
+
+   ```toml
    [domains.guest]
    members = ["guest"]
-   toolchain = "vendor"
    target = "riscv32im-unknown-none-elf"
+   profile = "release"
+   toolchain = "vendor"
+   ```
+
+   For a package that also builds for your machine, such as [a plugin with tests](#test-the-file-that-you-ship), use the
+   target. Its versions then stay those of `subrosa.lock`:
+
+   ```toml
+   [target.wasm32-unknown-unknown]
+   toolchain = "vendor"
    profile = "release"
    ```
 
-3. Run `sr build`. Subrosa downloads the archive of your host when a build needs the program.
+4. Run `sr build`. Subrosa downloads the archive of your host when a build needs the program.
 
-The dependencies of `guest` resolve for `release`. If the archive holds another release, `SR2004` gives the value to write.
+If the archive holds another release than `release`, `SR2004` gives the value to write.
+If a package of `subrosa.lock` needs a newer Rust than the archive holds, `SR4020` names it. Then take an older version with
+`sr update <name> --precise <version>`.
 On a host with no archive, a build of the program gives `SR2001` before it compiles a crate. Each other build works there.
-
-If your lints name Clippy and the archive has none, `sr check` gives `SR2005`. Then set `[lints] workspace = false` in
-`guest/subrosa.toml`.
+`sr check` runs no Clippy on a crate of this compiler.
 
 ## Test the file that you ship
 
@@ -147,6 +161,15 @@ const PLUGIN: &str = env!("CARGO_CDYLIB_FILE_PLUGIN");
 ```
 
 `sr test` builds the plugin first, so a test never loads an old file. No feature of `[test-deps]` reaches the plugin.
+
+Give the target one profile in the root `subrosa.toml`. Each command then makes the same file for it:
+
+```toml
+[target.wasm32-unknown-unknown]
+profile = "release"
+```
+
+`sr build --target wasm32-unknown-unknown` writes that file to `target/wasm32-unknown-unknown/release/plugin.wasm`.
 
 ## Find the variable
 

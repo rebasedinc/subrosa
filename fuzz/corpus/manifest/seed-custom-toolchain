@@ -12,3 +12,7 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 members = []
 toolchain = "vendor"
 profile = "release"
+
+[target.riscv32im-unknown-none-elf]
+toolchain = "vendor"
+profile = "release"

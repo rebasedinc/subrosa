@@ -567,7 +567,9 @@ persist!(TargetFlags {
     condition,
     linker,
     rustflags,
-    runner
+    runner,
+    toolchain,
+    profile
 });
 
 persist!(Toolchain {

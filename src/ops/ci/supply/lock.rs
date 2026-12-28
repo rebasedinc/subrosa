@@ -517,7 +517,7 @@ impl Graph {
         let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
         let patches = policy.check_patches();
         let selection = cx.get::<project::Selected>(root).await?;
-        let targets = policy.judged(cx, &super::compiler(&selection)).await?;
+        let targets = policy.judged(cx, &super::compiler(&selection), Some(root)).await?;
         let mut packages = vec![None; self.items.len()];
         let mut unpublished = BTreeSet::new();
         let mut scripts = BTreeMap::new();

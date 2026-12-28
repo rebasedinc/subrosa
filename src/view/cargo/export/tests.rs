@@ -171,6 +171,8 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
             linker: None,
             rustflags: vec!["-Ctarget-feature=+crt-static".to_owned()],
             runner: Vec::new(),
+            toolchain: None,
+            profile: None,
         }],
         toolchain: Some(Toolchain {
             channel: None,

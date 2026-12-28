@@ -54,7 +54,7 @@ impl Query for Lowered {
             let selection = request.compiler(cx, root, name).await?;
             // Another compiler takes the facts of a target with its first unit for it ([`Lowering::artifacts`]).
             let target = match name {
-                0 => (request.triple()?, request.sanitizer),
+                0 => (outline.shared(request.triple()?), request.sanitizer),
                 _ => (None, None),
             };
             let platform = toolchain::platform(cx, selection.clone(), target).await?;
@@ -142,7 +142,9 @@ impl Query for Lowered {
                 Some(path) => *cx.get::<project::CanRecordUnused>(&path).await?,
                 None => false,
             });
-            let index = match known.get(&(unit.dir, unit.place)) {
+            // A vendor ships no Clippy. A package can have crates of its compiler and of that of the project.
+            let released = compilers[of(unit)].selection.custom.is_none();
+            let index = match known.get(&(unit.dir, unit.place, released)) {
                 Some(&index) => index,
                 None => {
                     let dir = cx.names().read().text(unit.dir).to_owned();
@@ -151,14 +153,16 @@ impl Query for Lowered {
                         (Place::Store { .. } | Place::Git { .. }, _) => cx.get::<Acquired>(&dir).await?,
                         _ => cx.get::<Dependency>(&(root.dir.clone(), PathBuf::from(dir))).await?,
                     };
-                    abi.push(Abi::of(
+                    let mut facts = Abi::of(
                         cx,
                         &value,
                         (unit.member(), unit.member() && primary.contains(&unit.package)),
                         outline.settings.clippy,
-                    )?);
+                    )?;
+                    facts.clippy &= released;
+                    abi.push(facts);
                     let index = u32::try_from(abi.len() - 1).unwrap_or(u32::MAX);
-                    known.insert((unit.dir, unit.place), index);
+                    known.insert((unit.dir, unit.place, released), index);
                     index
                 }
             };

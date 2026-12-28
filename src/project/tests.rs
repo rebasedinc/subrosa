@@ -814,6 +814,17 @@ fn rule_violations_are_coded() {
             "profile `fast` does not exist",
         ),
         (
+            "[target.sbpfv3-solana-solana]\ntoolchain = \"nightly\"\nprofile = \"fast\"\n",
+            "SR1003",
+            "`[toolchains]` has no toolchain `nightly`\nprofile `fast` does not exist",
+        ),
+        (
+            "[target.\"cfg(unix)\"]\ntoolchain = \"vendor\"\nprofile = \"release\"\n\n[toolchains.vendor]\nrelease = \"1.97\"\n",
+            "SR1003",
+            "`toolchain` of `[target.\"cfg(unix)\"]` needs the triple of one target, not a condition\n\
+             `profile` of `[target.\"cfg(unix)\"]` needs the triple of one target, not a condition",
+        ),
+        (
             "[vendor]\n",
             "SR1004",
             "`[vendor]` needs `dir`, the directory of the sources of each lock",

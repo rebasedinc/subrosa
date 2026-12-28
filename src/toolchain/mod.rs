@@ -25,7 +25,7 @@ pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};
 pub use discover::named as locked_rustup_name;
 pub(crate) use discover::{RUSTC, has_local, trial as rustup_trial};
-pub(crate) use facts::{ArtifactName, probed};
+pub(crate) use facts::{ArtifactName, probed, refused};
 pub use facts::{Facts, Library, Sanitizer, Target};
 #[cfg(feature = "editor")]
 pub(crate) use install::no_dist;
@@ -399,8 +399,7 @@ pub(crate) enum Tool {
 /// # Errors
 ///
 /// SR2005 for a toolchain that has none. Its help for a sysroot that rustup installed, which holds the channel manifest
-/// of rustup, gives both the managed tool and the command that adds the component to rustup. A custom toolchain can have no
-/// Clippy, so its help also gives the key that takes a package out of the root lints.
+/// of rustup, gives both the managed tool and the command that adds the component to rustup.
 pub(crate) async fn tool(
     cx: &mut Cx<'_>,
     (selection, toolchain): (&Selection, &Toolchain),
@@ -434,13 +433,7 @@ pub(crate) async fn tool(
                     "run `rustup component add {component} --toolchain {dir}` or use `sr toolchain run {tool} -- <args>` for a managed copy"
                 )
             }
-            None => match toolchain.archive() {
-                Some(help) if component == "clippy" => {
-                    format!("{help}, or set `[lints] workspace = false` in each package that it compiles")
-                }
-                Some(help) => help,
-                None => format!("install its `{component}` component"),
-            },
+            None => (toolchain.archive()).unwrap_or_else(|| format!("install its `{component}` component")),
         };
         return Err(no(&name, help));
     };

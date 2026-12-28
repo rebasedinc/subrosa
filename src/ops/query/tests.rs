@@ -1436,9 +1436,29 @@ fn planning(files: &[(&str, &str)]) -> Scratch {
 /// Makes the toolchain of [`planning`] name each artifact file `___<suffix>`.
 #[cfg(unix)]
 fn suffixed(scratch: &Scratch, suffix: &str) {
-    let script = fs::read_to_string(scratch.root.join("opt/rust/bin/rustc")).unwrap();
+    suffixed_in(scratch, "opt/rust", suffix);
+}
+
+/// Makes the fake toolchain in `dir` name each artifact file `___<suffix>`.
+#[cfg(unix)]
+fn suffixed_in(scratch: &Scratch, dir: &str, suffix: &str) {
+    let rustc = format!("{dir}/bin/rustc");
+    let script = fs::read_to_string(scratch.root.join(&rustc)).unwrap();
     let named = format!("if [ \"$1\" = - ]; then printf '___{suffix}\\n'; exit; fi\n");
-    scratch.script("opt/rust/bin/rustc", &format!("{named}{script}"));
+    scratch.script(&rustc, &format!("{named}{script}"));
+}
+
+/// Adds the toolchain `vendor` of `release` to the scratch, which knows the target `thumbv7em-none-eabi`.
+#[cfg(unix)]
+fn vendor_toolchain(scratch: &mut Scratch, release: &str) {
+    let target = "thumbv7em-none-eabi";
+    scratch.toolchain("opt/vendor", release, "");
+    scratch.write("opt/vendor/bin/rustc.x86_64-unknown-test", "unix\n");
+    scratch.write(&format!("opt/vendor/bin/rustc.{target}"), "target_os=\"none\"\n");
+    scratch.write(&format!("opt/vendor/lib/rustlib/{target}/lib/libcore-fixture.rlib"), "");
+    suffixed_in(scratch, "opt/vendor", "");
+    let vendor = scratch.root.join("opt/vendor").display().to_string();
+    scratch.set.push(("toolchains.vendor".to_owned(), vendor));
 }
 
 /// Planning and stable context selection share one read. A feature edit must leave the compiler arguments alone.
@@ -2137,6 +2157,122 @@ fn a_test_reads_the_file_that_a_build_makes() {
     };
     let program = "program/program Cdylib";
     assert_eq!(unit_id(&scratch, &tested, program), unit_id(&scratch, &built, program));
+}
+
+/// Contract: a `[target]` entry names the toolchain and the profile of each crate for its triple, in each command. The
+/// program of a test takes them with the versions of the lock of the project, and only its own features. A build for
+/// the target makes the same program, and its files go below the name of that profile, also with no toolchain and for
+/// the host. The compiler of the project builds each other crate, and never sees the target, also not for a view of the
+/// dependencies or for the judgement of the shell. Catches SR2002 of that compiler for the target, a vendor compiler for
+/// the tests, the compiler of the project for the program, a program that a debug command makes slow, optimized files in
+/// `debug`, two programs from two commands, a feature of another package in the program, and a second set of versions.
+/// Oracle: the fixture, by hand.
+#[cfg(unix)]
+#[test]
+fn a_target_names_its_compiler_and_its_profile() {
+    use crate::{plan::Request, project::CrateKind};
+    let (host, target) = ("x86_64-unknown-test", "thumbv7em-none-eabi");
+    let manifest = |triple: &str, toolchain: &str| {
+        format!(
+            "[workspace]\nmembers = [\"other\", \"program\"]\n\n\
+             [toolchain]\ntargets = [\"{host}\"]\n\n[toolchains.vendor]\nrelease = \"1.80\"\n\n\
+             [profile.small]\ninherits = \"release\"\nopt-level = \"s\"\n\n\
+             [target.{triple}]\n{toolchain}profile = \"small\"\n"
+        )
+    };
+    let mut scratch = planning(&[
+        ("subrosa.toml", &manifest(target, "toolchain = \"vendor\"\n")),
+        (
+            "other/subrosa.toml",
+            "[package]\nname = \"other\"\n\n[deps]\nmath = { path = \"../vendor/math\", features = [\"wide\"] }\n",
+        ),
+        ("other/src/lib.rs", ""),
+        (
+            "program/subrosa.toml",
+            "[package]\nname = \"program\"\n\n[deps]\nmath = { path = \"../vendor/math\" }\n\n\
+             [test-deps]\nprogram = { artifact = \"cdylib\", target = \"thumbv7em-none-eabi\" }\n\n\
+             [crates.program]\nkind = [\"cdylib\", \"lib\"]\n",
+        ),
+        ("program/src/lib.rs", ""),
+    ]);
+    vendored(&scratch, "vendor/math", "math", "wide = []\n", "");
+    // Only the compiler of the vendor knows the target.
+    let rustc = "opt/rust/bin/rustc";
+    let script = fs::read_to_string(scratch.root.join(rustc)).unwrap();
+    scratch.script(rustc, &format!("case \"$*\" in *{target}*) exit 1;; esac\n{script}"));
+    vendor_toolchain(&mut scratch, "1.80.0");
+    let request = |kind: CrateKind, target: Option<&str>, profile: &str| Request {
+        packages: vec!["program".to_owned()],
+        kinds: vec![kind],
+        tests: kind == CrateKind::Test,
+        target: target.map(str::to_owned),
+        profile: profile.to_owned(),
+        ..Request::default()
+    };
+    // Each unit with the channel of its compiler and its `opt-level`, and the profile of the plan.
+    let compiled = |request: &Request| {
+        let answer = rt::Runtime::new()
+            .unwrap()
+            .run(async |runtime| super::plan(runtime, &scratch.request(), request, Mode::Build).await);
+        let planned = answer.result.unwrap();
+        let names = planned.names.read();
+        let units = &planned.units;
+        let mut lines: Vec<String> = (units.units.iter())
+            .map(|unit| {
+                let of = |compiler: &&crate::toolchain::lower::Compiler| compiler.name == unit.compiler;
+                let compiler = planned.actions.compilers.iter().find(of).unwrap();
+                let channel = compiler.selection.channel.as_deref().unwrap_or("stable");
+                let level = &units.codegen[unit.codegen.index()].opt_level;
+                format!(
+                    "{} {} {channel} {level}",
+                    names.text(unit.krate),
+                    names.text(unit.triple)
+                )
+            })
+            .collect();
+        lines.sort();
+        (lines, names.text(units.profile).to_owned())
+    };
+    let program = [format!("math {target} vendor s"), format!("program {target} vendor s")];
+    // A `dev` build optimizes a package that is no member. The doctests of the program need its library.
+    for (profile, package, member) in [("dev", 1, 0), ("release", 3, 3)] {
+        let (lines, named) = compiled(&request(CrateKind::Test, None, profile));
+        let crates = [("math", package), ("program", member), ("program", member)];
+        let mut expected = program.to_vec();
+        expected.extend(crates.map(|(krate, level)| format!("{krate} {host} stable {level}")));
+        expected.sort();
+        assert_eq!((lines, named.as_str()), (expected, profile));
+        let built = compiled(&request(CrateKind::Cdylib, Some(target), profile));
+        assert_eq!(built, (program.to_vec(), "small".to_owned()));
+    }
+    let (tested, built) = (
+        request(CrateKind::Test, None, "dev"),
+        request(CrateKind::Cdylib, Some(target), "dev"),
+    );
+    assert_eq!(
+        described(&scratch, &tested),
+        [
+            format!("math/math Lib Target {target} [] <- []"),
+            format!("math/math Lib Target {host} [wide domain other.math] <- []"),
+            format!("program/program Cdylib Target {target} [] <- [math=math]"),
+            format!("program/program Lib Target {host} [] <- [math=math]"),
+            format!("program/program Lib Target {host} test [] <- [math=math, file program=program]"),
+        ]
+    );
+    let program = "program/program Cdylib";
+    assert_eq!(unit_id(&scratch, &tested, program), unit_id(&scratch, &built, program));
+    let viewed = rt::Runtime::new()
+        .unwrap()
+        .run(async |runtime| super::declared(runtime, &scratch.request(), Some(target)).await);
+    let platforms = viewed.result.unwrap().platforms.unwrap();
+    let facts = [&platforms.host, &platforms.target].map(|facts| facts.has("target_os", Some("none")));
+    assert_eq!(facts, [false, true]);
+    scratch.write("subrosa.toml", &manifest(host, ""));
+    let own = vec![format!("math {host} stable s"), format!("program {host} stable s")];
+    for asked in [None, Some(host)] {
+        let built = compiled(&request(CrateKind::Cdylib, asked, "dev"));
+        assert_eq!(built, (own.clone(), "small".to_owned()));
+    }
 }
 
 /// Contract: unit IDs contain neither absolute paths nor member directories.
@@ -2896,6 +3032,8 @@ fn a_plan_for_an_undeclared_target_is_ts4005() {
 /// trees whose state encoding does not decode. A prerelease that `--precise` pins takes an edge that takes its
 /// release, and the prerelease takes no such edge without its pin. An edge binds the newest record that it takes.
 /// Catches a lost pin, a prerelease taken with no pin, and an edge bound to an older record than the solver chose.
+/// The toolchain of a `[target]` entry does not bound the lock, so a tree that needs a newer Rust is SR4020. Catches a
+/// compile error in its place, and a lock that resolves again for it.
 /// Oracle, calculated from the fixture: `mid 1.1.0` requires `leaf ^2`. Only `leaf 2.0.0` satisfies it. The walk
 /// reads `app` edges before `mid` edges. SemVer gives `^2` no prerelease.
 #[cfg(unix)]
@@ -3107,6 +3245,23 @@ fn a_plan_checks_each_edge_that_it_reads() {
         .collect();
     bound.sort_unstable();
     assert_eq!(bound, [("leaf", Some("2.0.0")), ("old", Some("1.0.0"))]);
+    let newer = "rust-version = \"1.93\"\n\n[dependencies]\nleaf = \"2\"\n";
+    tree("mid", "1.1.0", '3', newer);
+    vendor_toolchain(&mut scratch, "1.90.0");
+    let entry = "\n[toolchains.vendor]\nrelease = \"1.90\"\n\n[target.thumbv7em-none-eabi]\ntoolchain = \"vendor\"\n";
+    scratch.write("subrosa.toml", &format!("{root}{entry}"));
+    scratch.write("subrosa.lock", &clean);
+    let request = Plan {
+        target: Some("thumbv7em-none-eabi".to_owned()),
+        ..Plan::default()
+    };
+    let answer = rt::Runtime::new()
+        .unwrap()
+        .run(async |runtime| super::plan(runtime, &scratch.request(), &request, Mode::Build).await);
+    let errors = answer.result.err().unwrap();
+    let found: Vec<_> = errors.iter().map(|error| (error.code, &*error.message)).collect();
+    let message = "`mid 1.1.0` needs Rust 1.93.0, and `vendor` (rustc 1.90.0) compiles it";
+    assert_eq!(found, [("SR4020", message)]);
 }
 
 /// The codegen settings of each unit of `plan`, sorted.

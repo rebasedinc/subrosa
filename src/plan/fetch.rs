@@ -208,8 +208,9 @@ impl Locked {
 }
 
 /// Counts installed components of `root`'s build toolchain for host builds, and for the declared targets, standard
-/// libraries, and components in `outline`, and those of each compiler that a lock domain names. Each compiler also takes
-/// the target of each domain that it builds. Gives zero for a toolchain that subrosa does not install.
+/// libraries, and components in `outline`, and those of each compiler that a lock domain or a `[target]` entry names.
+/// Each compiler also takes the target of each domain that it builds. Gives zero for a toolchain that subrosa does not
+/// install.
 async fn components(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Result<usize, Failure> {
     let settings = outline.settings.toolchain.as_ref();
     let mut targets: Vec<&str> = (settings.into_iter().flat_map(|settings| &settings.targets))
@@ -217,16 +218,18 @@ async fn components(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) ->
         .map(String::as_str)
         .collect();
     let declared = targets.len();
-    let shared = outline.domains.iter().filter(|domain| domain.toolchain.is_none());
-    targets.extend(shared.filter_map(|domain| domain.target.as_deref()));
+    let own = |context: usize| outline.domains[context % outline.domains.len()].target.as_deref();
+    let contexts = outline.contexts();
+    let shared = contexts.iter().filter(|&&context| outline.named(context).0.is_none());
+    targets.extend(shared.filter_map(|&context| own(context)));
     let selection = cx.get::<Selected>(root).await?;
     let toolchain = project::toolchain(cx, root).await?;
     let mut count = toolchain::acquire(cx, (&selection, &toolchain), settings, &targets).await?;
-    for (at, domain) in outline.domains.iter().enumerate().skip(1) {
-        if let Some(selection) = &*cx.get::<project::NamedCompiler>(&(root.clone(), at)).await? {
+    for context in contexts {
+        if let Some(selection) = &*cx.get::<project::NamedCompiler>(&(root.clone(), context)).await? {
             let toolchain = cx.get::<toolchain::Find>(selection).await?;
             targets.truncate(declared);
-            targets.extend(domain.target.as_deref());
+            targets.extend(own(context));
             // The archive of a custom toolchain holds each library that it has.
             let targets = if selection.custom.is_some() { &[][..] } else { &targets };
             count += toolchain::acquire(cx, (selection, &toolchain), None, targets).await?;

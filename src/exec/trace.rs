@@ -1446,16 +1446,17 @@ fn killed(prefix: &Path) -> FastSet<(u32, u64)> {
 /// Whether the code of the build asks for the variable `name`, which `program` read: the first program of the run at
 /// the `root`, or one below it. Code that the program loaded after its start read a `late` name. The program of a script
 /// and what it starts ask for each name, other than a tool for the variables of the session, and rustc for its own. A
-/// library that the script loads is a tool too: `bindgen` loads libclang, which asks for `PWD`. A `compile` asks through
-/// a proc macro, which rustc loads late, and dep-info names what `env!` and `option_env!` read.
-/// rustdoc writes no dep-info, so its own reads count too, other than those that it does at each start.
+/// library that the script loads is a tool too: `bindgen` loads libclang, which asks for `PWD`. The libraries of macOS are
+/// there from the start, so the name shows their questions ([`super::shell::macos`]). A `compile` asks through a proc
+/// macro, which rustc loads late, and dep-info names what `env!` and `option_env!` read. rustdoc writes no dep-info, so
+/// its own reads count too, other than those that it does at each start.
 fn asks(compile: bool, (root, program): (bool, &str), (name, late): (&str, bool)) -> bool {
     let session = super::shell::session(name);
     match (compile, Path::new(program).file_stem().and_then(OsStr::to_str)) {
         (true, Some("rustdoc")) => root && (late || !session && name != "CI"),
         (true, _) => root && late,
         (false, Some("rustc")) => late && !session,
-        (false, _) => root && !late || !session,
+        (false, _) => root && !late && !super::shell::macos(name) || !session,
     }
 }
 

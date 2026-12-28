@@ -15,7 +15,8 @@
 //!   of a registry goes to no code.
 //! - **A name of Cargo or of rustc** stays as the invocation sets it: an absent `CARGO_FEATURE_X` stays absent.
 //! - **A name of the session**, such as `TERM`, goes to the script itself, to a macro, and to `env!`. A tool that a script
-//!   starts or loads gets none, because the tools of the host ask for one at each start ([`session`]).
+//!   starts or loads gets none, because the tools of the host ask for one at each start ([`session`]). A script gets no
+//!   name that only macOS gives, because its libraries ask for one in the process of the script ([`macos`]).
 //!
 //! An observed set holds each name with the digest of its value, and never the value. A name with `=` at its end stands for
 //! the variable as subrosa alone gives it, which the shell never changes: one that a tool only read, or a credential that
@@ -77,7 +78,7 @@ const SESSION: &[&str] = &[
     "_",
 ];
 
-/// The variables of [`SESSION`] that only this system gives.
+/// The variables of the session that only this system gives.
 #[cfg(unix)]
 const SYSTEM: &[&str] = &[
     "COMMAND_MODE",
@@ -118,8 +119,19 @@ const SCRIPT: [&str; 6] = ["DEBUG", "HOST", "NUM_JOBS", "OPT_LEVEL", "PROFILE", 
 
 /// Whether the variable `name` belongs to the session of a person and not to a build ([`SESSION`]).
 pub(super) fn session(name: &str) -> bool {
+    listed(SESSION, name) || listed(SYSTEM, name)
+}
+
+/// Whether only macOS gives the variable `name`. Its libraries ask for such a name in the process of a program: each `fork`
+/// asks for `XPC_SERVICE_NAME`, which has one value in a shell and another one in an editor.
+pub(super) fn macos(name: &str) -> bool {
+    cfg!(target_os = "macos") && listed(SYSTEM, name)
+}
+
+/// Whether `list` holds the variable `name`, as [`SESSION`] writes its names.
+fn listed(list: &[&str], name: &str) -> bool {
     let equal = |name: &str, known: &str| name == known || (cfg!(windows) && name.eq_ignore_ascii_case(known));
-    SESSION.iter().chain(SYSTEM).any(|known| match known.strip_suffix('*') {
+    list.iter().any(|known| match known.strip_suffix('*') {
         Some(start) => name.get(..start.len()).is_some_and(|name| equal(name, start)),
         None => equal(name, known),
     })

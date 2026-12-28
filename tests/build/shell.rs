@@ -192,6 +192,42 @@ fn main() {{
     }
 }
 
+/// Contract: a library of macOS that asks for a variable of its own in the process of a build script starts no script
+/// again, and another value keeps the result. Each `fork` asks for `XPC_SERVICE_NAME`. Catches a script with `cc` that
+/// compiles its whole C library two times in a first build, and again for an editor, which has another value. Oracle: the
+/// steps of the script, by hand.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_library_of_macos_asks_for_itself() {
+    let scratch = Scratch::new("shell-fork");
+    let steps = scratch.0.join("steps");
+    let script = format!(
+        r#"use std::{{env, io::Write, os::unix::process::CommandExt, process::Command}};
+fn main() {{
+    if env::args().len() > 1 {{
+        return;
+    }}
+    let mut child = Command::new(env::current_exe().unwrap());
+    // The closure makes std call `fork`.
+    unsafe {{ child.pre_exec(|| Ok(())) }};
+    assert!(child.arg("child").status().unwrap().success());
+    let mut steps = std::fs::OpenOptions::new().create(true).append(true).open({steps:?}).unwrap();
+    write!(steps, "run ").unwrap();
+}}
+"#
+    );
+    scratch.write("ws/subrosa.toml", &manifest(&["app"], ""));
+    scratch.write("ws/app/subrosa.toml", "[package]\nname = \"app\"\n");
+    scratch.write("ws/app/build.rs", &script);
+    scratch.write("ws/app/src/main.rs", "fn main() {}\n");
+    for value in ["0", "application.editor.1"] {
+        let mut command = scratch.command(&["build"]);
+        command.current_dir(scratch.0.join("ws")).env("XPC_SERVICE_NAME", value);
+        assert_eq!(printed(&command.output().unwrap()), "");
+        assert_eq!(fs::read_to_string(&steps).unwrap(), "run ", "{value}");
+    }
+}
+
 /// Contract: the code of a dependency gets no credential of the shell, also when its script declares the name, and no
 /// macro gets one. SR5086 names the package and the variable in each build, also in one that starts nothing, and never
 /// the value. The script and `env!` of a member get it, and `--set` gives it to each one for one run. Catches a package

@@ -85,7 +85,8 @@ Commands
   compat format PROJECTS [tokio | uv | zed]... --sr PATH
                             Compare the texts, the time and the memory of `sr fmt` and `cargo fmt` on Linux x64. Use top:N,
                             list:K/N or a list of crates. A word that `sr fmt` loses, a second run that changes a file, a known
-                            issue of rustfmt, or more than half of the CPU time of `cargo fmt` fails
+                            issue of rustfmt, or more than half of the CPU time of `cargo fmt` fails. With a repository, start it
+                            with .github/run-with-memory --benchmark
   projects PROJECTS         Run migration, resolution and build checks against one selection
   benchmark PREVIOUS [ripgrep | tokio] --sr PATH
                             Compare the time, CPU time, memory and disk space of two release versions of sr and of Cargo. A step

@@ -252,19 +252,19 @@ def compare(project):
 
 
 def cost(command, tree, store, given=os.devnull):
-    """The elapsed time, the CPU time and the memory of a command. A process of Linux inherits the peak of the program that starts it, so GNU
-    time starts this one."""
-    import resource  # Windows has none, and it runs the tests of this directory.
-
-    peak, log = store.parent / "peak", store.parent / "log"
+    """The elapsed time, the CPU time and the peak memory of a command, in a control group of its own. The kernel needs up to 10 ms to move a
+    process there, so the clock starts after the move. A resident size also counts the pages of a library that the kernel maps at once: one
+    `rustfmt` with one file had 34, 53 and 94 MiB, by the state of the page cache."""
+    group, log = Path(tempfile.mkdtemp(dir=os.environ["SUBROSA_BENCH_CGROUP"])), store.parent / "log"
+    enter = ["timeout", "300", "bash", "-c", 'echo $$ >"$0/cgroup.procs" && echo $EPOCHREALTIME >&2 && exec "$@"', group]
     with open(given, "rb") as text, open(log, "wb") as output:
-        before, started = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic_ns()
-        status = subprocess.call(["timeout", "300", "/usr/bin/time", "-q", "-f", "%M", "-o", peak, *command], cwd=tree,
-                                 env=ENV | {"SUBROSA_STORE": str(store)}, stdin=text, stdout=output, stderr=subprocess.STDOUT)
-        ended, after = time.monotonic_ns(), resource.getrusage(resource.RUSAGE_CHILDREN)
-    require(status == 0, f"{command} exits {status}. {log.read_text(errors='replace')[-3000:]}")
-    return {"time": ended - started, "cpu": round(1e9 * (after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime)),
-            "memory": int(peak.read_text()) * 1024}
+        status = subprocess.call([*enter, *command], cwd=tree, env=ENV | {"SUBROSA_STORE": str(store)}, stdin=text, stdout=output,
+                                 stderr=subprocess.STDOUT)
+        ended = time.time()
+    started, _, said = log.read_text(errors="replace").partition("\n")
+    require(status == 0, f"{command} exits {status}. {said[-3000:]}")
+    cpu = dict(map(str.split, (group / "cpu.stat").read_text().splitlines()))["usage_usec"]
+    return {"time": round(1e9 * (ended - float(started))), "cpu": int(cpu) * 1000, "memory": int((group / "memory.peak").read_text())}
 
 
 def costs(project, trees, texts):
@@ -357,6 +357,7 @@ def faults(section):
 def main(selection="", *repositories):
     if not selection or set(repositories) - EDITIONS.keys() or "SR" not in os.environ:
         sys.exit(f"Select crates, such as list:1/2, top:100 or syn. Add {', '.join(EDITIONS)}, and give the candidate with --sr PATH")
+    require(not repositories or "SUBROSA_BENCH_CGROUP" in os.environ, "The costs need a control group. Start .github/run-with-memory --benchmark")
     out, date = ROOT / "benchmark_results/format", datetime.now(timezone.utc).isoformat(timespec="seconds")
     # The list names repositories too, for the builds.
     _, *crates = (project for project in execute([XTASK, "compat", "select", selection]).splitlines() if not project.startswith("github:"))

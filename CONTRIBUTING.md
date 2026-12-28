@@ -303,8 +303,8 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
    Project code can run during these checks. Use a disposable host for untrusted inputs.
 3. Read the report in the directory under `benchmark_results/projects/` that the command prints.
    One pull request, Language server and Formatter need Linux x64. They take the names in their help text and write their section
-   of `report.json` under `benchmark_results/`. Start the first one with `.github/run-with-memory --benchmark`.
-   Formatter takes crates first, then the repositories whose costs it measures.
+   of `report.json` under `benchmark_results/`. Formatter takes crates first, then the repositories whose costs it measures.
+   Start One pull request, and Formatter with a repository, through `.github/run-with-memory --benchmark`.
 
 Open `summary.md` first. It shows coverage, outcomes and examples. The file `summary.json` records the exact inputs and evidence paths.
 The report omits empty diagnostic files. When a command makes more than one comparison, each one has a directory of its own.

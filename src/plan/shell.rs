@@ -324,7 +324,12 @@ impl<'r> Run<'r> {
         let speed = || {
             let home = flag.home.as_ref().map(rustflags::home);
             Loss::Speed(Some(home.unwrap_or_else(|| {
-                format!("the home of `{}` is the `rustflags` of a profile", words.join(" "))
+                // With `--target`, Cargo gives the flag to no build script and no macro. Those take the flags of a profile.
+                let of = match self.request.target {
+                    Some(_) => format!("`[target.{}]`", self.facts.target),
+                    None => "a profile".to_owned(),
+                };
+                format!("the home of `{}` is the `rustflags` of {of}", words.join(" "))
             })))
         };
         let Some(value) = flag.value else {

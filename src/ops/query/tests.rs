@@ -4504,8 +4504,8 @@ mod build_abi {
 
     /// Contract: all variables that change only the speed or the output of a build share one warning, SR4004, and the plan
     /// stays intact. The warning gives the home of each flag. Catches a flag that reaches the invocation, one warning for
-    /// each variable, and an optimization that stops a run. Oracle: the plan with no variable, and the Cargo reference
-    /// for each one.
+    /// each variable, an optimization that stops a run, and a home that gives the linker script of a chip to each build
+    /// script. Oracle: the plan with no variable, and the Cargo reference for each one.
     #[test]
     fn ambient_rustflags_preserve_the_build_plan() {
         let scratch = lowering_fixture();
@@ -4534,6 +4534,10 @@ mod build_abi {
                     .note("the home of `-C link-arg=-s` is the `rustflags` of a profile")
             )
         );
+        let target = Some("x86_64-unknown-test".to_owned());
+        let (_, ignored, _) = lowered(&flags, &Request { target, ..all() }, Mode::Build);
+        let home = "the home of `-C link-arg=-s` is the `rustflags` of `[target.x86_64-unknown-test]`";
+        assert_eq!(ignored.unwrap().notes.last().unwrap(), home);
     }
 
     /// Apple host tools avoid a separate strip process while the target library strips its debug information.

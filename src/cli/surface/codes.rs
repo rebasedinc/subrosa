@@ -686,8 +686,8 @@ pub(super) const CODES: &[Code] = &[
                       that the project does not declare. One warning names each set variable that adds no check to a \
                       run of Cargo: a linker, debug information, an optimization, `CARGO_INCREMENTAL`, \
                       `CARGO_TERM_*`, or a wrapper such as sccache. A note names the home of each flag of rustc: a \
-                      profile key, `[lints]`, `[cfg]`, or the `rustflags` of a profile. A variable that asks for a \
-                      check is the error SR4037. Unset the variable, or put its value in the manifest.",
+                      profile key, `[lints]`, `[cfg]`, or the `rustflags` of a profile or a target. A variable that \
+                      asks for a check is the error SR4037. Unset the variable, or put its value in the manifest.",
     },
     Code {
         code: "SR4005",

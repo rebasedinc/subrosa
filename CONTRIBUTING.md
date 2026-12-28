@@ -238,7 +238,7 @@ One more Linux x64 job runs `cargo test`, which starts the tests of a binary in 
 The Linux jobs compare the kernel's memory kill count with the counts from the two memory recovery tests.
 An unexplained kill fails the job.
 
-A static `sr` cannot supply the tracer that native tests need (owner, 2026-11-25).
+A static `sr` cannot supply the tracer that native tests need.
 `deny.toml` checks the dependency graph for each lane target, the local macOS lane and the run-only tier.
 Only `cargo xtask gate` on the local development machine qualifies macOS AArch64. CI never qualifies it.
 Each hosted lane must pass on its hosted image.
@@ -340,7 +340,6 @@ The report identifies the tool versions, revision and snapshot checksum. Registr
    `sr` must report each package, version and rule that a Cargo tool reports, with the same severity or a higher one.
    It can report more, because it reads each package of the lock.
 3. Run the workspace audit after import and again on the Cargo export. The three audits must be equal.
-   An imported exception stops the audits of the Cargo files until a person reviews it (SR3003), so they give no verdict then.
    Repeat the original Cargo checks on the export. They must give the first result.
    Review changed package counts even when all commands pass. A smaller scope can hide a finding.
    A matching refusal can show that a rule survived. A missing report cannot establish a match.

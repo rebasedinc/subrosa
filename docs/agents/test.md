@@ -30,7 +30,7 @@ The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/
 ## Test environment
 
 Tests never inherit `SSH_CLIENT`, `SSH_CONNECTION`, `SSH_TTY`, `XDG_SESSION_ID`, `OLDPWD`, `SHLVL` or `_`.
-A new SSH session or a `cd` keeps saved passes. On Linux, `PWD` stays an input: run from the same directory.
+A new SSH session or a `cd` keeps saved passes. On Linux, `PWD` stays an input: run from the same directory of the checkout.
 Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove other inherited test variables.
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.
 Project and runner settings can supply values. Cargo ignores this setting after export.

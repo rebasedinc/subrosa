@@ -44,7 +44,7 @@ The critical path showed this line.
 ```
 
 For the final 5.16 seconds of that action, no other action in the build ran.
-The percentage estimates the share of process time after metadata. Use a compiler profile to separate the costs.
+The percentage below `Slowest actions` estimates the share of process time after metadata. Use a compiler profile to separate the costs.
 
 1. Find the variable name in your environment, the manifest's `[env]` table or a build script's `rustc-env` directive.
 2. For a script, run `sr why rebuild build-script-build`. Check which inputs the script uses to calculate the identifier.

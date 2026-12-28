@@ -24,7 +24,7 @@ If you stop a child, wait for it to exit. A nested build that leaves files outsi
 
 Tests never inherit the variables that name your login or your shell. They are `SSH_CLIENT`, `SSH_CONNECTION`, `SSH_TTY`,
 `XDG_SESSION_ID`, `OLDPWD`, `SHLVL` and `_`. So a new SSH session or a `cd` keeps your saved passes.
-On Linux, `PWD` stays an input. Run the command from the same directory.
+On Linux, `PWD` stays an input. Run the command from the same directory of the checkout.
 
 Remove another variable only if the test and its child processes can run without it.
 For example, a forwarded SSH agent gets a new socket in each session.

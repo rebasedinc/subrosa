@@ -16,6 +16,7 @@ Use the same features, profiles and targets throughout.
    Resolve unsupported settings and [compare the trial](try-cargo.md) with Cargo.
 3. The import can rewrite Cargo files. If you accept the differences, run `sr import`.
    Inspect the new `subrosa.toml` files and `subrosa.lock`. Review tracked changes with `git diff`.
+   An audit exception with no date ends 90 days after the import. `SR3003` names each one. Set its reason and date.
 4. Check the imported workspace.
 
    ```sh

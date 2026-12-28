@@ -1512,9 +1512,9 @@ impl<const DIRECTORY: bool> Query for Written<DIRECTORY> {
     }
 }
 
-/// Whether a file in the store changed after subrosa sealed its output directory: its stat is not the stat of its
-/// key, which its seal found ([`crate::sys::fs::Stat`]). A write through a hard link in `target/` can change a stored
-/// final file. Each run takes the stat again and reads no byte. A missing file changed.
+/// Whether a file in the store changed after subrosa sealed its output directory: its stat is not the one that it kept
+/// from the seal of its key. A write through a hard link in `target/` can change a stored final file. Each run takes
+/// the stat again and reads no byte. A missing file changed.
 #[derive(Debug)]
 pub struct Rewritten;
 
@@ -1526,7 +1526,7 @@ impl Query for Rewritten {
     type Value = bool;
 
     async fn compute(cx: &mut Cx<'_>, (path, sealed): &Self::Key) -> Result<bool, Failure> {
-        Ok(cx.stat(path).await?.is_none_or(|file| file.stat() != *sealed))
+        Ok(cx.stat(path).await?.is_none_or(|file| file.stat() != fs::even(*sealed)))
     }
 
     fn watched((path, _): Self::Key) -> Option<PathBuf> {

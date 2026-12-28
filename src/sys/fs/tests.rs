@@ -2,7 +2,7 @@
 use std::os::unix::fs::symlink;
 use std::{fs, io::ErrorKind, path::Path};
 
-use super::{Edit, apply, flush};
+use super::{Edit, Holder, apply, flush, seal, share};
 #[cfg(unix)]
 use super::{EntryKind, listing, metadata, note_probe, noted, probed};
 use crate::digest::B3;
@@ -319,6 +319,30 @@ fn a_placed_file_refuses_an_entry_at_its_target() {
         super::place(&source, &copy).unwrap();
         assert_eq!(fs::read_to_string(&copy).unwrap(), "source");
     }
+}
+
+/// Contract (`share`): a path takes the file of the last run, also when two runs give files of one size at one path
+/// in one even second, as a run after a sweep can. The stat of a seal shows its run, and the file keeps the even second,
+/// which an archive gives back. Catches a seal that gives both files one stat: `target/` then keeps the program of the
+/// first run, and its debug information names objects that are gone. Oracle: the bytes and the times, by hand.
+#[test]
+fn a_path_takes_the_file_of_the_last_of_two_runs_in_one_even_second() {
+    let dir = crate::scratch::Scratch::new("runs").unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let [run, source, target, notes] = ["run", "source", "target", "notes"].map(|name| dir.join(name));
+    let even = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let [first, last] = [("one", 100), ("two", 1_900)].map(|(bytes, after)| {
+        fs::write(&run, bytes).unwrap();
+        let time = even + std::time::Duration::from_millis(after);
+        fs::set_times(&run, fs::FileTimes::new().set_modified(time)).unwrap();
+        fs::rename(&run, &source).unwrap();
+        let sealed = seal(&source).unwrap();
+        assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), even);
+        assert!(share(&source, &target, &notes, (sealed, Holder::User)).unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), bytes);
+        sealed
+    });
+    assert_ne!(first, last);
 }
 
 /// Contract: before the seal protects a shared Mac object, the object gets a separate inode

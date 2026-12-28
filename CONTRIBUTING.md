@@ -108,14 +108,14 @@ Then do these steps for each release:
    cargo xtask release
    ```
 
-3. Write the release notes in a file. Publish with the same command and that file.
+3. Write the release notes in `target/NOTES.md`, which Git ignores. Publish with the same command and that file.
 
    ```sh
-   cargo xtask release NOTES.md
+   cargo xtask release target/NOTES.md
    ```
 
-You can start with step 3, which also checks the commit. After a failure, start the same command again.
-A check that passed does not run again. The command does these steps:
+You can start with step 3, which also checks the commit. Only one start can run at a time.
+After a failure, start the same command again. A check that passed does not run again. The command does these steps:
 
 1. It waits for the CI run of the commit, which also builds and attests the six archives.
    If CI fails, the command names each failed job and stops. `--override` starts the next two steps before CI passes.
@@ -147,7 +147,9 @@ A check that passed does not run again. The command does these steps:
 | `benchmark` | The candidate needs at most 10% more time and disk space than the last release, and it compiles and tests no more. A second run must repeat a slowdown before it stops a release. The first two releases with this check only get a warning | the same files as `migrate` or the lab in `xtask/src/lab.rs` and `xtask/src/lab/` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
-Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days. A pass counts for the same time.
+Each check also runs again after a change of a file in `RECIPE`, or of the workflow on `main`.
+Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days. A pass counts for the
+same time. An exception in `benches/exceptions.toml` that has ended stops a release, because an old pass can depend on it.
 An archive build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
 
 CI also attests the dependencies of each archive as an SPDX document. Verify them with the downloaded archive:

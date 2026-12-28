@@ -49,9 +49,8 @@ jobs:
         with:
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
-          pattern: archive-*
+          name: archive-${{ matrix.target }}
           path: archives
-          merge-multiple: true
 
       - name: Add the signatures, and unpack the archive of the job
         shell: bash
@@ -79,7 +78,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.name }}
+          # The release command reads the results of a pass. A repeat must not replace those of a failure.
+          name: ${{ matrix.name }}${{ job.status != 'success' && format(' attempt {0}', github.run_attempt) || '' }}
           path: |
             results/
             fuzz/artifacts/

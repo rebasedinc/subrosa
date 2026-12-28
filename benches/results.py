@@ -12,11 +12,14 @@ import sys
 import tarfile
 import zipfile
 from collections import Counter
+from datetime import date
 from functools import reduce
 from hashlib import sha256
 from itertools import groupby
 from pathlib import Path
 from statistics import median
+
+from project_report import EXCEPTIONS
 
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
 # Each comparison writes its section to a file with this name, with the samples in its rows.
@@ -126,7 +129,8 @@ def size(path):
 def performance(runs, files):
     rows = [row for name, run in runs.items() for row in ranges(name, run["rows"])]
     machine, run = next(iter(runs.items()))
-    return {"revision": run["revision"], "date": run["date"], "machine": machine, "rows": rows, "sizes": list(map(size, files))}
+    source = {key: run[key] for key in ("revision", "date", "run")}
+    return source | {"machine": machine, "rows": rows, "sizes": list(map(size, files))}
 
 
 def counts(value, last, path=()):
@@ -139,19 +143,31 @@ def counts(value, last, path=()):
             counts(inner, last.get(key) or {}, (*path, key))
 
 
-def main(results, archives, out, version, revision, last_version, last_revision, run, checked):
-    """`out` can hold the `report.json` of the last release. The new file replaces it."""
+def exceptions():
+    """Stop a release when an exception has ended. A pass counts for 90 days, so it can outlive the exception that it needed."""
+    ended = [f"{entry['project']} on {entry['until']}" for entries in EXCEPTIONS.values() for entry in entries if entry["until"] < date.today()]
+    if ended:
+        sys.exit(f"These exceptions ended: {', '.join(ended)}. Remove them from benches/exceptions.toml. Then each check runs without them")
+
+
+def main(results, archives, out, version, revision, last_version, last_revision, address, ci, checked):
+    """`results` holds a directory for each run of GitHub, below `address`. The run `ci` built `archives`. `out` can hold the
+    `report.json` of the last release. The new file replaces it."""
     report = {"schema": 1, "version": version, "revision": revision, "previous": {"version": last_version, "revision": last_revision},
-              "run": run, "machines": {}}
-    out, runs = Path(out), {"resolution": [], "build": [], "graphs": []}
-    for path in sorted(Path(results).rglob("projects/*/summary.json")):
+              "machines": {}}
+    results, out, runs = Path(results), Path(out), {"resolution": [], "build": [], "graphs": []}
+
+    def run_of(path):
+        return f"{address}/{path.relative_to(results).parts[0]}"
+
+    for path in sorted(results.rglob("projects/*/summary.json")):
         summary = json.loads(path.read_text(encoding="utf-8"))
         name, *more = summary["results"]
         # The check of the imports leaves a summary too, and no page shows it.
         if name.split("-")[0] not in runs:
             continue
         report["machines"][name] = machine(summary["host"])
-        source = {"revision": summary["revision"], "date": summary["date"], "machine": name}
+        source = {"revision": summary["revision"], "date": summary["date"], "run": run_of(path), "machine": name}
         for group, item in summary["results"].items():
             runs[group.split("-")[0]].append((source, summary, item, path.parent / group if more else path.parent))
     out.mkdir(parents=True, exist_ok=True)
@@ -169,8 +185,8 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     report["builds"] = source | {"list": chosen} | builds(rows, {"sr": version, "cargo": summary["host"]["cargo"]})
 
     speeds = {}
-    for path in sorted(Path(results).rglob("speed.json")):
-        run = json.loads(path.read_text(encoding="utf-8"))
+    for path in sorted(results.rglob("speed.json")):
+        run = json.loads(path.read_text(encoding="utf-8")) | {"run": run_of(path)}
         # Two machines of one type can share the projects of a platform.
         first = speeds.setdefault(f"speed-{run['platform']}", run)
         if first is not run:
@@ -179,8 +195,10 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     report["machines"] |= {name: machine(run["host"]) for name, run in speeds.items()}
     files = [path for path in sorted(Path(archives).rglob("*")) if path.name.endswith((".tar.gz", ".zip"))]
     report["performance"] = performance(speeds, files)
+    # The website still links this run on each page.
+    report["run"] = report["performance"]["run"]
     for name in COMPARISONS:
-        found = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(results).rglob(f"{name}.json"))]
+        found = [json.loads(path.read_text(encoding="utf-8")) | {"run": run_of(path)} for path in sorted(results.rglob(f"{name}.json"))]
         for part in found:
             report["machines"][part["machine"]] = machine(part.pop("host"))
             part["rows"] = ranges(part["machine"], part["rows"])
@@ -190,6 +208,7 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     if report["format"]:
         report["format"] = formats(report["format"] | {"list": chosen}, out)
     report["supplyChain"] = {
+        "run": f"{address}/{ci}",
         "files": [{"name": path.name, "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest(),
                    "builder": BUILDER} for path in files],
         # The release stops at an advisory, so a report exists only without one.
@@ -209,4 +228,4 @@ def main(results, archives, out, version, revision, last_version, last_revision,
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    exceptions() if sys.argv[1:] == ["exceptions"] else main(*sys.argv[1:])

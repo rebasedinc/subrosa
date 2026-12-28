@@ -7,17 +7,18 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from datetime import date, timedelta
 from itertools import repeat
 from pathlib import Path
+from unittest.mock import patch
 
 from format import difference, layout, lost, reasons, spread, switch
 from migration import changed_files, policy_changes, same_errors
 from project_report import EXCEPTIONS, assigned, collect, judged, label, losses, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
 from projects import batches
-from results import main as publish
+from results import exceptions, main as publish
 from speed import repeated
 from supply_chain import audit, cargo_audit, cargo_deny
 
@@ -132,7 +133,8 @@ class Projects(unittest.TestCase):
                 collect(plan, plan["jobs"], root, root / "out")
 
     def test_exceptions(self):
-        """An exception excuses one workspace until its last day. It hides no other failure, and no failure after that day."""
+        """An exception excuses one workspace until its last day. It hides no other failure, and no failure after that day. A pass
+        that needed it ends with it, so a release then stops."""
         day = date(2027, 1, 31)
         entries = [{"project": "a/b", "workspace": "fuzz", "cause": "SR1003.", "until": day}]
         items = [{"workspace": ".", "built": True}, {"workspace": "fuzz", "unavailable": True},
@@ -141,6 +143,9 @@ class Projects(unittest.TestCase):
         for today, failed, unavailable in ((day, ["tools"], False), (day + timedelta(1), ["fuzz", "tools"], True)):
             verdict(row, items, ("built",), entries, today)
             self.assertEqual((row["failed"], row["unavailable"]), (failed, unavailable))
+        for days, end in ((-1, self.assertRaisesRegex(SystemExit, "^These exceptions ended: a/b on ")), (0, nullcontext())):
+            with patch.dict(EXCEPTIONS, {"migration": [{"project": "a/b", "until": date.today() + timedelta(days)}]}, clear=True), end:
+                exceptions()
 
     def test_losses(self):
         """A release stops for a build or a passed test that only Cargo has. A test that `sr` leaves out in silence is such a loss.
@@ -400,7 +405,7 @@ error: 1 target failed:
         difference, or a time in another unit makes a number wrong. So does the lost project or count of a second machine, or a
         number for a tool that did not run. The owner must read each slowdown before the publication. A release with the same input
         must not give `cargo fmt` more texts of `sr fmt` to change than the last one. One project with many differences must not hide
-        those of the others."""
+        those of the others. A reader follows the link of a section to the run that measured it."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
             return {"tool": tool, "result": result, "tests": tests, "reason": reason}
@@ -420,7 +425,7 @@ error: 1 target failed:
             tested = {"counts": {"cargo works, sr works": 9, "tests equal": 6, "tests differ": 1, "tests not compared": 2, "cargo works, sr fails": 1}}
             resolved = {"resolution-linux-arm64": graphs | {"versions": {"cargo": "1.101.0"}}, "graphs-linux-arm64": tested}
             for group, items in [(group, {group: {}}) for group in (*parts, "migration-linux-x64")] + [("resolution-linux-arm64", resolved)]:
-                folder = root / "results" / group / "benchmark_results/projects" / group
+                folder = root / "results/1" / group / "benchmark_results/projects" / group
                 folder.mkdir(parents=True)
                 (folder / "summary.json").write_text(json.dumps(plan | {"results": items}))
                 folder = folder / group if len(items) > 1 else folder
@@ -433,26 +438,26 @@ error: 1 target failed:
             speed = {"revision": "0b", "date": "2026-12-25", "platform": "linux-x64", "host": host, "slower": ["tokio, one edit, cpu"],
                      "rows": [edit | {"metric": "cpu", "cargo": [3000000, 1000000, 2500000], "previous": [2000000], "current": [4000000]},
                               edit | {"metric": "work", "previous": [1], "current": [2]}]}
-            (root / "results/speed.json").write_text(json.dumps(speed))
+            (root / "results/2/z").mkdir(parents=True)
+            (root / "results/2/speed.json").write_text(json.dumps(speed))
             build = {"project": "ripgrep", "workflow": "cold build", "metric": "disk"}
-            (root / "results/z").mkdir()
-            (root / "results/z/speed.json").write_text(json.dumps(speed | {
+            (root / "results/2/z/speed.json").write_text(json.dumps(speed | {
                 "slower": ["ripgrep, cold build, disk"], "rows": [build | {"previous": [1], "current": [2]}]}))
             for project, sccache in (("ripgrep", None), ("tokio", [5000000])):
-                (root / "results" / project).mkdir()
-                (root / "results" / project / "pullRequest.json").write_text(json.dumps({
+                (root / "results/2" / project).mkdir()
+                (root / "results/2" / project / "pullRequest.json").write_text(json.dumps({
                     "revision": "0b", "date": "2026-12-28", "machine": f"pull-request-{project}", "host": host,
                     "tools": {"sr": {"commands": ["sr ci"]}}, "defects": {project: ["a lint"]},
                     "rows": [{"project": project, "workflow": "no change", "metric": "time", "sr": [1000000], "sccache": sccache}]}))
-            (root / "results/editor").mkdir()
+            (root / "results/2/editor").mkdir()
             answers = {"project": "tokio", "request": "rename", "rustGlancer": None}
-            (root / "results/editor/editor.json").write_text(json.dumps({
+            (root / "results/2/editor/editor.json").write_text(json.dumps({
                 "revision": "0b", "date": "2026-12-28", "machine": "editor", "host": host, "rows": [],
                 "requests": [answers | {"sr": {"p50": 5000000, "p95": 7500000, "count": 30}}]}))
             layout = {}
             for part in (1, 2):
-                layout[part] = root / f"results/format-{part}/format.json"
-                layout[part].parent.mkdir()
+                layout[part] = root / f"results/3/format-{part}/format.json"
+                layout[part].parent.mkdir(parents=True)
                 layout[part].write_text(json.dumps({
                     "revision": "0b", "date": "2026-12-28", "machine": "format", "host": host, "revisions": {}, "files": 100 * part, "same": 90,
                     "options": {"ignore": {"sr": 0, "cargo": part}, "hard_tabs": {"sr": 0, "cargo": 4}}, "capabilities": [{"name": "offline"}],
@@ -466,7 +471,7 @@ error: 1 target failed:
                 archive.addfile(program, io.BytesIO(b"sr"))
             with zipfile.ZipFile(root / "archives/subrosa-windows.zip", "w") as archive:
                 archive.writestr(zipfile.ZipInfo("subrosa-windows/sr.exe"), "sr 2")
-            release = root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://run", "now"
+            release = root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://runs", "7", "now"
             with redirect_stdout(io.StringIO()) as printed:
                 publish(*release)
             self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\nspeed-linux-x64 is slower: ripgrep, cold build, disk\n",
@@ -478,9 +483,13 @@ error: 1 target failed:
             with gzip.open(root / "out/format.csv.gz", "rt") as rows:
                 self.assertEqual(rows.readlines()[::60], ["project,file,line,tool,group,before,after\n", 'part 2,29.rs,7,cargo,changes,"a, b",\n'])
             layout[2].write_text(layout[2].read_text().replace('"changes": 30', '"changes": 31'))
-            with redirect_stdout(None), self.assertRaisesRegex(SystemExit, "changes 61 texts of `sr fmt`, and 60 of the last release"):
+            with redirect_stdout(None), self.assertRaisesRegex(
+                    SystemExit, "changes 61 texts of `sr fmt`, and 60 of the last release"):
                 publish(*release)
         self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
+        self.assertEqual({name: value["run"] for name, value in found.items() if type(value) is dict and "run" in value}, {
+            "resolution": "https://runs/1", "builds": "https://runs/1", "performance": "https://runs/2", "pullRequest": "https://runs/2",
+            "editor": "https://runs/2", "format": "https://runs/3", "supplyChain": "https://runs/7"})
         self.assertEqual(found["machines"], dict.fromkeys(
             ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64", "speed-linux-x64", "pull-request-ripgrep",
              "pull-request-tokio", "format", "editor"],
@@ -498,7 +507,7 @@ error: 1 target failed:
              "results": {"cargo": "works", "sr": "fails", "buck2": None}, "reason": "sr SR5011 · a nested build"}])
         self.assertEqual([(row["name"], row["version"]) for row in found["builds"]["projects"]], [("o/r", "0a")])
         self.assertEqual(found["performance"], {
-            "revision": "0b", "date": "2026-12-25", "machine": "speed-linux-x64",
+            "revision": "0b", "date": "2026-12-25", "run": "https://runs/2", "machine": "speed-linux-x64",
             "rows": [edit | {"machine": "speed-linux-x64", "metric": "cpu", "cargo": {"low": 1, "median": 2.5, "high": 3, "runs": 3},
                              "previous": {"low": 2, "median": 2, "high": 2, "runs": 1},
                              "current": {"low": 4, "median": 4, "high": 4, "runs": 1}},
@@ -507,7 +516,8 @@ error: 1 target failed:
             "sizes": [{"target": "linux", "archive": 10240, "executable": 2}, {"target": "windows", "archive": 146, "executable": 4}]})
         one, five = ({"low": value, "median": value, "high": value, "runs": 1} for value in (1, 5))
         self.assertEqual(found["pullRequest"], {
-            "revision": "0b", "date": "2026-12-28", "machine": "pull-request-ripgrep", "tools": {"sr": {"commands": ["sr ci"]}},
+            "revision": "0b", "date": "2026-12-28", "run": "https://runs/2", "machine": "pull-request-ripgrep",
+            "tools": {"sr": {"commands": ["sr ci"]}},
             "defects": {"ripgrep": ["a lint"], "tokio": ["a lint"]},
             "rows": [{"machine": f"pull-request-{project}", "project": project, "workflow": "no change", "metric": "time", "sr": one,
                       "sccache": sccache} for project, sccache in (("ripgrep", None), ("tokio", five))]})
@@ -515,12 +525,13 @@ error: 1 target failed:
         self.assertEqual([(row["project"], row["file"]) for row in rows[:3] + rows[49:]],
                          [("part 1", "0.rs"), ("part 2", "0.rs"), ("part 1", "1.rs"), ("part 2", "24.rs")])
         self.assertEqual(found["format"], {
-            "revision": "0b", "date": "2026-12-28", "machine": "format", "revisions": {}, "files": 300, "same": 180, "rows": [],
+            "revision": "0b", "date": "2026-12-28", "run": "https://runs/3", "machine": "format", "revisions": {}, "files": 300,
+            "same": 180, "rows": [],
             "options": [{"name": "hard_tabs", "fails": {"sr": 0, "cargo": 8}}, {"name": "ignore", "fails": {"sr": 0, "cargo": 3}}],
             "tools": {"cargo": {"version": "1.12.0", "groups": {"changes": 60}}}, "capabilities": [{"name": "offline"}],
             "list": [{"name": "The 1,000 crates with the most downloads", "date": "2026-12-24"}]})
         self.assertEqual(found["editor"], {
-            "revision": "0b", "date": "2026-12-28", "machine": "editor", "rows": [],
+            "revision": "0b", "date": "2026-12-28", "run": "https://runs/2", "machine": "editor", "rows": [],
             "requests": [answers | {"sr": {"p50": 5, "p95": 7.5, "count": 30}}]})
         self.assertIsNone(found["lint"])
         self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {

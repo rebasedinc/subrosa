@@ -237,8 +237,14 @@ const OTHER: &[&str] = &[
     "xtask",
 ];
 
-/// The files outside the product that build an archive from it.
-const RECIPE: &[&str] = &[".github/gnu-release", "xtask/src/dist.rs"];
+/// The files outside the product that build an archive from it, or that run each check.
+const RECIPE: &[&str] = &[
+    ".github/actions/rust",
+    ".github/gnu-release",
+    ".github/run-with-memory",
+    "xtask/src/dist.rs",
+    "xtask/src/run.rs",
+];
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let (early, args) = match args {
@@ -255,13 +261,22 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         return Err("a release starts on the Mac, because CI does not qualify macOS".to_owned());
     }
     let commit = commit()?.ok_or("a release requires a clean checkout")?;
+    // Two starts at one time would both pay for each check that has no pass.
+    let repository = user_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let lock = File::open(&repository).map_err(named(&repository))?;
+    lock.try_lock()
+        .map_err(|error| format!("another `cargo xtask release` goes on: {error}"))?;
     user_git(&["fetch", "--quiet", "origin", "main"])?;
     user_git(&["merge-base", "--is-ancestor", &commit, "origin/main"])
         .map_err(|_| format!("`main` on GitHub does not hold {commit}"))?;
     let tag = format!("{}-v{}", subrosa::NAME, subrosa::VERSION);
-    let tagged = tagged(&tag)?;
-    if !tagged.is_empty() && !tagged.starts_with(&commit) {
-        return Err(format!("{tag} is another commit. Raise the version in `subrosa.toml`"));
+    free(&tag, &commit)?;
+    let drafts = api(
+        "/releases?per_page=100",
+        &format!(r#".[] | select(.tag_name == "{tag}").draft"#),
+    )?;
+    if drafts.lines().any(|draft| draft == "false") {
+        return image(&commit, &tag);
     }
     if api("", ".permissions.admin")? != "true" {
         return Err(format!("only an administrator of {REPOSITORY} can publish a release"));
@@ -275,8 +290,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         .map_err(|_| "set `user.signingkey` of Git to the public key file of the release key")?;
     // A wrong key must not stop the release after the wait for CI.
     sign(&root().join("target/dist/commit"), &commit, &key)?;
-    // A pass has no date, and an advisory of today can name a crate of the release.
+    // A pass has no date. An advisory of today can name a crate of the release, and the exception of a pass can have ended.
     gate::dependencies("advisories")?;
+    step(
+        "find each exception that ended",
+        compat::python("results.py").arg("exceptions"),
+    )?;
     let checked = compat::now()?;
 
     let ci = newest("ci.yml", &format!("branch=main&head_sha={commit}"))?;
@@ -345,37 +364,26 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if early {
         finished(&ci, None)?;
     }
-    let run = results(&jobs)?;
+    results(&jobs)?;
     step(
         "find the agent run of the migration skill",
         compat::python("skill.py").arg("check"),
     )?;
-    files.extend(report(&dir, &commit, &tag, &run, &checked)?);
+    files.extend(report(&dir, &commit, &ci, &checked)?);
 
     let Some(notes) = notes else {
         println!("{tag} is ready. `cargo xtask release NOTES` publishes it with the text of the file NOTES");
         return Ok(());
     };
-    let drafts = api(
-        "/releases?per_page=100",
-        &format!(r#".[] | select(.tag_name == "{tag}").draft"#),
-    )?;
-    if !drafts.lines().any(|draft| draft == "false") {
-        for _ in drafts.lines() {
-            step(
-                "delete the draft of an earlier start",
-                gh().args(["release", "delete", &tag, "--yes"]),
-            )?;
-        }
-        write(dir.join("sha256.sum"), sums)?;
-        publish(&dir, &commit, &tag, &notes, files)?;
+    for _ in drafts.lines() {
+        step(
+            "delete the draft of an earlier start",
+            gh().args(["release", "delete", &tag, "--yes"]),
+        )?;
     }
-    let image = wait(Duration::from_mins(5), || {
-        newest("release.yml", &format!("event=release&head_sha={commit}"))
-    })?;
-    finished(&image, None)?;
-    println!("{}/releases/tag/{tag}", subrosa::REPOSITORY);
-    Ok(())
+    write(dir.join("sha256.sum"), sums)?;
+    publish(&dir, &commit, &tag, &notes, files)?;
+    image(&commit, &tag)
 }
 
 /// The six archives with their checksums and their signatures.
@@ -462,6 +470,9 @@ struct Job {
 /// Each job that a candidate must pass.
 fn jobs(commit: &str, sums: &str) -> Result<Vec<Job>, String> {
     let product = product(commit)?;
+    // GitHub starts the workflow of the newest `main`, not that of the commit.
+    user_git(&["fetch", "--quiet", "origin", "main"])?;
+    let workflow = objects("origin/main", &[".github/workflows/pre-release.yml"])?;
     let mut jobs = Vec::new();
     for check in CHECKS {
         let inputs = match check.inputs {
@@ -471,7 +482,8 @@ fn jobs(commit: &str, sums: &str) -> Result<Vec<Job>, String> {
         for &(target, runner, parts) in check.jobs {
             for part in 1..=parts {
                 let share = format!("{part}/{parts}");
-                let key = Sha256::of([&*inputs, target, runner, &share, check.command].join("\n").as_bytes()).hex();
+                let all = [&*inputs, &workflow, target, runner, &share, check.command].join("\n");
+                let key = Sha256::of(all.as_bytes()).hex();
                 // An artifact takes the name of its job, and that name can hold no `/`.
                 let place = if parts == 1 {
                     String::new()
@@ -520,14 +532,17 @@ fn passes() -> Result<BTreeMap<String, String>, String> {
     let login = output(gh().args(["api", "user", "--jq", ".login"]))?;
     let runs = api(
         &format!(
-            "/actions/workflows/pre-release.yml/runs?branch=main&event=workflow_dispatch&actor={login}&per_page=10"
+            "/actions/workflows/pre-release.yml/runs?branch=main&event=workflow_dispatch&actor={login}&per_page=100"
         ),
-        ".workflow_runs[] | select(.created_at > (now - 90 * 86400 | todate)).id",
+        r#".workflow_runs[] | select(.created_at > (now - 90 * 86400 | todate)) | "\(.id) \(.status)""#,
     )?;
     let mut passes = BTreeMap::new();
-    for id in runs.lines() {
+    for run in runs.lines() {
+        let (id, status) = run.split_once(' ').unwrap_or((run, ""));
         // The run of an earlier start can still go on.
-        ended(id, None)?;
+        if status != "completed" {
+            ended(id, None)?;
+        }
         let passed = api(
             &format!("/actions/runs/{id}/jobs?per_page=100"),
             r#".jobs[] | select(.conclusion == "success").name"#,
@@ -537,36 +552,34 @@ fn passes() -> Result<BTreeMap<String, String>, String> {
     Ok(passes)
 }
 
-/// Downloads what each job of [`READ`] wrote to `target/dist/results`. Gives the run of the last one.
-fn results(jobs: &[Job]) -> Result<String, String> {
+/// Downloads what each job of [`READ`] wrote to `target/dist/results/<its run>/<its name>`.
+fn results(jobs: &[Job]) -> Result<(), String> {
     let dir = root().join("target/dist/results");
     clear(&dir)?;
     let passes = passes()?;
-    let mut last = String::new();
     for Job { name, .. } in jobs {
         if !READ.iter().any(|check| name.starts_with(check)) {
             continue;
         }
-        last.clone_from(passes.get(name).ok_or_else(|| format!("{name} has no pass"))?);
+        let run = passes.get(name).ok_or_else(|| format!("{name} has no pass"))?;
         step(
             &format!("download the results of {name}"),
-            gh().args(["run", "download", &last, "--name", name, "--dir"])
-                .arg(dir.join(name)),
+            gh().args(["run", "download", run, "--name", name, "--dir"])
+                .arg(dir.join(run).join(name)),
         )?;
     }
-    Ok(last)
+    Ok(())
 }
 
-/// Writes `report.json` and the complete rows beside it, and prints each count beside that of the last release.
-fn report(archives: &Path, commit: &str, tag: &str, run: &str, checked: &str) -> Result<Vec<PathBuf>, String> {
+/// Writes `report.json` and the complete rows beside it, and prints each count beside that of the last release. The CI run `ci`
+/// built `archives`.
+fn report(archives: &Path, commit: &str, ci: &str, checked: &str) -> Result<Vec<PathBuf>, String> {
     let dir = root().join("target/dist/report");
     clear(&dir)?;
-    // The first release with such a file finds none in the last one.
+    // The check `benchmark` compares with the same release. The first one with such a file finds none in the last one.
     let last = api(
-        "/releases?per_page=100",
-        &format!(
-            r#"[.[] | select((.draft | not) and .tag_name != "{tag}")][0] | .tag_name, (.assets[].name | select(. == "report.json"))"#
-        ),
+        "/releases/latest",
+        r#".tag_name, (.assets[].name | select(. == "report.json"))"#,
     )?;
     let (last, held) = last.split_once('\n').unwrap_or((&last, ""));
     if !held.is_empty() {
@@ -578,16 +591,14 @@ fn report(archives: &Path, commit: &str, tag: &str, run: &str, checked: &str) ->
     }
     let (_, version) = last
         .rsplit_once("-v")
-        .ok_or_else(|| format!("{REPOSITORY} has no earlier release"))?;
-    let revision = tagged(last)?;
-    let address = format!("{}/actions/runs/{run}", subrosa::REPOSITORY);
-    let revision = revision.split('\t').next().unwrap_or_default();
+        .ok_or_else(|| format!("the last release has the tag {last}"))?;
+    let runs = format!("{}/actions/runs", subrosa::REPOSITORY);
     step(
         "write the results of the release",
         compat::python("results.py")
             .arg(root().join("target/dist/results"))
             .args([archives, &dir])
-            .args([subrosa::VERSION, commit, version, revision, &address, checked]),
+            .args([subrosa::VERSION, commit, version, &tagged(last)?, &runs, ci, checked]),
     )?;
     Ok(["report.json", "resolution.csv.gz", "builds.jsonl.gz"]
         .map(|name| dir.join(name))
@@ -655,19 +666,37 @@ fn publish(dir: &Path, commit: &str, tag: &str, notes: &Path, mut files: Vec<Pat
             sent.join("\n")
         ));
     }
+    // GitHub makes the tag in the next call, unless one exists.
+    free(tag, commit)?;
     step(
         "publish the release",
         gh().args(["release", "edit", tag, "--draft=false", "--latest"]),
-    )?;
-    if !tagged(tag)?.starts_with(commit) {
-        return Err(format!("GitHub gave {tag} to another commit"));
-    }
+    )
+}
+
+/// Waits for `release.yml`, which packs the public release `tag` of `commit` in the container image.
+fn image(commit: &str, tag: &str) -> Result<(), String> {
+    let run = wait(Duration::from_mins(5), || {
+        newest("release.yml", &format!("event=release&head_sha={commit}"))
+    })?;
+    finished(&run, None)?;
+    println!("{}/releases/tag/{tag}", subrosa::REPOSITORY);
     Ok(())
 }
 
-/// The commit of `tag` on GitHub and its name, or an empty text.
+/// The commit of `tag` on GitHub, or an empty text.
 fn tagged(tag: &str) -> Result<String, String> {
-    user_git(&["ls-remote", "origin", &format!("refs/tags/{tag}")])
+    let line = user_git(&["ls-remote", "origin", &format!("refs/tags/{tag}")])?;
+    Ok(line.split('\t').next().unwrap_or_default().to_owned())
+}
+
+/// Stops when `tag` is another commit than `commit` on GitHub.
+fn free(tag: &str, commit: &str) -> Result<(), String> {
+    let held = tagged(tag)?;
+    if !held.is_empty() && held != commit {
+        return Err(format!("{tag} is another commit. Raise the version in `subrosa.toml`"));
+    }
+    Ok(())
 }
 
 /// The newest run of `workflow` that `query` takes, or an empty text.
@@ -701,12 +730,11 @@ fn complete(id: &str) -> Result<(), String> {
 /// Waits for the end of the run or the attempt `id`, or of its job `job` alone. It must pass. The error names each job that did
 /// not.
 fn finished(id: &str, job: Option<&str>) -> Result<(), String> {
-    let address = format!("{}/actions/runs/{id}", subrosa::REPOSITORY);
-    eprintln!("── wait for {address}");
     let conclusion = ended(id, job)?;
     if conclusion == "success" {
         return Ok(());
     }
+    let address = format!("{}/actions/runs/{id}", subrosa::REPOSITORY);
     let failed = api(
         &format!("/actions/runs/{id}/jobs?per_page=100"),
         r#".jobs[] | select(.conclusion | IN("success", "skipped", null) | not) | "\(.name): \(.html_url)""#,
@@ -719,6 +747,7 @@ fn finished(id: &str, job: Option<&str>) -> Result<(), String> {
 
 /// The conclusion of the run `id`, or of its job `job` alone, after its end.
 fn ended(id: &str, job: Option<&str>) -> Result<String, String> {
+    eprintln!("── wait for {}/actions/runs/{id}", subrosa::REPOSITORY);
     wait(LIMIT, || match job {
         None => api(&format!("/actions/runs/{id}"), r#".conclusion // """#),
         Some(job) => api(

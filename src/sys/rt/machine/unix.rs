@@ -249,14 +249,9 @@ pub(crate) fn memory_root() -> io::Result<PathBuf> {
     Ok(root)
 }
 
-/// Returns a short, private root on the default macOS temporary volume for paths that hold Unix sockets.
-/// An explicit `TMPDIR` at another path gives `None`.
-///
-/// # Errors
-///
-/// Returns the path and the error if the process cannot open or create the private root.
+/// The temporary directory that macOS gives the user, which no `TMPDIR` changes.
 #[cfg(target_os = "macos")]
-pub fn short_temporary() -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
+pub(crate) fn user_temporary() -> Option<PathBuf> {
     let mut default = [0_u8; libc::PATH_MAX as usize];
     // SAFETY: `confstr` writes at most `default.len()` bytes into the buffer, with the terminating NUL.
     #[expect(unsafe_code, reason = "the default temporary directory of the user")]
@@ -268,10 +263,20 @@ pub fn short_temporary() -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
         )
     };
     // A length of 0 is an error, and a length above the buffer is a truncated value: neither is the default.
-    let default = (1..=default.len())
+    (1..=default.len())
         .contains(&length)
-        .then(|| Path::new(std::ffi::OsStr::from_bytes(&default[..length - 1])));
-    if default != Some(std::env::temp_dir().as_path()) {
+        .then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&default[..length - 1])))
+}
+
+/// Returns a short, private root on the default macOS temporary volume for paths that hold Unix sockets.
+/// An explicit `TMPDIR` at another path gives `None`.
+///
+/// # Errors
+///
+/// Returns the path and the error if the process cannot open or create the private root.
+#[cfg(target_os = "macos")]
+pub fn short_temporary() -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
+    if user_temporary() != Some(std::env::temp_dir()) {
         return Ok(None);
     }
     let uid = user();

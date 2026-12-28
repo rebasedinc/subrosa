@@ -39,6 +39,8 @@ pub(super) struct Inherited<'t> {
     pub(super) paths: Vec<(String, Vec<(String, String)>)>,
     /// The full-lock policy of the Cargo workspace.
     pub(super) supply: String,
+    /// Whether the project runs Clippy ([`super::census::runs_clippy`]). A trial never asks.
+    pub(super) clippy: bool,
     /// The configuration of Nextest of the root, when it exists.
     pub(super) nextest: Option<&'t [u8]>,
     /// The name of each absolute directory that a path of the manifests names outside the spelling of the root

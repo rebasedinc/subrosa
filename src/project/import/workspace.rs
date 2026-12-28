@@ -525,9 +525,9 @@ pub(super) fn dep_text(
     source_text(dep, &extra, revisions)
 }
 
-/// What a member takes beside its own manifest: the lints of the flags of rustc, the cfgs of `--check-cfg`, and the
-/// lints of the root `[lints]` before those of the flags.
-pub(super) type Given<'g> = (&'g [CargoLint], &'g [String], &'g [CargoLint]);
+/// What a member takes beside its own manifest: the lints of the flags of rustc, the cfgs of `--check-cfg`, the lints of
+/// the root `[lints]` before those of the flags, and whether the project runs Clippy and names no lint of it.
+pub(super) type Given<'g> = (&'g [CargoLint], &'g [String], &'g [CargoLint], bool);
 
 /// The lints that Cargo gives `member`: its own table, else those of `workspace` when it inherits them, else none.
 pub(in crate::project) fn given_lints<'l>(

@@ -6048,6 +6048,56 @@ fn a_trial_serves_workspace_metadata_to_clippy() {
     }
 }
 
+/// Contract: a project that runs `cargo clippy` keeps that check after the import, also when no manifest names a lint of
+/// Clippy. The import writes the default level of `correctness`, so `sr check` stops for the same error, and each other lint
+/// keeps its level. A project that names a lint keeps its table, and one that never runs Clippy gets none. Catches an
+/// import after which `sr check` passes code that the CI of the project refused. Oracle: the list of lints of Clippy, which
+/// denies `eq_op` and warns of `needless_return`.
+#[test]
+fn an_import_keeps_the_clippy_that_a_project_runs() {
+    let dir = scratch::Scratch::new("import-clippy").unwrap();
+    let package = "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\n";
+    let library = "pub fn same(x: u32) -> bool {\n    x == x\n}\npub fn one() -> u32 {\n    return 1;\n}\n";
+    for (at, lints, (file, text), written) in [
+        (
+            "workflow",
+            "",
+            (".github/workflows/ci.yml", "run: cargo clippy\n"),
+            true,
+        ),
+        ("config", "", ("clippy.toml", ""), true),
+        (
+            "named",
+            "[lints.clippy]\neq_op='warn'\n",
+            ("justfile", "lint:\n  cargo clippy\n"),
+            false,
+        ),
+        ("never", "", ("justfile", "test:\n  cargo test\n"), false),
+    ] {
+        let manifest = format!("{package}{lints}");
+        write_files(
+            &dir.join(at),
+            &[("Cargo.toml", &*manifest), ("src/lib.rs", library), (file, text)],
+        );
+        let (code, out, err) = native_in(&dir, at, &["import"]);
+        assert_eq!(code, Some(0), "{out} {err}");
+        let native = fs::read_to_string(dir.join(at).join("subrosa.toml")).unwrap();
+        let table = native.contains("[lints.clippy]\ncorrectness = \"deny\"\n");
+        assert_eq!(table, written, "{at}: {native}");
+    }
+    let pin = format!("toolchains.stable={}", pinned::sysroot());
+    let (code, out, err) = native_in(&dir, "workflow", &["--set", &pin, "check", "--offline"]);
+    assert_eq!(code, Some(1), "{out} {err}");
+    for message in [
+        "error: equal expressions as operands to `==`",
+        "warning: unneeded `return` statement",
+    ] {
+        assert!(err.contains(message), "{err}");
+    }
+    let (code, out, err) = native_in(&dir, "workflow", &["export", "--check"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+}
+
 /// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`
 /// does, and its output directory keeps the solution. A later trial takes it as a lock, so a newer release of the
 /// registry does not move it. Catches a trial that resolves again at each run. Oracle: the fixture index, and the

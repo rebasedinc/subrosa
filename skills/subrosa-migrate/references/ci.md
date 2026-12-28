@@ -66,6 +66,7 @@ No build, check or test of `sr` takes a setting from a variable of Cargo. So a v
 | `-- --skip NAME`, a default filter of Nextest | `'!NAME'` for one command. For each run, `[test]` with `select = ["!test:*NAME*"]` in the root. |
 | `-- --nocapture`, `-- --test-threads=1` | `--no-capture`, the test group of `RUST_TEST_THREADS=1` |
 | `clippy -- -W clippy::NAME` | `[lints.clippy]` with `NAME = "warn"` |
+| `clippy -- -D warnings` | `[lints]` with `warnings = "deny"` |
 
 In the next table, a name in quotation marks is an entry of `[policy] required` in the root `subrosa.toml`.
 `sr ci --locked` runs all entries in one job. Keep one job for each operating system.
@@ -75,8 +76,8 @@ In the next table, a name in quotation marks is an entry of `[policy] required` 
 | A toolchain action, `rustup toolchain install` | Delete it. `sr` gets the compiler, components and targets of `[toolchain]`. |
 | A cache action for `target/`, `~/.cargo` or sccache | Delete it. Subrosa Action restores and saves the store. |
 | `taiki-e/install-action`, `cargo install` | Delete it with the last tool that it installs. |
-| `cargo fmt` | `"fmt"` |
-| `cargo clippy` | `"check"`, and `[lints.clippy]` with `correctness = "deny"`, the default level of Clippy. Clippy runs only if this table names a lint. Do not write `all = "warn"`: it lowers each error of `correctness`. |
+| `cargo fmt` | `"fmt"`. First run `sr fmt` and commit its edits, because it formats code that rustfmt leaves alone. |
+| `cargo clippy` | `"check"`. The import writes `[lints.clippy]` when the project runs Clippy. |
 | `cargo test`, `cargo nextest run` | `"test"` |
 | `cargo hack --each-feature` | `"features"`, and `features = ["mode:none", "mode:each", "mode:all"]` in `[policy]` of the package. Keep `--feature-powerset`. |
 | `cargo msrv verify`, a job with the oldest compiler | `"msrv"`. Run `sr check --msrv --workspace` once, and commit `subrosa.lock`. |

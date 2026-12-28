@@ -361,6 +361,27 @@ pub(super) fn fact_line(file: &str, fact: &str) -> Option<Line> {
     }
 }
 
+/// Whether the project at `root` runs Clippy: it holds the configuration of Clippy, or a workflow, a task file or a script
+/// of its root names it. `cargo clippy` needs no lint of a manifest, and native Clippy checks only a crate that names one.
+pub(super) async fn runs_clippy(r: &mut impl crate::engine::Reads, root: &Path) -> Result<bool, Failure> {
+    for dir in [root.to_path_buf(), root.join(".github/workflows")] {
+        let entries = r.get::<DirEntries>(&dir).await?;
+        for entry in entries.iter().flatten() {
+            let name = entry.name.to_string_lossy().to_ascii_lowercase();
+            let text = matches!(&*name, "justfile" | ".justfile" | "makefile" | "makefile.toml")
+                || [".yml", ".yaml", ".sh", ".ps1"].iter().any(|end| name.ends_with(end));
+            if matches!(&*name, "clippy.toml" | ".clippy.toml")
+                || text
+                    && (r.read(&dir.join(entry.name)).await?)
+                        .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains("clippy"))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The census of the tools of the Cargo workspace at `root` with `members` and their `packages`.
 /// Gives a SR3011 line for each file of [`TOOLS`]: at the root by one stat of each file, and in a
 /// member by its listing. Gives a SR3011 line for each test dependency on a package of [`DRIVERS`]. A member whose

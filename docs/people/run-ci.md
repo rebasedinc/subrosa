@@ -48,6 +48,7 @@ required = ["check", "test", "features", "targets", "doc"]
 | `supply-chain` | A dependency that [your policy refuses](require-an-audit.md) |
 
 `check` runs Clippy only if `[lints.clippy]` names a lint. `correctness = "deny"` keeps each default level of Clippy.
+`sr import` writes this line for a project that runs Clippy.
 Before you require `msrv`, run `sr check --msrv --workspace` once and commit `subrosa.lock`.
 The warning `SR4038` names each target and each fuzz crate that no check of the list covers.
 

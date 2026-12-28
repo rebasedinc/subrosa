@@ -14,7 +14,7 @@ mod walk;
 mod workspace;
 pub(crate) use super::cargo::guard_export;
 use cargo_config::{env_text, policy_text, registries_text, sparse, toolchain_text};
-use census::{TRYBUILD, census, comments_of, fact_line};
+use census::{TRYBUILD, census, comments_of, fact_line, runs_clippy};
 pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
 pub(crate) use members::FUZZ;
@@ -861,6 +861,11 @@ fn translate(
         Some(package) => given_lints(package.manifest, workspace),
         None => workspace.map_or(&[][..], |workspace| &workspace.lints[..]),
     };
+    let clippy = inherited.clippy
+        && !(members.iter().map(|member| given_lints(member.manifest, workspace)))
+            .chain([&flags.lints[..]])
+            .flatten()
+            .any(|lint| lint.tool.as_deref() == Some("clippy"));
     let fuzz_dir = fuzz.map(|member| member.dir);
     let domain = fuzz_dir.map(|dir| (dir, inherited.walk.fuzz.as_deref()));
     // Cargo grants a workspace license only to members that request it.
@@ -880,7 +885,7 @@ fn translate(
         domain_text(domain, &mut root_text);
         lints_text(
             &flagged(rooted, &flags.lints),
-            ("Cargo.toml", false),
+            ("Cargo.toml", false, clippy),
             &mut root_text,
             &mut report,
         );
@@ -965,7 +970,7 @@ fn translate(
     {
         report.push(row_line(row, "Cargo.toml", "the default `resolver = \"1\"`".to_owned()));
     }
-    let flagged = (&flags.lints[..], &flags.checks[..], rooted);
+    let flagged = (&flags.lints[..], &flags.checks[..], rooted, clippy);
     let Manifests { mut files, repeated } = members_text(
         (root_dir, root, &inherited),
         (members, cargo_members, fuzz, shared_license),
@@ -1438,6 +1443,7 @@ pub(crate) async fn plan(
         config,
         paths,
         supply,
+        clippy: until.is_some() && runs_clippy(r, &root).await?,
         nextest: nextest.as_deref().map(|bytes| &bytes[..]),
         walk: &walk,
         spelled,

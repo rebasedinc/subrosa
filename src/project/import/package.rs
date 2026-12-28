@@ -472,7 +472,7 @@ impl Manifest<'_, '_, '_> {
         } = *self;
         let (text, report) = (&mut *self.text, &mut *self.report);
         // The root lints cover each crate, but each package declares its own cfgs, also those of `--check-cfg`.
-        let (flag_lints, checks, rooted) = flags;
+        let (flag_lints, checks, rooted, clippy) = flags;
         let lints = given_lints(member.manifest, context.workspace);
         let checked: Vec<CargoLint>;
         let declared = match checks.is_empty() {
@@ -494,18 +494,18 @@ impl Manifest<'_, '_, '_> {
             // The `[lints]` of the root manifest of a workspace hold those of its root package.
             (true, true) => {}
             // A lone root package holds its lints and those of the flags.
-            (true, false) => lints_text(&flagged(lints, flag_lints), (file, false), text, report),
+            (true, false) => lints_text(&flagged(lints, flag_lints), (file, false, clippy), text, report),
             // Cargo gives the package of `cargo fuzz init` the lints of its own workspace alone: no lint of the root, and no
-            // flag of the configuration of the root, because `cargo fuzz build` sets `RUSTFLAGS`.
+            // flag of the configuration of the root, because `cargo fuzz build` sets `RUSTFLAGS`. No Clippy of the root checks it.
             (false, _) if own => {
-                if lints != flagged(rooted, flag_lints) {
-                    lints_text(lints, (file, true), text, report);
+                if clippy || lints != flagged(rooted, flag_lints) {
+                    lints_text(lints, (file, true, false), text, report);
                 }
             }
             // The root lints are the lints that Cargo gives the member.
             (false, _) if lints == rooted => {}
             // Cargo gives the member other lints, so it takes none of the root, and holds its own with those of the flags.
-            (false, _) => lints_text(&flagged(lints, flag_lints), (file, true), text, report),
+            (false, _) => lints_text(&flagged(lints, flag_lints), (file, true, clippy), text, report),
         }
     }
 }
@@ -773,8 +773,14 @@ pub(in crate::project) fn flag_sources(lints: &[CargoLint], flags: &[CargoLint])
 }
 
 /// `[lints]`: rustc lints at the top, and tool lints in their tables. With `apart`, `workspace = false` comes first: the
-/// member takes no lint of the root.
-pub(super) fn lints_text(lints: &[CargoLint], (file, apart): (&str, bool), text: &mut Text, report: &mut Vec<Line>) {
+/// member takes no lint of the root. With `clippy`, a table with no lint of Clippy gets the default level of `correctness`:
+/// Clippy then runs, and each lint keeps its level.
+pub(super) fn lints_text(
+    lints: &[CargoLint],
+    (file, apart, clippy): (&str, bool, bool),
+    text: &mut Text,
+    report: &mut Vec<Line>,
+) {
     let mut tables: BTreeMap<&str, Text> = BTreeMap::new();
     if apart {
         let table = tables.entry("").or_insert_with(|| text.part());
@@ -801,6 +807,14 @@ pub(super) fn lints_text(lints: &[CargoLint], (file, apart): (&str, bool), text:
             table.item(&[lints, &[if tool.is_empty() { "rust" } else { tool }, &lint.name]].concat());
         }
         writeln!(table, "{} = {entry}", key(&lint.name)).unwrap_or_default();
+    }
+    if clippy {
+        let table = || {
+            let mut table = text.part();
+            table.push_str("correctness = \"deny\"\n");
+            table
+        };
+        tables.entry("clippy").or_insert_with(table);
     }
     for (tool, entries) in tables {
         let (header, cargo) = match tool {

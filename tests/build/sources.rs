@@ -1070,16 +1070,18 @@ fn a_macro_that_takes_its_workspace_from_its_process_expands_in_each_workspace()
 
 /// Contract: a second worktree takes the program of the first one, also when a build script gives the linker the absolute
 /// name of a file of its worktree, as that of ripgrep does on Windows. The invocation holds the root as a symbol, so
-/// each worktree reads its own file, and a change of that file links again. Catches a program that serves one worktree
-/// alone, because a macro is in its closure and dep-info names no file of the linker. Oracle: four actions by
-/// hand, the macro, the build script, its run and the program. Only the run gets a path of its worktree.
+/// each worktree reads its own file, and a change of that file links again. The program also uses a macro of a library
+/// that holds a format string, and rustc reads the source of the library again to find the string. Catches a program that
+/// serves one worktree alone, because a proc macro is in its closure and its dep-info names neither file. Oracle: five
+/// actions by hand, the proc macro, the library, the build script, its run and the program. Only the run gets a path of
+/// its worktree.
 #[test]
-fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() {
+fn a_second_worktree_takes_a_program_whose_compile_reads_a_file_with_no_dep_info() {
     let scratch = Scratch::new("linker-file");
     // Each worktree is a root of its own beside the store.
     fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
     let root = format!(
-        "[workspace]\nmembers = [\"app\", \"mac\"]\n\n[toolchain]\nchannel = \"{}\"\n",
+        "[workspace]\nmembers = [\"app\", \"mac\", \"rules\"]\n\n[toolchain]\nchannel = \"{}\"\n",
         pinned::channel()
     );
     let builds = |worktree: &str, counts: &str| {
@@ -1092,9 +1094,15 @@ fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() 
             String::from_utf8_lossy(&built.stderr)
         );
     };
-    for (worktree, counts) in [("one", "4 compiled, 0 reused"), ("two", "1 compiled, 3 reused")] {
+    for (worktree, counts) in [("one", "5 compiled, 0 reused"), ("two", "1 compiled, 4 reused")] {
         for (file, text) in [
             ("subrosa.toml", root.as_str()),
+            ("rules/subrosa.toml", "[package]\nname = \"rules\"\n"),
+            (
+                "rules/src/lib.rs",
+                "#[macro_export]\nmacro_rules! some {\n    ($value:expr) => {\n        match $value {\n            \
+                 Some(value) => value,\n            None => panic!(\"none\"),\n        }\n    };\n}\n",
+            ),
             (
                 "mac/subrosa.toml",
                 "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
@@ -1104,7 +1112,10 @@ fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() 
                 "#[proc_macro]\npub fn one(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
                  \"1\".parse().unwrap()\n}\n",
             ),
-            ("app/subrosa.toml", "[package]\nname = \"app\"\n\n[deps]\nmac = true\n"),
+            (
+                "app/subrosa.toml",
+                "[package]\nname = \"app\"\n\n[deps]\nmac = true\nrules = true\n",
+            ),
             // Each driver of a linker reads more arguments from the file after `@`.
             (
                 "app/build.rs",
@@ -1114,7 +1125,7 @@ fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() 
             ("app/link.txt", "\n"),
             (
                 "app/src/main.rs",
-                "fn main() {\n    println!(\"{}\", mac::one!());\n}\n",
+                "fn main() {\n    println!(\"{}\", rules::some!(Some(mac::one!())));\n}\n",
             ),
         ] {
             scratch.write(&format!("{worktree}/{file}"), text);
@@ -1122,7 +1133,7 @@ fn a_second_worktree_takes_a_program_whose_linker_reads_a_file_of_the_project() 
         builds(worktree, counts);
     }
     scratch.write("two/app/link.txt", "\n\n");
-    builds("two", "1 compiled, 3 reused");
+    builds("two", "1 compiled, 4 reused");
 }
 
 /// Contract: on Windows, a second worktree takes each crate that uses a macro library with the static C runtime, as with

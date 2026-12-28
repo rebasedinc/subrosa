@@ -2035,7 +2035,8 @@ impl Exec<'_> {
 
     /// Whether the compile of action `index`, whose trace is `trace`, binds its result to this workspace: it can
     /// ([`Exec::bound`]), and a proc macro learned where it runs ([`trace::Asked`]), or it read a file below the root
-    /// that neither its dep-info nor an argument of the linker names (`undeclared`), or no trace shows what it learned.
+    /// that neither its dep-info nor an argument of the linker names, and that is no source of its libraries
+    /// (`undeclared`), or no trace shows what it learned.
     /// rustc asks for its working directory and its environment itself, and dep-info states the spelling of each file that
     /// rustc read. No record states the spelling of a read of a proc macro: an absolute name of one worktree reads that
     /// file in each other one.
@@ -3587,12 +3588,24 @@ impl Exec<'_> {
                     (miss.lines.iter())
                         .any(|line| line.starts_with("-C link-arg=") && line.replace('\\', "/").ends_with(&file))
                 };
+                // rustc reads the source of a library again to find a format string or an unused `mut` of its macro. Only
+                // the dep-info of the library names that source.
+                let defines = |name: &OsString| {
+                    let path = self.root.join(name);
+                    let below = |library: Id<Unit>| {
+                        let source = self.source(library.index());
+                        source.parent().is_some_and(|dir| path.starts_with(dir))
+                    };
+                    let unit = self.lowering.unit(index).0;
+                    path.extension() == Some(OsStr::new("rs")) && self.units.libraries(unit).iter().any(below)
+                };
                 // A search names a program, and no file.
                 undeclared = (names.iter()).any(|(name, look)| {
                     matches!(look, Look::Content | Look::Entries)
                         && !Path::new(name).is_absolute()
                         && order(name).is_none()
                         && !linked(name)
+                        && !defines(name)
                 });
                 names.sort_by_cached_key(|(name, _)| order(name).unwrap_or(usize::MAX));
                 (names, trace.purity.clone())

@@ -1383,7 +1383,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr fix` writes the fixes of each round as one edit set, then checks each \
                       required context again. That check had an error that the check before the round did not \
                       have, so subrosa rolled the round back, with each lock that the check wrote. The rounds \
-                      before it stay. The notes give each new error. Make the fix by hand.",
+                      before it stay. The notes give each new error, and the first one of rustc. Make the fix by hand.",
     },
     Code {
         code: "SR5041",

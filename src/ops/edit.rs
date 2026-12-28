@@ -1388,6 +1388,8 @@ struct Required {
     suggested: Vec<Suggested>,
     skipped: Vec<Diagnostic>,
     errors: Vec<String>,
+    /// Each error of rustc, with its file.
+    causes: Vec<String>,
     stale: Option<Diagnostic>,
 }
 
@@ -1556,7 +1558,8 @@ pub async fn fix(
         let failed = next.stale.unwrap_or_else(|| {
             let message =
                 format!("the fixes of round {round} add errors to the required check, so subrosa rolled them back");
-            (added.into_iter()).fold(Diagnostic::error("SR5040", message), Diagnostic::note)
+            let cause = (next.causes.into_iter()).find(|cause| !checked.causes.contains(cause));
+            (added.into_iter().chain(cause)).fold(Diagnostic::error("SR5040", message), Diagnostic::note)
         });
         fixed.diagnostics.extend([failed].into_iter().chain(stopped));
         break;
@@ -1628,6 +1631,13 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                 required.errors.extend(crates);
                 for given in &build.report.rendered {
                     let report = &given.reported;
+                    if report.is_error() || given.denied {
+                        let file = report
+                            .primary()
+                            .map(|span| format!("`{}`: ", slashed(Path::new(&span.file))));
+                        let cause = format!("{}{}", file.unwrap_or_default(), report.message());
+                        required.causes.push(cause);
+                    }
                     if !report.is_warning() || given.repeat {
                         continue;
                     }
@@ -2121,6 +2131,8 @@ async fn layout(
     let groups = |krate: &str| settings.candidates(&[((package, krate, "test"), None)]);
     let merged = groups(package);
     let (mut main, mut modules) = (String::new(), Vec::new());
+    // The sources of the modules, and whether two modules hold one of them, which `clippy::duplicate_mod` reports.
+    let (mut held, mut twice) = (std::collections::BTreeSet::new(), false);
     for (name, path, edition) in tests {
         let module = name.replace('-', "_");
         let parsed = document.parsed()?;
@@ -2139,8 +2151,10 @@ async fn layout(
         if named
             && !declared
             && groups(name) == merged
-            && project::mergeable(&mut reads, (&at, Path::new(path)), *edition).await?
+            && let Some(sources) = project::mergeable(&mut reads, (&at, Path::new(path)), *edition).await?
         {
+            twice |= !held.is_disjoint(&sources);
+            held.extend(sources);
             let file = path.strip_prefix("tests/").unwrap_or(path);
             writeln!(main, "#[path = {file:?}]\nmod {module};").unwrap_or_default();
             modules.push(module);
@@ -2156,6 +2170,11 @@ async fn layout(
         }
     }
     document.unset(&["package"], "test-layout")?;
+    let shared = match twice {
+        true => "\n// Each test file keeps its own copy of a shared module.\n#![allow(clippy::duplicate_mod)]\n",
+        false => "",
+    };
+    let main = format!("//! The tests of `{package}`.\n{shared}\n{main}");
     Ok(Ok(
         (!modules.is_empty()).then(|| (at.join("tests/main.rs"), main, modules))
     ))

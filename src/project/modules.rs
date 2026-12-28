@@ -250,14 +250,14 @@ const OWN: &[&str] = &[
     " \"--exact\" ",
 ];
 
-/// Whether the crate with the root `file` in the package at `dir` does the same as a module of another crate. Its root
-/// then has no `main` and no attribute that only a crate takes. Each source that its `mod` declarations select holds no
-/// word of [`OWN`] and no snapshot in a file, whose name comes from the path of the module.
+/// The sources of the crate with the root `file` in the package at `dir`, when it does the same as a module of another
+/// crate. Its root then has no `main` and no attribute that only a crate takes. Each source that its `mod` declarations
+/// select holds no word of [`OWN`] and no snapshot in a file, whose name comes from the path of the module.
 pub(crate) async fn mergeable(
     reads: &mut impl Reads,
     (dir, file): (&Path, &Path),
     edition: Edition,
-) -> Result<bool, Failure> {
+) -> Result<Option<BTreeSet<PathBuf>>, Failure> {
     let sources = reads.get::<RustSources>(&dir.to_path_buf()).await?;
     let mut waiting = vec![(file.to_owned(), module_dir(file, true))];
     let mut seen = BTreeSet::new();
@@ -277,12 +277,12 @@ pub(crate) async fn mergeable(
             || snapshots.any(|call| !call.contains(" @ "))
             || path == file && main()
         {
-            return Ok(false);
+            return Ok(None);
         }
         let children = declared(&tree, &path, base, &sources)?;
         waiting.extend(children.into_iter().map(|(_, path, base)| (path, base)));
     }
-    Ok(true)
+    Ok(Some(seen))
 }
 
 /// Whether `node` of a crate root is an attribute that no module takes.

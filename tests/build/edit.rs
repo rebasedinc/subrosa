@@ -1539,7 +1539,7 @@ fn sr_fix_writes_each_confirmed_fix_and_the_repeated_check_passes() {
 /// A new feature check can expose a compiler error. The fix must restore both manifests and the lock.
 /// The compiler error applies only to the newly checked feature. The original findings must remain.
 /// The fixture supplies the saved manifests and lock. Keeping any edit after the compiler error changes those
-/// bytes.
+/// bytes. The last note gives the message of the compiler, because no later check shows it.
 #[test]
 fn sr_fix_rolls_back_a_round_that_adds_an_error() {
     let scratch = fixable("fix-rollback");
@@ -1585,7 +1585,7 @@ fn sr_fix_rolls_back_a_round_that_adds_an_error() {
         found("SR5040"),
         [(
             "the fixes of round 1 add errors to the required check, so subrosa rolled them back".to_owned(),
-            "subject: feature:loud: `subject` has errors\nsubject: SR4016: unused dependencies of package `subject` are unverified"
+            "subject: feature:loud: `subject` has errors\nsubject: SR4016: unused dependencies of package `subject` are unverified\n`subject/src/lib.rs`: loud is broken"
                 .to_owned()
         )]
     );
@@ -2239,7 +2239,9 @@ fn sr_fix_writes_no_file_above_the_root() {
 /// program. `heap` has a global allocator, a module of `kappa` exports a symbol, and `iota` reads the snapshot file of
 /// its module path, so each of them needs its own program. The repeated required check has no SR1018 for the package, and
 /// `sr test` runs each test. `seeded` keeps its layout with SR1031, because `proptest` finds the seeds beside a test only
-/// while no `tests/main.rs` exists. Catches a `mod` that loses the module of its file, a converted crate attribute or
+/// while no `tests/main.rs` exists. `strict` denies a crate without documentation, and `clippy::duplicate_mod` finds the
+/// `mod common;` of two files, so `tests/main.rs` has a first line and accepts that lint: else the fix goes back
+/// (SR5040). Catches a `mod` that loses the module of its file, a converted crate attribute or
 /// `main`, a module name with `-`, a lost test, a passing test that fails after the fix, saved seeds that no test reads,
 /// a string or an inline snapshot that keeps a file separate, and a layout that stays. Oracle: the fixture, by hand, the
 /// Rust reference (Modules, the `path` attribute): a module that `path` names resolves its own `mod` items as a `mod.rs`
@@ -2248,13 +2250,16 @@ fn sr_fix_writes_no_file_above_the_root() {
 fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
     let scratch = Scratch::new("fix-layout");
     scratch.root(
-        &["layered", "seeded"],
+        &["layered", "seeded", "strict"],
         "[test.groups.client]\ntests = [\"crate:theta kind:test\"]\nfixtures = [\"CLIENT=layered/client\"]\n",
     );
     let seeded = "[package]\nname = \"seeded\"\ntest-layout = \"cargo\"\n";
     scratch.write("seeded/subrosa.toml", seeded);
     scratch.write("seeded/tests/seeds.rs", "#[test]\nfn holds() {}\n");
     scratch.write("seeded/tests/seeds.proptest-regressions", "cc 00\n");
+    let strict = "[package]\nname = \"strict\"\ntest-layout = \"cargo\"\n\n[lints]\nmissing_docs = \"deny\"\n";
+    scratch.write("strict/subrosa.toml", strict);
+    scratch.write("strict/tests/one.rs", "//! One.\n\n#[test]\nfn holds() {}\n");
     scratch.write("layered/src/bin/client.rs", "fn main() {}\n");
     scratch.write(
         "layered/subrosa.toml",
@@ -2341,9 +2346,12 @@ macro_rules! assert_snapshot {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stdout}");
     let read = |path: &str| fs::read_to_string(scratch.0.join(path)).unwrap();
-    let main = "#[path = \"alpha.rs\"]\nmod alpha;\n#[path = \"beta.rs\"]\nmod beta;\n#[path = \"my-epsilon.rs\"]\nmod \
-                my_epsilon;\n";
+    let main = "//! The tests of `layered`.\n\n// Each test file keeps its own copy of a shared module.\n\
+                #![allow(clippy::duplicate_mod)]\n\n#[path = \"alpha.rs\"]\nmod alpha;\n#[path = \"beta.rs\"]\nmod beta;\n\
+                #[path = \"my-epsilon.rs\"]\nmod my_epsilon;\n";
     assert_eq!(read("layered/tests/main.rs"), main);
+    let main = "//! The tests of `strict`.\n\n#[path = \"one.rs\"]\nmod one;\n";
+    assert_eq!(read("strict/tests/main.rs"), main);
     let manifest = "[package]\nname = \"layered\"\n\n[crates.delta]\nharness = false\nkind = \"test\"\npath = \
                     \"tests/delta.rs\"\n\n[crates.gamma]\nkind = \"test\"\npath = \"tests/gamma.rs\"\n\n\
                     [crates.heap]\nkind = \"test\"\npath = \"tests/heap.rs\"\n\n\
@@ -2377,6 +2385,8 @@ macro_rules! assert_snapshot {
                 "SR1018 layered/subrosa.toml set crates.theta.kind = \"test\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.theta.path = \"tests/theta.rs\"".to_owned(),
                 "SR1018 layered/tests/main.rs made it with the modules `alpha`, `beta`, `my_epsilon`".to_owned(),
+                "SR1018 strict/subrosa.toml removed package.test-layout".to_owned(),
+                "SR1018 strict/tests/main.rs made it with the modules `one`".to_owned(),
             ]
         )
     );
@@ -2408,6 +2418,7 @@ macro_rules! assert_snapshot {
             "layered beta::halves passed",
             "layered my_epsilon::dashes passed",
             "seeds holds passed",
+            "strict one::holds passed",
             "theta reads passed",
         ]
     );

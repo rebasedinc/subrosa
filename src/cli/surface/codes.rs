@@ -265,8 +265,9 @@ pub(super) const CODES: &[Code] = &[
         explanation: "With `test-layout = \"cargo\"`, each test crate links the test dependencies separately. The \
                       message gives the number of links. Run `sr fix` to combine compatible tests in \
                       `tests/main.rs`. A test crate stays separate if the move would change which groups select \
-                      its binary. Files with crate-only attributes, `harness = false` or `fn main` also stay \
-                      separate. subrosa removes this form one year after v1.",
+                      its binary, or if one of its files needs its own program. Examples are `harness = false`, \
+                      `fn main`, `extern crate`, a `crate::` path, a global allocator, an exported symbol and a \
+                      snapshot file. subrosa removes this form one year after v1.",
     },
     Code {
         code: "SR1020",

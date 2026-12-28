@@ -22,7 +22,7 @@ use super::query::{self, Answer, Build, Locks, Request, Session};
 use crate::{
     diagnostic::{Diagnostic, Severity},
     digest::{B3, Sha256},
-    engine::Value as Shared,
+    engine::{At, Value as Shared},
     exec::{Feed, Tests},
     format::{
         self,
@@ -1894,10 +1894,13 @@ async fn fixes(
             let package = package.decode()?;
             let names = project.names.read();
             let name = names.text(package.name).to_owned();
-            let tests: Vec<(String, String)> = (package.crates.iter())
+            let tests: Vec<Test> = (package.crates.iter())
                 .filter(|krate| krate.kind == project::CrateKind::Test && krate.discovered)
-                .map(|krate| (names.text(krate.name).to_owned(), names.text(krate.path).to_owned()))
-                .filter(|(krate, path)| (krate, path.as_str()) != (&name, "tests/main.rs"))
+                .map(|krate| {
+                    let [name, path] = [krate.name, krate.path].map(|text| names.text(text).to_owned());
+                    (name, path, krate.edition)
+                })
+                .filter(|(krate, path, _)| (krate, path.as_str()) != (&name, "tests/main.rs"))
                 .collect();
             dirs.push((name, package.dir.clone(), tests));
         }
@@ -2076,32 +2079,49 @@ const KEYWORDS: &[&str] = &[
     "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield",
 ];
 
+/// The name, the path and the edition of a test crate.
+type Test = (String, String, project::Edition);
+
 /// Combine compatible test crates in `tests/main.rs`. A `#[path]` module keeps the file's own module lookup.
 /// Keep a crate separate if its groups change, the manifest names it, or its name cannot name a module.
-/// A source with `fn main`, a `crate::` path or a crate-only attribute also stays separate.
+/// A crate that needs its own program also stays separate ([`project::mergeable`]).
 /// Remove `test-layout`. Return the new file and modules, or `None` when no module moved.
-/// Report SR1031 if `tests/main.rs` already has its own crate.
+/// Report SR1031 if `tests/main.rs` already has its own crate, or if it would hide the saved seeds of a test.
 async fn layout(
     runtime: &rt::Context,
     session: &mut Session,
     (root, dir, package): (&Root, &Path, &str),
-    tests: &[(String, String)],
+    tests: &[Test],
     document: &mut Document,
 ) -> Result<Result<Option<(PathBuf, String, Vec<String>)>, Diagnostic>, Vec<Diagnostic>> {
-    if tests.iter().any(|(_, path)| path == "tests/main.rs") {
-        let message = format!("subrosa fixes no test layout of Cargo in `{}`", document.file);
-        let warning = Diagnostic::warning("SR1031", message).note("`tests/main.rs` is a test crate of its own");
-        return Ok(Err(
-            warning.help("move `tests/main.rs` into a module of the test crate by hand")
-        ));
+    let at = root.dir.join(dir);
+    let message = format!("subrosa fixes no test layout of Cargo in `{}`", document.file);
+    let skipped = Diagnostic::warning("SR1031", message);
+    for (_, path, _) in tests {
+        if path == "tests/main.rs" {
+            let skipped = skipped.note("`tests/main.rs` is a test crate of its own");
+            return Ok(Err(
+                skipped.help("move `tests/main.rs` into a module of the test crate by hand")
+            ));
+        }
+        // `proptest` saves its seeds beside a test only while no `main.rs` or `lib.rs` stands above the test.
+        let name = (path.strip_prefix("tests/")).and_then(|path| path.strip_suffix(".rs"));
+        let name = name.unwrap_or(path);
+        let seeds = format!("tests/{name}.proptest-regressions");
+        if session.engine.read(runtime, &at.join(&seeds)).await?.is_some() {
+            let [seeds, moved] =
+                [seeds, format!("proptest-regressions/{name}.txt")].map(|path| slashed(&dir.join(path)));
+            let skipped = skipped.note(format!("`proptest` does not read `{seeds}` if `tests/main.rs` exists"));
+            return Ok(Err(
+                skipped.help(format!("move it to `{moved}`, and run `sr fix` again"))
+            ));
+        }
     }
     let settings = session.engine.get::<project::TestTable>(runtime, root).await?;
     let groups = |krate: &str| settings.candidates(&[((package, krate, "test"), None)]);
     let merged = groups(package);
     let (mut main, mut modules) = (String::new(), Vec::new());
-    for (name, path) in tests {
-        let source = session.engine.read(runtime, &root.dir.join(dir).join(path)).await?;
-        let text = source.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok());
+    for (name, path, edition) in tests {
         let module = name.replace('-', "_");
         let parsed = document.parsed()?;
         let key = Document::crate_key(&parsed, name, project::CrateKind::Test);
@@ -2112,21 +2132,15 @@ async fn layout(
                 .chars()
                 .all(|letter| letter.is_ascii_alphanumeric() || letter == '_')
             && !KEYWORDS.contains(&module.as_str());
-        // A module holds only the inner attributes that a module takes.
-        let inner = |text: &str| {
-            (text.match_indices("#![")).all(|(at, _)| {
-                let rest = text.get(at + 3..).unwrap_or_default().trim_start();
-                let attribute = rest
-                    .split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
-                    .next();
-                matches!(
-                    attribute,
-                    Some("allow" | "warn" | "deny" | "forbid" | "expect" | "cfg" | "doc")
-                )
-            })
+        let mut reads = At {
+            runtime,
+            engine: &mut session.engine,
         };
-        let held = text.is_some_and(|text| !text.contains("fn main") && !text.contains("crate::") && inner(text));
-        if named && held && !declared && groups(name) == merged {
+        if named
+            && !declared
+            && groups(name) == merged
+            && project::mergeable(&mut reads, (&at, Path::new(path)), *edition).await?
+        {
             let file = path.strip_prefix("tests/").unwrap_or(path);
             writeln!(main, "#[path = {file:?}]\nmod {module};").unwrap_or_default();
             modules.push(module);
@@ -2142,8 +2156,9 @@ async fn layout(
         }
     }
     document.unset(&["package"], "test-layout")?;
-    let path = root.dir.join(dir).join("tests/main.rs");
-    Ok(Ok((!modules.is_empty()).then_some((path, main, modules))))
+    Ok(Ok(
+        (!modules.is_empty()).then(|| (at.join("tests/main.rs"), main, modules))
+    ))
 }
 
 /// The package of a command in the project at `root`, and its manifest: the package `named` (`-p`), else the member of

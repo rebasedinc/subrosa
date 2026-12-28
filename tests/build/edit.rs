@@ -2235,25 +2235,53 @@ fn sr_fix_writes_no_file_above_the_root() {
 /// Contract: `sr fix` moves the test layout of Cargo (SR1018) into the native layout:
 /// one test crate, `tests/main.rs`, with a `#[path]` module for each test crate of `tests/`, so each file keeps its own
 /// `mod common;`. A crate that a module cannot hold stays declared, with its kind and its path: `gamma` has a crate
-/// attribute, `delta` runs with no harness, and `theta` has its own fixture.
-/// A merge would leave `theta` without its program. The repeated required check has no SR1018, and
-/// `sr test` runs each test. Catches a `mod` that loses the module of its file, a converted crate attribute or `main`,
-/// a module name with `-`, a lost test, and a layout that stays. Oracle: the fixture, by hand, and the Rust reference
-/// (Modules, the `path` attribute): a module that `path` names resolves its own `mod` items as a `mod.rs` file does.
+/// attribute, `delta` runs with no harness, and `theta` has its own fixture, so a merge would leave it without its
+/// program. `heap` has a global allocator, a module of `kappa` exports a symbol, and `iota` reads the snapshot file of
+/// its module path, so each of them needs its own program. The repeated required check has no SR1018 for the package, and
+/// `sr test` runs each test. `seeded` keeps its layout with SR1031, because `proptest` finds the seeds beside a test only
+/// while no `tests/main.rs` exists. Catches a `mod` that loses the module of its file, a converted crate attribute or
+/// `main`, a module name with `-`, a lost test, a passing test that fails after the fix, saved seeds that no test reads,
+/// a string or an inline snapshot that keeps a file separate, and a layout that stays. Oracle: the fixture, by hand, the
+/// Rust reference (Modules, the `path` attribute): a module that `path` names resolves its own `mod` items as a `mod.rs`
+/// file does, and the documentation of `FileFailurePersistence::SourceParallel` of proptest 1.12.
 #[test]
 fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
     let scratch = Scratch::new("fix-layout");
     scratch.root(
-        &["layered"],
+        &["layered", "seeded"],
         "[test.groups.client]\ntests = [\"crate:theta kind:test\"]\nfixtures = [\"CLIENT=layered/client\"]\n",
     );
+    let seeded = "[package]\nname = \"seeded\"\ntest-layout = \"cargo\"\n";
+    scratch.write("seeded/subrosa.toml", seeded);
+    scratch.write("seeded/tests/seeds.rs", "#[test]\nfn holds() {}\n");
+    scratch.write("seeded/tests/seeds.proptest-regressions", "cc 00\n");
     scratch.write("layered/src/bin/client.rs", "fn main() {}\n");
     scratch.write(
         "layered/subrosa.toml",
         "[package]\nname = \"layered\"\ntest-layout = \"cargo\"\n\n[crates.delta]\nharness = false\n",
     );
-    scratch.write("layered/src/lib.rs", "pub fn two() -> u8 {\n    2\n}\n");
+    let library = r#"pub fn two() -> u8 {
+    2
+}
+
+#[macro_export]
+macro_rules! assert_snapshot {
+    ($value:expr) => {
+        let file = format!("tests/snapshots/{}.snap", module_path!().replace("::", "__"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), $value);
+    };
+    ($value:expr, @$text:literal) => {
+        assert_eq!($text, $value);
+    };
+}
+"#;
+    scratch.write("layered/src/lib.rs", library);
+    scratch.write("layered/tests/snapshots/iota.snap", "text");
     scratch.write("layered/tests/common/mod.rs", "pub fn one() -> u8 {\n    1\n}\n");
+    scratch.write(
+        "layered/tests/exported/mod.rs",
+        "#[unsafe(no_mangle)]\npub extern \"C\" fn layered_exported() -> u8 {\n    1\n}\n",
+    );
     let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    assert_eq!({body});\n}}\n");
     let files = [
         (
@@ -2275,7 +2303,29 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
             "delta.rs",
             "fn main() {\n    assert_eq!(layered::two(), 2);\n}\n".to_owned(),
         ),
-        ("my-epsilon.rs", test("dashes", "layered::two(), 2")),
+        (
+            "heap.rs",
+            format!(
+                "#[global_allocator]\nstatic HEAP: std::alloc::System = std::alloc::System;\n\n{}",
+                test("allocates", "vec![1].len(), 1")
+            ),
+        ),
+        (
+            "iota.rs",
+            "#[test]\nfn shows() {\n    layered::assert_snapshot!(\"text\");\n}\n".to_owned(),
+        ),
+        (
+            "kappa.rs",
+            format!(
+                "mod exported;\n\n{}",
+                test("exports", "exported::layered_exported(), 1")
+            ),
+        ),
+        (
+            "my-epsilon.rs",
+            "#[test]\nfn dashes() {\n    layered::assert_snapshot!(\"fn main() {}\", @\"fn main() {}\");\n}\n"
+                .to_owned(),
+        ),
         (
             "theta.rs",
             test(
@@ -2296,8 +2346,13 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
     assert_eq!(read("layered/tests/main.rs"), main);
     let manifest = "[package]\nname = \"layered\"\n\n[crates.delta]\nharness = false\nkind = \"test\"\npath = \
                     \"tests/delta.rs\"\n\n[crates.gamma]\nkind = \"test\"\npath = \"tests/gamma.rs\"\n\n\
+                    [crates.heap]\nkind = \"test\"\npath = \"tests/heap.rs\"\n\n\
+                    [crates.iota]\nkind = \"test\"\npath = \"tests/iota.rs\"\n\n\
+                    [crates.kappa]\nkind = \"test\"\npath = \"tests/kappa.rs\"\n\n\
                     [crates.theta]\nkind = \"test\"\npath = \"tests/theta.rs\"\n";
     assert_eq!(read("layered/subrosa.toml"), manifest);
+    assert_eq!(read("seeded/subrosa.toml"), seeded);
+    assert!(!scratch.0.join("seeded/tests/main.rs").exists());
     for (file, text) in &files {
         assert_eq!(&read(&format!("layered/tests/{file}")), text);
     }
@@ -2313,17 +2368,27 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
                 "SR1018 layered/subrosa.toml set crates.delta.path = \"tests/delta.rs\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.gamma.kind = \"test\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.gamma.path = \"tests/gamma.rs\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.heap.kind = \"test\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.heap.path = \"tests/heap.rs\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.iota.kind = \"test\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.iota.path = \"tests/iota.rs\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.kappa.kind = \"test\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.kappa.path = \"tests/kappa.rs\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.theta.kind = \"test\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.theta.path = \"tests/theta.rs\"".to_owned(),
                 "SR1018 layered/tests/main.rs made it with the modules `alpha`, `beta`, `my_epsilon`".to_owned(),
             ]
         )
     );
-    let warned = records(&stdout, "diagnostic").into_iter().map(Json::parse);
+    let warned = coded(stdout.as_bytes());
     assert!(
-        !warned.into_iter().any(|record| record.get("code").text() == "SR1018"),
+        !warned.iter().any(|shown| shown.starts_with("SR1018 `layered`")),
         "{stdout}"
     );
+    let kept = "SR1031 subrosa fixes no test layout of Cargo in `seeded/subrosa.toml`".to_owned();
+    assert!(warned.contains(&kept), "{stdout}");
+    let moves = "move it to `seeded/proptest-regressions/seeds.txt`, and run `sr fix` again";
+    assert!(stdout.contains(moves), "{stdout}");
     let tested = scratch.sr(&["test", "--format", "json"]);
     let stdout = String::from_utf8(tested.stdout).unwrap();
     assert_eq!(tested.status.code(), Some(0), "{stdout}");
@@ -2336,9 +2401,13 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
         [
             "delta delta passed",
             "gamma stays passed",
+            "heap allocates passed",
+            "iota shows passed",
+            "kappa exports passed",
             "layered alpha::adds passed",
             "layered beta::halves passed",
             "layered my_epsilon::dashes passed",
+            "seeds holds passed",
             "theta reads passed",
         ]
     );

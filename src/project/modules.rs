@@ -1,13 +1,18 @@
 //! The module files of a crate: each child file that a `mod` declaration selects among the sources of its package.
 //! The native formatter walks them as `cargo fmt` does, and native rules check the declarations of active scopes.
+//! `sr fix` walks them to find a test crate that can be a module.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
+use super::{Edition, RustSources, syntax};
 use crate::{
     diagnostic::Diagnostic,
-    engine::Failure,
+    engine::{Failure, Reads},
     sys::fs::{normal, slashed},
 };
 
@@ -18,10 +23,10 @@ pub(super) fn failure(path: &Path, message: impl std::fmt::Display) -> Failure {
     )]
 }
 
-/// The words of an attribute, without its spaces and comments.
-fn words<'a>(attr: SyntaxNode<'a>) -> Vec<&'a [u8]> {
-    let source = attr.source();
-    (attr.tokens())
+/// The words of a node, without its spaces and comments.
+fn words<'a>(node: SyntaxNode<'a>) -> Vec<&'a [u8]> {
+    let source = node.source();
+    (node.tokens())
         .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
         .map(|(_, range)| &source[range])
         .collect()
@@ -224,6 +229,69 @@ pub(super) fn declared(
     let outside = !contains(sources, file);
     let candidate = |path: &Path, named| named || outside || contains(sources, path);
     children(tree, file, base, &candidate, Resolution::Format)
+}
+
+/// The words that tie a source to its own program: a path or a name of the crate root, an item that a program holds one
+/// time or that serves the whole program, and the name of a test or of its module.
+const OWN: &[&str] = &[
+    " crate : : ",
+    " extern crate ",
+    " global_allocator ",
+    " no_mangle ",
+    " export_name ",
+    " link_section ",
+    " ctor ",
+    " dtor ",
+    " distributed_slice ",
+    " inventory ",
+    " module_path ",
+    " type_name",
+    " current ( ) . name ",
+    " \"--exact\" ",
+];
+
+/// Whether the crate with the root `file` in the package at `dir` does the same as a module of another crate. Its root
+/// then has no `main` and no attribute that only a crate takes. Each source that its `mod` declarations select holds no
+/// word of [`OWN`] and no snapshot in a file, whose name comes from the path of the module.
+pub(crate) async fn mergeable(
+    reads: &mut impl Reads,
+    (dir, file): (&Path, &Path),
+    edition: Edition,
+) -> Result<bool, Failure> {
+    let sources = reads.get::<RustSources>(&dir.to_path_buf()).await?;
+    let mut waiting = vec![(file.to_owned(), module_dir(file, true))];
+    let mut seen = BTreeSet::new();
+    while let Some((path, base)) = waiting.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some(source) = reads.read(&normal(&dir.join(&path))).await? else {
+            continue;
+        };
+        let tree = rsc_syntax::parse(&source, syntax(edition));
+        let text = format!(" {} ", String::from_utf8_lossy(&words(tree.root()).join(&b' ')));
+        let main = || text.contains(" fn main ") || tree.root().child_nodes().any(for_crate);
+        // An inline snapshot, such as `@"text"`, has no file.
+        let mut snapshots = text.split("snapshot ! ").skip(1);
+        if OWN.iter().any(|words| text.contains(words))
+            || snapshots.any(|call| !call.contains(" @ "))
+            || path == file && main()
+        {
+            return Ok(false);
+        }
+        let children = declared(&tree, &path, base, &sources)?;
+        waiting.extend(children.into_iter().map(|(_, path, base)| (path, base)));
+    }
+    Ok(true)
+}
+
+/// Whether `node` of a crate root is an attribute that no module takes.
+fn for_crate(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Attribute
+        && !matches!(
+            words(node).get(3),
+            None | Some(&(b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" | b"cfg" | b"doc"))
+        )
 }
 
 /// The braces of each branch when `item` calls `cfg_if!` or `cfg_select!`.

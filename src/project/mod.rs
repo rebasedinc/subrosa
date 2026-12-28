@@ -21,6 +21,7 @@ pub(crate) use import::ProgramProfile;
 pub(crate) mod lint;
 mod manifest;
 mod modules;
+pub(crate) use modules::mergeable;
 mod persist;
 mod read;
 pub(crate) mod rustflags;

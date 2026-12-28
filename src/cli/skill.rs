@@ -26,6 +26,7 @@ const FILES: &[(&str, &str)] = bundle![
     "assets/agents-section.md",
     "references/ci.md",
     "references/differences.md",
+    "references/improve.md",
     "references/tools.md",
 ];
 

@@ -1,6 +1,6 @@
 ---
 name: subrosa-migrate
-description: Assess, migrate, or audit a Rust repository moving from Cargo to Subrosa. Use when the user requests a migration, trial, or migration review.
+description: Assess, migrate, audit, or improve a Rust repository moving from Cargo to Subrosa. Use when the user requests a migration, trial, migration review, or a cleanup after the import.
 ---
 
 # Migrate a Rust repository to Subrosa
@@ -98,6 +98,16 @@ Record the last completed step and the next action before pausing.
    Preserve each job, platform, feature matrix, coverage threshold, and report until its replacement has evidence.
 5. Use the [CI procedure](references/ci.md) when CI is in scope. Respect the team's local checks and their cost.
 6. Commit changes in reviewable units under the team's rules. Leave pushes, remote configuration, and publication to the user unless specifically authorized.
+
+## Improve the project
+
+The import keeps each work-around that the project needed with Cargo. Start this part after each workflow has moved.
+`sr ci --locked` must pass before you start, except for a test that starts Cargo. The first row of the table corrects that test.
+
+1. Find the work-arounds and their native forms in [the improvement table](references/improve.md).
+2. Replace one work-around at a time. Make the proof of its row, run `sr ci --locked`, and commit.
+3. Keep each job, tool and rule that the table does not replace.
+4. Report the tools, the CI jobs, the lines and the seconds that went away.
 
 ## Clean up and report
 

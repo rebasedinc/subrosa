@@ -26,4 +26,9 @@ For a small project with a known build and test workflow, you can [import by han
    > Import the agreed workspaces. Repeat the same checks with Subrosa.
    > Verify the Cargo export with stock Cargo. Report missing or changed results before committing.
 
+5. After each workflow has moved, ask the agent to remove what only Cargo needed.
+
+   > Improve the project. Replace one work-around at a time, and run `sr ci --locked` after each one.
+   > Keep each job that nothing native replaces. Report the tools, CI jobs, lines and seconds that went away.
+
 Before you merge, review the changes and [check the export](check-cargo-export.md).

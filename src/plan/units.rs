@@ -1242,9 +1242,9 @@ impl Query for DomainFeatures {
         }
         walk.fetch(cx, trees.as_mut()).await?;
         walk.finish()?;
-        // A program that the domain takes as a file brings the nodes of its own domain into the walk.
+        // A program that the domain takes as a file brings nodes of its own domain and scope into the walk.
         let mut sets: Vec<DomainSet> = (walk.nodes.iter())
-            .filter(|node| node.domain == *domain && walk.pkgs[node.package].domain.is_none())
+            .filter(|node| (node.domain, node.dev) == (*domain, *dev) && walk.pkgs[node.package].domain.is_none())
             .map(|node| {
                 Ok(DomainSet {
                     dir: walk.pkgs[node.package].dir,
@@ -2868,7 +2868,7 @@ impl Walk {
                 destinations[1] = Some(to);
             }
         }
-        for to in destinations.into_iter().flatten() {
+        for to in destinations.iter().copied().flatten() {
             for &cfg in &spec.cfg {
                 self.cfg(to, cfg);
             }
@@ -2878,11 +2878,15 @@ impl Walk {
                 by,
             };
             // A crate of this package takes its package's features, also on another target. The features that a test
-            // dependency on it requests reach the tests, as a dependency of a Cargo package on itself gives them.
+            // dependency on it requests reach the tests, as a dependency of a Cargo package on itself gives them. They
+            // reach no file that a test takes: it is the one that a build with the features of the request makes.
             if own.is_some() {
+                let built = destinations[1] == Some(to) && self.nodes[node].root && self.nodes[node].dev;
                 for at in 0..self.nodes[node].features.len() {
                     let (feature, cause) = self.nodes[node].features[at];
-                    self.enable(to, feature, cause);
+                    if !built || cause == Cause::Request {
+                        self.enable(to, feature, cause);
+                    }
                 }
                 for at in 0..self.nodes[node].cfg.len() {
                     let cfg = self.nodes[node].cfg[at];
@@ -2963,7 +2967,7 @@ impl Walk {
         };
         let given = entry.spec().cfg.clone();
         let selected = self.select(package, own, artifact)?;
-        let (dev, member) = (self.nodes[node].dev, pkg.domain);
+        let member = pkg.domain;
         let domain = member.unwrap_or(self.nodes[node].domain);
         let host = self.compiler(cx, domain).await?;
         let outline = cx.get::<Load>(&self.root).await?;
@@ -2986,7 +2990,8 @@ impl Walk {
             }
         };
         let given = distinct(&mut self.given, given).index();
-        let to = self.node((package, Target { given, ..target }, dev, domain));
+        // No test dependency adds a feature to a file, so a test reads the file that a build makes.
+        let to = self.node((package, Target { given, ..target }, false, domain));
         for krate in selected {
             self.activate(to, (krate, false));
             let file = File {

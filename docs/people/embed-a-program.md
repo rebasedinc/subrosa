@@ -127,6 +127,27 @@ On a host with no archive, a build of the program gives `SR2001` before it compi
 If your lints name Clippy and the archive has none, `sr check` gives `SR2005`. Then set `[lints] workspace = false` in
 `guest/subrosa.toml`.
 
+## Test the file that you ship
+
+A plugin is a library that a host program loads. Its tests run on your machine, and they load the file for the target.
+Name that file as a test dependency of the package on itself:
+
+```toml
+[test-deps]
+plugin = { artifact = "cdylib", target = "wasm32-unknown-unknown" }
+
+[crates.plugin]
+kind = ["cdylib", "lib"]
+```
+
+Read its path in a test:
+
+```rust
+const PLUGIN: &str = env!("CARGO_CDYLIB_FILE_PLUGIN");
+```
+
+`sr test` builds the plugin first, so a test never loads an old file. No feature of `[test-deps]` reaches the plugin.
+
 ## Find the variable
 
 An entry `tool = { member = "codec-tool", artifact = "bin:codec-tool" }` gives `CARGO_BIN_FILE_TOOL_codec-tool`.

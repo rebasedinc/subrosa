@@ -2083,6 +2083,62 @@ fn each_product_of_a_package_takes_its_own_context() {
     );
 }
 
+/// Contract: a test reads the file that a build with the same features and settings makes. `[test-deps]` of the package
+/// adds no feature to it, and neither does a package of the tests that depends on the package of the file. Catches a
+/// test of a program that nobody ships: with a test feature of a dependency, or with no entry point, which a client of
+/// the program turns off. Oracle: the fixture, by hand.
+#[cfg(unix)]
+#[test]
+fn a_test_reads_the_file_that_a_build_makes() {
+    use crate::{plan::Request, project::CrateKind};
+    let scratch = planning(&[
+        ("subrosa.toml", "[workspace]\nmembers = [\"client\", \"program\"]\n"),
+        (
+            "client/subrosa.toml",
+            "[package]\nname = \"client\"\n\n[deps]\nprogram = { features = [\"no-entrypoint\"] }\n",
+        ),
+        ("client/src/lib.rs", ""),
+        (
+            "program/subrosa.toml",
+            "[package]\nname = \"program\"\n\n[features]\nno-entrypoint = []\n\n\
+             [deps]\nmath = { path = \"../vendor/math\" }\n\n\
+             [test-deps]\nclient = true\nmath = { path = \"../vendor/math\", features = [\"check\"] }\n\
+             program = { artifact = \"cdylib\", target = \"thumbv7em-none-eabi\" }\n\n\
+             [crates.program]\nkind = [\"cdylib\", \"lib\"]\n",
+        ),
+        ("program/src/lib.rs", ""),
+    ]);
+    vendored(&scratch, "vendor/math", "math", "check = []\n", "");
+    suffixed(&scratch, "");
+    let (host, target) = ("x86_64-unknown-test", "thumbv7em-none-eabi");
+    let tested = Request {
+        packages: vec!["program".to_owned()],
+        kinds: vec![CrateKind::Test],
+        tests: true,
+        ..Request::default()
+    };
+    let library = "[no-entrypoint from client.program] <- [";
+    assert_eq!(
+        described(&scratch, &tested),
+        [
+            format!("client/client Lib Target {host} [] <- [program=program]"),
+            format!("math/math Lib Target {target} [] <- []"),
+            format!("math/math Lib Target {host} [check from program.math] <- []"),
+            format!("program/program Cdylib Target {target} [] <- [math=math]"),
+            format!("program/program Lib Target {host} {library}math=math]"),
+            format!("program/program Lib Target {host} test {library}client=client, math=math, file program=program]"),
+        ]
+    );
+    let built = Request {
+        packages: vec!["program".to_owned()],
+        kinds: vec![CrateKind::Cdylib],
+        target: Some(target.to_owned()),
+        ..Request::default()
+    };
+    let program = "program/program Cdylib";
+    assert_eq!(unit_id(&scratch, &tested, program), unit_id(&scratch, &built, program));
+}
+
 /// Contract: unit IDs contain neither absolute paths nor member directories.
 /// Workspace copies with moved members therefore have equal IDs. Unchanged warm plans recompute nothing, start no
 /// process, and leave state unchanged. Loaded units retain host/target roles, causes, build-script runs,

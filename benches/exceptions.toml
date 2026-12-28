@@ -1,5 +1,7 @@
-# Known failures of `cargo xtask migrate` and `cargo xtask supply-chain`. Each one names its cause and its last day.
-# After that day the failure stops a release again. The report names each exception that nothing needs.
+# Known failures of the checks that compare `sr` with the Cargo tools. Each one names its cause and its last day.
+# After that day the failure stops a release again.
+
+# `cargo xtask migrate` and `cargo xtask supply-chain`. Their report also names each exception that nothing needs.
 
 [[migration]]
 project = "anza-xyz/agave"
@@ -23,4 +25,43 @@ until = 2027-03-31
 project = "anza-xyz/agave"
 workspace = "dev-bins"
 cause = "SR1011. The workspace has members outside its directory."
+until = 2027-03-31
+
+# `cargo xtask compat build` and `cargo xtask resolve-compare`. `loses` names what Cargo has and `sr` does not: `the graph`,
+# `the build`, `each test`, or the tests by their names. A `*` stands for any text.
+
+[[comparison]]
+project = "rust-lang/rust-analyzer"
+loses = ["the build"]
+cause = "SR5011. The build script of `proc-macro-test` starts a nested build of Cargo."
+until = 2027-03-31
+
+[[comparison]]
+project = "jobserver"
+loses = ["client"]
+cause = "The test asserts that it has no jobserver. `sr test` gives each test one, so a nested `make` shares the CPU slots."
+until = 2027-03-31
+
+[[comparison]]
+project = "getopts"
+loses = ["main"]
+cause = "The test refuses the arguments of its process. `sr test` gives each process the name of its test."
+until = 2027-03-31
+
+[[comparison]]
+project = "rustls/rustls-ffi"
+loses = ["crypto_provider::tests::random_data", "crypto_provider::tests::test_hpke_aws_lc_rs"]
+cause = "Another test of the same process sets a value that they need. `sr test` gives each test its own process."
+until = 2027-03-31
+
+[[comparison]]
+project = "libloading"
+loses = ["functions::*", "windows::*"]
+cause = "On Windows, they share one file, which each process writes one time. `sr test` gives each test its own process."
+until = 2027-03-31
+
+[[comparison]]
+project = "rustls/rustls"
+loses = ["online::*"]
+cause = "They start a program at the fixed path `target/debug`, where only Cargo writes it."
 until = 2027-03-31

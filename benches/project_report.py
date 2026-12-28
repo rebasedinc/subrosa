@@ -3,13 +3,17 @@ import csv
 import gzip
 import json
 import re
+import tomllib
 from collections import Counter
+from datetime import date
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from benchmark_checks import ROOT
 
 SHARD = 1000
 TOOLS = ("cargo", "sr")
+EXCEPTIONS = tomllib.loads((ROOT / "benches/exceptions.toml").read_text(encoding="utf-8"))
 # The checks that build a project with both tools and compare each test.
 BUILDS = ("build", "skill", "graphs")
 MIGRATION = ("imported", "deterministic", "exported", "equivalent", "policy_preserved", "built")
@@ -31,6 +35,30 @@ def verdict(row, items, stages, exceptions, today):
     row["unavailable"] = any(item.get("unavailable") and item["workspace"] not in known for item in items)
     row["failed"] = sorted(failed - known.keys())
     row["known"] = {name: cause if name in failed else "Passed. Remove its exception" for name, cause in known.items()}
+
+
+def losses(row):
+    """What Cargo has of a project and `sr` does not: the build, the result of the tests, or each test that passes only with Cargo."""
+    if row.get("cargo") != "works":
+        return []
+    if row["sr"] in ("fails", "timeout"):
+        return ["the build"]
+    if "tests" in row and "sr" not in row["tests"]:
+        return ["each test"]
+    return [name.removesuffix(" passed") for issue in row["issues"] for name in issue.get("cargo", ()) if name.endswith(" passed")]
+
+
+def judged(found, exceptions, today):
+    """Split the projects of which `sr` loses something. An exception excuses only the losses that it names, until its last day."""
+    failed, known = {}, {}
+    for project, lost, reason in found:
+        name = project.split()[0].removeprefix("github:")
+        current = [entry for entry in exceptions if entry["project"] == name and entry["until"] >= today]
+        if all(any(fnmatchcase(loss, text) for entry in current for text in entry["loses"]) for loss in lost):
+            known[project] = " ".join(f"{entry['cause']} Ends {entry['until']}." for entry in current)
+        else:
+            failed[project] = reason
+    return {"failed": failed, "known": known}
 
 
 def cause(issues):
@@ -130,6 +158,8 @@ def resolution(plan, part, out, examples):
             crate, version = root.split()
             first.append({"crate": crate, "version": version, "against": tool, "group": group, "reason": text[:200]})
     examples.extend(f"{item['crate']} {item['version']} ({item['group']}) {item['reason']}" for item in first[:5])
+    lost = [(f"{item['crate']} {item['version']}", ["the graph"], item["reason"]) for item in first
+            if (item["against"], item["group"]) == ("cargo", "onlyOther")]
     changed = sum(count for group, count in groups["cargo"].items() if group not in ("same", "neither"))
     return {
         "selected": run["selected"], "completed": len(seen), "complete": complete and len(seen) == run["selected"],
@@ -140,7 +170,7 @@ def resolution(plan, part, out, examples):
         "crates": len(seen), "noDependencies": trivial, "tools": tools,
         "against": {tool: {"groups": groups[tool], "olderLine": older[tool]} for tool in groups},
         "popular": popular, "differences": first,
-    }
+    } | judged(lost, EXCEPTIONS["comparison"], date.today())
 
 
 def validate(row, operation):
@@ -243,6 +273,8 @@ def collect(plan, jobs, parts, out, examples=None):
                     outcomes["tests not compared" if "tests" not in row else "tests differ" if "tests" in errors else "tests equal"] += 1
         summary["counts"] = dict(outcomes)
         summary["cargo_only"] = outcomes["cargo works, sr fails"]
+        found = [(project, lost, cause(row["issues"])) for project, row in sorted(rows.items()) if (lost := losses(row))]
+        summary |= judged(found, EXCEPTIONS["comparison"], date.today())
         if operation == "skill" and "agent" in row:
             (out / "agent.json").write_text(json.dumps(row.pop("agent"), indent=2) + "\n", encoding="utf-8")
             (out / "migration.patch").write_text(row.pop("patch", "") + "\n", encoding="utf-8")

@@ -141,8 +141,8 @@ A check that passed does not run again. The command does these steps:
 | `soak` | Ten runs of parallel agent work give the results of clean runs while the store evicts | the product, `xtask/src/lab.rs` or `xtask/src/soak.rs` |
 | `migrate` | The pinned repositories keep their graph and their policy through an import and an export, and `sr` builds them on Linux, Windows and macOS. Each command of the migration skill works | the product, `benches/`, `xtask/src/bench.rs` or `xtask/src/compat.rs` |
 | `audit` | `sr audit` misses no finding of Cargo Audit or Cargo Deny in the same repositories | the same files or `xtask/src/toolchain.rs` |
-| `builds` | Cargo and `sr` have a result for the build and the tests of 1,000 crates and the pinned repositories. A difference between them stops no release | the same files as `migrate` |
-| `resolve` | `sr`, Cargo and Buck2 have a result for the dependency graph of each crate on crates.io. Cargo and `sr` also test 100 crates whose graphs differ, each with its own graph. A difference stops no release | the product, `benches/`, `tools/resolve-compare/` or `xtask/src/compat.rs` |
+| `builds` | Of 1,000 crates and the pinned repositories, `sr` builds each one that Cargo builds and passes each test that Cargo passes | the same files as `migrate` |
+| `resolve` | `sr` has a dependency graph for each crate on crates.io for which Cargo has one. 50 crates whose graphs differ build and pass their tests with the graph of `sr`, as with that of Cargo | the same files as `migrate` or `tools/resolve-compare/` |
 | `benchmark` | The candidate needs at most 10% more time and disk space than the last release, and it compiles and tests no more. A second run must repeat a slowdown before it stops a release. The first two releases with this check only get a warning | the same files as `migrate` or the lab in `xtask/src/lab.rs` and `xtask/src/lab/` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
@@ -310,7 +310,7 @@ The report omits empty diagnostic files. When a command makes more than one comp
 | --- | --- |
 | Supply chain | `audits.jsonl` records each lock digest, exit status and finding. `issues.jsonl` keeps diagnostics and differences. |
 | Migration | `issues.jsonl` identifies the project, workspace, stage, diagnostics and changed Cargo metadata. |
-| Resolution | `resolution.csv.gz` holds a line for each crate: the packages, the copies and the error of each tool, and the packages that differ. `builds.jsonl` compares the tests of 100 crates whose graphs differ. |
+| Resolution | `resolution.csv.gz` holds a line for each crate: the packages, the copies and the error of each tool, and the packages that differ. `builds.jsonl` compares the tests of 50 crates whose graphs differ. |
 | Builds and tests | `builds.jsonl` holds one row for each project and tool: the result, the counts of its tests, the reason and the lock digest. `issues.jsonl` names each test that differs, and keeps the diagnostics of the builds. |
 | Migration by an agent | `agent.json` holds the two reports of the agent, and `migration.patch` its changes. `builds.jsonl` compares the tests. |
 
@@ -366,7 +366,7 @@ Reindeer takes the newest line of a range such as `>=2, <8`. It stops at an open
 When the graphs of `sr` and Cargo differ, Cargo reads the graph of `sr` as a lock. `sr` fails when Cargo does not give that graph.
 A resolve that takes more than 10 seconds also fails. Give `--index COMMIT` last to repeat a run with the same commit of the index.
 
-Then it builds and tests 100 crates whose graphs differ, the popular ones first. A crate often carries the lock of its author, which
+Then it builds and tests 50 crates whose graphs differ, the popular ones first. A crate often carries the lock of its author, which
 decides the graph of both tools. So the worker deletes that lock, and each tool makes its own graph from the same versions.
 
 Builds runs `cargo build` and `sr build` in two copies of the project, before an import. Both start with the same source and lock.
@@ -380,8 +380,9 @@ No lint stops a crate in either copy, as in a build of a dependency: rustc gets 
 If the project has no lock, Cargo generates one at the selection cutoff.
 `cargo xtask compat list` renews the list of the 1,000 crates from crates.io.
 
-These two checks can end with differences. The report gives them for review.
-A missing, duplicate or interrupted comparison fails each command.
+These two checks fail when Cargo has a graph, a build or a passed test that `sr` does not have. An entry in
+`benches/exceptions.toml` excuses the losses that it names, with their cause, until its last day.
+Each other difference stays in the report for review. A missing, duplicate or interrupted comparison also fails each command.
 
 ## Tools
 

@@ -68,12 +68,13 @@ Commands
                             Compare `sr audit` with cargo-deny and cargo-audit, before import, after import and after export
   resolve-compare [PROJECTS] [--index COMMIT] [--sr PATH]
                             Compare the dependency graphs of Subrosa, Cargo and Buck2 for the newest version of each crate
-                            on crates.io, or for a list such as tokio,serde@1.0.228. Then build and test 100 crates whose
-                            graphs differ, each tool with its own graph. An index commit repeats an earlier run
+                            on crates.io, or for a list such as tokio,serde@1.0.228. Then build and test 50 crates whose
+                            graphs differ, each tool with its own graph. An index commit repeats an earlier run. A graph, a
+                            build or a passed test that only Cargo has fails
   compat build PROJECTS [--sr PATH]
                             Compare the builds and each test of Cargo and Subrosa. Use top:N, a list such as
                             tokio,serde@1.0.228, or the part K of N of the crates of `compat list` and the pinned
-                            repositories (list:K/N)
+                            repositories (list:K/N). A build or a passed test that only Cargo has fails
   compat pull-request (ripgrep | tokio) --sr PATH
                             Compare the time, CPU time, disk space and cache of one pull request with `sr ci`, with the commands of
                             Cargo, with cargo-nextest alone and with sccache. Start it on Linux x64 with

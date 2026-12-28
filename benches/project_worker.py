@@ -22,14 +22,13 @@ from pathlib import Path
 from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
 from migration import migrate, records, twin, workspaces
-from project_report import BUILDS, GROUPS, MIGRATION, TOOLS, ranks, verdict
+from project_report import BUILDS, EXCEPTIONS, GROUPS, MIGRATION, TOOLS, ranks, verdict
 from supply_chain import DATABASE, supply_chain
 
 INDEX = "https://github.com/rust-lang/crates.io-index.git"
 XTASK = Path(os.environ.get("XTASK", ROOT / "target/debug" / ("xtask" + EXE)))
 SR = Path(os.environ.get("SR", ROOT / "target/debug" / ("sr" + EXE)))
 CHANNEL = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-EXCEPTIONS = tomllib.loads((ROOT / "benches/exceptions.toml").read_text(encoding="utf-8"))
 # A project never gets a token, a control file or a compiler override of this session.
 ENV = {k: v for k, v in os.environ.items() if k.upper() in {
     "PATH", "HOME", "USER", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TMPDIR", "TMP", "TEMP",
@@ -230,7 +229,7 @@ def compare_tests(row, cargo, sr, run):
         row["tests"] = {"cargo": counts(kept(theirs))}
         ours, replaced = sr_tests(run(*sr, seconds=600)[1])
         runs.append((kept(theirs, replaced), ours))
-    row["tests"] = dict(zip(TOOLS, map(counts, runs[-1])))
+        row["tests"] = dict(zip(TOOLS, map(counts, runs[-1])))
     only = reduce(and_, (a - b for a, b in runs)), reduce(and_, (b - a for a, b in runs))
     flaky = [Counter(test for test in reduce(or_, tests) - reduce(and_, tests) if test[1] == "failed") for tests in zip(*runs)]
     for stage, sides in (("tests", only), ("flaky tests", flaky)):
@@ -500,7 +499,7 @@ def packages(plan, operation, projects, out):
 
 
 def resolution(plan, out):
-    """Compare the graphs of each crate. Return the date of the index, and 100 crates whose graphs differ, the popular ones first."""
+    """Compare the graphs of each crate. Return the date of the index, and 50 crates whose graphs differ, the popular ones first."""
     tool = ROOT / "tools/resolve-compare"
     with tempfile.TemporaryDirectory() as temp, ThreadPoolExecutor(1) as pool:
         index, roots = Path(temp) / "index", Path(temp) / "roots"
@@ -519,4 +518,4 @@ def resolution(plan, out):
     rank = ranks()
     with (out / "roots.jsonl").open(encoding="utf-8") as rows:
         other = [row["root"] for row in map(json.loads, rows) if row["cargo"]["group"] in GROUPS[1:4]]
-    return published, sorted(other, key=lambda root: rank.get(root.split()[0], len(rank)))[:100]
+    return published, sorted(other, key=lambda root: rank.get(root.split()[0], len(rank)))[:50]

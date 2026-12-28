@@ -136,8 +136,8 @@ cargo xtask migrate "pinned:$PART/3" --sr "archives/subrosa-$TARGET/sr""#,
 cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
     },
     // The builds and each test of Cargo and `sr` on the 1,000 crates with the most downloads and on real repositories. The
-    // musl `sr` takes the last quarter of them, and Windows the first one on three machines. Another result than that of Cargo
-    // stops no release, but a lost one does.
+    // musl `sr` takes the last quarter of them, and Windows the first one on three machines. A build or a passed test that only
+    // Cargo has stops a release. Each other difference only reports.
     Check {
         name: "builds",
         jobs: &[
@@ -153,8 +153,8 @@ cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
         command: r#"case "$TARGET" in *musl) PART=4/4 ;; *windows*) PART=$((PART * 4 - 3))/12 ;; *) PART=$PART/4 ;; esac
 cargo xtask compat build "list:$PART" --sr "archives/subrosa-$TARGET/sr""#,
     },
-    // The dependency graphs of `sr`, Cargo and Buck2 for each crate of crates.io, and the tests of 100 crates with two graphs.
-    // It reports as `builds` does.
+    // The dependency graphs of `sr`, Cargo and Buck2 for each crate of crates.io, and the tests of 50 crates with two graphs.
+    // A graph that only Cargo has stops a release too.
     Check {
         name: "resolve",
         jobs: &[(

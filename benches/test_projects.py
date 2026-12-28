@@ -9,11 +9,12 @@ import unittest
 import zipfile
 from contextlib import redirect_stdout
 from datetime import date, timedelta
+from itertools import repeat
 from pathlib import Path
 
 from format import difference, layout, lost, reasons, spread, switch
 from migration import changed_files, policy_changes, same_errors
-from project_report import assigned, collect, label, report, verdict
+from project_report import EXCEPTIONS, assigned, collect, judged, label, losses, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
 from projects import batches
 from results import main as publish
@@ -141,6 +142,25 @@ class Projects(unittest.TestCase):
             verdict(row, items, ("built",), entries, today)
             self.assertEqual((row["failed"], row["unavailable"]), (failed, unavailable))
 
+    def test_losses(self):
+        """A release stops for a build or a passed test that only Cargo has. A test that `sr` leaves out in silence is such a loss.
+        A test that fails under Cargo too is none, and a killed tool gives no verdict. An exception excuses only what it names."""
+        both = {"cargo": "works", "sr": "works"}
+        only = {"stage": "tests", "error": "", "cargo": ["io::left_out passed", "red passed", "old failed"], "sr": ["red failed", "old passed"]}
+        unstable = {"stage": "flaky tests", "error": "", "cargo": [], "sr": ["net failed"]}
+        for row, lost in (({"cargo": "works", "sr": "fails"}, ["the build"]), ({"cargo": "works", "sr": "timeout"}, ["the build"]),
+                          ({"cargo": "works", "sr": "unavailable"}, []), ({"cargo": "fails", "sr": "fails"}, []), ({}, []),
+                          (both | {"tests": {"cargo": {}}}, ["each test"]), (both | {"tests": both, "issues": [unstable]}, []),
+                          (both | {"tests": both, "issues": [only]}, ["io::left_out", "red"])):
+            self.assertEqual(losses({"issues": []} | row), lost, row)
+        day = date(2027, 1, 31)
+        entries = [{"project": "o/r", "loses": [loss], "cause": f"{loss}:", "until": day} for loss in ("io::*", "red")]
+        entries += [entries[0] | {"project": "o/other", "loses": ["*"]}]
+        failed = {"failed": {"github:o/r 0a": "why"}, "known": {}}
+        known = {"failed": {}, "known": {"github:o/r 0a": "io::*: Ends 2027-01-31. red: Ends 2027-01-31."}}
+        for lost, today, result in ((["io::left_out", "red"], day, known), (["red", "new"], day, failed), (["red"], day + timedelta(1), failed)):
+            self.assertEqual(judged([("github:o/r 0a", lost, "why")], entries, today), result)
+
     def test_build_judge(self):
         """Cargo excuses a failed build of `sr` only with the same errors. A full disk stopped Cargo too, which hid `SR5011`."""
         def error(stage, message, code=""):
@@ -184,7 +204,7 @@ class Projects(unittest.TestCase):
             self.assertEqual(collect({"projects": []}, [job], root, root / "out")["missing"], ["b 2.0.0"])
 
     def test_build_signal(self):
-        """The summary must separate a Subrosa failure from an unavailable baseline."""
+        """The summary must separate a Subrosa failure from an unavailable baseline. Each one alone stops a release."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan = selection("build")
@@ -195,11 +215,14 @@ class Projects(unittest.TestCase):
             second = {"project": "b 2.0.0", "cargo": "timeout", "sr": "works", "unavailable": True,
                       "issues": [{"stage": "cargo", "error": "deadline"}]}
             (part / "rows.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(second))
-            with redirect_stdout(None), self.assertRaisesRegex(ValueError, "Incomplete comparison"):
+            with redirect_stdout(None), self.assertRaisesRegex(ValueError, r"exceptions\.toml:\na 1\.0\.0 · sr · compiler error$"):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertEqual((summary["complete"], summary["findings"], summary["cargo_only"]), (False, 2, 1))
             self.assertEqual(summary["results"]["build-linux-x64"]["unavailable"], ["b 2.0.0"])
+            (part / "rows.jsonl").write_text(json.dumps(second))
+            with redirect_stdout(None), self.assertRaisesRegex(ValueError, "Incomplete comparison"):
+                report(plan, root, root / "out")
 
     def test_channels(self):
         """Each toolchain file counts. A CI action can have the same name, and its directory is no toolchain file (iri-string 0.7.16)."""
@@ -272,7 +295,7 @@ error: 1 target failed:
         lost = {"stage": "tests", "error": "Only cargo: tests::add passed (1)", "cargo": ["tests::add passed"], "sr": []}
         whole = [("ui", "failed") if name.endswith("one.rs") else (name, end) for name, end in cases]
         def run(*_, merged=False, **__):
-            return 0, log if merged else stream(next(answers)), ""
+            return 0, next(logs) if merged else stream(next(answers)), ""
 
         with tempfile.TemporaryDirectory() as tree:
             (Path(tree) / "fixture").mkdir()
@@ -280,14 +303,18 @@ error: 1 target failed:
             (Path(tree) / "Cargo.toml").write_text('[[test]]\nname = "ui"\n[[test]]\nname = "demo"\nharness = false\n')
             tools = ["cargo", Path(tree)], ["sr", tree]
             for runs, issues in (([whole], []), ([cases], []), ([red, cases], [flaky]), ([red, cases[1:], red], [lost, flaky])):
-                answers, row = iter(runs), {"issues": []}
+                logs, answers, row = repeat(log), iter(runs), {"issues": []}
                 compare_tests(row, *tools, run)
                 self.assertEqual(row["issues"], issues)
             theirs = {"passed": 5, "failed": 1, "ignored": 1}
-            self.assertEqual(row["tests"], {"cargo": theirs, "sr": {"passed": 4, "failed": 2, "ignored": 1}})
-            with self.assertRaises(StopIteration):  # `sr` gives no result, as after its time limit.
-                compare_tests(row, *tools, run)
-            self.assertEqual(row["tests"], {"cargo": theirs})
+            both = {"cargo": theirs, "sr": {"passed": 4, "failed": 2, "ignored": 1}}
+            self.assertEqual(row["tests"], both)
+            # A tool gives no result, as after its time limit: `sr`, or Cargo in a repeat, which takes nothing from `sr`.
+            for logs, runs, tests in ((repeat(log), [], {"cargo": theirs}), (iter([log]), [red], both)):
+                answers = iter(runs)
+                with self.assertRaises(StopIteration):
+                    compare_tests(row, *tools, run)
+                self.assertEqual(row["tests"], tests)
         with self.assertRaisesRegex(RuntimeError, r"cargo does not compile the tests\. error: no `x`$"):
             cargo_tests("error: no `x`\n", set())
         # An error of the compiler has another form than one of `sr`. A failed build script is no failed crate.
@@ -330,6 +357,7 @@ error: 1 target failed:
                 "buck2": {"works": 2, "needsRule": 1, "fails": 1, "unusedInLock": 0}})
             self.assertEqual(summary["counts"], {"same": 1, "fewerCopies": 1, "onlyOther": 1, "neither": 1})
             self.assertEqual((summary["noDependencies"], summary["against"]["cargo"]["olderLine"]), (1, 1))
+            self.assertEqual(summary["failed"], {"b 2.0.0": "conflict"})
             self.assertEqual({group: count for group, count in summary["popular"]["buck2"].items() if count}, {"onlySr": 1})
             self.assertEqual([(d["crate"], d["against"], d["group"], d["reason"]) for d in summary["differences"]], [
                 ("syn", "buck2", "onlySr", "no `=0.0.0-needs-a-rule`"), ("syn", "cargo", "fewerCopies", "Only cargo: dep 2.0.0"),

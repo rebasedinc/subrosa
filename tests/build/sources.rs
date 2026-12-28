@@ -3801,7 +3801,7 @@ fn a_dependency_build_script_writes_no_other_package_of_its_tree() {
 /// Runtime below `~/.cache` so, and names that directory to the linker also when its write there failed. The home of the
 /// user stays as it was, and the output holds the cache. So another checkout runs no script, although the script used the
 /// network, and `sr store verify` passes. A file of the home that the script read is an input, also when it read it
-/// through its own home.
+/// through its own home. As with Cargo, no `cargo:warning` of a git package reaches the user.
 ///
 /// Catches a refused write that the script ignores, so a later step fails with no cause. Catches a result that serves one
 /// checkout, a cache in the home, and an edit of the settings that no run takes. Oracle: the fixture by hand. The
@@ -3821,6 +3821,7 @@ fn main() {
     let made = fs::create_dir_all(&cache).map_or_else(|_| env::var_os("OUT_DIR").unwrap().into(), |()| cache.clone());
     fs::write(made.join("word.txt"), word).unwrap();
     println!("cargo:rustc-env=WORD={}", cache.join("word.txt").display());
+    println!("cargo:warning=the cache is new");
 }
 "#;
     let lib = "pub const WORD: &str = include_str!(env!(\"WORD\"));\n";

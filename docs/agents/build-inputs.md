@@ -28,6 +28,7 @@ Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](
 Programs and the build scripts of the workspace can write elsewhere. Treat their output as data.
 The build script of a registry or git package writes only its package, `OUT_DIR` and its temporary directory.
 When it keeps a cache below `HOME`, it gets a `HOME` of its own in the store. That cache and each file that it downloads serve each checkout of the machine.
+As with Cargo, Subrosa shows no `cargo::warning` of such a script.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.

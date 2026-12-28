@@ -123,6 +123,8 @@ impl Exec<'_> {
                     }
                 }
                 Directive::Metadata(key, value) => said.found.metadata.push((key, part(value))),
+                // As with Cargo, the script of a registry or git package warns only its author, who can change it.
+                Directive::Warning(_) if self.others(index) => {}
                 Directive::Warning(message) => said.warnings.push(self.warning(index, &message)),
                 Directive::Error(message) => errors.push(message),
                 Directive::Changed(path) => said.changed.push(path),

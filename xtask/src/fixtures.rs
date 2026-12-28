@@ -19,7 +19,7 @@ use std::{
     process::Command,
 };
 
-use crate::run::{self, named, root, step, write};
+use crate::run::{self, clear, named, root, step, write};
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -128,9 +128,7 @@ pub(crate) fn name(index: usize) -> String {
 
 pub(crate) fn generate(shape: Shape, out: &Path) -> Result<(), String> {
     let members = plan(shape);
-    if out.exists() {
-        fs::remove_dir_all(out).map_err(named(&out))?;
-    }
+    clear(out)?;
     let mut root_manifest =
         String::from("[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n\n[workspace.package]\n");
     root_manifest
@@ -565,9 +563,7 @@ fn resolved_deps(json: &[u8]) -> Result<Vec<String>, String> {
 
 /// Copies the committed tree of `project` into `out/project`, which it returns, with a lockfile. `out` starts empty.
 pub(crate) fn export(project: &Path, out: &Path) -> Result<PathBuf, String> {
-    if out.exists() {
-        fs::remove_dir_all(out).map_err(named(&out))?;
-    }
+    clear(out)?;
     fs::create_dir_all(out).map_err(named(&out))?;
     // Copy the committed tree, not the working directory's build output.
     let archive = out.join("project.tar");

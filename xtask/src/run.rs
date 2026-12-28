@@ -4,7 +4,7 @@
 use std::{
     ffi::OsString,
     fmt::Display,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
     time::Instant,
@@ -35,6 +35,14 @@ pub(crate) fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Result<(
         fs::create_dir_all(parent).map_err(named(parent))?;
     }
     fs::write(path, bytes).map_err(named(path))
+}
+
+/// Removes the directory `path` and all that it holds, if it exists.
+pub(crate) fn clear(path: impl AsRef<Path>) -> Result<(), String> {
+    match fs::remove_dir_all(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(named(&path)(error)),
+        _ => Ok(()),
+    }
 }
 
 /// The workspace manifests that each routine gate builds. The root manifest comes first.

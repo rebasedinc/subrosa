@@ -27,7 +27,7 @@ use subrosa::{
 
 use crate::{
     compat, gate,
-    run::{commit, named, output, read, root, step, user_git, write},
+    run::{clear, commit, named, output, read, root, step, user_git, write},
 };
 
 /// The repository on GitHub.
@@ -293,9 +293,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 
     // A repeated CI run can hold other archives than the last start took.
     let dir = root().join("target/dist/archives");
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(named(&dir))?;
-    }
+    clear(&dir)?;
     step(
         "download the archives",
         gh().args(["run", "download", &ci, "--pattern", "archive-*", "--dir"])
@@ -538,9 +536,7 @@ fn passes() -> Result<BTreeMap<String, String>, String> {
 /// Downloads what each job of [`READ`] wrote to `target/dist/results`. Gives the run of the last one.
 fn results(jobs: &[Job]) -> Result<String, String> {
     let dir = root().join("target/dist/results");
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(named(&dir))?;
-    }
+    clear(&dir)?;
     let passes = passes()?;
     let mut last = String::new();
     for Job { name, .. } in jobs {
@@ -560,9 +556,7 @@ fn results(jobs: &[Job]) -> Result<String, String> {
 /// Writes `report.json` and the complete rows beside it, and prints each count beside that of the last release.
 fn report(archives: &Path, commit: &str, tag: &str, run: &str, checked: &str) -> Result<Vec<PathBuf>, String> {
     let dir = root().join("target/dist/report");
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(named(&dir))?;
-    }
+    clear(&dir)?;
     // The first release with such a file finds none in the last one.
     let last = api(
         "/releases?per_page=100",

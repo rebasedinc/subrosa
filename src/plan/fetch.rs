@@ -223,7 +223,7 @@ async fn components(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) ->
     let toolchain = project::toolchain(cx, root).await?;
     let mut count = toolchain::acquire(cx, (&selection, &toolchain), settings, &targets).await?;
     for (at, domain) in outline.domains.iter().enumerate().skip(1) {
-        if let Some(selection) = &*cx.get::<project::DomainCompiler>(&(root.clone(), at)).await? {
+        if let Some(selection) = &*cx.get::<project::NamedCompiler>(&(root.clone(), at)).await? {
             let toolchain = cx.get::<toolchain::Find>(selection).await?;
             targets.truncate(declared);
             targets.extend(domain.target.as_deref());

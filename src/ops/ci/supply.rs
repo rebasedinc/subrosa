@@ -502,7 +502,7 @@ async fn assess(
             0 => Some((*session.engine.get::<project::Selected>(runtime, root).await?).clone()),
             _ => {
                 let key = (root.clone(), domain);
-                (*session.engine.get::<project::DomainCompiler>(runtime, &key).await?).clone()
+                (*session.engine.get::<project::NamedCompiler>(runtime, &key).await?).clone()
             }
         };
         if let Some(selected) = &selected {

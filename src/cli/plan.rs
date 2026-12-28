@@ -218,7 +218,7 @@ pub(super) async fn plan(
             })?;
         for (item, path) in combined {
             if format == Format::Json {
-                super::emit(stdout, records::artifact(&item, &path, &wanted.profile).as_bytes());
+                super::emit(stdout, records::artifact(&item, &path).as_bytes());
             } else {
                 writeln!(stderr, "Built {}", path.display()).unwrap_or_default();
             }
@@ -1572,7 +1572,7 @@ fn finished(
         Format::Json => {
             for placed in run.placed.iter().flat_map(|placed| placed.iter()) {
                 for file in &placed.files {
-                    super::emit(stdout, records::artifact(placed, &file.path, profile).as_bytes());
+                    super::emit(stdout, records::artifact(placed, &file.path).as_bytes());
                 }
             }
             for asked in &report.asked {

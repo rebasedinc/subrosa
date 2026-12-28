@@ -1622,13 +1622,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 } else if &*field.name == "target" {
                     target = self.target_of(node, "target");
                 } else if &*field.name == "profile" {
-                    profile = self.read.string(node, "profile").map(str::to_owned);
-                    let unknown =
-                        |name: &&String| !BUILTIN_PROFILES.contains(&name.as_str()) && !self.declares("profile", name);
-                    if let Some(name) = profile.as_ref().filter(unknown) {
-                        let message = format!("profile `{name}` does not exist");
-                        self.read.push(self.read.error("SR1003", node.span, message, "profile"));
-                    }
+                    profile = self.profile_of(node);
                 } else if &*field.name == "members" {
                     members = self.patterns(node, false);
                 } else if let Some(table) = self.read.table(node, "deps") {
@@ -1646,6 +1640,17 @@ impl<'d, 'a> Cx<'d, 'a> {
             });
         }
         domains
+    }
+
+    /// The `profile` of a lock domain. SR1003 for a profile that does not exist.
+    fn profile_of(&mut self, node: &'d Node<'a>) -> Option<String> {
+        let name = self.read.string(node, "profile")?;
+        if BUILTIN_PROFILES.contains(&name) || self.declares("profile", name) {
+            return Some(name.to_owned());
+        }
+        let message = format!("profile `{name}` does not exist");
+        self.read.push(self.read.error("SR1003", node.span, message, "profile"));
+        None
     }
 
     /// A shared requirements table: `[workspace.deps]` or a domain's `deps`. An entry can also hold `features` and

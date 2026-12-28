@@ -60,7 +60,7 @@ impl Query for Lowered {
             let platform = toolchain::platform(cx, selection.clone(), target).await?;
             let toolchain = &platform.toolchain;
             let has = |capability: &str| (toolchain.capabilities.each()).any(|(name, has)| name == capability && has);
-            let profile = outline.domains[name].profile.as_deref().unwrap_or(&request.profile);
+            let profile = outline.named(name).1.unwrap_or(&request.profile);
             records.push(has("unused-externs-silent"));
             compilers.push(toolchain::lower::Compiler {
                 name,

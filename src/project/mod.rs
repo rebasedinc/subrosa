@@ -1800,27 +1800,26 @@ impl Query for Selected {
     }
 }
 
-/// The compiler that a lock domain names, with the record of its own lock. `None` for a domain that takes the compiler
-/// of the project.
+/// The compiler that a context names, with the record in the lock of its domain for a channel of Rust. `None` for a
+/// context that takes the compiler of the project. The context of a crate is its lock domain.
 #[derive(Debug)]
-pub struct DomainCompiler;
+pub struct NamedCompiler;
 
-impl Query for DomainCompiler {
-    const NAME: &'static str = "DomainCompiler";
+impl Query for NamedCompiler {
+    const NAME: &'static str = "NamedCompiler";
     type Key = (Root, usize);
     type Value = Option<toolchain::Selection>;
 
-    async fn compute(cx: &mut Cx<'_>, (root, domain): &(Root, usize)) -> Result<Self::Value, Failure> {
+    async fn compute(cx: &mut Cx<'_>, (root, context): &(Root, usize)) -> Result<Self::Value, Failure> {
         let outline = cx.get::<Load>(root).await?;
-        let named = &outline.domains[*domain];
-        let Some(channel) = &named.toolchain else {
+        let (Some(channel), _) = outline.named(*context) else {
             return Ok(None);
         };
-        let custom = outline.custom(*domain).cloned();
+        let custom = outline.custom(*context).cloned();
         let pin = match custom {
             Some(_) => None,
             None => {
-                let file = crate::resolve::file(*domain, &named.name);
+                let file = crate::resolve::file(*context, &outline.domains[*context].name);
                 crate::resolve::pinned(cx, root, &file, Some(channel)).await?
             }
         };
@@ -1928,7 +1927,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Executable>(),
     Kind::of::<Probe>(),
     Kind::of::<Selected>(),
-    Kind::of::<DomainCompiler>(),
+    Kind::of::<NamedCompiler>(),
     Kind::of::<crate::resolve::Stable>(),
     Kind::of::<toolchain::Find>(),
     Kind::of::<toolchain::inventory::Borrowed>(),
@@ -2846,10 +2845,16 @@ impl Outline {
         if self.domains[domain].root.is_some() { domain } else { 0 }
     }
 
-    /// The custom toolchain that `domain` names. `None` for a domain with a channel of Rust.
-    pub(crate) fn custom(&self, domain: usize) -> Option<&toolchain::Custom> {
-        let named = self.domains[domain].toolchain.as_ref()?;
-        let (_, custom) = self.settings.toolchains.iter().find(|(name, _)| name == named)?;
+    /// The toolchain and the profile that `context` names, each `None` for that of the request.
+    pub(crate) fn named(&self, context: usize) -> (Option<&String>, Option<&String>) {
+        let domain = &self.domains[context];
+        (domain.toolchain.as_ref(), domain.profile.as_ref())
+    }
+
+    /// The custom toolchain that `context` names. `None` for a context with a channel of Rust.
+    pub(crate) fn custom(&self, context: usize) -> Option<&toolchain::Custom> {
+        let (named, _) = self.named(context);
+        let (_, custom) = self.settings.toolchains.iter().find(|(name, _)| Some(name) == named)?;
         Some(custom)
     }
 

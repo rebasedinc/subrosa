@@ -877,7 +877,7 @@ async fn lock_toolchain(
     inputs: &mut Lock,
 ) -> Result<Option<Version>, Failure> {
     let selected = cx.get::<project::Selected>(root).await?;
-    let named = cx.get::<project::DomainCompiler>(&(root.clone(), domain)).await?;
+    let named = cx.get::<project::NamedCompiler>(&(root.clone(), domain)).await?;
     let selection = (*named).as_ref().unwrap_or(&selected);
     if domain == 0 {
         let sides = sides(read);

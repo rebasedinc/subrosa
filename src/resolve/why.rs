@@ -87,7 +87,7 @@ impl Query for Explained {
             return Ok(whys);
         }
         let selected = cx.get::<project::Selected>(root).await?;
-        let named = cx.get::<project::DomainCompiler>(&(root.clone(), *domain)).await?;
+        let named = cx.get::<project::NamedCompiler>(&(root.clone(), *domain)).await?;
         let default = bounded(&request, (*named).as_ref().unwrap_or(&selected).release());
         // Each version of the lock pinned gives the lock again, with the requirement of each edge.
         let (mut pinned, mut kept) = (Prefer::default(), Prefer::default());

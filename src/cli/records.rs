@@ -1218,7 +1218,7 @@ fn unit(w: &mut Writer, tested: &Tested) {
 
 /// `sr build`: the final file at `path` of a crate in `target/`, with the crate, its kind, its target, and
 /// the profile.
-pub(super) fn artifact(placed: &Placed, path: &Path, profile: &str) -> String {
+pub(super) fn artifact(placed: &Placed, path: &Path) -> String {
     record(|w| {
         w.key("type");
         w.string("artifact");
@@ -1231,7 +1231,7 @@ pub(super) fn artifact(placed: &Placed, path: &Path, profile: &str) -> String {
         w.key("target");
         w.string(&placed.triple);
         w.key("profile");
-        w.string(profile);
+        w.string(&placed.profile);
     })
 }
 

@@ -46,6 +46,8 @@ pub struct Placed {
     pub kind: CrateKind,
     /// The triple of its role.
     pub triple: String,
+    /// The profile that names the directory of its files.
+    pub(crate) profile: String,
     pub(crate) package: String,
     /// Its files.
     pub files: Vec<Final>,
@@ -129,6 +131,7 @@ impl Query for Materialized {
                 krate: names.text(u.krate).to_owned(),
                 kind: u.kind,
                 triple: names.text(u.triple).to_owned(),
+                profile: names.text(units.profile).to_owned(),
                 package: names.text(u.package).to_owned(),
                 shared: Vec::new(),
                 files: vec![Final {
@@ -209,6 +212,7 @@ impl Query for Materialized {
                     krate: names.text(u.krate).to_owned(),
                     kind: u.kind,
                     triple: names.text(u.triple).to_owned(),
+                    profile: profile.to_owned(),
                     package: names.text(u.package).to_owned(),
                     files: Vec::new(),
                     shared: Vec::new(),
@@ -612,6 +616,7 @@ persist!(Placed {
     krate,
     kind,
     triple,
+    profile,
     package,
     files,
     shared

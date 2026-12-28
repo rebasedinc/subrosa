@@ -24,7 +24,7 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DomainCompiler, Edition, Entry, Load, Package, Profile,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, Edition, Entry, Load, NamedCompiler, Package, Profile,
         ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous,
         display, inside, registry, undeclared, unreplaced,
     },
@@ -285,13 +285,13 @@ impl Request {
     }
 
     /// The selection of the compiler `name` of a plan of the request in the project at `root`, as [`Unit::compiler`]
-    /// names it: that of the lock domain, else that of the request.
+    /// names it: that of the context, else that of the request.
     ///
     /// # Errors
     ///
     /// The errors of [`Request::selection`], and of the record of the domain.
     pub(crate) async fn compiler(&self, cx: &mut Cx<'_>, root: &Root, name: usize) -> Result<Selection, Failure> {
-        match &*cx.get::<DomainCompiler>(&(root.clone(), name)).await? {
+        match &*cx.get::<NamedCompiler>(&(root.clone(), name)).await? {
             Some(selection) => Ok(selection.clone()),
             None => self.selection(cx, root).await,
         }
@@ -567,7 +567,7 @@ pub struct Unit {
     pub edition: Edition,
     /// Where it runs.
     pub role: Role,
-    /// The lock domain that names its compiler or its profile, or 0 for those of the request.
+    /// The context that names its compiler or its profile: its lock domain, or 0 for those of the request.
     pub compiler: usize,
     /// The triple of its role.
     pub triple: Sym,
@@ -1134,7 +1134,7 @@ impl Query for Plan {
                     let covered = (roots.0.iter().map(of))
                         .filter(|name| walk.compilers[name].profile.is_none())
                         .min();
-                    let requested = &walk.facts[Target::REQUESTED.facts].1.target;
+                    let requested = &walk.facts[walk.requested.facts].1.target;
                     let tables = (&outline.settings.targets[..], &profiles[..]);
                     let mut targets = Vec::with_capacity(walk.facts.len());
                     for (at, (name, facts)) in walk.facts.iter().enumerate() {
@@ -1464,7 +1464,7 @@ fn cfgs(cx: &Cx<'_>, profiles: &[Profile], name: &str) -> Result<Vec<Sym>, Failu
 #[derive(Clone)]
 struct Compiler {
     selection: Selection,
-    /// The profile that the domain names. None for that of the request.
+    /// The profile that the context names. None for that of the request.
     profile: Option<String>,
     /// The cfgs of its profile, which each crate of the target role compiles with.
     cfgs: Vec<Sym>,
@@ -1474,8 +1474,8 @@ struct Compiler {
     release: Version,
     /// Its `commit-date`, which rustversion reads. None in a first walk, and for a toolchain that gives none.
     date: Option<String>,
-    /// The index of the facts of its host. A domain that names a compiler which another domain loaded for the same profile
-    /// takes those of that one.
+    /// The index of the facts of its host. A context that names a compiler which another one loaded for the same
+    /// profile takes those of that one.
     host: usize,
 }
 
@@ -1550,11 +1550,11 @@ type PendingEdge = (usize, usize);
 /// A walk to the fixed point of features.
 struct Walk {
     root: Root,
-    /// Each compiler by the lock domain that names it, with that of the request at 0. The first node of a domain loads
-    /// its compiler ([`Walk::compiler`]).
+    /// Each compiler by the context that names it, with that of the request at 0. The first node of a context loads its
+    /// compiler ([`Walk::compiler`]).
     compilers: FastMap<usize, Compiler>,
     /// The `rust-version` of an MSRV context: each edge binds in its named solution, and each package
-    /// that the walk reaches must build with its compiler. A domain with its own compiler takes neither
+    /// that the walk reaches must build with its compiler. A context with its own compiler takes neither
     /// ([`Walk::bound`]).
     msrv: Option<Version>,
     /// The domain whose sets the walk gives ([`DomainFeatures`]). Such a walk loads no compiler of another domain.
@@ -1565,6 +1565,8 @@ struct Walk {
     /// The facts of the host and those of the requested target for the compiler of the request, then the others, each
     /// with its key in `compilers`. None in a first walk ([`Walk::first`]).
     facts: Vec<(usize, Value<Facts>)>,
+    /// The target of the request.
+    requested: Target,
     names: Arc<Names>,
     default: Sym,
     /// `[policy] unify-exempt`: third-party packages that take only what the request enables.
@@ -1680,6 +1682,7 @@ impl Walk {
             within: None,
             program: None,
             facts: Vec::new(),
+            requested: Target::REQUESTED,
             names: Arc::clone(cx.names()),
             default: cx.intern("default")?,
             exempt: outline.settings.unify_exempt.clone(),
@@ -1734,20 +1737,20 @@ impl Walk {
         Ok(walk)
     }
 
-    /// The index of the host facts of the compiler of `domain`. The first call for a domain loads its compiler
-    /// with these facts. A domain that names no compiler takes that of the request, and a first walk loads none.
-    async fn compiler(&mut self, cx: &mut Cx<'_>, domain: usize) -> Result<usize, Failure> {
-        if let Some(compiler) = self.compilers.get(&domain) {
+    /// The index of the host facts of the compiler of `context`. The first call for a context loads its compiler
+    /// with these facts. A context that names no compiler takes that of the request, and a first walk loads none.
+    async fn compiler(&mut self, cx: &mut Cx<'_>, context: usize) -> Result<usize, Failure> {
+        if let Some(compiler) = self.compilers.get(&context) {
             return Ok(compiler.host);
         }
         if self.facts.is_empty() {
             return Ok(Target::REQUESTED.host);
         }
-        let named = cx.get::<DomainCompiler>(&(self.root.clone(), domain)).await?;
+        let named = cx.get::<NamedCompiler>(&(self.root.clone(), context)).await?;
         let outline = cx.get::<Load>(&self.root).await?;
-        let profile = outline.domains[domain].profile.clone();
+        let profile = outline.named(context).1.cloned();
         if named.is_none() && profile.is_none() {
-            self.compilers.insert(domain, self.compilers[&0].clone());
+            self.compilers.insert(context, self.compilers[&0].clone());
             return Ok(Target::REQUESTED.host);
         }
         let selection = (*named).as_ref().unwrap_or_else(|| &self.compilers[&0].selection);
@@ -1756,14 +1759,14 @@ impl Walk {
         let known = (self.compilers.values()).find(|known| known.identity == identity && known.profile == profile);
         let host = known.map_or(self.facts.len(), |known| known.host);
         if host == self.facts.len() {
-            self.facts.push((domain, platform.host));
+            self.facts.push((context, platform.host));
         }
         let cfgs = match &profile {
             Some(name) => cfgs(cx, &outline.settings.profiles, name)?,
             None => self.compilers[&0].cfgs.clone(),
         };
         let compiler = Compiler::of(selection, (profile, cfgs), &platform.toolchain, host);
-        self.compilers.insert(domain, compiler);
+        self.compilers.insert(context, compiler);
         Ok(host)
     }
 
@@ -1774,27 +1777,33 @@ impl Walk {
         Ok(())
     }
 
-    /// The compiler of `domain`: its own, or that of the request.
-    fn compiler_of(&self, domain: usize) -> &Compiler {
-        (self.compilers.get(&domain)).unwrap_or_else(|| &self.compilers[&0])
+    /// The compiler of `context`: its own, or that of the request.
+    fn compiler_of(&self, context: usize) -> &Compiler {
+        (self.compilers.get(&context)).unwrap_or_else(|| &self.compilers[&0])
     }
 
-    /// `target` for the compiler of `domain`: the same role and triple.
+    /// `target` for the compiler of `domain`: the same role, and the triple of the domain, else that of `target`.
     async fn on(&mut self, cx: &mut Cx<'_>, domain: usize, target: Target) -> Result<Target, Failure> {
-        let host = self.compiler(cx, domain).await?;
-        let outline = cx.get::<Load>(&self.root).await?;
-        let own = outline.domains[domain].target.as_ref();
-        if let Some(triple) = own.filter(|_| target.role == Role::Target && !self.facts.is_empty()) {
-            declared(outline.targets(domain), triple)?;
-            return self.slot(cx, host, triple.clone()).await;
-        }
-        if host == target.host {
+        if self.facts.is_empty() {
             return Ok(target);
         }
-        if target.role == Role::Host {
-            return Ok(Target { host, ..target }.host());
+        let outline = cx.get::<Load>(&self.root).await?;
+        let own = (outline.domains[domain].target.as_ref()).filter(|_| target.role == Role::Target);
+        let triple = own.unwrap_or(&self.facts[target.facts].1.target).clone();
+        self.at(cx, domain, (target.role, triple)).await
+    }
+
+    /// The target `triple` of `role` for the compiler of `domain`.
+    async fn at(&mut self, cx: &mut Cx<'_>, domain: usize, (role, triple): (Role, String)) -> Result<Target, Failure> {
+        let host = self.compiler(cx, domain).await?;
+        if role == Role::Host {
+            return Ok(Target {
+                host,
+                ..Target::REQUESTED
+            }
+            .host());
         }
-        let triple = self.facts[target.facts].1.target.clone();
+        declared(cx.get::<Load>(&self.root).await?.targets(domain), &triple)?;
         self.slot(cx, host, triple).await
     }
 
@@ -1823,9 +1832,9 @@ impl Walk {
         })
     }
 
-    /// The `rust-version` of the MSRV context for `domain`. None for a domain with its own compiler.
-    fn bound(&self, domain: usize) -> Option<&Version> {
-        (self.msrv.as_ref()).filter(|_| self.compiler_of(domain).identity == self.compilers[&0].identity)
+    /// The `rust-version` of the MSRV context for `context`. None for a context with its own compiler.
+    fn bound(&self, context: usize) -> Option<&Version> {
+        (self.msrv.as_ref()).filter(|_| self.compiler_of(context).identity == self.compilers[&0].identity)
     }
 
     /// Loads the tool root from its verified source and follows only the dependencies of its own solution.
@@ -1950,7 +1959,7 @@ impl Walk {
         };
         self.solved.insert(0, Solved::new(lock, request));
         let default = [(self.default, Cause::Request)];
-        let roots = (self.start((at, Target::REQUESTED), &[selected], &default), Vec::new());
+        let roots = (self.start((at, self.requested), &[selected], &default), Vec::new());
         let dir = self.names.read().text(self.pkgs[at].dir).to_owned();
         let (base, top) = match &source {
             Source::Path(_) => (Arc::clone(&self.root.dir), None),
@@ -1983,7 +1992,7 @@ impl Walk {
         defaults: Option<&[String]>,
     ) -> Result<(), Failure> {
         self.within = Some(domain);
-        let requested = self.on(cx, domain, Target::REQUESTED).await?;
+        let requested = self.on(cx, domain, self.requested).await?;
         let packages: Vec<usize> = match defaults {
             Some(names) => (names.iter())
                 .filter_map(|name| self.members.get(&self.names.read().get(name.as_bytes())?).copied())
@@ -2042,7 +2051,7 @@ impl Walk {
             if self.msrv.is_some() {
                 self.compilers.insert(domain, self.compilers[&0].clone());
             }
-            let requested = self.on(cx, domain, Target::REQUESTED).await?;
+            let requested = self.on(cx, domain, self.requested).await?;
             // The plan of `sr test` checks each test that a `ui` crate replaces, and holds no test harness of a crate
             // whose each test a `ui` crate replaces.
             let whole = match request.tests {
@@ -2421,15 +2430,14 @@ impl Walk {
         }
     }
 
-    /// SR4020 when `package`, a member or a path package that an MSRV context reaches in `domain`, states a
+    /// SR4020 when `package`, a member or a path package that an MSRV context reaches in `context`, states a
     /// `rust-version` above the compiler of the context. Its users would build it with that compiler.
-    fn minimum(&mut self, domain: usize, package: usize) {
-        let needs = self.pkgs[package]
-            .package
-            .rust_version
-            .as_deref()
+    fn minimum(&mut self, context: usize, package: usize) {
+        let pkg = &self.pkgs[package];
+        let needs = (pkg.package.rust_version.as_deref())
+            .filter(|_| matches!(pkg.place, Place::Member | Place::Path))
             .and_then(resolve::release);
-        let (Some(bound), Some(needs)) = (self.bound(domain), needs) else {
+        let (Some(bound), Some(needs)) = (self.bound(context), needs) else {
             return;
         };
         if needs > *bound {
@@ -2801,9 +2809,7 @@ impl Walk {
             return Ok(());
         }
         self.compiler(cx, domain).await?;
-        if matches!(self.pkgs[target].place, Place::Member | Place::Path) {
-            self.minimum(domain, target);
-        }
+        self.minimum(domain, target);
         // External packages declare their `cfg` lists in manifests or build scripts. Runs check build-script
         // declarations.
         if matches!(dep.target, DepTarget::External(_)) && self.pkgs[target].build.is_none() {
@@ -2855,7 +2861,7 @@ impl Walk {
             self.activate(to, (lib, false));
             destinations[0] = Some(to);
             if mirror && enabled {
-                let requested = self.on(cx, domain, Target::REQUESTED).await?;
+                let requested = self.on(cx, domain, self.requested).await?;
                 destinations[2] = Some(self.node((target, requested, dev, domain)));
             }
             mirrored = destinations[2].map(|mirror| (mirror, enables));
@@ -2969,24 +2975,22 @@ impl Walk {
         let selected = self.select(package, own, artifact)?;
         let member = pkg.domain;
         let domain = member.unwrap_or(self.nodes[node].domain);
-        let host = self.compiler(cx, domain).await?;
         let outline = cx.get::<Load>(&self.root).await?;
         let target = match artifact.target {
             // A member takes the target of its domain, also when a build script reads it.
             None if member.is_some_and(|domain| outline.domains[domain].target.is_some()) => {
-                self.on(cx, domain, Target::REQUESTED).await?
+                self.on(cx, domain, self.requested).await?
             }
             None => self.on(cx, domain, consumer).await?,
             Some(name) if cx.names().read().text(name) == "host" => self.on(cx, domain, consumer.host()).await?,
             // `target`, of a `Cargo.toml` or an index line, names the target of the build for a build dependency.
             Some(name) if cx.names().read().text(name) == "target" => {
-                let target = if build { Target::REQUESTED } else { consumer };
+                let target = if build { self.requested } else { consumer };
                 self.on(cx, domain, target).await?
             }
             Some(name) => {
                 let triple = cx.names().read().text(name).to_owned();
-                declared(outline.targets(domain), &triple)?;
-                self.slot(cx, host, triple).await?
+                self.at(cx, domain, (Role::Target, triple)).await?
             }
         };
         let given = distinct(&mut self.given, given).index();

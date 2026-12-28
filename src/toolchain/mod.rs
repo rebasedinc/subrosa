@@ -927,11 +927,10 @@ pub(crate) async fn compiler_libraries(cx: &mut Cx<'_>, sysroot: &Path) -> Resul
 /// The digest of each file and directory of `dir` whose name `takes` accepts, by name and content. `None` with none.
 async fn files(cx: &mut Cx<'_>, dir: PathBuf, takes: impl Fn(&str) -> bool) -> Result<Option<B3>, Failure> {
     let entries = cx.get::<DirEntries>(&dir).await?;
+    let taken = || (entries.iter().flatten()).filter(|entry| takes(&entry.name.to_string_lossy()));
+    cx.digest_ahead(taken().map(|entry| dir.join(entry.name))).await;
     let (mut e, mut found) = (Encoder::new(Domain::Fingerprint), false);
-    for entry in entries.iter().flatten() {
-        if !takes(&entry.name.to_string_lossy()) {
-            continue;
-        }
+    for entry in taken() {
         let path = dir.join(entry.name);
         let digest = match followed(cx, &dir, entry).await? {
             EntryKind::Dir => *cx.get::<Tree>(&(path, true)).await?,

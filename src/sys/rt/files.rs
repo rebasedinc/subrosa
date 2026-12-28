@@ -140,9 +140,14 @@ impl Context {
         digest
     }
 
-    /// Prime the command's digest cache for a fresh checkout. The reader checks the stamp again in input order.
-    /// Leave large files to their shared notes. A failed prefetch supplies no value or error to a later read.
-    pub(crate) async fn digest_ahead(&self, paths: impl Iterator<Item = PathBuf>, noted: u64) {
+    /// Prime the command's digest cache with `paths`, which the caller reads next. The reader checks the stamp again in
+    /// input order. A file of at least `noted` bytes takes its digest from `notes` or adds it ([`fs::noted`]). A failed
+    /// prefetch supplies no value or error to a later read.
+    pub(crate) async fn digest_ahead(
+        &self,
+        paths: impl Iterator<Item = PathBuf>,
+        (notes, noted): (Option<PathBuf>, u64),
+    ) {
         let mut files = paths.take(super::STAT_INPUT_BATCH).peekable();
         while files.peek().is_some() {
             let count = files
@@ -162,6 +167,7 @@ impl Context {
             }
             let per_job = jobs.len().div_ceil(WORKERS);
             let digests = self.digests.clone();
+            let notes = notes.clone();
             let mark = fs::changes_from();
             let batch = self
                 .start_batch("digest", per_job, &mut jobs.into_iter(), move |(path, _space)| {
@@ -169,9 +175,11 @@ impl Context {
                         kind: fs::EntryKind::File,
                         tuple,
                     }) = fs::metadata(&path)
-                        && tuple.2 < noted
                         && tuple.3.max(tuple.4) < mark
-                        && let Ok(digest) = fs::digest(&path)
+                        && let Ok(digest) = match &notes {
+                            Some(notes) if tuple.2 >= noted => fs::noted(&path, notes, tuple),
+                            _ => fs::digest(&path),
+                        }
                         && fs::metadata(&path).is_ok_and(|after| after.tuple == tuple)
                     {
                         digests.lock().insert(path, (tuple, digest));

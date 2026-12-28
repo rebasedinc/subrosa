@@ -795,9 +795,11 @@ fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
 /// channel manifest, it depends on the libraries of the compiler too. So the next build compiles with a changed file, and
 /// takes its earlier result when the earlier bytes come back. The run of a build script depends on the library of its
 /// target, which a probe can read. `x.py build` writes a sysroot again in place and often keeps `rustc`. A repair of a
-/// sysroot of rustup keeps `rustc` and the manifest. Catches a key with no library: the build then passes with a crate of
-/// the old library, and a script keeps its old answer. Oracle: rustc, which refuses the crate and the probe when the
-/// library has no item `one`, and the three units of the package: its script, the run of the script, and its library.
+/// sysroot of rustup keeps `rustc` and the manifest. rustup can add `rustc-dev` and `llvm-tools` later. They put files
+/// beside the library of the host that no compile reads, so nothing compiles again. Catches a key with no library: the
+/// build then passes with a crate of the old library, and a script keeps its old answer. Catches also a key with a file
+/// of another component. Oracle: rustc, which refuses the crate and the probe when the library has no item `one`, the
+/// three units of the package (its script, the run of the script, and its library), and the file lists of rustup.
 #[test]
 fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
     let scratch = Scratch::new("borrowed-library");
@@ -836,6 +838,16 @@ fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
             fs::write(file, manifest.to_string()).unwrap();
             assert_eq!(summary(&build()), "profile=dev · 3 compiled, 0 reused\n", "{manifest}");
         }
+    }
+    for (component, file) in [
+        ("rustc-dev", "librustc_span-0.rmeta"),
+        ("llvm-tools-preview", "libLLVM.so.0"),
+    ] {
+        let file = format!("lib/rustlib/{host}/lib/{file}");
+        fs::write(linked.join(&file), component).unwrap();
+        let manifest = linked.join(format!("lib/rustlib/manifest-{component}-{host}"));
+        fs::write(manifest, format!("file:{file}\n")).unwrap();
+        assert_eq!(summary(&build()), "profile=dev · 0 compiled, 3 reused\n", "{component}");
     }
 }
 

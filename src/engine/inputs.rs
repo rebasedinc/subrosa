@@ -1748,6 +1748,14 @@ async fn probing(runtime: &rt::Context, store: &Path, (program, args): (&Path, &
 }
 
 impl Cx<'_> {
+    /// Reads at once each of `files` that this run did not read, for the reader that takes their digests in order.
+    pub(crate) async fn digest_ahead(&mut self, files: impl Iterator<Item = PathBuf>) {
+        let notes = (self.engine.shared.as_ref()).map(|store| store.join(fs::DIGEST_NOTES));
+        let unread = files
+            .filter(|path| self.engine.unread::<Digest>(path) && self.engine.current::<FileDigest>(path).is_none());
+        self.runtime.digest_ahead(unread, (notes, NOTED)).await;
+    }
+
     /// Prepare missing stamps for one batch of saved paths. The reader still records each input in order.
     pub(crate) async fn stat_observed(
         &mut self,
@@ -1756,17 +1764,11 @@ impl Cx<'_> {
     ) {
         use crate::store::Look;
 
-        // A new checkout has no saved state, so no source has a stamp. Planning can already supply the crate root.
+        // A new checkout has no saved state, so no source has a stamp.
         if self.engine.stored.is_none() {
-            let files = paths.iter().filter_map(|(name, look)| {
-                if *look != Look::Content || Path::new(name).is_absolute() {
-                    return None;
-                }
-                let path = resolve(name);
-                (self.engine.unread::<Digest>(&path) && self.engine.current::<FileDigest>(&path).is_none())
-                    .then_some(path)
-            });
-            self.runtime.digest_ahead(files, NOTED).await;
+            let sources =
+                (paths.iter()).filter(|(name, look)| *look == Look::Content && !Path::new(name).is_absolute());
+            self.digest_ahead(sources.map(|(name, _)| resolve(name))).await;
         }
         if self.engine.revision == 1 || paths.len() <= rt::BATCH {
             return;

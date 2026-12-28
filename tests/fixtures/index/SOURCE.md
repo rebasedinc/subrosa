@@ -4,7 +4,7 @@
 `cargo run --release --locked -- fixtures ../../tests/fixtures/index/lines.jsonl ../../tests/fixtures/index/cargo.jsonl`.
 Expected values come only from `IndexPackage` of `cargo-util-schemas`, at the commit of the pinned Cargo.
 
-- Oracle: `cargo-util-schemas` 0.16.0 at rust-lang/cargo `3960fa69bb617e3d93c4ddc087c1b32bf12ad907`, the cargo of
+- Oracle: `cargo-util-schemas` 0.18.0 at rust-lang/cargo `39eba940bf913a566c4763c836cbe24b9f975200`, the cargo of
   `rust-toolchain.toml`.
 - Lines 1 to 25: real lines of the sparse index of crates.io, read 2026-10-17, from the files of cc, clap, getrandom,
   libc, openssl-sys, rand, reqwest, ring, serde, time, tokio, and wasm-bindgen. Each line adds a field, a kind of

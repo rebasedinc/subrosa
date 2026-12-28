@@ -62,7 +62,7 @@ fn a_file_that_cargo_keeps_gives_whole_lines() {
 
 /// Contract: `config.json` parsing matches Cargo `RegistryConfig`. Archive URLs from `dl` match Cargo
 /// `crate_url`. Oracle: `RegistryConfig` of `cargo-util-schemas` (serde, kebab-case, `auth-required` with a default)
-/// and `crate_url` of `cargo-util`, both at the pinned Cargo `3960fa69b`, read by hand. Catches missing defaults,
+/// and `crate_url` of `cargo-util`, both at the pinned Cargo `39eba940b`, read by hand. Catches missing defaults,
 /// differing `null` acceptance, duplicate fields, and trailing bytes. Catches lost template markers and incorrect
 /// prefix case.
 #[test]

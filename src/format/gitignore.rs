@@ -45,7 +45,7 @@ fn set(holds: impl Fn(u8) -> bool) -> Set {
 
 impl Pattern {
     /// Reads one line of a `.gitignore`. `None` for a line that matches no path: a blank line, a comment, and a line with
-    /// an empty name, `.` or `..`, which no path holds. The line `/` names the directory of the list ([`takes`]).
+    /// an empty name, `.` or `..`, which no path holds. The lines `/` and `//` name the directory of the list ([`takes`]).
     ///
     /// # Errors
     ///
@@ -135,7 +135,7 @@ pub fn takes(patterns: &[Pattern], path: &str, dir: bool) -> Option<bool> {
 #[must_use]
 pub fn given_back(line: &str) -> Vec<String> {
     let line = trimmed(line);
-    let name = line.strip_suffix('/').unwrap_or(line);
+    let name = line.trim_end_matches('/');
     let place = if name.is_empty() || name.contains('/') {
         ""
     } else {

@@ -245,10 +245,10 @@ const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
 
 // The calls that this library makes and does not take the place of.
 #[cfg_attr(target_os = "linux", link(name = "c"))]
-#[cfg_attr(all(target_os = "linux", not(subrosa_musl)), link(name = "dl"))]
 #[cfg_attr(target_os = "macos", link(name = "System"))]
 unsafe extern "C" {
     fn abort() -> !;
+    #[cfg(target_os = "macos")]
     fn dlclose(handle: *mut c_void) -> c_int;
     fn getpid() -> c_int;
     fn mmap(address: *mut c_void, len: usize, protection: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
@@ -5216,6 +5216,21 @@ unsafe extern "C" fn loading(name: *const c_char, flags: c_int) -> *const c_void
         }
     }
     open as *const c_void
+}
+
+/// The next `dlclose`. Before glibc 2.34 it is in `libdl.so.2`, which only a process that calls `dlopen` needs.
+#[cfg(target_os = "linux")]
+unsafe fn dlclose(handle: *mut c_void) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `dlclose`, and the caller keeps its contract.
+    unsafe {
+        call(
+            &NEXT,
+            c"dlclose",
+            -1,
+            |next: unsafe extern "C" fn(*mut c_void) -> c_int| next(handle),
+        )
+    }
 }
 
 /// The `dlopen` of a process that has none: it loads nothing.

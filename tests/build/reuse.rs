@@ -3114,6 +3114,50 @@ fn own_machine_the_next_command_removes_the_records_of_a_killed_one() {
     assert_eq!(stays, [false, false]);
 }
 
+/// Contract: a program finds three entries more in its memory map than with no tracer: the code of the tracer, its data,
+/// and its record. Catches a library that only the tracer needs, and each segment more. A test of `sharded-slab` reads
+/// its map before and after a change of its heap. With ten entries more, the text of the map took a larger buffer from
+/// that heap, so the test passed under Cargo alone. Oracle: the map of the same program with no `sr` (`proc_pid_maps(5)`).
+/// The space that the loader keeps between two segments has no access.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tracer_adds_three_entries_to_the_memory_map_of_a_program() {
+    let case = r#"
+#[test] fn maps() {
+    std::fs::write("maps", std::fs::read("/proc/self/maps").unwrap()).unwrap();
+    std::fs::write("program", std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+}
+"#;
+    let scratch = reuse_cases("tracer-maps", case);
+    let dir = scratch.0.join("util");
+    // The files that the program maps: those of the tracer, and each other one.
+    let files = || {
+        let maps = fs::read_to_string(dir.join("maps")).unwrap();
+        let entries = maps.lines().filter(|line| line.contains('/') && !line.contains("---p"));
+        let mut names = Vec::from_iter(entries.map(|line| match line.contains(".records/") {
+            true => "the record",
+            false => line.rsplit('/').next().unwrap(),
+        }));
+        names.sort_unstable();
+        (names.into_iter().map(str::to_owned))
+            .partition::<Vec<_>, _>(|name| ["libsr_tracer.so", "the record"].contains(&name.as_str()))
+    };
+    let output = scratch.sr(&["test"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (tracer, others) = files();
+    let program = fs::read_to_string(dir.join("program")).unwrap();
+    let plain = Command::new(program).current_dir(&dir).output().unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    // An `sr` that runs this test traces the plain run too, so only the other files compare.
+    assert_eq!(others, files().1);
+    assert_eq!(tracer, ["libsr_tracer.so", "libsr_tracer.so", "the record"]);
+}
+
 /// The workspace of a test of the cost of reuse: the crate `cases` of the package `util` holds `cases`.
 fn reuse_cases(name: &str, cases: &str) -> Scratch {
     let scratch = Scratch::new(name);

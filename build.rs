@@ -59,9 +59,6 @@ const LIBC: [(&str, &[&str]); 5] = [
     ("GLIBC_2.16", &["getauxval"]),
 ];
 
-/// Each symbol of `libdl.so.2` that the Linux tracer imports, by its version on x86_64.
-const LIBDL: [(&str, &[&str]); 1] = [("GLIBC_2.2.5", &["dlclose"])];
-
 /// The variable that names the directory of the linker reports. Only a release build sets it.
 const LINKS: &str = "SUBROSA_LINKS";
 
@@ -185,18 +182,25 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
                     .flat_map(|(_, names)| names.iter().copied())
                     .filter(|&name| name != "__register_atfork")
                     .collect();
-                symbols.extend(["pthread_atfork", "dlclose"]);
+                symbols.push("pthread_atfork");
                 stub(&lld, &stubs, ("libc.so", "libc"), &[("", &symbols)], aarch64)?;
             } else {
                 // glibc calls this initializer before the executable's preinit array and other libraries.
                 compile.args(["-C", "link-arg=-zinitfirst"]);
                 stub(&lld, &stubs, ("libc.so.6", "libc"), &LIBC, aarch64)?;
-                stub(&lld, &stubs, ("libdl.so.2", "libdl"), &LIBDL, aarch64)?;
             }
             let mut search = OsString::from("native=");
             search.push(&stubs);
+            // Each process of a run loads this library and finds it in its own memory map. So the library needs only the C
+            // library, and has two segments: its code, and its data.
             compile
-                .args(["-C", "linker-flavor=ld.lld", "-C", "link-arg=-zdefs", "-L"])
+                .args([
+                    "-C",
+                    "linker-flavor=ld.lld",
+                    "-C",
+                    "link-args=-zdefs -znorelro --no-rosegment",
+                    "-L",
+                ])
                 .arg(search);
         }
     }

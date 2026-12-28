@@ -1461,6 +1461,8 @@ fn a_store_from_an_archive_with_whole_seconds_links_no_program() {
     };
     // The `tar` of macOS and of Windows gives this form another name.
     let form = if cfg!(target_os = "linux") { "gnu" } else { "gnutar" };
+    // The flush of the last build removes its mark after that build ends. `tar` fails when a file goes while it reads.
+    super::flushed::flushed(&scratch.0.join("store"));
     tar(&["--format", form, "-cf", "store.tar", "store"]);
     for dir in ["store", "target"] {
         fs::remove_dir_all(scratch.0.join(dir)).unwrap();

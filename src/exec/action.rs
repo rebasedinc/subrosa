@@ -2056,14 +2056,19 @@ impl Exec<'_> {
     }
 
     /// Whether the compile of action `index`, whose trace is `trace`, binds its result to this workspace: it can
-    /// ([`Exec::bound`]), and a proc macro learned where it runs ([`trace::Asked`]), or it read a file below the root
-    /// that neither its dep-info nor an argument of the linker names, and that is no source of its libraries
-    /// (`undeclared`), or no trace shows what it learned.
+    /// ([`Exec::bound`]), and a proc macro learned where it runs ([`trace::Asked`]) or read a variable that names a path
+    /// of the worktree ([`UnkeyedEnv::paths`]), or it read a file below the root that neither its dep-info nor an argument
+    /// of the linker names, and that is no source of its libraries (`undeclared`), or no trace shows what it learned. Each
+    /// other variable that it read by its name is an input, so `clap`, which reads the name of the package, binds nothing.
     /// rustc asks for its working directory and its environment itself, and dep-info states the spelling of each file that
-    /// rustc read. No record states the spelling of a read of a proc macro: an absolute name of one worktree reads that
-    /// file in each other one.
+    /// rustc read. No record states the spelling of a read of a proc macro: an absolute name of one worktree reads that file
+    /// in each other one.
     pub(super) fn binds(&self, index: usize, trace: Option<&trace::Trace>, undeclared: bool) -> bool {
-        self.bound(index) && (undeclared || trace.is_none_or(|trace| trace.asked.loaded))
+        let placed = |trace: &trace::Trace| {
+            let read = |path: &str| (trace.asked_by_code.keys()).any(|name| process::same_variable(name, path));
+            trace.asked.loaded || self.unkeyed_env(index).paths.iter().any(|(path, _)| read(path))
+        };
+        self.bound(index) && (undeclared || trace.is_none_or(placed))
     }
 
     /// The library that the compile of action `index` loads as the code of its toolchain: a backend of a distribution
@@ -3780,7 +3785,7 @@ impl Exec<'_> {
         // proc macro that asks.
         let placed = placed
             && !(self.lowering.runs_clippy(self.lowering.unit(index).0)
-                && trace.as_ref().is_some_and(|trace| !trace.asked.loaded));
+                && (trace.as_ref()).is_some_and(|trace| !(trace.asked.loaded || trace.asked.named)));
         let purity = match placed || !fixed.is_empty() || self.binds(index, trace.as_ref(), undeclared) {
             true => purity.in_workspace(),
             false => purity,

@@ -4798,7 +4798,6 @@ fn read_variable(name: *const c_char, at: usize) {
         // SAFETY: the name ends with a NUL byte.
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
         name_event(if late(at) { b'e' } else { b'E' }, name);
-        asked(false, at);
         if tracing().is_some_and(|state| lacks(state, name)) {
             stop();
         }
@@ -4899,8 +4898,8 @@ impl Code {
 /// later, and a hook needs no look at the code.
 static LOADS: AtomicBool = AtomicBool::new(false);
 
-/// The image asked for a variable, or for where it runs when `place` holds, in a call that returns to `at`. A process that
-/// is not the image marks nothing (see [`own`]).
+/// The image asked for its whole environment, or for where it runs when `place` holds, in a call that returns to `at`. A
+/// process that is not the image marks nothing (see [`own`]).
 fn asked(place: bool, at: usize) {
     let later = late(at);
     if (place || later) && tracing().is_some_and(own) {

@@ -748,10 +748,13 @@ fn agreed(one: Option<trace::Held>, other: Option<trace::Held>) -> Option<trace:
 pub(super) struct Asked {
     /// An image read its whole environment. Always on Linux, whose C library gives it in a variable that no hook sees.
     pub(super) environ: bool,
-    /// Code that an image loaded after its start, as a proc macro of rustc, asked where it runs or read a variable, or
-    /// can read the environment with no call that the tracer sees. A compile keys no variable that names a path of the
-    /// worktree, so such a read binds it too.
+    /// Code that an image loaded after its start, as a proc macro of rustc, asked where it runs, or read its whole
+    /// environment, or can read it with no call that the tracer sees.
     pub(super) loaded: bool,
+    /// Such code read a variable by its name. A compile keys its value, and binds for a name whose value is a path of the
+    /// worktree, which no key holds ([`super::Exec::binds`]). A test keys only the value in its own environment, and a
+    /// program that it starts can give such code another one.
+    pub(super) named: bool,
     /// An image of a test learned where its checkout is ([`trace::PLACE`]), so its pass serves that checkout alone.
     /// rustdoc and what it starts to compile a doctest use that place and give no result that depends on it. Of these
     /// images, only code that they loaded counts, such as a proc macro.
@@ -766,6 +769,7 @@ impl Asked {
         Self {
             environ: record.environ,
             loaded,
+            named: false,
             place: if own { record.place } else { loaded },
         }
     }
@@ -774,13 +778,14 @@ impl Asked {
         Self {
             environ: self.environ || other.environ,
             loaded: self.loaded || other.loaded,
+            named: self.named || other.named,
             place: self.place || other.place,
         }
     }
 
     /// The flags of a record that asked so. A nested subrosa marks its own place at its start (`sr_own` of the tracer).
     fn flags(self) -> u32 {
-        (u32::from(self.environ) * trace::ENVIRON) | (u32::from(self.loaded) * trace::LOADED)
+        (u32::from(self.environ) * trace::ENVIRON) | (u32::from(self.loaded || self.named) * trace::LOADED)
     }
 }
 
@@ -1082,6 +1087,7 @@ pub(super) fn read(
             seen.asked = Asked {
                 environ: true,
                 loaded: true,
+                named: true,
                 place: true,
             };
         } else if !ended && !killed.contains(&record.process) {
@@ -1270,6 +1276,10 @@ pub(super) fn read(
                             && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
                 {
                     if let Ok(name) = std::str::from_utf8(name) {
+                        if late && !linker {
+                            seen.asked.named = true;
+                            seen.asked.place |= !own;
+                        }
                         if !seen.variables.contains(name) {
                             seen.variables.insert(name.to_owned());
                         }

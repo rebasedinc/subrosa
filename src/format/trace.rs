@@ -154,8 +154,9 @@ pub const UNVERIFIED: u32 = 1 << 3;
 pub const UNSAMPLED: u32 = 1 << 4;
 /// The image read its whole environment. The reader takes it as set on a host of [`UNSEEN_ENVIRONMENT`].
 pub const ENVIRON: u32 = 1 << 5;
-/// Code that the image loaded after its start read its environment or a variable of it, or asked for its place, or can
-/// read its environment with no call that the tracer sees. rustc loads proc macros so.
+/// Code that the image loaded after its start read its whole environment, or asked for its place, or can read its
+/// environment with no call that the tracer sees. rustc loads proc macros so. A read of one variable is an event
+/// ([`Event::Variable`]).
 pub const LOADED: u32 = 1 << 6;
 /// Code that the image loaded after its start can have received a native metadata reply that no event marks
 /// ([`LATER`]): one that its trace cannot validate, or one through a library of the start, as a proc macro with

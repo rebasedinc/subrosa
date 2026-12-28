@@ -520,9 +520,11 @@ fn a_build_makes_a_missing_artifact_file_again_and_each_result_that_names_it() {
 
 /// Contract: after an edit of a program that a package takes as a file, a build compiles only the crates whose compile read
 /// it: `embeds` holds its bytes, `names` its path, and a macro gave `asks` its size and `lists` its path. The library and
-/// `apart` read nothing. The first text brings each result back. A second worktree compiles only the two crates whose macro
-/// can learn where it runs. Catches a compile of each crate of the package, and the worse defect, a crate that holds the
-/// size or the path of an old program. Oracle: the reads of the fixture, by hand, and the text and the size of the program.
+/// `apart` read nothing. The first text brings each result back. A second worktree compiles only `lists`, whose macro
+/// takes its whole environment, with the path of the worktree. Catches a compile of each crate of the package, and the
+/// worse defect, a crate that holds the size or the path of an old program. Catches also a compile in each worktree for a
+/// macro that reads one variable with no such path: `asks` here, and each program with `clap`, which reads the name of the
+/// package. Oracle: the reads of the fixture, by hand, and the text and the size of the program.
 #[test]
 fn an_edit_of_a_taken_program_compiles_only_the_crates_that_read_it() {
     let scratch = Scratch::new("taken-readers");
@@ -584,7 +586,7 @@ fn an_edit_of_a_taken_program_compiles_only_the_crates_that_read_it() {
     build("one", "short", 8);
     build("one", &long, 5);
     build("one", "short", 0);
-    build("two", "short", 2);
+    build("two", "short", 1);
 }
 
 /// Contract: a build script can write sources of its package, as code generators do: one file, or a new directory that it

@@ -218,8 +218,8 @@ pub(crate) const UNSAMPLED: u32 = 1 << 4;
 /// variable `environ`, which no hook sees, so subrosa takes it as set there. A subrosa that runs under the trace gives it
 /// for the processes of its runs ([`sr_observe`]).
 pub(crate) const ENVIRON: u32 = 1 << 5;
-/// Code that the image loaded after its start, as a proc macro of rustc, read its environment or a variable of it, or
-/// asked for its place, or can read the environment with no call that the tracer sees.
+/// Code that the image loaded after its start, as a proc macro of rustc, read its whole environment, or asked for its
+/// place, or can read the environment with no call that the tracer sees. A read of one variable is an event.
 pub(crate) const LOADED: u32 = 1 << 6;
 /// Code that the image loaded after its start can have received a native metadata reply that no event marks
 /// ([`crate::metadata::LATER`]): one that the validator cannot reproduce, or one through a library of the start, as a

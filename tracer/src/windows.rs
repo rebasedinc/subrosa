@@ -3584,26 +3584,74 @@ unsafe extern "system" fn system_time_precise(time: *mut u64) {
 // library of the system takes the hooks of the start (`system_image`). rustc asks for its directory and its environment
 // itself. subrosa binds a compile to its workspace only when a proc macro asks.
 
-/// Code asked where the image runs, or for a variable. It came with an image that the process loaded after its start
-/// when `LATER` holds.
+/// Code asked where the image runs. It came with an image that the process loaded after its start when `LATER` holds.
 fn asked<const LATER: bool>() {
     if LATER {
         record::mark(record::LOADED);
     }
 }
 
-/// `GetEnvironmentVariableW` of an image that loaded later. A proc macro that reads a variable by name can take a path
-/// of its worktree. The hook of `RtlQueryEnvironmentVariable` records the name.
-unsafe extern "system" fn later_variable_w(name: *const u16, value: *mut u16, size: u32) -> u32 {
+/// `CreateProcessW` of an image that loaded later. The program gets the directory of the image, and its environment with
+/// no call for it.
+unsafe extern "system" fn late_process_w(
+    app: *const u16,
+    command: *mut u16,
+    process_security: Handle,
+    thread_security: Handle,
+    inherit: i32,
+    flags: u32,
+    env: Handle,
+    dir: *const u16,
+    startup: Handle,
+    process: *mut Process,
+) -> i32 {
     asked::<true>();
     // SAFETY: forward the original ABI and arguments.
-    as_late(|| unsafe { GetEnvironmentVariableW(name, value, size) })
+    unsafe {
+        create_process_w(
+            app,
+            command,
+            process_security,
+            thread_security,
+            inherit,
+            flags,
+            env,
+            dir,
+            startup,
+            process,
+        )
+    }
 }
 
-unsafe extern "system" fn later_variable_a(name: *const u8, value: *mut u8, size: u32) -> u32 {
+/// As [`late_process_w`], for `CreateProcessA`.
+unsafe extern "system" fn late_process_a(
+    app: *const u8,
+    command: *mut u8,
+    process_security: Handle,
+    thread_security: Handle,
+    inherit: i32,
+    flags: u32,
+    env: Handle,
+    dir: *const u8,
+    startup: Handle,
+    process: *mut Process,
+) -> i32 {
     asked::<true>();
     // SAFETY: forward the original ABI and arguments.
-    as_late(|| unsafe { GetEnvironmentVariableA(name, value, size) })
+    unsafe {
+        create_process_a(
+            app,
+            command,
+            process_security,
+            thread_security,
+            inherit,
+            flags,
+            env,
+            dir,
+            startup,
+            process,
+        )
+    }
 }
 
 unsafe extern "system" fn directory_w<const LATER: bool>(size: u32, path: *mut u16) -> u32 {
@@ -3720,8 +3768,7 @@ unverified! {
 }
 
 /// The queries whose interpretation depends on the caller. Each pair holds the hook for initial and later images.
-/// A zero leaves the original address.
-fn places() -> [(usize, [usize; 2]); 17] {
+fn places() -> [(usize, [usize; 2]); 15] {
     macro_rules! place {
         ($original:ident, $hook:ident) => {
             (
@@ -3749,14 +3796,6 @@ fn places() -> [(usize, [usize; 2]); 17] {
         place!(GetFinalPathNameByHandleA, final_path_a),
         place!(GetEnvironmentStringsW, environment_w),
         place!(GetEnvironmentStrings, environment_a),
-        (
-            GetEnvironmentVariableW as *const () as usize,
-            [0, later_variable_w as *const () as usize],
-        ),
-        (
-            GetEnvironmentVariableA as *const () as usize,
-            [0, later_variable_a as *const () as usize],
-        ),
     ]
 }
 
@@ -3851,11 +3890,13 @@ late! {
         device: Handle, code: u32, input: Handle, input_len: u32, output: Handle, output_len: u32, returned: *mut u32,
         overlapped: Handle
     ) -> i32;
+    late_variable_w => GetEnvironmentVariableW(name: *const u16, value: *mut u16, size: u32) -> u32;
+    late_variable_a => GetEnvironmentVariableA(name: *const u8, value: *mut u8, size: u32) -> u32;
 }
 
-/// Each function that gives native metadata to its caller, with its hook for the import slot of an image that the
-/// process loaded after its start.
-fn lates() -> [(usize, usize); 20] {
+/// Each function that gives native metadata or a variable to its caller, or that starts a program, with its hook for the
+/// import slot of an image that the process loaded after its start.
+fn lates() -> [(usize, usize); 24] {
     macro_rules! slot {
         ($original:ident, $hook:ident) => {
             ($original as *const () as usize, $hook as *const () as usize)
@@ -3894,6 +3935,10 @@ fn lates() -> [(usize, usize); 20] {
         slot!(GetFileTime, late_times),
         slot!(NtFsControlFile, late_control),
         slot!(DeviceIoControl, late_device),
+        slot!(GetEnvironmentVariableW, late_variable_w),
+        slot!(GetEnvironmentVariableA, late_variable_a),
+        slot!(CreateProcessW, late_process_w),
+        slot!(CreateProcessA, late_process_a),
     ]
 }
 
@@ -4433,10 +4478,7 @@ fn replacement<const LATER: bool>(address: usize) -> usize {
             return hook;
         }
     }
-    let queries = queries
-        .into_iter()
-        .map(|(api, hooks)| (api, hooks[usize::from(LATER)]))
-        .filter(|&(_, hook)| hook != 0);
+    let queries = queries.into_iter().map(|(api, hooks)| (api, hooks[usize::from(LATER)]));
     let randoms = RANDOM
         .iter()
         .zip(randoms())
@@ -4732,7 +4774,7 @@ unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<bool> {
             }
             let mut found = (lates.iter().copied().filter(|&(_, hook)| hook != 0))
                 .chain(hooks.iter().copied())
-                .chain(places.iter().copied().filter(|&(_, hook)| hook != 0))
+                .chain(places.iter().copied())
                 .chain(reader.clone())
                 .chain(
                     RANDOM

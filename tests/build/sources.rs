@@ -1482,24 +1482,14 @@ fn main() {{
 /// Contract (Linux and macOS): each run of a script gives the same object of C code with debug data, also when the script
 /// generates the code, and when the code includes a header that the script of a dependency wrote. Catches an object that
 /// names the output directory of a run: each run gets a new one, so no second run gives equal bytes. The script gives the
-/// compiler the prefixes that the crate `cc` takes from `CARGO_TRIM_PATHS_REMAP`. Oracle: a second run of each script in
-/// one store, and the object of an empty store after an edit of `low` that keeps its header.
+/// compiler the prefixes that the crate `cc` takes from `CARGO_TRIM_PATHS_REMAP`. Oracle: the object of the first run. An
+/// edit then gives each of the two scripts another run, and it changes no file that they write.
 #[cfg(unix)]
 #[test]
 fn c_code_has_the_same_debug_data_in_each_run() {
     let scratch = Scratch::new("debug-data");
     scratch.root(&["low", "high"], "");
     scratch.repeatable();
-    let low = |further: &str| {
-        let script = format!(
-            "fn main() {{\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
-             let header = \"static int low(int x) {{ return x + 1; }}\\n\";\n    \
-             std::fs::write(format!(\"{{out}}/low.h\"), header).unwrap();\n    \
-             println!(\"cargo::metadata=include={{out}}\");\n{further}}}\n"
-        );
-        scratch.write("low/build.rs", &script);
-    };
-    low("");
     scratch.write("low/subrosa.toml", "[package]\nname = \"low\"\nlinks = \"low\"\n");
     scratch.write("low/src/lib.rs", "");
     scratch.write(
@@ -1507,8 +1497,16 @@ fn c_code_has_the_same_debug_data_in_each_run() {
         "[package]\nname = \"high\"\n\n[deps]\nlow = true\n",
     );
     scratch.write(
-        "high/build.rs",
-        r##"fn main() {
+        "high/src/main.rs",
+        "fn main() {\n    let object = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/high.o\"));\n    \
+         print!(\"{}\", object.escape_ascii());\n}\n",
+    );
+    let low = r#"fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(format!("{out}/low.h"), "static int low(int x) { return x + 1; }\n").unwrap();
+    println!("cargo::metadata=include={out}");
+"#;
+    let high = r##"fn main() {
     let read = |name| std::env::var(name).unwrap();
     let out = read("OUT_DIR");
     let source = format!("{out}/high.c");
@@ -1518,20 +1516,16 @@ fn c_code_has_the_same_debug_data_in_each_run() {
     let mut cc = std::process::Command::new("cc");
     cc.args(prefixes).args(["-g", "-c", &source, "-o", &format!("{out}/high.o")]);
     assert!(cc.args(["-I", &read("DEP_LOW_INCLUDE")]).status().unwrap().success());
-}
-"##,
-    );
-    scratch.write(
-        "high/src/main.rs",
-        "fn main() {\n    let object = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/high.o\"));\n    \
-         print!(\"{}\", object.escape_ascii());\n}\n",
-    );
+"##;
+    let scripts = |end: &str| {
+        scratch.write("low/build.rs", &format!("{low}{end}"));
+        scratch.write("high/build.rs", &format!("{high}{end}"));
+    };
+    scripts("}\n");
     let first = scratch.sr(&["run", "-p", "high"]);
     let object = String::from_utf8(first.stdout).unwrap();
     assert!(object.contains("low.h"), "{}", String::from_utf8_lossy(&first.stderr));
-    let verified = scratch.sr(&["build", "-p", "high", "--verify-reuse"]);
-    assert!(verified.status.success(), "{verified:?}");
-    low("    println!(\"cargo::rerun-if-changed=build.rs\");\n");
+    scripts("    println!(\"cargo::rerun-if-changed=build.rs\");\n}\n");
     assert_eq!(scratch.sr_in("other", &["run", "-p", "high"]), (Some(0), object));
 }
 

@@ -6,7 +6,7 @@ use crate::{
     store::Store,
     sys::{
         net::client::{Class, Config, Method, Net},
-        rt::Runtime,
+        rt::{self, Runtime},
     },
 };
 
@@ -27,6 +27,39 @@ fn saved_registry_locations_keep_their_kind() {
         }
         assert_eq!(Location::decode(&mut Decoder::new(bytes)), expected);
     }
+}
+
+/// Contract: the index files that wait for a CPU token share the first one that comes. Catches a token for each file:
+/// beside a command that holds the machine, each file of an import then waits for its own turn.
+/// Oracle: by hand. The test holds each token. A file, then another request, then a second file wait. One token comes
+/// free, and both files are read when it gets to the other request.
+#[test]
+fn index_files_that_wait_share_one_token() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    Runtime::new().unwrap().run(async |context| {
+        let tokens = context.tokens();
+        let mut held = Vec::new();
+        for _ in 0..tokens.count() {
+            held.push(tokens.acquire().await.unwrap());
+        }
+        let (waiting, files) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
+        let file = || {
+            let files = Arc::clone(&files);
+            super::admitted(context, &waiting, move || files.fetch_add(1, Ordering::Relaxed))
+        };
+        let other = async {
+            let _token = tokens.acquire().await.unwrap();
+            files.load(Ordering::Relaxed)
+        };
+        // The first poll of each one queues it, in this order.
+        let last = rt::both(file(), async { drop(held.pop()) });
+        let (first, (read, (last, ()))) = rt::both(file(), rt::both(other, last)).await;
+        assert_eq!((first.unwrap(), last.unwrap(), read), (0, 1, 2));
+    });
 }
 
 /// A loopback origin that writes the bytes of the answer of the path of each request, or a 404, then closes the

@@ -384,6 +384,9 @@ enum Configured<'e> {
 /// streams before it opens another connection. Queued reads keep their class order.
 const REQUESTS: usize = 128;
 
+/// The work on index files that waits for a CPU token ([`admitted`]). The reads in flight bound it.
+type Waiting = rt::Mutex<VecDeque<Box<dyn FnOnce() + Send>>>;
+
 /// Keep successful reads from a native solve until its Cargo projection. A path can have
 /// different member dependencies in each workspace. Never share answers across domains.
 #[derive(Default)]
@@ -442,6 +445,7 @@ pub(crate) struct Metadata<'e> {
     reading: Vec<(Key, Reading<'e>)>,
     /// The most reads in flight: the tokens of the operation for a directory, else [`REQUESTS`].
     jobs: usize,
+    waiting: Arc<Waiting>,
     /// The acquisitions of git sources, with the client of the network and a store.
     git: Option<Arc<git::Sources>>,
     /// The tree of each git source that the operation acquired, or why it did not.
@@ -526,6 +530,7 @@ impl<'e> Metadata<'e> {
             guesses: 0,
             reading: Vec::new(),
             jobs,
+            waiting: Arc::default(),
             git,
             trees: FastMap::default(),
             acquiring: FastSet::default(),
@@ -1142,7 +1147,7 @@ impl<'e> Metadata<'e> {
         let runtime = cx.runtime();
         let path = crate::format::index::path(self.names.read().text(name));
         let (names, store, budget) = (Arc::clone(&self.names), self.store.clone(), runtime.buffers().clone());
-        let key = key.clone();
+        let (key, waiting) = (key.clone(), Arc::clone(&self.waiting));
         let registry = Arc::clone(&self.registries[at].name);
         let (file, index): (String, Indexing<'e>) = match (self.registries[at].location.clone(), self.net.clone()) {
             (Location::Dir(index), _) => {
@@ -1152,11 +1157,8 @@ impl<'e> Metadata<'e> {
                 let (store, registry) = (store.clone(), Arc::clone(&registry));
                 let read = Box::pin(async move {
                     let named = Arc::clone(&registry);
-                    let read = runtime
-                        .tokens()
-                        .run(move || read(&path, &named, &names, store.as_ref(), &budget))
-                        .await
-                        .and_then(std::convert::identity);
+                    let read = move || read(&path, &named, &names, store.as_ref(), &budget);
+                    let read = admitted(runtime, &waiting, read).await.and_then(std::convert::identity);
                     let read = read.map(|(versions, record)| Read::of(versions, record));
                     read.map_err(|error| {
                         let message = format!(
@@ -1204,7 +1206,7 @@ impl<'e> Metadata<'e> {
                 let (cargo, at) = (self.cargo.clone(), url.clone());
                 let read = Box::pin(async move {
                     let to = (registry, names, store, budget);
-                    fetch(runtime, &net, (at, token), class, to, cargo, locked).await
+                    fetch((runtime, &waiting), &net, (at, token), class, to, cargo, locked).await
                 });
                 (url, read)
             }
@@ -1336,7 +1338,7 @@ impl<'e> Metadata<'e> {
 /// takes the record of the bytes of the note from the store. When the store has none, the file comes again with no
 /// condition. With versions in `locked`, a held file that has each one answers with no request, and sets the flag.
 async fn fetch(
-    runtime: &rt::Context,
+    (runtime, waiting): (&rt::Context, &Arc<Waiting>),
     net: &Net,
     (url, token): (String, Option<Arc<str>>),
     class: Class,
@@ -1369,9 +1371,8 @@ async fn fetch(
                 });
             }
             Fetched::Same(digest) => {
-                let recorded = runtime
-                    .tokens()
-                    .run(move || recorded(&registry, &digest, &names, store.as_ref(), &budget))
+                let recorded = move || recorded(&registry, &digest, &names, store.as_ref(), &budget);
+                let recorded = admitted(runtime, waiting, recorded)
                     .await
                     .map_err(unadmitted)?
                     .map_err(exceeded)?;
@@ -1391,22 +1392,21 @@ async fn fetch(
                 let observed = runtime
                     .trace()
                     .map(|trace| (Arc::clone(trace), url.clone(), trace.now()));
-                let ((versions, record), hash) = runtime
-                    .tokens()
-                    .run(move || {
-                        let start = observed.as_ref().map(|(trace, _, _)| trace.now());
-                        let digest = digest.unwrap_or_else(|| B3::of(&bytes));
-                        let parsed = parsed(&bytes, digest, &registry, &names, store.as_ref(), &budget);
-                        if let (Some((trace, url, queued)), Some(start)) = (observed, start) {
-                            trace.span("metadata parse", &url, start, |w| {
-                                w.key("bytes");
-                                w.u64(bytes.len() as u64);
-                                w.key("queue_ns");
-                                w.u64(start.saturating_sub(queued));
-                            });
-                        }
-                        parsed.map(|data| (data, digest))
-                    })
+                let parse = move || {
+                    let start = observed.as_ref().map(|(trace, _, _)| trace.now());
+                    let digest = digest.unwrap_or_else(|| B3::of(&bytes));
+                    let parsed = parsed(&bytes, digest, &registry, &names, store.as_ref(), &budget);
+                    if let (Some((trace, url, queued)), Some(start)) = (observed, start) {
+                        trace.span("metadata parse", &url, start, |w| {
+                            w.key("bytes");
+                            w.u64(bytes.len() as u64);
+                            w.key("queue_ns");
+                            w.u64(start.saturating_sub(queued));
+                        });
+                    }
+                    parsed.map(|data| (data, digest))
+                };
+                let ((versions, record), hash) = admitted(runtime, waiting, parse)
                     .await
                     .map_err(unadmitted)?
                     .map_err(exceeded)?;
@@ -1423,6 +1423,41 @@ async fn fetch(
                     tree: None,
                 });
             }
+        }
+    }
+}
+
+/// Runs `work` on an index file with a CPU token, and with the same token all other work in `waiting`. A file takes about
+/// a millisecond. So on a busy machine, the files that wait need one grant, not a place in the machine queue for each.
+///
+/// # Errors
+///
+/// The machine refuses the token.
+async fn admitted<T: Send + 'static>(
+    runtime: &rt::Context,
+    waiting: &Arc<Waiting>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<T> {
+    let (done, mut result) = tokio::sync::oneshot::channel();
+    waiting.lock().push_back(Box::new(move || {
+        // A read that ended early needs no result.
+        if !done.is_closed() {
+            drop(done.send(work()));
+        }
+    }));
+    let queue = Arc::clone(waiting);
+    let run = runtime.tokens().run(move || {
+        for work in std::iter::from_fn(|| queue.lock().pop_front()) {
+            work();
+        }
+    });
+    let ran = "each piece of work in the queue runs";
+    match rt::until(&mut result, run).await {
+        Err(result) => Ok(result.expect(ran)),
+        Ok(admission) => {
+            admission?;
+            // The token of another read can still run this work.
+            Ok(result.await.expect(ran))
         }
     }
 }

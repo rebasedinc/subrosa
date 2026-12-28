@@ -198,6 +198,7 @@
 "retries":{},
 "reuse":{},
 "unset-env":{},
+"select":{},
 "groups":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"properties":{"tests":{},
 "fixtures":{},
 "threads":{},

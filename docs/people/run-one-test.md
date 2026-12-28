@@ -13,6 +13,18 @@ Try a fix without waiting for the whole workspace.
    If you get `SR5047`, check the spelling or run `sr test --locked -p greet` to widen the selection.
 3. After the fix, repeat the original command. Then run the package's tests.
 
+## Does a test need a laboratory?
+
+Leave it out of each run that names no test. Write the selection into the root `subrosa.toml`:
+
+```toml
+[test]
+select = ["!test:needs_a_lab"]
+```
+
+`sr test` and `sr ci` then skip the test, and the summary counts it.
+A selection on the command line replaces this one. In the laboratory, run `sr test --locked test:needs_a_lab`.
+
 ## Does the test start another program?
 
 A fixture is a workspace binary that a test runs.

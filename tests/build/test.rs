@@ -5,10 +5,12 @@ use super::age;
 use super::case_outcomes;
 use super::compiled;
 use super::exit_of;
+use super::git;
 use super::grouped_cases;
 use super::grouped_root;
 use super::json::Json;
 use super::manifest;
+use super::partitioned;
 use super::pending_handoffs;
 use super::pinned;
 use super::reaped;
@@ -1632,6 +1634,78 @@ fn sr_test_runs_the_tests_that_its_words_select() {
     assert_eq!(unknown.status.code(), Some(2), "{stderr}");
     assert!(
         stderr.starts_with("error[SR0004]: `kind:nope` is no selector of tests"),
+        "{stderr}"
+    );
+}
+
+/// Contract: `[test] select` of the root manifest holds the words of a run of tests whose command line has none, so a
+/// project leaves out the tests that need a laboratory. A crate of which the words take no test does not build. The
+/// summary counts the tests and the test crates that they leave out. `sr ci`, its shards, and a bundle run the same
+/// tests. Words on the command line replace the key. A key of `!` terms alone can leave out each test of a package, and
+/// another term that takes no test is SR5047. Catches a test of the laboratory that fails a passing project, a second run
+/// that loses the key with the saved state, a run that says nothing of what it left out, a shard or a bundle that runs
+/// other tests, a command line that cannot reach a test of the laboratory, and a typo that passes with no test. Oracle:
+/// the fixture, by hand: `needs_a_lab` fails, and the test crate of `lab` does not compile. `lab` has two test crates,
+/// and the doctests of its library count as a third.
+#[test]
+fn a_project_leaves_out_the_tests_of_its_key_select() {
+    let scratch = Scratch::new("test-select-key");
+    let root = |select: &str| {
+        let more = format!("\n[policy]\nrequired = [\"test\"]\n\n[test]\nselect = [{select}]\n");
+        manifest(&["util", "lab"], &more)
+    };
+    scratch.write("subrosa.toml", &root("\"!package:lab\", \"!test:needs_a_lab\""));
+    scratch.write("util/src/lib.rs", "pub fn greet() {}\n");
+    scratch.write(
+        "util/tests/main.rs",
+        "#[test]\nfn works() {}\n\n#[test]\nfn needs_a_lab() {\n    panic!(\"no laboratory\");\n}\n",
+    );
+    scratch.write("lab/subrosa.toml", "[package]\nname = \"lab\"\n");
+    scratch.write("lab/src/lib.rs", "");
+    scratch.write(
+        "lab/tests/main.rs",
+        "#[test]\nfn broken() {\n    let _: u32 = \"no number\";\n}\n",
+    );
+    scratch.write(".gitignore", "/store/\n/target/\n");
+    let kept = ["util needs_a_lab filtered", "util works passed"].map(str::to_owned);
+    // The second run reads the key from the saved state.
+    for _ in 0..2 {
+        let (code, cases, _, diagnostics) = replacing(&scratch, &["test"]);
+        assert_eq!((code, &cases[..], &diagnostics[..]), (Some(0), &kept[..], &[][..]));
+    }
+    let shown = String::from_utf8(scratch.sr(&["test"]).stderr).unwrap();
+    let summary = " · `[test] select` left out 1 test and 3 test crates\n";
+    assert!(shown.ends_with(summary), "{shown}");
+    let (code, cases, _, _) = replacing(&scratch, &["test", "-p", "util", "test:needs_a_lab"]);
+    let lab = ["util needs_a_lab failed", "util works filtered"].map(str::to_owned);
+    assert_eq!((code, &cases[..]), (Some(1), &lab[..]));
+    let (code, cases, started, diagnostics) = replacing(&scratch, &["test", "-p", "lab"]);
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        (code, cases, started, diagnostics),
+        (Some(0), none.clone(), none.clone(), none)
+    );
+    git::run(&scratch.0, &["init", "-q"]);
+    git::run(&scratch.0, &["add", "-A"]);
+    git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
+    let ([_, shard, whole], code) = partitioned(&scratch, &[]);
+    assert_eq!(code, Some(0), "{whole}");
+    let bundle = scratch.0.with_extension("tar");
+    let bundle = bundle.to_str().unwrap();
+    let (code, planned) = scratch.sr_in("whole", &["test", "--bundle", bundle, "--format", "json"]);
+    assert_eq!(code, Some(0), "{planned}");
+    let (code, bundled) = scratch.sr_in("whole", &["test", "--run-bundle", bundle, "--format", "json"]);
+    assert_eq!(code, Some(0), "{bundled}");
+    for stdout in [&shard, &whole, &bundled] {
+        assert_eq!(case_outcomes(stdout), kept, "{stdout}");
+    }
+    scratch.write("subrosa.toml", &root("\"package:nope\""));
+    let typo = scratch.sr(&["test"]);
+    let stderr = String::from_utf8_lossy(&typo.stderr);
+    let error = "error[SR5047]: `package:nope` of `[test] select` selects no test\n";
+    assert_eq!(
+        (typo.status.code(), stderr.contains(error)),
+        (Some(1), true),
         "{stderr}"
     );
 }

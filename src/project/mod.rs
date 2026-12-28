@@ -1090,6 +1090,8 @@ pub struct TestSettings {
     pub reuse: bool,
     /// Inherited variables to remove before the test runner supplies its environment.
     pub unset_env: Vec<String>,
+    /// `select`: the words of a run of tests whose command line has none.
+    pub select: Option<Selector>,
 }
 
 impl Default for TestSettings {
@@ -1101,6 +1103,7 @@ impl Default for TestSettings {
             groups: Vec::new(),
             reuse: true,
             unset_env: Vec::new(),
+            select: None,
         }
     }
 }

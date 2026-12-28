@@ -637,6 +637,11 @@ fn rule_violations_are_coded() {
              above 0, found 4294967296\n`retries` must be a count of 0 or more, found -1",
         ),
         (
+            "[test]\nselect = [\"!package:lab\", \"test:\"]\n",
+            "SR1003",
+            "`select` of `[test]`: the term `test:` names no pattern",
+        ),
+        (
             "[env]\nOUT_DIR = \"x\"\ncargo_home = \"y\"\nCLIPPY_ARGS = \"--no-deps\"\n",
             "SR1005",
             "`OUT_DIR` is a variable that subrosa controls, or that no host can hold\n`cargo_home` is a variable that subrosa \

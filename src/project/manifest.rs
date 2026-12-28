@@ -812,6 +812,11 @@ const TEST: &[ManifestKey] = &[
         "unset-env",
         "A list of variables that tests do not inherit. For example, use `unset-env = [\"SSH_AUTH_SOCK\"]`. The build keeps its inputs. The project and runner can still set these variables.",
     ),
+    key(
+        "select",
+        "The words of a run of tests whose command line has none. For example, `select = [\"!test:needs_a_lab\"]` leaves \
+         out each test of that name. `sr test 'test:*'` runs each test.",
+    ),
     key("groups", "Each group of tests, by name, with its settings."),
 ];
 /// The keys of a group of the root `[test]`.
@@ -3183,6 +3188,17 @@ impl<'d, 'a> Cx<'d, 'a> {
                     }
                     self.read.distinct(&names, format_args!("`unset-env`"));
                     test.unset_env = texts(names);
+                }
+                "select" => {
+                    let words = texts(self.read.strings(node, "select").unwrap_or_default());
+                    match Selector::parse(&words.join(" ")) {
+                        Ok(selector) => test.select = Some(selector).filter(|selector| !selector.text.is_empty()),
+                        Err(why) => {
+                            let message = format!("`select` of `[test]`: {why}");
+                            self.read
+                                .push(self.read.error("SR1003", node.span, message, "no selector"));
+                        }
+                    }
                 }
                 "reuse" => test.reuse = self.read.boolean(node, "reuse").unwrap_or(test.reuse),
                 name => {

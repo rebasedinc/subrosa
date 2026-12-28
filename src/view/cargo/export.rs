@@ -1320,6 +1320,8 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
             "`[test]`",
             if inputs.test.groups.iter().any(|group| !group.fixtures.is_empty()) {
                 "Cargo ignores these test settings. It supplies no fixture variables."
+            } else if inputs.test.select.is_some() {
+                "Cargo ignores these test settings, so `cargo test` also runs the tests that `select` leaves out."
             } else if inputs.test.unset_env.is_empty() {
                 "Cargo has no timeout, slow test, retry, or test group."
             } else {

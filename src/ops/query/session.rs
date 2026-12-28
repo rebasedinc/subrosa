@@ -864,6 +864,7 @@ impl Session {
         store: PathBuf,
         (fail_fast, feed, mut tests): (bool, Option<Arc<crate::exec::Feed>>, crate::exec::Tests),
     ) -> Result<Build, Vec<Diagnostic>> {
+        let keyed = super::build::selected(self, runtime, root, &mut tests).await?;
         tests.configure(&*self.engine.get::<project::TestTable>(runtime, root).await?);
         tests.check_bundle()?;
         self.hold_target(runtime, root, true).await?;
@@ -905,7 +906,9 @@ impl Session {
             stale: None,
             handed: false,
             selection: None,
-            left_out: false,
+            // The bundle can hold a crate of which the root `[test] select` takes no test.
+            left_out: keyed,
+            unselected: keyed.then_some(0),
             covered,
             page: None,
             trial: root.trial.as_deref().map(Path::to_path_buf),
@@ -1174,6 +1177,7 @@ impl Session {
             handed: self.handed,
             selection: None,
             left_out: false,
+            unselected: None,
             covered,
             page,
             trial: root.trial.as_deref().map(Path::to_path_buf),

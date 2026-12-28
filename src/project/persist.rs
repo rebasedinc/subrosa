@@ -640,17 +640,25 @@ persist!(TestSettings {
     retries,
     groups,
     reuse,
-    unset_env
+    unset_env,
+    select
 });
+
+impl Persist for Selector {
+    fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        e.allocation(self.text.len());
+        e.str(&self.text);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        Self::parse(&String::decode(d)?).ok()
+    }
+}
 
 impl Persist for TestGroup {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
         self.name.encode(e);
-        e.allocation(self.tests.len().saturating_mul(size_of::<String>()));
-        e.seq(&self.tests, |e, selector| {
-            e.allocation(selector.text.len());
-            e.str(&selector.text);
-        });
+        self.tests.encode(e);
         self.fixtures.encode(e);
         self.threads.encode(e);
         match self.cores {
@@ -673,10 +681,7 @@ impl Persist for TestGroup {
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
         let name = Persist::decode(d)?;
-        let texts: Vec<String> = Persist::decode(d)?;
-        let tests = (texts.iter())
-            .map(|text| Selector::parse(text).ok())
-            .collect::<Option<_>>()?;
+        let tests = Persist::decode(d)?;
         let fixtures = Persist::decode(d)?;
         let threads = Persist::decode(d)?;
         let cores = match d.u8()? {

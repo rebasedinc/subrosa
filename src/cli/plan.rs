@@ -13,7 +13,7 @@ use super::{
     term::{count, duration},
 };
 use crate::{
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, and},
     digest::B3,
     exec::{
         Campaign, Case, Class, Coverage, Feed, Fresh, Fuzz, Harness, Merged, Minimized, Report, Run, Skipped, Tested,
@@ -1286,6 +1286,11 @@ async fn build(
     if ci.is_some() && obligation == "check" && wanted.kinds == [CrateKind::Fuzz] {
         name.push_str(" (fuzz)");
     }
+    // A term with `!`, and the one package of a context, can leave out each test. Only another term can be a typo.
+    run.left_out |= run.unselected.is_some()
+        && (ci.is_some_and(|(_, context)| context.is_some())
+            || (run.report.tests.iter().filter_map(|tests| tests.selector.as_ref()))
+                .all(|selector| selector.text.split(' ').all(|word| word.starts_with('!'))));
     let reported = finished(
         run,
         (
@@ -1480,6 +1485,19 @@ fn runs(report: &Report) -> Vec<&Tested> {
     let mut ran: Vec<_> = report.tests.iter().flat_map(|tests| &tests.ran).collect();
     ran.sort_unstable_by_key(|(test, _)| *test);
     ran.into_iter().map(|(_, tested)| tested.as_ref()).collect()
+}
+
+/// How many tests of `ran` the words `select` of `[test]` leave out. An argument of the harness and a `ui` crate that
+/// replaces a test filter others.
+fn deselected(ran: &[&Tested], select: &Selector) -> usize {
+    (ran.iter())
+        .flat_map(|tested| tested.cases.iter().map(move |(name, case)| (tested, name, *case)))
+        .filter(|(tested, name, case)| {
+            let krate = tested.set.as_ref().unwrap_or(&tested.krate);
+            let krate = (&*tested.package, &**krate, tested.harness.kind(tested.kind));
+            *case == Case::Filtered && !select.takes(&[(krate, Some(name))])
+        })
+        .count()
 }
 
 /// Reports what the run of a plan in `profile` did: SR5005 for each action that built another tree, the
@@ -1780,9 +1798,18 @@ fn finished(
         }
         Ok(_) if !failing.is_empty() => Err((failing, EXIT_FAILED)),
         Ok(_) if let Some(selector) = unselected => {
-            let error = Diagnostic::error("SR5047", format!("`{}` selects no test", selector.text))
-                .help("name a package, a crate, a kind, or a part of the name of a test that the run holds");
-            Err((vec![error], EXIT_FAILED))
+            let (from, help) = match run.unselected {
+                Some(_) => (
+                    " of `[test] select`",
+                    "correct the key in the root `subrosa.toml`, or run each test with `sr test 'test:*'`",
+                ),
+                None => (
+                    "",
+                    "name a package, a crate, a kind, or a part of the name of a test that the run holds",
+                ),
+            };
+            let message = format!("`{}`{from} selects no test", selector.text);
+            Err((vec![Diagnostic::error("SR5047", message).help(help)], EXIT_FAILED))
         }
         Ok(_) => {
             if format == Format::Human
@@ -1807,17 +1834,29 @@ fn finished(
                     detail.push("no work selected".to_owned());
                 }
                 let mut detail = detail.join(" · ");
-                if report.tests.is_some() {
+                if let Some(tests) = &report.tests {
                     let [passed, _, ignored, filtered, _, omitted] = counts;
                     if !detail.is_empty() {
                         detail.push_str(" · ");
                     }
                     write!(detail, "{} passed", count(passed, noun)).unwrap_or_default();
                     reused_passes(&mut detail);
+                    let left_out = match (run.unselected, &tests.selector) {
+                        (Some(crates), Some(select)) => {
+                            [(deselected(&ran_tests, select), "test"), (crates, "test crate")]
+                        }
+                        _ => [(0, ""); 2],
+                    };
+                    let filtered = filtered - left_out[0].0;
                     for (n, what) in [(ignored, "ignored"), (filtered, "filtered"), (omitted, "omitted")] {
                         if n > 0 {
                             write!(detail, ", {n} {what}").unwrap_or_default();
                         }
+                    }
+                    let left_out = left_out.into_iter().filter(|(n, _)| *n > 0);
+                    let left_out: Vec<String> = left_out.map(|(n, what)| count(n, what)).collect();
+                    if !left_out.is_empty() {
+                        write!(detail, " · `[test] select` left out {}", and(&left_out)).unwrap_or_default();
                     }
                 }
                 super::term::outcome(stderr, name, "passed", elapsed, &detail);

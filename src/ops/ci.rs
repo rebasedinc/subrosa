@@ -254,11 +254,15 @@ async fn planned(
             }
         }
         let context = wanted.context.as_ref().map(context);
+        let settings = session.engine.get::<project::TestTable>(runtime, root).await?;
+        let select = settings.select.as_ref().filter(|_| wanted.obligation == "test");
         let names = session.engine.names().read();
-        let chosen = (wanted.selector.as_ref()).map(|selector| exec::chosen(&units, &names, selector));
+        let chosen: Vec<_> = (wanted.selector.iter().chain(select))
+            .map(|selector| exec::chosen(&units, &names, selector))
+            .collect();
         for root in (units.roots.iter()).filter(|root| unstable[root.index()].is_none()) {
             let unit = &units.units[root.index()];
-            if chosen.as_ref().is_some_and(|chosen| !chosen.contains(&unit.id)) {
+            if chosen.iter().any(|chosen| !chosen.contains(&unit.id)) {
                 continue;
             }
             items.push(Item {

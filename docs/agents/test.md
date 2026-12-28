@@ -10,6 +10,11 @@ The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/
 
 - Bare words match name fragments. `package:`, `crate:`, `kind:` and `test:` match whole values with `*` as a wildcard.
   `kind:doctest` selects documentation tests, and `kind:*` also replays the fuzz corpora. Match any term per key and all keys. Exclusions (`!` prefix) win. Quote shell metacharacters.
+- A run with no words takes those of `[test] select` in the root `subrosa.toml`. `sr ci`, shards and bundles take them too.
+  For example, `select = ["!test:needs_a_lab"]` leaves out each test of that name.
+  Words on the command line replace the key, so `sr test 'test:*'` runs each test.
+  The text summary counts the tests and the test crates that the key leaves out. The doctests of a library count as one test crate.
+  A crate that the key leaves out whole does not build and has no JSON record.
 - `--failed` selects failures and tests without recorded outcomes (`SR5028`). `--since REV` selects affected units. `REV...` uses the merge base.
 - `--no-run` builds test binaries without executing tests or compiling doctests.
   Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--fixture`, `--bless` or `--coverage` gives `SR0005`.
@@ -82,7 +87,7 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
 3. For ordinary execution, require one `tests` summary. Match `runs` to units and counts to cases.
    Report `passed`, `failed`, `ignored`, `filtered`, `unstarted` and `omitted` separately. Absent `omitted` means zero.
 4. Reject missing expected cases, unfinished work, failures (`SR5077` case, `SR5017` run) and late errors.
-   `SR5047` means no match. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
+   `SR5047` means no match. In `[test] select`, only a term with no `!` can give it. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
    `SR5072` needs two failures alone and a pass after the named test with the same seed. Keep the failure.
    `SR5085` means that no program of this host starts the tests of their target. Those units did not run.
    Its help names a bundle of the tests, `target/tests.tar`. A note says why there is none.

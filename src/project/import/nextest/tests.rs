@@ -181,9 +181,12 @@ fn a_duration_reads_as_humantime_reads_it() {
 /// `slow-timeout` in Nextest, and a group cannot keep the `timeout` of a later group or of `[test]` from its tests. A
 /// filter that takes no test sets nothing. A test group that writes no group, and a group of `threads` with other
 /// groups of `threads` or `cores`, do not keep the meaning. A key of `junit` gives the report of a profile with a path
-/// below `store.dir`. Each default of Nextest that differs from `sr test` and that the file leaves unset gives one
+/// below `store.dir`. The `default-filter` of the profile `default` gives `select`, and words on a command line replace
+/// that key. So the command of another profile holds words only for another filter, also for one that takes each test.
+/// Each default of Nextest that differs from `sr test` and that the file leaves unset gives one
 /// line. A word of a command that the shell expands is in quotes. A file that Nextest refuses writes nothing. Catches a
-/// key that converts with another meaning and no line, and a group that the manifest refuses. Oracle: nextest-runner
+/// key that converts with another meaning and no line, a group that the manifest refuses, a test that Nextest leaves out
+/// and that runs, and a command that runs other tests than its profile. Oracle: nextest-runner
 /// 0.127.0 (`SlowTimeout`, whose `terminate-after` is `None` by default, `RetryPolicy`, the first override that sets a
 /// key, and `default-config.toml`) and the run unit rules (test groups, the thread bound, commands), by hand.
 #[test]
@@ -209,17 +212,18 @@ fn a_profile_converts_to_the_keys_and_lines_of_test() {
              a case of `threads-required` once: run `sr test -- --test-threads={count}`"
         )
     };
-    let words = quoted("test:*slow*");
+    let every = quoted("test:*");
     let junit = [
         "SR3008 `store.dir`: subrosa keeps its results in its store".to_owned(),
-        format!("SR3009 `profile.default.default-filter`: run `sr test {words}`"),
         "SR3009 `profile.default.junit.path`: run `sr test --junit out/nextest/default/j.xml`".to_owned(),
         unset[2].clone(),
         "SR3003 `profile.ci`: `sr test` has no flag for its `junit.report-skipped`".to_owned(),
         format!(
-            "SR3009 `profile.leaky`: the profile `leaky` of nextest is `sr test --fail-fast --junit \
-             out/nextest/leaky/j.xml {words}`"
+            "SR3009 `profile.every`: the profile `every` of nextest is `sr test --fail-fast --junit \
+             out/nextest/every/j.xml {every}`"
         ),
+        "SR3009 `profile.leaky`: the profile `leaky` of nextest is `sr test --fail-fast --junit out/nextest/leaky/j.xml`"
+            .to_owned(),
     ];
     let cases: [(&str, &str, Vec<String>); 9] = [
         (
@@ -302,11 +306,12 @@ fn a_profile_converts_to_the_keys_and_lines_of_test() {
             vec![threads(4)],
         ),
         (
-            "[store]\ndir = \"out/nextest\"\n\n[profile.default]\ndefault-filter = \"test(slow)\"\n\n\
+            "[store]\ndir = \"out/nextest\"\n\n[profile.default]\ndefault-filter = \"not test(slow)\"\n\n\
              [profile.default.junit]\npath = \"j.xml\"\n\n\
              [profile.ci.junit]\npath = \"junit.xml\"\nreport-skipped = \"none\"\n\n\
+             [profile.every]\ndefault-filter = \"all()\"\n\n\
              [profile.leaky]\nleak-timeout = \"1s\"\n",
-            "",
+            "\n[test]\nselect = [\"!test:*slow*\"]\n",
             junit.to_vec(),
         ),
         (

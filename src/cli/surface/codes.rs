@@ -1444,7 +1444,8 @@ pub(super) const CODES: &[Code] = &[
                       the words can select. A term that can select no crate, such as `package:nope`, still fails. A \
                       part of a test name selects each libtest binary and the doctests of each library, so with \
                       `--since`, a typo in a test name can pass. Name a package, a crate, a kind, or a test that the \
-                      run holds.",
+                      run holds. A run with no words takes those of `[test] select` in the root `subrosa.toml`. It \
+                      fails only for a term with no `!`.",
     },
     Code {
         code: "SR5048",

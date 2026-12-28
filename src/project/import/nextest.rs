@@ -140,6 +140,8 @@ struct Keys {
     timeout: Option<u32>,
     slow: Option<u32>,
     retries: Option<u32>,
+    /// `select`, of `[test]` alone.
+    select: Option<String>,
 }
 
 impl Keys {
@@ -155,6 +157,10 @@ impl Keys {
             ("timeout", self.timeout.map(|seconds| seconds.to_string())),
             ("slow", self.slow.map(|seconds| seconds.to_string())),
             ("retries", self.retries.map(|count| count.to_string())),
+            (
+                "select",
+                (self.select.as_ref()).map(|words| toml::string_array(words.split(' '))),
+            ),
         ] {
             if let Some(value) = value {
                 writeln!(text, "{name} = {value}").unwrap_or_default();
@@ -381,12 +387,12 @@ fn profile_line(
     if let Some(Ok(Some(flag))) = report_path.map(|path| junit("path", path, (store, name))) {
         words.push(flag);
     }
+    // `[test] select` holds the filter of the profile `default`, and words replace it.
     let filter = value("default-filter")
+        .filter(|filter| !(base.iter()).any(|(key, old)| key == "default-filter" && old == *filter))
         .and_then(Val::str)
         .map(|filter| one(filter, targets));
-    if let Some(Ok(selector)) = &filter
-        && selector != "test:*"
-    {
+    if let Some(Ok(selector)) = &filter {
         words.extend(selector.split(' ').map(quote_shell));
     }
     if let Some(Val::List(extra)) = value("run-extra-args") {
@@ -514,6 +520,9 @@ fn profile_default(default: &Val, context: (&str, &[Target]), report: &mut Repor
             // One core is the default of each case.
             "threads-required" => keys.cores = Some(cores(value)?).filter(|&cores| cores != Some(1)),
             "flaky-result" | "overrides" => {}
+            "default-filter" if let Some(Ok(words)) = value.str().map(|filter| one(filter, context.1)) => {
+                keys.select = Some(words).filter(|words| words != "test:*");
+            }
             _ => other(name, value, &path, context, report)?,
         }
     }

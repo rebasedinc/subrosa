@@ -34,6 +34,8 @@ pub struct Build {
     /// `--since` makes such a selection. A run of no test then does not show that the words select no test
     /// (SR5047).
     pub left_out: bool,
+    /// When `[test] select` selects the tests, the count of the test crates that it leaves out.
+    pub unselected: Option<usize>,
     /// How the work of each root unit ended, for the coverage of a shard of `sr ci`. Only a command of
     /// `sr ci` (`Request::held`) reads it, so another build keeps it empty.
     pub covered: Vec<crate::exec::Covered>,
@@ -267,14 +269,23 @@ pub(in crate::ops) async fn built(
             selection.processes += tally.processes;
             selection.read += tally.read;
         }
+        // The words of the command line replace `[test] select`. Benches and fuzz crates take neither.
+        let mut keyed = false;
+        if let Some(tests) = options.2.as_mut()
+            && tests.selector.is_none()
+            && plan.kinds.contains(&project::CrateKind::Test)
+        {
+            keyed = selected(session, runtime, root, tests).await?;
+        }
         let selector = options.2.as_ref().and_then(|tests| tests.selector.as_ref());
-        let (plan, left_out) = tested(session, runtime, root, plan, selector).await?;
+        let (plan, left_out, unselected) = tested(session, runtime, root, plan, selector).await?;
         let build = session
             .build(runtime, request, root, (&plan, mode, store), options)
             .await?;
         Ok(Build {
             selection,
             left_out,
+            unselected: keyed.then_some(unselected),
             ..build
         })
     })
@@ -311,18 +322,32 @@ async fn building<T>(
     (session.answer(runtime, found.as_ref().ok(), request.explain, result)).await
 }
 
+/// Gives `tests` the words of `[test] select`, and whether it has any. Such a run is no full run, so it compares no two
+/// cases (SR5072).
+pub(super) async fn selected(
+    session: &mut Session,
+    runtime: &rt::Context,
+    root: &Root,
+    tests: &mut crate::exec::Tests,
+) -> Result<bool, Vec<Diagnostic>> {
+    let settings = session.engine.get::<project::TestTable>(runtime, root).await?;
+    tests.selector.clone_from(&settings.select);
+    tests.probe_shared &= settings.select.is_none();
+    Ok(settings.select.is_some())
+}
+
 /// `plan` with only the roots whose tests `selector` can take, and the units that they need. A
 /// selection of `plan` stays: the roots are the roots of both. The flag tells whether that selection leaves out a root
-/// whose tests `selector` can take.
+/// whose tests `selector` can take. The count is that of the roots of the selection whose tests it cannot take.
 async fn tested(
     session: &mut Session,
     runtime: &rt::Context,
     root: &Root,
     plan: crate::plan::Request,
     selector: Option<&project::Selector>,
-) -> Result<(crate::plan::Request, bool), Vec<Diagnostic>> {
+) -> Result<(crate::plan::Request, bool, usize), Vec<Diagnostic>> {
     let Some(selector) = selector else {
-        return Ok((plan, false));
+        return Ok((plan, false, 0));
     };
     let units = (session.engine)
         .get::<crate::plan::Plan>(
@@ -330,16 +355,19 @@ async fn tested(
             &crate::plan::Plan::key(root, &plan.whole(), crate::toolchain::Mode::Build),
         )
         .await?;
-    let mut chosen = crate::exec::chosen(&units, &session.engine.names().read(), selector);
+    let choose = |selector| crate::exec::chosen(&units, &session.engine.names().read(), selector);
+    let (mut every, mut chosen) = (choose(&project::Selector::default()), choose(selector));
     let taken = chosen.len();
     if plan.selected.is_some() {
         let selection = (root.clone(), plan.clone());
         let kept = (session.engine)
             .get::<crate::plan::KeptIds>(runtime, &selection)
             .await?;
-        chosen.retain(|id| kept.contains(id));
+        for roots in [&mut every, &mut chosen] {
+            roots.retain(|id| kept.contains(id));
+        }
     }
-    let left_out = chosen.len() < taken;
+    let (left_out, unselected) = (chosen.len() < taken, every.len() - chosen.len());
     let selected = Some(crate::plan::Kept::new(chosen));
-    Ok((crate::plan::Request { selected, ..plan }, left_out))
+    Ok((crate::plan::Request { selected, ..plan }, left_out, unselected))
 }

@@ -37,6 +37,7 @@ The plan lists the exact compiler, product, features, source paths, test selecti
 
 The `cold` and `trees` groups share `build`. The plan marks prerequisites with `"score": false` when you omit them.
 For `deep` alone, the runner prepares the initial build and the leaf edit. Only the dependency edit contributes a pair.
+With a table `[lints.clippy]` in the imported `subrosa.toml`, `sr check` runs Clippy. The checks then compare it with `cargo clippy`.
 Each of the eight concurrent checkouts gets a distinct edit and one compiler job. Each of the five in `tree-5` gets a distinct edit and all jobs.
 The report records each exit and the last exit.
 
@@ -146,6 +147,8 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
    The lab only reads this directory. This measurement excludes cloud network latency.
 
 Each elapsed time covers the command. The edits and Git switches finish before the command starts.
+Before the timer, the runner ends all pending disk writes and reads the store and the outputs of the tool.
+Thus the clean reference build of an earlier comparison delays no tool, and each tool starts with its files in memory.
 `tree-edit` and `tree-edit-again` change the same source in checkout two. Each change has a new value and an independent clean check.
 `tree-next` starts checkout three.
 The session total sums the seven build commands after the first build. It excludes verification and preparation.

@@ -232,14 +232,13 @@ class Host:
             return None
 
 
-def build_args(p, phase, sr, jobs, token):
+def build_args(p, phase, sr, jobs, token, clippy):
     verb = phase.removeprefix("warm-").removeprefix("edit-")
     if phase.endswith("workspace-test"):
         verb = "test"
-    if phase.endswith("clippy"):
-        verb = "check" if sr else "clippy"
-    if phase in ("fail-check", "fix-check"):
-        verb = "check"
+    if phase.endswith(("check", "clippy")):
+        # `sr check` runs Clippy when the project declares a Clippy lint. `cargo check` never does.
+        verb = "clippy" if not sr and (clippy or phase.endswith("clippy")) else "check"
     if verb not in ("check", "test", "doc", "clippy"):
         verb = "build"
     args = [verb, "--locked", "--offline", "-j", str(jobs)]
@@ -643,6 +642,26 @@ def snapshot(source, dest):
     shutil.copytree(source, dest, symlinks=True, copy_function=copy)
 
 
+def settle(paths):
+    """Give each tool a quiet disk and its files in memory. Else the writes of a clean build delay the next tool."""
+    if os.name == "nt":
+        # Only an administrator can open a volume. For another user, the reads below give Windows time for its writes.
+        with contextlib.suppress(PermissionError):
+            volume = os.open(rf"\\.\{paths[0].drive}", os.O_RDWR | os.O_BINARY)
+            try:
+                os.fsync(volume)
+            finally:
+                os.close(volume)
+    else:
+        os.sync()
+    for path in paths:
+        for file in path.rglob("*"):
+            # The service of a compiler cache can remove a file at any time.
+            with contextlib.suppress(FileNotFoundError):
+                if file.is_file():
+                    file.read_bytes()
+
+
 def failure(exc):
     if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
         return {"status": "unfinished", "reason": str(exc)}
@@ -666,6 +685,7 @@ class Project:
         self.settings = {}
         self.failed = {}
         self.trust = []
+        self.clippy = False
         self.fresh = ""
         self.review = None
         self.review_files = []
@@ -939,6 +959,7 @@ class Project:
                 manifest = tomllib.loads(
                     (tree / "subrosa.toml").read_text(encoding="utf-8")
                 )
+                self.clippy = "clippy" in manifest.get("lints", {})
                 if "supply-chain" in manifest.get("policy", {}).get("required", []):
                     try:
                         setup("policy", ["audit"])
@@ -1153,7 +1174,7 @@ class Project:
         args = (
             resolve_args(self.p, phase, sr)
             if resolution
-            else build_args(self.p, phase, sr, jobs, edits[0][0])
+            else build_args(self.p, phase, sr, jobs, edits[0][0], self.clippy)
         )
         if arm == "mitts":
             args[1:1] = ["--target-dir", "target"]
@@ -1181,7 +1202,9 @@ class Project:
             )
         else:
             # Keep the eight clean builds concurrent with one job each. Only the scored arms collect counters.
-            if not timed:
+            if timed:
+                settle(paths)
+            else:
                 sample = ["off"]
             self.run(
                 [

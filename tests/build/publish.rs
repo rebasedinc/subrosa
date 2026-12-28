@@ -5,11 +5,13 @@ use super::TABLE;
 use super::age;
 use super::archived;
 use super::cargo;
+use super::coded;
 use super::git;
 use super::json::Json;
 use super::origin;
 use super::packaged;
 use super::publishable;
+use super::records;
 use super::registry;
 use super::registry::Fault;
 use super::registry::Registry;
@@ -341,6 +343,57 @@ fn a_package_with_include_holds_only_what_include_takes() {
     );
     let verified = scratch.sr(&["package", "-p", "app"]);
     assert_eq!(verified.status.code(), Some(0));
+}
+
+/// Contract: `sr package --list` gives the files of a package whose dependency no registry holds, and SR4011 warns of it.
+/// The archive itself stops with that error. Catches a list that stops, so nobody can see the files before the dependency
+/// has a release. Oracle: `cargo package --list` on such a package, which gives its files, and the fixture by hand.
+#[test]
+fn a_list_gives_the_files_of_a_package_that_no_registry_takes_yet() {
+    let scratch = Scratch::new("package-refused");
+    publishable(&scratch, "\"app\", \"dep\"");
+    let manifest = fs::read_to_string(scratch.0.join("app/subrosa.toml")).unwrap();
+    scratch.write("app/subrosa.toml", &(manifest + "\n[deps]\ndep = true\n"));
+    scratch.write("dep/subrosa.toml", "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n");
+    scratch.write("dep/src/lib.rs", "");
+    let refusal = "SR4011 `app` cannot publish its dependency `dep`: the member `dep` does not publish to `crates-io`";
+    for (args, code, files) in [
+        (
+            &["package", "-p", "app", "--list", "--format", "json"][..],
+            0,
+            &[
+                "Cargo.lock",
+                "Cargo.toml",
+                "README.md",
+                "build.rs",
+                "data/other.txt",
+                "data/table.txt",
+                "src/lib.rs",
+                "src/main.rs",
+                "tests/main.rs",
+            ][..],
+        ),
+        (&["package", "-p", "app", "--allow-dirty", "--format", "json"], 1, &[]),
+    ] {
+        let output = scratch.sr(args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let listed: Vec<String> = (records(&stdout, "file").into_iter())
+            .map(|record| Json::parse(record).get("path").text().to_owned())
+            .collect();
+        let mut told = coded(&output.stdout);
+        // No repository holds the fixture.
+        told.retain(|line| !line.starts_with("SR4035 "));
+        assert_eq!(
+            (output.status.code(), listed, told),
+            (
+                Some(code),
+                files.iter().map(|&file| file.to_owned()).collect(),
+                vec![refusal.to_owned()]
+            ),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// The paths that `sr package --list` gives for the package `package`, with `args`.

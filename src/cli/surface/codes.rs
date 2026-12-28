@@ -753,7 +753,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A consumer gets each dependency of a published package from a registry. A path or a git \
                       dependency, an edge to a member that does not publish to the same registry, and the need of \
                       built files of a package have no form in a registry. A normal or a build dependency of this \
-                      kind stops the archive. A test dependency of this kind is left out, because no consumer \
+                      kind stops the archive, and `sr package --list` still gives its files with a warning. \
+                      A test dependency of this kind is left out, because no consumer \
                       builds the tests of a dependency. A warning names each one that needs built files. \
                       Publish the member, or depend on a version of a registry. For built files, add them to the \
                       package and read them from its directory.",

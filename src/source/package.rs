@@ -250,10 +250,16 @@ impl Query for Packaged {
                     checksums.push((archive.name.clone(), archive.version.clone(), checksum));
                 }
             }
-            let file = joined(&dir, crate::MANIFEST);
-            let text = cx.read(&real.join(&file)).await?;
-            let text = text.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
-            let form = (name.as_str(), registry.as_str(), (file.as_str(), text.as_str()));
+            let form = (name.as_str(), registry.as_str());
+            if *kept {
+                let file = joined(&dir, crate::MANIFEST);
+                let text = cx.read(&real.join(&file)).await?;
+                let text = text.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
+                let refused = view::cargo::refused(&view, form, (&file, &text));
+                if !refused.is_empty() {
+                    return Err(refused);
+                }
+            }
             let profile =
                 |locked: &[&str]| view::cargo::export::program_profile((&view, cx.names(), &outline.settings), locked);
             let files = (contains, readme, license);

@@ -234,7 +234,7 @@ pub(super) async fn packaged(
             let proof = proofs.iter().find(|(name, _)| *name == archive.name);
             warnings.push(bounds(archive, proof.map(|(_, proof)| proof)));
         }
-        warnings.extend(view::cargo::untested(&view, &archive.name, &archive.registry));
+        warnings.extend(view::cargo::omitted(&view, &archive.name, &archive.registry));
     }
     Ok(Packages {
         check,

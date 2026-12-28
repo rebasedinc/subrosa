@@ -15,7 +15,7 @@ use super::read::{Bind, Dep, Files, Package, Record, Target, View, places, read}
 pub(crate) mod export;
 mod features;
 use crate::{
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, Severity},
     exec::Named,
     format::{
         json::Writer,
@@ -1495,18 +1495,17 @@ pub(crate) struct Published {
 
 /// The published form of the member `name` of `view` for the registry `registry`.
 /// `lock` holds the lock of its domain. The form holds each crate whose root file `contains` selects.
-/// `native` is the file name and the text of its native manifest, which each error names.
-/// `readme` and `license` name their files in the archive. `checksums` gives the
+/// It leaves out each edge of [`refused`]. `readme` and `license` name their files in the archive. `checksums` gives the
 /// name, the version, and the checksum of each member that it depends on, for its `Cargo.lock`. `profile` gives the
 /// profile of a program from the names of the packages of its `Cargo.lock` ([`export::program_profile`]).
 ///
 /// # Errors
 ///
-/// SR4011 for each edge of a normal or a build table that a registry cannot hold. The error of `profile`.
+/// The error of `profile`.
 pub(crate) fn published(
     view: &View,
     lock: &Lock,
-    (name, registry, native): (&str, &str, (&str, &str)),
+    (name, registry): (&str, &str),
     (contains, readme, license): (impl Fn(&str) -> bool, Option<&str>, Option<&str>),
     (checksums, profile): (&[(String, String, String)], impl Fn(&[&str]) -> io::Result<String>),
 ) -> Result<Published, Vec<Diagnostic>> {
@@ -1516,27 +1515,14 @@ pub(crate) fn published(
             format!("no member is named `{name}`"),
         )]);
     };
-    let (mut errors, lookup) = (Vec::new(), Lookup::of(view));
+    let lookup = Lookup::of(view);
     let mut kept = package.clone();
     (kept.readme, kept.license_file) = (readme.map(str::to_owned), license.map(str::to_owned));
     kept.crates.retain(|krate| contains(&krate.path));
-    kept.deps.retain(
-        |dep| match publishing((view, &lookup), lock, (package, registry), dep) {
-            Ok(parts) => parts.is_some(),
-            Err(error) => {
-                errors.push(placed(error, native, dep));
-                false
-            }
-        },
-    );
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    let parts = |dep: &Dep| publishing((view, &lookup), lock, (package, registry), dep);
+    kept.deps.retain(|dep| parts(dep).is_some());
     let mut manifest = manifest(&kept, (&[], &[]), |dep| {
-        let parts = publishing((view, &lookup), lock, (package, registry), dep)
-            .ok()
-            .flatten();
-        table(parts.unwrap_or_default(), dep, &package.name)
+        table(parts(dep).unwrap_or_default(), dep, &package.name)
     });
     // Cargo before 1.78 reads no `Cargo.lock` of format 4.
     let old = (kept.rust_version.as_deref().and_then(crate::resolve::release))
@@ -1743,7 +1729,7 @@ fn edges<'v>(
     deps.sort_by_key(|dep| (kind(dep), &dep.name, &dep.when));
     let mut edges = Vec::with_capacity(deps.len());
     for dep in deps {
-        let Ok(Some(parts)) = publishing((view, lookup), lock, (package, registry), dep) else {
+        let Some(parts) = publishing((view, lookup), lock, (package, registry), dep) else {
             continue;
         };
         let (Target::Member(named) | Target::External(named, ..)) = &dep.target else {
@@ -1817,7 +1803,7 @@ pub(crate) fn needs(view: &View, name: &str, registry: &str) -> Vec<String> {
     let mut needs: Vec<String> = Vec::new();
     for dep in &package.deps {
         if let Target::Member(other) = &dep.target
-            && let Ok(Some(_)) = publishing((view, &lookup), &lock, (package, registry), dep)
+            && publishing((view, &lookup), &lock, (package, registry), dep).is_some()
             && !needs.contains(other)
         {
             needs.push(other.clone());
@@ -1854,32 +1840,62 @@ pub(crate) fn lock_members(view: &View, name: &str, registry: &str) -> Vec<Strin
     members
 }
 
-/// A warning for each test edge of the member `name` of `view` that the published form for `registry` leaves out though
-/// its tests can need it. SR4011 for an edge that needs built files, which no registry holds. SR4014 for a member that
-/// publishes there and needs `name` through edges of a normal or a build table.
-pub(crate) fn untested(view: &View, name: &str, registry: &str) -> Vec<Diagnostic> {
-    let Some(package) = view.member(name) else {
-        return Vec::new();
-    };
-    (package.deps.iter())
-        .filter(|dep| dep.class == "test")
+/// A warning for each edge of the member `name` of `view` that the published form for `registry` leaves out though a build
+/// can need it. SR4011 for each edge of [`refused`], which only the list of an archive leaves out, and for a test edge
+/// that needs built files. SR4014 for a test edge to a member that publishes there and needs `name` through edges of a
+/// normal or a build table.
+pub(crate) fn omitted(view: &View, name: &str, registry: &str) -> Vec<Diagnostic> {
+    let mut warnings = refused(view, (name, registry), ("", ""));
+    for warning in &mut warnings {
+        warning.severity = Severity::Warning;
+    }
+    let deps = view.member(name).map_or(&[][..], |package| &package.deps);
+    warnings.extend(deps.iter().filter(|dep| dep.class == "test").filter_map(|dep| {
+        let (code, why) = match &dep.target {
+            _ if dep.artifact.is_some() => ("SR4011", "a registry holds no edge to built files".to_owned()),
+            Target::Member(other)
+                if view.member(other).is_some_and(|other| other.publishes(registry)) && reaches(view, other, name) =>
+            {
+                let why = "through its dependencies, so neither could publish before the other";
+                ("SR4014", format!("`{other}` needs `{name}` {why}"))
+            }
+            _ => return None,
+        };
+        let message = format!("`{name}` publishes with no test dependency `{}`", dep.name);
+        Some(
+            (Diagnostic::warning(code, message).note(why))
+                .note("the tests of the published package do not build where they need it"),
+        )
+    }));
+    warnings
+}
+
+/// SR4011 for each edge of a normal or a build table of the member `name` of `view` that `registry` cannot hold: a path
+/// or a git edge, an edge to a member that does not publish there, or the need of built files. `native` is the file name
+/// and the text of its native manifest, which each error names.
+pub(crate) fn refused(view: &View, (name, registry): (&str, &str), native: (&str, &str)) -> Vec<Diagnostic> {
+    let publishes = |member: &str| view.member(member).is_some_and(|member| member.publishes(registry));
+    let deps = view.member(name).map_or(&[][..], |package| &package.deps);
+    (deps.iter().filter(|dep| dep.class != "test"))
         .filter_map(|dep| {
-            let (code, why) = match &dep.target {
-                _ if dep.artifact.is_some() => ("SR4011", "a registry holds no edge to built files".to_owned()),
-                Target::Member(other)
-                    if view.member(other).is_some_and(|other| other.publishes(registry))
-                        && reaches(view, other, name) =>
-                {
-                    let why = "through its dependencies, so neither could publish before the other";
-                    ("SR4014", format!("`{other}` needs `{name}` {why}"))
+            let why = match &dep.target {
+                _ if dep.artifact.is_some() => "it needs built files of its package".to_owned(),
+                Target::Member(member) if !publishes(member) => {
+                    format!("the member `{member}` does not publish to `{registry}`")
                 }
+                Target::External(_, _, Source::Path(_)) => "it is a path dependency".to_owned(),
+                Target::External(_, _, Source::Git { .. }) => "it is a git dependency".to_owned(),
                 _ => return None,
             };
-            let message = format!("`{name}` publishes with no test dependency `{}`", dep.name);
-            Some(
-                (Diagnostic::warning(code, message).note(why))
-                    .note("the tests of the published package do not build where they need it"),
-            )
+            let message = format!("`{name}` cannot publish its dependency `{}`: {why}", dep.name);
+            let mut error =
+                Diagnostic::error("SR4011", message).help("a registry holds edges to versions of registries alone");
+            if dep.artifact.is_some() {
+                error = error.help(format!(
+                    "add the built files to `{name}`, and read them from the directory of `{name}`"
+                ));
+            }
+            Some(placed(error, native, dep))
         })
         .collect()
 }
@@ -1912,56 +1928,24 @@ fn reaches(view: &View, from: &str, to: &str) -> bool {
 }
 
 /// The keys of the source of the edge `dep` of `package` in its published form for `registry`, or `None` for an edge
-/// that the form leaves out: an edge of the test table that no registry holds, and a test edge to a member that does not
+/// that the form leaves out: an edge that no registry holds ([`refused`]), and a test edge to a member that does not
 /// publish to `registry` or that needs `package` (owner, 2026-10-29). A consumer builds no test edge, and the tests of
 /// the published package build with each test edge that it keeps. A registry edge of a normal or a build
 /// table takes its requirement raised to its lowest version in the solutions of `lock`, an edge to a member takes the
 /// version of the member, and an edge to a registry other than crates.io names the index of its registry.
-///
-/// # Errors
-///
-/// SR4011 for an edge of a normal or a build table that no registry holds: a path or a git edge, an edge to a member
-/// that does not publish to `registry`, or the need of built files.
 fn publishing(
     (view, lookup): (&View, &Lookup<'_>),
     lock: &Lock,
     (package, registry): (&Package, &str),
     dep: &Dep,
-) -> Result<Option<Vec<String>>, Diagnostic> {
+) -> Option<Vec<String>> {
     let test = dep.class == "test";
-    let refused = |why: String| match test {
-        true => Ok(None),
-        false => Err(Diagnostic::error(
-            "SR4011",
-            format!("`{}` cannot publish its dependency `{}`: {why}", package.name, dep.name),
-        )
-        .help("a registry holds edges to versions of registries alone")),
-    };
-    if dep.artifact.is_some() {
-        return refused("it needs built files of its package".to_owned()).map_err(|error| {
-            let name = &package.name;
-            error.help(format!(
-                "add the built files to `{name}`, and read them from the directory of `{name}`"
-            ))
-        });
-    }
-    let index = |name: &str| {
-        (name != crate::source::CRATES_IO).then(|| format!("registry-index = {}", toml::quote(&index_url(view, name))))
-    };
-    match &dep.target {
-        Target::Crate => Ok(None),
-        Target::Member(member) if test && !kept(view, (package, registry), member) => Ok(None),
+    let (version, source) = match &dep.target {
+        _ if dep.artifact.is_some() => return None,
+        Target::Member(member) if test && !kept(view, (package, registry), member) => return None,
         Target::Member(member) => {
-            let Some(other) = view.member(member).filter(|other| other.publishes(registry)) else {
-                return refused(format!("the member `{member}` does not publish to `{registry}`"));
-            };
-            let version = other.version.as_deref().unwrap_or("0.0.0");
-            Ok(Some(
-                [format!("version = {}", toml::quote(version))]
-                    .into_iter()
-                    .chain(index(registry))
-                    .collect(),
-            ))
+            let other = view.member(member).filter(|other| other.publishes(registry))?;
+            (other.version.as_deref().unwrap_or("0.0.0").to_owned(), registry)
         }
         Target::External(_, requirement, Source::Registry(source)) => {
             let written = requirement.as_deref().unwrap_or("*");
@@ -1970,16 +1954,18 @@ fn publishing(
                 .flatten()
                 .and_then(|record| crate::resolve::lowest(lock, &record.id, package.rust_version.as_deref()));
             let version = lowest.map_or_else(|| written.to_owned(), |lowest| VersionReq::raise(written, lowest));
-            Ok(Some(
-                [format!("version = {}", toml::quote(&version))]
-                    .into_iter()
-                    .chain(index(source))
-                    .collect(),
-            ))
+            (version, &**source)
         }
-        Target::External(_, _, Source::Path(_)) => refused("it is a path dependency".to_owned()),
-        Target::External(_, _, Source::Git { .. }) => refused("it is a git dependency".to_owned()),
-    }
+        Target::Crate | Target::External(..) => return None,
+    };
+    let index = (source != crate::source::CRATES_IO)
+        .then(|| format!("registry-index = {}", toml::quote(&index_url(view, source))));
+    Some(
+        [format!("version = {}", toml::quote(&version))]
+            .into_iter()
+            .chain(index)
+            .collect(),
+    )
 }
 
 /// The packages of the published `Cargo.lock` of `package`: the package, each record that the `default`

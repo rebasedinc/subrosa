@@ -20,5 +20,6 @@ Inspect a native crate with `sr --format json package -p NAME --list`. Omit `--l
   Check `name`, `version`, `archive`, `sha256`, `files`, `bytes` and `compressed`. `--no-verify` skips the consumer build.
 - Stop on a failed compile (`SR5003`), missing metadata (`SR1004`), registry selection (`SR4010`), unsupported dependencies (`SR4011`), invalid files (`SR4012`) or consumer failure (`SR4013`).
   Check default features and workspace-only inputs. Review omitted test dependencies (`SR4011`, `SR4014`) before [publication](publish.md).
+  With `--list`, an unsupported dependency gives a warning, and the files still come.
 - No registry holds a dependency on built files (`artifact`). A normal or build dependency of this kind stops the archive with its manifest and line (`SR4011`).
   Add the built files to the package and read them from its directory. A test dependency of this kind leaves the archive with a warning.

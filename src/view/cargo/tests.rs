@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use super::{Ask, HeldLock, Published, answer, file, line, needs, publish_metadata, published, served, untested};
+use super::{
+    Ask, HeldLock, Published, answer, file, line, needs, omitted, publish_metadata, published, refused, served,
+};
 use crate::{
     format::{
         lock::{Lock, Package},
@@ -369,7 +371,7 @@ fn a_ui_case_is_no_target_of_cargo() {
     } = published(
         &view,
         &Lock::default(),
-        ("macros", "crates-io", ("subrosa.toml", "")),
+        ("macros", "crates-io"),
         (|path| files.contains(&path), None, None),
         (&[], |_: &[&str]| panic!("a library publishes no profile")),
     )
@@ -621,11 +623,11 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
     assert!(metadata.contains(listing), "{metadata}");
     let files = ["src/lib.rs", "src/main.rs", "README.md"];
     assert_eq!(needs(&view, "app", "crates-io"), ["util", "fixtures"]);
-    let untested: Vec<(&str, String)> = (untested(&view, "app", "crates-io").iter())
+    let omitted: Vec<(&str, String)> = (omitted(&view, "app", "crates-io").iter())
         .map(|warning| (warning.code, warning.message.clone()))
         .collect();
     assert_eq!(
-        untested,
+        omitted,
         [
             ("SR4014", "`app` publishes with no test dependency `cycle`".to_owned()),
             ("SR4011", "`app` publishes with no test dependency `tool`".to_owned()),
@@ -634,16 +636,11 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
     // The same need of a normal edge stops the package, at the entry of its manifest.
     let native = "[deps]\ntool = { member = \"util\", artifact = \"bin\", lib = true }\n";
     let needed = text.replace(r#""name":"tool","class":"test""#, r#""name":"tool","class":"normal""#);
-    let form = ("app", "crates-io", ("app/subrosa.toml", native));
-    let none = |_: &[&str]| Ok(String::new());
-    let errors = published(
+    let errors = refused(
         &read(&needed).unwrap(),
-        &lock,
-        form,
-        (|_| true, None, None),
-        (&[], none),
-    )
-    .unwrap_err();
+        ("app", "crates-io"),
+        ("app/subrosa.toml", native),
+    );
     let refused: Vec<_> = (errors.iter())
         .map(|error| {
             (
@@ -668,7 +665,7 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
     let Published { manifest, lock } = published(
         &view,
         &lock,
-        ("app", "crates-io", ("app/subrosa.toml", native)),
+        ("app", "crates-io"),
         (|path| files.contains(&path), Some("README.md"), Some("LICENSE")),
         (&staged, |locked: &[&str]| {
             let mut locked = locked.to_vec();

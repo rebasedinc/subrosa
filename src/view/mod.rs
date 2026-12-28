@@ -14,7 +14,7 @@ use std::{
 use crate::{
     digest::B3,
     engine::{
-        Cx, Failure, Query, Value,
+        Cx, Failure, Query, Reads, Value,
         inputs::{FileDigest, PathKind},
     },
     format::{
@@ -172,8 +172,8 @@ impl Query for ServedLock {
 }
 
 /// The root `Cargo.lock` that the project holds. A project with no such file holds no package.
-async fn held(cx: &mut Cx<'_>, root: &Root) -> Result<cargo::HeldLock, Failure> {
-    let bytes = cx.read(&root.dir.join("Cargo.lock")).await?;
+async fn held(reads: &mut impl Reads, root: &Root) -> Result<cargo::HeldLock, Failure> {
+    let bytes = reads.read(&root.dir.join("Cargo.lock")).await?;
     Ok(bytes.map_or_else(cargo::HeldLock::default, |bytes| cargo::held(&bytes)))
 }
 
@@ -195,25 +195,31 @@ impl Query for Export {
     }
 }
 
-/// Renders the same resolved Cargo view for an export and for its drift check. Neither operation needs a compiler.
+/// Renders the same resolved Cargo view for an export and for its drift check. Neither operation needs a compiler. The
+/// view holds the trees of the store, for the lines of SR3015, and no toolchain: the export takes the locked release. It
+/// reads the root `Cargo.lock` that the project holds, for the packages that only the lock rule of Cargo needs.
 ///
 /// # Errors
 ///
 /// The errors of an input that the view reads, and SR9001 when the view does not read.
 pub(crate) async fn exported<T>(
-    cx: &mut Cx<'_>,
+    reads: &mut impl Reads,
     root: &Root,
     render: impl FnOnce(&read::View, &cargo::export::Inputs<'_>) -> T,
 ) -> Result<T, Failure> {
-    let records = Records::read(cx, root, false).await?;
-    let view = read::read(&cx.get::<Sourced>(root).await?).ok_or_else(read::unread)?;
-    let test = cx.get::<project::TestTable>(root).await?;
-    let profiles = cargo::export::profiles(cx.names(), &records.outline.settings).map_err(crate::engine::resource)?;
-    let held = held(cx, root).await?;
-    let locks = records.locks.iter().map(|lock| &**lock);
+    let outline = reads.get::<Load>(root).await?;
+    let test = reads.get::<project::TestTable>(root).await?;
+    let mut locks = Vec::with_capacity(outline.domains.len());
+    for domain in 0..outline.domains.len() {
+        locks.push(reads.get::<Replayed>(&(root.clone(), domain)).await?);
+    }
+    let view = read::read(&reads.get::<Sourced>(root).await?).ok_or_else(read::unread)?;
+    let profiles = cargo::export::profiles(reads.names(), &outline.settings).map_err(crate::engine::resource)?;
+    let held = held(reads, root).await?;
+    let locks = locks.iter().map(|lock| &**lock);
     Ok(render(
         &view,
-        &cargo::export::Inputs::of(&cx.names().read(), &records.outline, &test, (&profiles, &held), locks),
+        &cargo::export::Inputs::of(&reads.names().read(), &outline, &test, (&profiles, &held), locks),
     ))
 }
 

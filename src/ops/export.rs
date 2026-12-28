@@ -6,22 +6,19 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     engine::{
-        Cx, Engine, Failure, Query,
+        At, Cx, Engine, Failure, Query,
         inputs::{FileDigest, PathKind},
     },
     format::state::{Decoder, Persist, Writer},
     model::hash::FastSet,
-    project::{self, Load, Root, TestTable, import::PolicyAction},
+    project::{self, Load, Root, import::PolicyAction},
     resolve::Replayed,
     sys::{
         fs::{Edit, slashed},
         rt,
     },
     vcs,
-    view::{
-        self,
-        cargo::export::{self as form, Inputs, profiles},
-    },
+    view::{self, cargo::export as form},
 };
 use std::path::Path;
 
@@ -60,7 +57,7 @@ pub async fn export(runtime: &rt::Context, request: &Request<'_>) -> Answer<Expo
 async fn written(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<Exported, Vec<Diagnostic>> {
     let outline = session.engine.get::<Load>(runtime, root).await?;
     let policies = project::import::export_policy(
-        &mut crate::engine::At {
+        &mut At {
             runtime,
             engine: &mut session.engine,
         },
@@ -130,9 +127,7 @@ pub(super) async fn confined(runtime: &rt::Context, dir: &Path, paths: Vec<Strin
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-/// Render each file and diagnostic at `root` with the existing engine. The view holds the trees
-/// of the store, for the lines of SR3015, and no toolchain: the export takes the locked release. It reads the root
-/// `Cargo.lock` that the project holds, for the packages that only the lock rule of Cargo needs.
+/// Render each file and diagnostic at `root` with the existing engine ([`view::exported`]).
 ///
 /// # Errors
 ///
@@ -144,32 +139,19 @@ pub(super) async fn rendered(
     policies: Vec<(String, String)>,
 ) -> Result<form::Export, Vec<Diagnostic>> {
     let outline = engine.get::<Load>(runtime, root).await?;
-    let test = engine.get::<TestTable>(runtime, root).await?;
     let mut locks = Vec::with_capacity(outline.domains.len());
     for domain in 0..outline.domains.len() {
         locks.push(engine.get::<Replayed>(runtime, &(root.clone(), domain)).await?);
     }
     crate::resolve::unmatched(&outline.settings, locks.iter().map(|lock| &**lock))?;
-    let sourced = engine.get::<view::Sourced>(runtime, root).await?;
-    let view = view::read::read(&sourced).ok_or_else(view::read::unread)?;
-    let profiles = profiles(engine.names(), &outline.settings).map_err(crate::engine::resource)?;
-    let held = engine.read(runtime, &root.dir.join("Cargo.lock")).await?;
-    let held = held.map_or_else(view::cargo::HeldLock::default, |bytes| view::cargo::held(&bytes));
     let mut manifests = Vec::new();
-    for package in view.packages.iter().filter(|package| package.member) {
-        let file = form::manifest_of(&package.dir);
+    for dir in outline.packages.iter() {
+        let file = form::manifest_of(&slashed(dir));
         let text = engine.read(runtime, &root.dir.join(&file)).await?;
         manifests.extend(text.map(|text| (file, String::from_utf8_lossy(&text).into_owned())));
     }
-    let names = engine.names().read();
-    let inputs = Inputs::of(
-        &names,
-        &outline,
-        &test,
-        (&profiles, &held),
-        locks.iter().map(|lock| &**lock),
-    );
-    let mut export = form::export(&view, &inputs, &manifests)?;
+    let render = |view: &view::read::View, inputs: &form::Inputs<'_>| form::export(view, inputs, &manifests);
+    let mut export = view::exported(&mut At { runtime, engine }, root, render).await??;
     export.files.extend(policies);
     export.files.sort();
     Ok(export)

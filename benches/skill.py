@@ -18,8 +18,8 @@ RECORD = "refs/skill"
 PROJECT = "github:BurntSushi/ripgrep"
 # The commands of SKILL.md in an order that one checkout allows. The last one replaces `sr import`, so it has its own checkout.
 STEPS = ("help <command>", "explain <code>", "--format json --version", "skill install", "--format json import --check",
-         "build", "--format json test", "import", "export", "check", "fix", "clean", "--format json report <code>",
-         "import --apply-fixes")
+         "build", "--format json test", "import", "export", "check", "ci --locked", "fix", "clean",
+         "--format json report <code>", "import --apply-fixes")
 
 
 def inputs():

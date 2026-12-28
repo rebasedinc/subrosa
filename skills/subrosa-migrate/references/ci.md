@@ -76,7 +76,7 @@ In the next table, a name in quotation marks is an entry of `[policy] required` 
 | A cache action for `target/`, `~/.cargo` or sccache | Delete it. Subrosa Action restores and saves the store. |
 | `taiki-e/install-action`, `cargo install` | Delete it with the last tool that it installs. |
 | `cargo fmt` | `"fmt"` |
-| `cargo clippy` | `"check"`, and `[lints.clippy]` with `all = "warn"`. Clippy runs only if this table names a lint. |
+| `cargo clippy` | `"check"`, and `[lints.clippy]` with `correctness = "deny"`, the default level of Clippy. Clippy runs only if this table names a lint. Do not write `all = "warn"`: it lowers each error of `correctness`. |
 | `cargo test`, `cargo nextest run` | `"test"` |
 | `cargo hack --each-feature` | `"features"`, and `features = ["mode:none", "mode:each", "mode:all"]` in `[policy]` of the package. Keep `--feature-powerset`. |
 | `cargo msrv verify`, a job with the oldest compiler | `"msrv"`. Run `sr check --msrv --workspace` once, and commit `subrosa.lock`. |

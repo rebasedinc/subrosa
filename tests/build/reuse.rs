@@ -2168,9 +2168,10 @@ fn a_case_runs_again_after_a_change_of_an_extended_attribute() {
 }
 
 /// Contract (the reuse of a test case): a shared library that the loader maps for the program of a case is an input of
-/// the case. Catches a stale pass: the loader opens the library before the tracer runs, so the trace had no event of it,
-/// and a library that changed in its place kept the pass. The link reads another copy, so no other input changes. Oracle:
-/// the case asserts the value that the library gives before the change, so it must fail after it.
+/// the case, and on Linux also its absence from each directory that the loader searches first. Catches a stale pass: the
+/// loader opens the library before the tracer runs, so the trace had no event of it, and a library that changed in its
+/// place, or came into an earlier directory, kept the pass. The link reads another copy, so no other input changes.
+/// Oracle: the case asserts the value that the library gives before the change, so it must fail after it.
 #[cfg(unix)]
 #[test]
 fn a_case_runs_again_after_a_change_of_a_library_that_its_loader_maps() {
@@ -2204,8 +2205,10 @@ fn seven() {
         "util/build.rs",
         &format!(
             "fn main() {{\n    println!(\"cargo::rustc-link-arg-tests={}\");\n    \
+             println!(\"cargo::rustc-link-arg-tests=-Wl,-rpath,{}\");\n    \
              println!(\"cargo::rustc-link-arg-tests=-Wl,-rpath,{}\");\n}}\n",
             linked.display(),
+            scratch.0.join("first").display(),
             loaded.parent().unwrap().display()
         ),
     );
@@ -2214,6 +2217,12 @@ fn seven() {
     assert_eq!(reuses(&scratch, &[]), [run(false), run(true)]);
     library("loaded", 9);
     assert_eq!(failed(&scratch), ["seven"]);
+    if cfg!(target_os = "linux") {
+        library("loaded", 7);
+        assert!(failed(&scratch).is_empty());
+        library("first", 9);
+        assert_eq!(failed(&scratch), ["seven"]);
+    }
 }
 
 /// The names of the cases that fail in the next run of `sr test`.

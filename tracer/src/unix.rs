@@ -381,12 +381,14 @@ fn load(env: *const *const c_char) {
         let traced = start(unsafe { &mut *STATE.0.get() }, env);
         STATUS.store(if traced { TRACING } else { OFF }, Release);
         libraries();
+        #[cfg(target_os = "linux")]
+        searched(env);
     }
 }
 
 /// Records each library that the loader mapped for the program, as [`loading`] records that of a `dlopen`. The loader
 /// opened these files before the image traced. The libraries of the system stay out, so an update of the system keeps
-/// each result. The library of a tracer stays out too: its link has a new name in each run.
+/// each result.
 fn libraries() {
     /// The directories of the system that hold its libraries.
     const SYSTEM: &[&[u8]] = if cfg!(target_os = "macos") {
@@ -394,11 +396,8 @@ fn libraries() {
     } else {
         &[b"/lib/", b"/lib64/", b"/usr/lib/", b"/usr/lib64/"]
     };
-    let each = |name: *const c_char| {
-        // SAFETY: the loader gives the name of each object, which ends with a NUL byte.
-        let path = unsafe { CStr::from_ptr(name) }.to_bytes();
-        // The vDSO of Linux has a name with no directory.
-        if path.contains(&b'/') && !SYSTEM.iter().any(|dir| path.starts_with(dir)) && bootstrap(path).is_none() {
+    let each = |name| {
+        if library(name).is_some_and(|path| !SYSTEM.iter().any(|dir| path.starts_with(dir))) {
             path_event(b'R', AT_FDCWD, name);
         }
     };
@@ -408,6 +407,74 @@ fn libraries() {
     #[cfg(target_os = "macos")]
     // SAFETY: the two calls have no precondition, and no image unloads while the first initializers run.
     (1..unsafe { _dyld_image_count() }).for_each(|index| each(unsafe { _dyld_get_image_name(index) }));
+}
+
+/// The path of a library of the start, from the name that the loader gives it. The vDSO of Linux has a name with no
+/// directory, and gives none. The library of a tracer gives none either, because its link has a new name in each run.
+fn library(name: *const c_char) -> Option<&'static [u8]> {
+    // SAFETY: the loader keeps the name of each object of the start, which ends with a NUL byte.
+    let path = unsafe { CStr::from_ptr(name) }.to_bytes();
+    (path.contains(&b'/') && bootstrap(path).is_none()).then_some(path)
+}
+
+/// Records what is at the name of each library of the start in each directory that the loader searches before its cache:
+/// those of `LD_LIBRARY_PATH`, and of the run path of each object. A file that comes into an earlier directory takes the
+/// place of a library at the next start. A directory with a token other than `$ORIGIN` is a gap.
+#[cfg(target_os = "linux")]
+fn searched(env: *const *const c_char) {
+    let search = |origin: &[u8], dirs: &[u8]| {
+        for dir in dirs.split(|&byte| matches!(byte, b':' | b';')) {
+            // An empty name is the working directory.
+            let (base, rest) = match dir.strip_prefix(b"$ORIGIN").or_else(|| dir.strip_prefix(b"${ORIGIN}")) {
+                Some(rest) => (origin, rest),
+                None if dir.is_empty() => (&b"."[..], dir),
+                None => (&b""[..], dir),
+            };
+            let mut path = Text::<PATH>::new();
+            if rest.contains(&b'$') || ![base, rest, b"/"].iter().all(|part| path.push(part)) {
+                gap();
+                continue;
+            }
+            // The store and the sysroot hold no input, so a run with no other directory costs no lookup.
+            if tracing().is_none_or(|state| skipped(state, &mut path, true)) {
+                continue;
+            }
+            let len = path.len();
+            let mut look = |file: &[u8]| {
+                path.truncate(len);
+                match path.push(file) {
+                    // SAFETY: the path ends with a NUL byte.
+                    true => looked(
+                        AT_FDCWD,
+                        path.as_ptr(),
+                        unsafe { real::access(path.as_ptr(), F_OK) } == 0,
+                    ),
+                    false => gap(),
+                }
+            };
+            // glibc first looks there for a library of the features of the processor.
+            look(b"glibc-hwcaps");
+            elf::libraries(|name| {
+                if let Some(path) = library(name) {
+                    look(path.rsplit(|&byte| byte == b'/').next().unwrap_or_default());
+                }
+            });
+        }
+    };
+    elf::run_paths(|object, dirs| {
+        let mut path = Text::<PATH>::new();
+        match object {
+            b"" => target(c"/proc/self/exe".as_ptr(), &mut path),
+            _ => path.push(object),
+        };
+        let dir = path.as_bytes().iter().rposition(|&byte| byte == b'/');
+        search(&path.as_bytes()[..dir.unwrap_or(0)], dirs);
+    });
+    if let Some(dirs) = strings(env).find_map(|entry| entry.strip_prefix(b"LD_LIBRARY_PATH="))
+        && !dirs.is_empty()
+    {
+        search(b"", dirs);
+    }
 }
 
 // glibc passes its startup vector directly. Its libc may not yet have published environ.
@@ -2149,21 +2216,20 @@ fn located(dirfd: c_int, path: &CStr, out: &mut Text<PATH>) -> Option<bool> {
     }
 }
 
+/// The path that `link`, a link of procfs, leads to, into `out`.
+#[cfg(target_os = "linux")]
+fn target(link: *const c_char, out: &mut Text<PATH>) -> bool {
+    // SAFETY: the link ends with a NUL byte, and the buffer holds `PATH - 1` bytes.
+    let len = unsafe { real::readlink(link, out.buffer().as_mut_ptr().cast(), PATH - 1) };
+    // SAFETY: the link wrote its first `len` bytes.
+    usize::try_from(len).map(|len| unsafe { out.set_len(len) }).is_ok()
+}
+
 fn dir_of(fd: c_int, out: &mut Text<PATH>) -> bool {
     #[cfg(target_os = "linux")]
     {
         let mut link = Text::<64>::new();
-        if !(link.push(b"/proc/self/fd/") && link.number(u64::try_from(fd).unwrap_or(u64::MAX))) {
-            return false;
-        }
-        // SAFETY: the link ends with a NUL byte, and the buffer holds `PATH - 1` bytes.
-        let len = unsafe { real::readlink(link.as_ptr(), out.buffer().as_mut_ptr().cast(), PATH - 1) };
-        let Ok(len) = usize::try_from(len) else {
-            return false;
-        };
-        // SAFETY: the link wrote its first `len` bytes.
-        unsafe { out.set_len(len) };
-        true
+        link.push(b"/proc/self/fd/") && link.number(u64::try_from(fd).unwrap_or(u64::MAX)) && target(link.as_ptr(), out)
     }
     #[cfg(target_os = "macos")]
     {
@@ -2925,11 +2991,49 @@ mod elf {
     }
 
     /// Gives `each` the name of each loaded object other than the program, which comes first.
-    pub(super) fn libraries(each: impl Fn(*const c_char)) {
+    pub(super) fn libraries(mut each: impl FnMut(*const c_char)) {
         let mut program = true;
         walk(|info| {
             if !core::mem::take(&mut program) {
                 each(info.name);
+            }
+            false
+        });
+    }
+
+    /// Gives `each` the name and the run path of each loaded object that has one. The program has an empty name.
+    pub(super) fn run_paths(each: impl Fn(&[u8], &[u8])) {
+        const DT_RPATH: u64 = 15;
+        const DT_RUNPATH: u64 = 29;
+        let mut program = true;
+        walk(|info| {
+            let Object {
+                base, name, dynamic, ..
+            } = info.object();
+            let name = if core::mem::take(&mut program) {
+                c"".as_ptr()
+            } else {
+                name
+            };
+            if dynamic == 0 {
+                return false;
+            }
+            // SAFETY: the object is loaded, so it maps its dynamic section.
+            let entries = unsafe { section(dynamic) };
+            let value = |tag| (entries.iter().find(|entry| long(*entry, 0) == tag)).map(|entry| size(entry, 8));
+            if let Some(dirs) = value(DT_RUNPATH).or_else(|| value(DT_RPATH))
+                && let Some(strings) = value(DT_STRTAB)
+            {
+                // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
+                let strings = if strings < base {
+                    strings.wrapping_add(base)
+                } else {
+                    strings
+                };
+                let dirs = ptr::with_exposed_provenance(strings.wrapping_add(dirs));
+                // SAFETY: a loaded object keeps its name and its string table, whose strings end with a NUL byte.
+                let [name, dirs] = [name, dirs].map(|text| unsafe { CStr::from_ptr(text) }.to_bytes());
+                each(name, dirs);
             }
             false
         });

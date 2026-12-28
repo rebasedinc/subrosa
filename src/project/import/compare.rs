@@ -84,11 +84,7 @@ fn crates_of(package: &Package, names: &Interner, built: impl Fn(&str) -> bool, 
         .filter(|krate| krate.set.is_none() && built(names.text(krate.path)))
         .filter(|krate| !imported || super::missing_requirement(krate, package, names).is_none())
         .map(|krate| {
-            // The import reports and drops each feature of a dependency (wasmtime).
-            let requires: Vec<&str> = (krate.requires.iter())
-                .map(|&feature| names.text(feature))
-                .filter(|feature| !feature.contains('/'))
-                .collect();
+            let requires: Vec<&str> = krate.requires.iter().map(|&feature| names.text(feature)).collect();
             let path = names.text(krate.path);
             let name = names.text(krate.name);
             format!(

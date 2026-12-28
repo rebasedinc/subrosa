@@ -637,7 +637,10 @@ impl Scratch<'_> {
                 (package.crates.iter()).any(|krate| matches!(krate.kind, CrateKind::Lib | CrateKind::ProcMacro));
             let enabled = crate::plan::enabled((package, &names), &set.request);
             let on = |krate: &Crate| {
-                (krate.requires.iter()).all(|&feature| enabled.contains(&Entry::Feature(names.text(feature))))
+                (krate.requires.iter().map(|&feature| names.text(feature))).all(|feature| {
+                    let entry = feature.split_once('/').map(|(dep, name)| Entry::Weak(dep, name));
+                    enabled.contains(&entry.unwrap_or(Entry::Feature(feature)))
+                })
             };
             let mut programs: Vec<String> = (package.crates.iter())
                 .filter(|krate| krate.kind == CrateKind::Bin && on(krate))

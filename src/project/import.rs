@@ -1022,13 +1022,16 @@ fn translate(
     })
 }
 
-/// A required package feature that Cargo cannot enable. Cargo skips the target on every platform.
+/// A required feature that Cargo cannot enable, because the package has no such feature or no such dependency. Cargo skips
+/// the target on every platform.
 fn missing_requirement<'a>(krate: &super::Crate, package: &Package, names: &'a Interner) -> Option<&'a str> {
-    krate
-        .requires
-        .iter()
-        .find(|&&name| !names.text(name).contains('/') && !package.features.iter().any(|feature| feature.name == name))
+    let known = |name: &str| match name.split_once('/') {
+        Some((wanted, _)) => package.deps.iter().any(|dep| names.text(dep.name) == wanted),
+        None => (package.features.iter()).any(|feature| names.text(feature.name) == name),
+    };
+    (krate.requires.iter())
         .map(|&name| names.text(name))
+        .find(|name| !known(name))
 }
 
 /// The Cargo targets that a Nextest `binary()` filter can select. Output types of one library share a test binary.

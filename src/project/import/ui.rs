@@ -70,8 +70,7 @@ pub(super) async fn trybuild(
         let crates = (package.crates.iter())
             .filter(|krate| krate.libtest() && super::missing_requirement(krate, package, &names).is_none())
             .map(|krate| {
-                let requires = krate.requires.iter().map(|&feature| names.text(feature));
-                let requires = requires.filter(|feature| !feature.contains('/')).map(str::to_owned);
+                let requires = krate.requires.iter().map(|&feature| names.text(feature).to_owned());
                 (
                     names.text(krate.name).to_owned(),
                     (names.text(krate.path).to_owned(), krate.edition),

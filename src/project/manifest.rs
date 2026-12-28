@@ -643,7 +643,8 @@ const CRATE: &[ManifestKey] = &[
     ),
     key(
         "requires",
-        "The features of the package that the crate needs. The crate builds only where they are on.",
+        "The features that the crate needs: `f` of the package, or `x/f` of its dependency `x`. The crate builds only \
+         where they are on.",
     ),
     key("test", "Whether `sr test` runs the crate."),
     key("doctest", "Whether `sr test` runs the doctests of a library."),
@@ -1503,11 +1504,12 @@ impl<'d, 'a> Cx<'d, 'a> {
         }
         for decl in &parts.crates {
             for (name, span) in &decl.requires {
-                if !declared(self.names, name) {
-                    let message = format!(
-                        "crate `{}` requires `{name}`, which is not a feature of this package",
-                        decl.name()
-                    );
+                let (known, why) = match name.split_once('/') {
+                    Some((wanted, _)) => (parts.uses.iter().any(|dep| dep.name == wanted), "names no dependency"),
+                    None => (declared(self.names, name), "is not a feature"),
+                };
+                if !known {
+                    let message = format!("crate `{}` requires `{name}`, which {why} of this package", decl.name());
                     self.read
                         .push(self.read.error("SR1013", *span, message, "no such feature"));
                 }
@@ -2414,7 +2416,13 @@ impl<'d, 'a> Cx<'d, 'a> {
                         decl.doctest = self.read.boolean(value, "doctest").map(|doctest| (doctest, field.span))
                     }
                     "doc" => decl.doc = self.read.boolean(value, "doc").map(|doc| (doc, field.span)),
-                    "requires" => decl.requires = self.read.feature_names(value, "requires"),
+                    "requires" => {
+                        let valid = |name: &str| {
+                            name.split_once('/').is_none_or(|(dep, _)| !dep.is_empty())
+                                && feature_name(name.split_once('/').map_or(name, |(_, feature)| feature))
+                        };
+                        decl.requires = self.read.names_matching(value, "requires", valid);
+                    }
                     "fail" => decl.fail = self.cases(value, "fail"),
                     "pass" => decl.pass = self.cases(value, "pass"),
                     "when" => decl.when = self.case_condition(value, "when"),

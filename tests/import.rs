@@ -6098,6 +6098,63 @@ fn an_import_keeps_the_clippy_that_a_project_runs() {
     assert_eq!(code, Some(0), "{out} {err}");
 }
 
+/// Contract: `required-features = ["dep/feature"]` has the meaning of Cargo after the import. The crate builds only where
+/// the dependency has the feature, from any cause, and the export gives the line back. Catches an import that drops the
+/// feature, so that a build compiles a crate that Cargo skips. Oracle: Cargo on the fixture, by hand: `cargo build -p app`
+/// skips `extra`, and each of the two other commands builds it.
+#[test]
+fn a_required_feature_of_a_dependency_keeps_its_meaning() {
+    let dir = scratch::Scratch::new("import-required").unwrap();
+    let package = |name: &str, rest: &str| format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2024'\n{rest}");
+    let extra = "[[bin]]\nname='extra'\npath='src/extra.rs'\nrequired-features=['dep/more']\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nresolver='3'\nmembers=['app','dep','other']\n".to_owned(),
+        ),
+        (
+            "app/Cargo.toml",
+            package("app", &format!("[dependencies]\ndep={{path='../dep'}}\n{extra}")),
+        ),
+        ("app/src/extra.rs", "fn main() {\n    dep::more();\n}\n".to_owned()),
+        ("dep/Cargo.toml", package("dep", "[features]\nmore=[]\n")),
+        (
+            "dep/src/lib.rs",
+            "#[cfg(feature = \"more\")]\npub fn more() {}\n".to_owned(),
+        ),
+        (
+            "other/Cargo.toml",
+            package("other", "[dependencies]\ndep={path='../dep',features=['more']}\n"),
+        ),
+        ("other/src/lib.rs", String::new()),
+    ];
+    write_files(&dir.join("ws"), &files);
+    let pin = format!("toolchains.stable={}", pinned::sysroot());
+    let run = |args: &[&str]| {
+        let (code, out, err) = native_in(&dir, "ws", &[&["--set", &pin], args].concat());
+        assert_eq!(code, Some(0), "{args:?}: {out} {err}");
+        out + &err
+    };
+    run(&["import"]);
+    let program = dir
+        .join("ws/target/debug")
+        .join(format!("extra{}", std::env::consts::EXE_SUFFIX));
+    for (args, built) in [
+        (&["build", "-p", "app"][..], false),
+        (&["build", "-p", "app", "--features", "dep/more"], true),
+        (&["build", "--workspace"], true),
+    ] {
+        if program.exists() {
+            fs::remove_file(&program).unwrap();
+        }
+        let said = run(args);
+        assert_eq!(program.exists(), built, "{args:?}: {said}");
+    }
+    run(&["export"]);
+    let cargo = fs::read_to_string(dir.join("ws/app/Cargo.toml")).unwrap();
+    assert!(cargo.contains("required-features = [\"dep/more\"]"), "{cargo}");
+}
+
 /// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`
 /// does, and its output directory keeps the solution. A later trial takes it as a lock, so a newer release of the
 /// registry does not move it. Catches a trial that resolves again at each run. Oracle: the fixture index, and the

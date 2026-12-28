@@ -23,14 +23,13 @@ def records(text):
 
 def declared(package):
     """What the manifest of a member means for Cargo. Two forms with one meaning are equal here, and so is each change that the
-    import names in a warning (SR3002, SR3004): a member that gets the `rust-version` of its workspace, a required feature of a
-    dependency, and a dependency of a package on itself."""
+    import names in a warning (SR3002, SR3004): a member that gets the `rust-version` of its workspace, and a dependency of a
+    package on itself."""
     targets, dependencies = [], []
     for target in package["targets"]:
-        needed = [feature for feature in target.get("required-features", ()) if "/" not in feature]
         # The export writes a fuzz target as `cargo fuzz init` does: Cargo neither tests nor documents it.
         fuzz = {"test": None, "doc": None} if (package["metadata"] or {}).get("cargo-fuzz") else {}
-        targets.append(target | fuzz | {"required-features": needed})
+        targets.append({"required-features": []} | target | fuzz)
     for dependency in package["dependencies"]:
         # Cargo repeats a feature that a workspace and its member both name, and a name that `package` repeats.
         rename = dependency["rename"] if dependency["rename"] != dependency["name"] else None

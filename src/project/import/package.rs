@@ -531,7 +531,6 @@ fn crates_text(member: &Member<'_>, names: &Interner, file: &str, text: &mut Tex
         let kinds = crates.iter().filter(|other| root(other, krate)).count();
         let found = kinds == 1 && discovered(krate).is_some_and(|native| native.kind == krate.kind);
         let harness = matches!(krate.kind, CrateKind::Test) != krate.harness;
-        let required = krate.requires.iter().any(|&feature| !names.text(feature).contains('/'));
         let untested = krate.test != krate.kind.tests() || doctest(krate).is_some();
         !found
             || !krate.crate_types.0.is_empty()
@@ -539,7 +538,7 @@ fn crates_text(member: &Member<'_>, names: &Interner, file: &str, text: &mut Tex
             || untested
             || undocumented(krate)
             || krate.edition != member.package.edition
-            || required
+            || !krate.requires.is_empty()
     };
     // The path of the target of Cargo of `krate`: its table, and its index in an array of tables. `None` for a target
     // that Cargo discovers.
@@ -584,16 +583,6 @@ fn crates_text(member: &Member<'_>, names: &Interner, file: &str, text: &mut Tex
             .map(|other| other.kind.as_str())
             .collect();
         let edition = krate.edition != member.package.edition;
-        // Native `requires` names features of this package. Cargo also takes `x/f`, a feature of a dependency (wasmtime).
-        let (requires, dependency): (Vec<&str>, Vec<&str>) = (krate.requires.iter())
-            .map(|&feature| names.text(feature))
-            .partition(|feature| !feature.contains('/'));
-        for feature in dependency {
-            let what = format!("`{feature}` in the `required-features` of `{}`", names.text(krate.name));
-            let why = "native `requires` names features of this package, so the crate also builds where the dependency \
-                       lacks the feature";
-            report.push(line("SR3004", file, what, why));
-        }
         if !needs(krate) {
             continue;
         }
@@ -642,7 +631,8 @@ fn crates_text(member: &Member<'_>, names: &Interner, file: &str, text: &mut Tex
             from(&mut keys, "doc");
             keys.push_str("doc = false\n");
         }
-        if !requires.is_empty() {
+        if !krate.requires.is_empty() {
+            let requires = krate.requires.iter().map(|&feature| names.text(feature));
             from(&mut keys, "required-features");
             writeln!(keys, "requires = {}", string_array(requires)).unwrap_or_default();
         }

@@ -1530,6 +1530,8 @@ struct Node {
     files: Vec<File>,
     /// Root crates that wait for a feature that their `requires` names.
     waiting: Vec<(usize, bool)>,
+    /// Each dependency that its crates link, with the node of its library.
+    linked: Vec<(Sym, usize)>,
     queued: bool,
     /// Whether a third-party node has taken its domain set.
     seeded: bool,
@@ -2319,6 +2321,7 @@ impl Walk {
             crates: Vec::new(),
             files: Vec::new(),
             waiting: Vec::new(),
+            linked: Vec::new(),
             queued: false,
             seeded: false,
             root: false,
@@ -2576,14 +2579,38 @@ impl Walk {
 
     /// Whether `node` enables each feature that the `requires` of `krate` names.
     fn ready(&self, node: usize, krate: usize) -> bool {
+        let requires = &self.pkgs[self.nodes[node].package].package.crates[krate].requires;
+        let names = self.names.read();
+        requires.iter().all(|&feature| self.enabled(&names, node, feature))
+    }
+
+    /// Whether `node` enables `feature`, which a `requires` names. `x/f` is the feature `f` of the dependency `x`, from any
+    /// cause, as in Cargo.
+    fn enabled(&self, names: &Interner, node: usize, feature: Sym) -> bool {
         let state = &self.nodes[node];
-        let requires = &self.pkgs[state.package].package.crates[krate].requires;
-        (requires.iter()).all(|feature| state.features.iter().any(|(name, _)| name == feature))
+        let Some((dep, wanted)) = names.text(feature).split_once('/') else {
+            return state.features.iter().any(|&(name, _)| name == feature);
+        };
+        let has = |to: usize| (self.nodes[to].features.iter()).any(|&(name, _)| names.text(name) == wanted);
+        (state.linked.iter()).any(|&(name, to)| names.text(name) == dep && has(to))
+    }
+
+    /// The next queued node. With none, a node whose crate waits for a feature that its dependency has now.
+    fn next(&mut self) -> Option<usize> {
+        if let Some(node) = self.queue.pop() {
+            return Some(node);
+        }
+        (0..self.nodes.len()).find(|&node| {
+            self.nodes[node]
+                .waiting
+                .iter()
+                .any(|&(krate, _)| self.ready(node, krate))
+        })
     }
 
     /// Runs each queued node to its fixed point.
     async fn drain(&mut self, cx: &mut Cx<'_>) -> Result<(), Failure> {
-        while let Some(node) = self.queue.pop() {
+        while let Some(node) = self.next() {
             self.nodes[node].queued = false;
             // A domain that fails to derive leaves its errors with those of the request. A first walk seeds no node.
             if !self.nodes[node].seeded
@@ -2688,7 +2715,7 @@ impl Walk {
                     let missing: Vec<&str> = krate
                         .requires
                         .iter()
-                        .filter(|feature| !self.nodes[file.node].features.iter().any(|(name, _)| name == *feature))
+                        .filter(|&&feature| !self.enabled(&names, file.node, feature))
                         .map(|feature| names.text(*feature))
                         .collect();
                     let message = format!(
@@ -2775,7 +2802,18 @@ impl Walk {
         let pkg = &self.pkgs[state.package];
         let test_features = state.dev && pkg.selected && dep.class == DepClass::Test && dep.krate.is_none();
         let mut targets = [None; 2];
-        for &(krate, harness) in &state.crates {
+        // A crate that waits for a feature of `dep` needs the features of `dep` before it builds.
+        let waits = |&&(krate, _): &&(usize, bool)| {
+            let (names, crates) = (self.names.read(), &pkg.package.crates);
+            let of = |&feature: &Sym| {
+                names
+                    .text(feature)
+                    .split_once('/')
+                    .is_some_and(|(x, _)| x == names.text(dep.name))
+            };
+            crates[krate].requires.iter().any(of)
+        };
+        for &(krate, harness) in state.crates.iter().chain(state.waiting.iter().filter(waits)) {
             let kind = pkg.package.crates[krate].kind;
             let target = state.target.for_crate(kind);
             if targets[target.role as usize].is_none()
@@ -2924,6 +2962,9 @@ impl Walk {
             let to = self.node((target, platform, dev, domain));
             self.activate(to, (lib, false));
             destinations[0] = Some(to);
+            if !self.nodes[node].linked.contains(&(dep.name, to)) {
+                self.nodes[node].linked.push((dep.name, to));
+            }
             if mirror && enabled {
                 let requested = self.on(cx, domain, self.requested).await?;
                 destinations[2] = Some(self.node((target, requested, dev, domain)));
@@ -3762,7 +3803,7 @@ impl Walk {
             .collect();
         let mut waiting: Vec<(Sym, (Sym, CrateKind), Vec<Sym>)> = Vec::new();
         let mut seen = FastSet::default();
-        for state in self.nodes.iter().filter(|state| state.root) {
+        for (node, state) in self.nodes.iter().enumerate().filter(|(_, state)| state.root) {
             let package = &self.pkgs[state.package].package;
             for &(index, _) in &state.waiting {
                 let krate = &package.crates[index];
@@ -3770,7 +3811,7 @@ impl Walk {
                     continue;
                 }
                 let missing = (krate.requires.iter())
-                    .filter(|feature| !state.features.iter().any(|(name, _)| name == *feature))
+                    .filter(|&&feature| !self.enabled(&names, node, feature))
                     .copied()
                     .collect();
                 let named = krate.set.map_or((krate.name, krate.kind), |set| (set, CrateKind::Ui));

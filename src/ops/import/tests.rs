@@ -335,10 +335,6 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
             conversion("SR3004", "Cargo.toml: `workspace.resolver`"),
             conversion("SR3004", "crates/app/Cargo.toml: `default-features = false` of `serde`"),
             conversion("SR3004", "crates/core/Cargo.toml: `core_use_libc` in `[cfg]`"),
-            conversion(
-                "SR3004",
-                "crates/core/Cargo.toml: `serde/derive` in the `required-features` of `smoke`"
-            ),
             conversion("SR3004", "crates/core/Cargo.toml: `test` in the platform of `memchr`"),
         ]
     );
@@ -388,7 +384,7 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          trace = [\"dep:tracing/log\"]\ntracing = [\"trace\"]\n\
          serde = [\"dep:serde\"]\nnix = [\"dep:nix\"]\n\n\
          [crates.speed]\nkind = \"bench\"\nharness = true\n\n[crates.core]\n\
-         kind = [\"cdylib\", \"lib\"]\ncrate-type = [\"rlib\"]\ndoctest = false\n\n[crates.smoke]\nkind = \"test\"\npath = \"tests/smoke.rs\"\nrequires = [\"json\"]\n\n\
+         kind = [\"cdylib\", \"lib\"]\ncrate-type = [\"rlib\"]\ndoctest = false\n\n[crates.smoke]\nkind = \"test\"\npath = \"tests/smoke.rs\"\nrequires = [\"json\", \"serde/derive\"]\n\n\
          [cfg]\nfast = []\nslow = [\"x\"]\ntarget_os = [\"custom\"]\nmode = [\"a\", \"b\"]\ncore_use_libc = []\n"
     );
 }

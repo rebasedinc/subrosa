@@ -987,7 +987,9 @@ fn selectors(filter: &str, targets: &[Target]) -> Result<Vec<String>, String> {
             if parsed.text != selector {
                 return Err(format!("gives no selector: `{selector}` is no one word for each term"));
             }
-            if !selectors.contains(&selector) {
+            // A selector that another one holds adds no test.
+            if !selectors.iter().any(|known| holds(known, &selector, targets)) {
+                selectors.retain(|known| !holds(&selector, known, targets));
                 selectors.push(selector);
             }
         }
@@ -996,6 +998,18 @@ fn selectors(filter: &str, targets: &[Target]) -> Result<Vec<String>, String> {
         return Err(format!("gives more than {MOST} selectors"));
     }
     Ok(selectors)
+}
+
+/// Whether `wide` takes each test of `narrow`: a word of `narrow` gives each word of `wide`. A crate is in one package, so
+/// `!package:P` gives `!crate:C` for each crate `C` of `P`.
+fn holds(wide: &str, narrow: &str, targets: &[Target]) -> bool {
+    let gives = |word: &str, term: &str| {
+        word == term
+            || targets.iter().any(|target| {
+                word == format!("!package:{}", target.package) && term == format!("!crate:{}", target.native)
+            })
+    };
+    (wide.split(' ')).all(|term| narrow.split(' ').any(|word| gives(word, term)))
 }
 
 /// The conjunctions of a filter, each of its leaves with whether it holds with no `not`.

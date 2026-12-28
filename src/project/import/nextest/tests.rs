@@ -22,7 +22,8 @@ fn targets() -> Vec<Target> {
 
 /// Contract: a filterset of Nextest converts to the selectors of `sr test`, one
 /// for each conjunction of its disjunctive normal form, which take the tests that it takes. `not` and `-` reach each
-/// leaf by the laws of De Morgan. A conjunction with two leaves of one key, a set with no selector, a pattern that a
+/// leaf by the laws of De Morgan. A selector that another one holds goes, so a filter that leaves out one crate of one
+/// package gives one selector. A conjunction with two leaves of one key, a set with no selector, a pattern that a
 /// selector cannot hold, a `binary()` that takes no target, a `!crate:` term that takes more than one crate, and more
 /// than 64 selectors or patterns do not convert. Neither does an anchor beside a `|` outside each group, where `|` binds
 /// less tightly than `^` and `$`. Catches a filter that converts to selectors that take other tests, one that converts
@@ -76,6 +77,12 @@ fn a_filter_converts_to_the_selectors_that_take_its_tests() {
         ("test(/a\\.b/)", &["test:*a.b*"]),
         ("test(/a|b/)", &["test:*a* test:*b*"]),
         ("not binary(=tool)", &["!crate:tool"]),
+        ("not (package(=my-pkg) & binary(=tool))", &["!crate:tool"]),
+        ("not (binary(=tool) & package(=my-pkg))", &["!crate:tool"]),
+        (
+            "not (package(=other) & binary(=tool))",
+            &["!package:other", "!crate:tool"],
+        ),
         (
             "not binary_id(my-pkg::it-one) & kind(test)",
             &["kind:test !crate:it-one"],

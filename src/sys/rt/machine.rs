@@ -28,6 +28,8 @@ pub(crate) use host::memory_root;
 pub(crate) use host::private_root;
 #[cfg(target_os = "macos")]
 pub use host::short_temporary;
+#[cfg(target_os = "macos")]
+pub(crate) use host::user_temporary;
 
 use std::{
     ffi::{OsStr, OsString},

@@ -30,7 +30,7 @@ use crate::{
     plan::Unit,
     store::{self, Look, Observed, Operation, Purity, Recorded, Store},
     sys::fs::{self, At},
-    toolchain::{DEVELOPER_DIR, MACOSX, XCRUN, asks_sdk},
+    toolchain::{DEVELOPER_DIR, MACOSX, XCRUN, XCRUN_DB, asks_sdk},
 };
 
 /// The rule by which Windows compares names, which the tracer follows too.
@@ -2650,11 +2650,13 @@ pub(super) fn temporaries(dir: &Path) -> impl Iterator<Item = (OsString, OsStrin
         .into_iter()
 }
 
-/// Whether the variable `name` names the temporary directory, which each traced run gets of its own.
+/// Whether the variable `name` names the temporary directory, which each traced run gets of its own, or on macOS the
+/// cache of `xcrun` ([`XCRUN_DB`]).
 pub(super) fn temporary(name: &str) -> bool {
     TEMPORARY
         .iter()
         .any(|temporary| *temporary == name || (cfg!(windows) && temporary.eq_ignore_ascii_case(name)))
+        || cfg!(target_os = "macos") && name == XCRUN_DB
 }
 
 /// Whether a trace keys the value of the variable `name`, when a process read it. It keys no variable of the temporary

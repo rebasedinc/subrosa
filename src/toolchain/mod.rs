@@ -707,6 +707,11 @@ pub(crate) const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
 /// The `xcrun` of the host, a SIP program: it loads no tracer, so no record holds what it read.
 pub(crate) const XCRUN: &str = "/usr/bin/xcrun";
 
+/// The variable that names the cache of [`XCRUN`], and the name of that cache in the temporary directory that macOS gives
+/// the user. An answer in it selects the program that a tool of `/usr/bin` starts. So no code of a dependency writes a
+/// cache that another process reads.
+pub(crate) const XCRUN_DB: &str = "xcrun_db";
+
 /// The name of the SDK of macOS, as `xcrun --sdk` takes it.
 pub(crate) const MACOSX: &str = "macosx";
 

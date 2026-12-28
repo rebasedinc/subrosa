@@ -2657,6 +2657,27 @@ impl Exec<'_> {
         writes
     }
 
+    /// Gives a process of `miss` with the write rule `writes` a cache of `xcrun` of its own in `env`
+    /// ([`crate::toolchain::XCRUN_DB`]), in a new directory that the rule then lets it write. The rule refuses it the cache
+    /// of the user, which `xcrun` reports as an error. The new cache is a link to that one, so `xcrun` reads the answers
+    /// there. To add an answer, `xcrun` puts a file in the place of the link.
+    #[cfg(target_os = "macos")]
+    fn xcrun_cache(miss: &Miss, mut writes: Vec<PathBuf>, env: &mut Vec<(OsString, OsString)>) -> Vec<PathBuf> {
+        use crate::toolchain::XCRUN_DB;
+        if !writes.is_empty()
+            && let Some(user) = rt::user_temporary()
+        {
+            let dir = miss.operation.file("xcrun");
+            let cache = dir.join(XCRUN_DB);
+            let made = std::fs::create_dir(&dir);
+            // With no link, `xcrun` starts an empty cache.
+            drop(made.and_then(|()| std::os::unix::fs::symlink(user.join(XCRUN_DB), &cache)));
+            env.push((XCRUN_DB.into(), cache.into_os_string()));
+            writes.push(dir);
+        }
+        writes
+    }
+
     /// The directories that the host keeps read-only to action `index` ([`ProcessSpec::keeps`]): the saved workspace
     /// of a draft, for the code of its user. A host that cannot keep the workspace starts no such code
     /// ([`process::protects_saved_files`]). The write rule of Windows keeps only the store, so there a rename check keeps
@@ -3044,6 +3065,8 @@ impl Exec<'_> {
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
             env.extend(trace::temporaries(&miss.operation.temporary()));
         }
+        #[cfg(target_os = "macos")]
+        let writes = Self::xcrun_cache(miss, writes, &mut env);
         if !writes.is_empty() && !process::contains() {
             self.unruled.set(true);
         }
@@ -3309,6 +3332,8 @@ impl Exec<'_> {
         } else {
             None
         };
+        #[cfg(target_os = "macos")]
+        let writes = Self::xcrun_cache(miss, writes, &mut env);
         // rustdoc takes its arguments from a file where a compile does ([`LINE`]).
         let file = argument_file(&miss.operation, &mut args);
         let rule = self.rule(index, miss, &writes, &[]).filter(|_| !writes.is_empty());

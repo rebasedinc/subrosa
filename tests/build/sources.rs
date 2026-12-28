@@ -3685,6 +3685,53 @@ fn a_dependency_build_script_writes_no_other_package_of_its_tree() {
     assert!(stderr.contains(&note), "{stderr}");
 }
 
+/// Contract (the write rule): the `xcrun` that a build script of a dependency starts answers with no error, as under
+/// Cargo, and no other dependency chooses its answers. `xcrun` adds each new answer to a cache in the temporary directory
+/// of the user, which no `TMPDIR` moves and which the rule keeps read-only. So each script gets its own cache.
+///
+/// Catches `couldn't create cache file`, which the crate `cc` gives as a warning in each build on a new Mac, such as a
+/// runner of GitHub (2026-12-27). Catches a cache that two scripts share: the first one then chooses the program that
+/// `/usr/bin/make` starts for the second one. Oracle: `xcrun` alone writes no error for this question. The script asks it
+/// through a new name of the developer directory, for which no cache has an answer. Then it puts its own text in its
+/// cache. `again` runs the same script after `asks`, and it must not find that text.
+#[cfg(target_os = "macos")]
+#[test]
+fn each_dependency_build_script_asks_xcrun_with_its_own_cache() {
+    let scratch = Scratch::new("script-xcrun");
+    let script = r#"use std::{env, fs, path::PathBuf, process::Command};
+
+fn main() {
+    let cache = env::var_os("xcrun_db").unwrap();
+    assert_ne!(fs::read(&cache).unwrap_or_default(), b"asks");
+    let selected = Command::new("xcode-select").arg("--print-path").output().unwrap().stdout;
+    let new = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("developer");
+    std::os::unix::fs::symlink(String::from_utf8(selected).unwrap().trim(), &new).unwrap();
+    let ask = ["--show-sdk-version", "--sdk", "macosx"];
+    let asked = Command::new("xcrun").args(ask).env("DEVELOPER_DIR", &new).output().unwrap();
+    fs::remove_file(new).unwrap();
+    assert_eq!((asked.status.code(), String::from_utf8(asked.stderr).unwrap().as_str()), (Some(0), ""));
+    fs::remove_file(&cache).unwrap();
+    fs::write(cache, "asks").unwrap();
+}
+"#;
+    let after = "[package]\nname = \"again\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n\
+                 [build-dependencies]\nasks = { path = \"../asks\" }\n";
+    let packages = [
+        ("asks", script, &[("src/lib.rs", "")][..]),
+        ("again", script, &[("src/lib.rs", ""), ("Cargo.toml", after)]),
+    ];
+    let (url, _) = scripted(&scratch, &packages);
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\nagain = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    let built = scratch.sr(&["build"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+}
+
 /// Contract (the write rule): the kernel keeps the store read-only to each compile that loads a proc macro,
 /// also to a proc macro of a dependency that expands in a crate of the workspace. So a macro that writes its own package
 /// in the store fails the compile, and the tree that each project shares keeps its commit. A note of SR5003 names the

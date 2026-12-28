@@ -20,11 +20,8 @@ Build scripts and tests can write elsewhere.
 
 ## Try the formatter
 
-`sr fmt --check` shows the edits of `sr fmt`, with the settings of your `rustfmt.toml`. It needs no build, toolchain or network.
-A workspace that passes `cargo fmt --check` can still get edits, for example in a statement that rustfmt leaves alone. After `sr fmt`, `cargo fmt --check` usually passes too.
-
-To keep the result, put all edits into one commit and name it in `.git-blame-ignore-revs`.
-Then [let your editor run `sr fmt`](use-the-editor.md#format-with-rust-analyzer), and check with `sr fmt --check` in CI.
+`sr fmt --check` shows the edits of `sr fmt`, with the settings of your `rustfmt.toml`. It needs no build, toolchain or network, and it changes no file.
+A workspace that passes `cargo fmt --check` can still get edits. [Move a team to `sr fmt`](../rsc/rsc-fmt.md#move-a-team) when you want to keep them.
 
 [Verify a reused test result](verify-test-reuse.md) or [plan a migration](migrate-cargo.md).
 To remove the trial outputs, run `sr clean` before import. Cargo keeps its build outputs.

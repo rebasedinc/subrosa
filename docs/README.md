@@ -18,11 +18,17 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [Check an edit](people/check-an-edit.md)
 - [Run one failing test](people/run-one-test.md)
 - [Work in parallel](people/parallel-work.md)
-- [Use the Subrosa editor (preview)](people/use-the-editor.md)
 - [Check Rust on save in Zed](people/zed.md)
 - [Find out why a crate rebuilt](people/explain-a-build.md)
 - [Test a Rust documentation example](people/test-rust-examples.md)
 - [Embed a program](people/embed-a-program.md)
+
+## rsc
+
+rsc is the Rust frontend of Subrosa. You run each part with a command of `sr`.
+
+- [Format a project with rsc-fmt](rsc/rsc-fmt.md)
+- [Use an editor with rsc-lsp (preview)](rsc/rsc-lsp.md)
 
 ## Test reuse
 

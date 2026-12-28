@@ -401,8 +401,10 @@ The mutation audit uses `cargo xtask tools mutation`. It installs only Nextest a
 ## Public documentation
 
 List each page once in [the documentation index](docs/README.md). Match the link text to the first heading.
-Put workflows in `docs/people/` and operation contracts in `docs/agents/`.
-The website takes both from the same release tag. The index sets the order of the guides.
+Put workflows in `docs/people/`, the guide of each part of rsc in `docs/rsc/`, and operation contracts in `docs/agents/`.
+A guide in `docs/rsc/` names its `sr` command in the first sentences. Each other page names only the command.
+The website takes these pages from the same release tag. The index sets the order of the guides.
+A guide in `docs/rsc/` can link to its reference pages in `docs/content/<guide>/` of the rsc repository. The website shows them below the guide, at the rsc commit in `Cargo.lock`.
 
 For each public change, verify the guide and agent entry separately.
 Keep the main procedure short. Link to optional details.

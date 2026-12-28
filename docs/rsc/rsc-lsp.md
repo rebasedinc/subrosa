@@ -1,9 +1,12 @@
-# Use the Subrosa editor (preview)
+# Use an editor with rsc-lsp (preview)
 
-`sr lsp` checks Rust syntax as you type. When you save, it checks the saved files with the compiler.
-Pending saves in the same directory can share one check.
+rsc-lsp is the Rust language server of Subrosa. Your editor starts it with `sr lsp`, in place of rust-analyzer.
 
-1. Use a [Subrosa installation](install.md) with the editor preview (0.4.0 or later).
+It checks the syntax as you type. When you save, it checks the saved files with the compiler. Pending saves in the same directory can share one check.
+
+## Set up your editor
+
+1. Use a [Subrosa installation](../people/install.md) of version 0.4.0 or later.
    Run `sr lsp --help` in your editor's terminal to check availability.
 2. Set up your editor.
 
@@ -41,48 +44,12 @@ After a saved check, VS Code and Cursor show **Run test** at each test, **Run te
 ## Format Rust files
 
 The editor formats a file as `sr fmt` does, with the `rustfmt.toml` of its crate. It needs no rustfmt, also in a Cargo project.
-Each nightly setting for the layout works with a stable toolchain too, except `version`, `indent_style = "Visual"` and a name in `skip_macro_invocations`.
-`SR8202` names a setting that the formatter does not support and gives the next step.
+[This guide](rsc-fmt.md#in-your-editor) has the command for a selection.
 
-To format only a part of a file, select it and use the command of your editor:
+## Go back to rust-analyzer
 
-| Editor | Command |
-| --- | --- |
-| VS Code, Cursor | **Format Selection** |
-| Zed | `editor: format selections` |
-| Helix | `=` |
-| Neovim | `gq` |
-
-The edit covers complete items, statements, fields and match arms, so it can start above the selection and end below it.
-In Neovim, `gq` then wraps no comment. Use `gw` to wrap one.
-
-To keep the rustfmt of the project toolchain, set `engine = "rustfmt"` under `[format]` in the root `subrosa.toml`.
-If a toolchain of rustup has no rustfmt, run `rustup component add rustfmt`.
-
-## Format with rust-analyzer
-
-If you keep rust-analyzer, let it run `sr fmt` when you save. Without this setting it runs rustfmt.
-`sr fmt --check` can then reject a file that the editor just formatted.
-
-1. Add the setting to the project, so that each person gets it.
-
-   | Editor | File | Setting |
-   | --- | --- | --- |
-   | VS Code, Cursor | `.vscode/settings.json` | `"rust-analyzer.rustfmt.overrideCommand": ["sr", "fmt", "--stdin", "."]` |
-   | Zed | `.zed/settings.json` | `"lsp": {"rust-analyzer": {"initialization_options": {"rustfmt": {"overrideCommand": ["sr", "fmt", "--stdin", "."]}}}}` |
-   | Helix | `.helix/languages.toml` | `overrideCommand = ["sr", "fmt", "--stdin", "."]` under `[language-server.rust-analyzer.config.rustfmt]` |
-   | Neovim | `.nvim.lua` | `vim.lsp.config('rust_analyzer', { settings = { ['rust-analyzer'] = { rustfmt = { overrideCommand = { 'sr', 'fmt', '--stdin', '.' } } } } })` |
-
-2. Turn on format on save. In VS Code and Cursor, add `"editor.formatOnSave": true` to the same file. Zed and Helix format Rust files by default.
-   In Neovim, call `vim.lsp.buf.format()` before each write. Also set `vim.o.exrc = true`, and allow `.nvim.lua` when Neovim asks.
-3. Restart the language server. Save a file with a wrong layout, then run `sr fmt --check`.
-
-rust-analyzer starts the command in the directory of the file. `.` therefore selects the crate and its `rustfmt.toml`.
-
-- If a save changes nothing, run `sr fmt --check` in the terminal. It gives the reason, such as a syntax error or `SR8202`.
-- With this setting, rust-analyzer does not format a selection. `sr lsp` does.
-- The command does not get the name of the file, so it also formats a file that `ignore` names. `sr lsp` keeps the text.
-- A `rust-analyzer.toml` does not replace the setting. Until the project is loaded, rust-analyzer ignores it and runs rustfmt.
+Turn on the rust-analyzer extension again, and disable or remove the Subrosa one. In an editor without an extension, remove the lines of step 2.
+rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). In Zed, it can also [check with `sr` when you save](../people/zed.md).
 
 ## Limits of the preview
 

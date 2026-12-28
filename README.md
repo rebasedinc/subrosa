@@ -83,8 +83,8 @@ While a command waits for that result, independent work can continue. Each workt
 ![Worktree A compiles and links an executable. Worktree B checks the inputs and reuses it. The last row shows separate source tools.](assets/subrosa-architecture.svg)
 
 The top two rows show `sr build`. The last row shows the source tools.
-`sr fmt` formats a Subrosa or Cargo workspace with its `rustfmt.toml`. It needs no import and no toolchain.
-In Subrosa 0.4.0, the [editor](docs/people/use-the-editor.md) is a preview. The linter is only on `main`.
+[`sr fmt`](docs/rsc/rsc-fmt.md) formats a Subrosa or Cargo workspace with its `rustfmt.toml`. It needs no import and no toolchain.
+In Subrosa 0.4.0, the [editor](docs/rsc/rsc-lsp.md) is a preview. The linter is only on `main`.
 
 Unrelated projects can [share a dependency](docs/people/parallel-work.md) when the compiler, backend, target, profile, features, and observed inputs match.
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs code to link.

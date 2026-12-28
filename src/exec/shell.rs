@@ -15,7 +15,7 @@
 //!   of a registry goes to no code.
 //! - **A name of Cargo or of rustc** stays as the invocation sets it: an absent `CARGO_FEATURE_X` stays absent.
 //! - **A name of the session**, such as `TERM`, goes to the script itself, to a macro, and to `env!`. A tool that a script
-//!   starts gets none, because the tools of the host ask for one at each start ([`session`]).
+//!   starts or loads gets none, because the tools of the host ask for one at each start ([`session`]).
 //!
 //! An observed set holds each name with the digest of its value, and never the value. A name with `=` at its end stands for
 //! the variable as subrosa alone gives it, which the shell never changes: one that a tool only read, or a credential that

@@ -148,6 +148,50 @@ fn a_script_that_lacks_a_variable_ends_at_its_question() {
     );
 }
 
+/// Contract: a library that a build script loads is a tool, as a program that it starts is. So its question for a variable
+/// of the session starts no script again, and another value of the shell keeps the result. Catches a script with `bindgen`
+/// that runs two times in each first build, and again in each other directory: libclang asks for `PWD`. Oracle: the steps
+/// of the script, by hand.
+#[test]
+#[cfg(unix)]
+fn a_library_that_a_script_loads_asks_as_a_tool() {
+    let scratch = Scratch::new("shell-library");
+    let steps = scratch.0.join("steps");
+    let script = format!(
+        r#"use std::{{env, ffi::{{CString, c_char, c_int, c_void}}, io::Write}};
+unsafe extern "C" {{
+    fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+}}
+fn main() {{
+    let library = CString::new(env::var("CARGO_CDYLIB_FILE_KIT").unwrap()).unwrap();
+    let asked = unsafe {{
+        let ask = dlsym(dlopen(library.as_ptr(), 2), c"ask".as_ptr());
+        assert!(!ask.is_null());
+        std::mem::transmute::<*mut c_void, extern "C" fn() -> bool>(ask)()
+    }};
+    let mut steps = std::fs::OpenOptions::new().create(true).append(true).open({steps:?}).unwrap();
+    write!(steps, "{{asked}} ").unwrap();
+}}
+"#
+    );
+    scratch.write("ws/subrosa.toml", &manifest(&["app", "kit"], ""));
+    let kit = "[package]\nname = \"kit\"\n\n[crates.kit]\nkind = \"cdylib\"\n";
+    scratch.write("ws/kit/subrosa.toml", kit);
+    let library = "#[unsafe(no_mangle)]\nextern \"C\" fn ask() -> bool {\n    std::env::var_os(\"PWD\").is_some()\n}\n";
+    scratch.write("ws/kit/src/lib.rs", library);
+    let app = "[package]\nname = \"app\"\n\n[build-deps]\nkit = { artifact = \"cdylib\" }\n";
+    scratch.write("ws/app/subrosa.toml", app);
+    scratch.write("ws/app/build.rs", &script);
+    scratch.write("ws/app/src/main.rs", "fn main() {}\n");
+    for shell in ["/one", "/other"] {
+        let mut command = scratch.command(&["build"]);
+        command.current_dir(scratch.0.join("ws")).env("PWD", shell);
+        assert_eq!(printed(&command.output().unwrap()), "");
+        assert_eq!(fs::read_to_string(&steps).unwrap(), "false ", "{shell}");
+    }
+}
+
 /// Contract: the code of a dependency gets no credential of the shell, also when its script declares the name, and no
 /// macro gets one. SR5086 names the package and the variable in each build, also in one that starts nothing, and never
 /// the value. The script and `env!` of a member get it, and `--set` gives it to each one for one run. Catches a package

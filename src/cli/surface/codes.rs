@@ -452,8 +452,9 @@ pub(super) const CODES: &[Code] = &[
                       refuses a channel manifest too when its SHA-256 differs from `subrosa.lock` or from its \
                       `.sha256` file. A checksum that differs means that the dist or a mirror serves other bytes than \
                       the manifest names. subrosa writes no record of the component. Check the `dist` key or the mirror, and run the \
-                      command again. The archive of a custom toolchain has the SHA-256 that `subrosa.toml` names, \
-                      and at its top `bin/rustc` of the `release` that `[toolchains.<name>]` names.",
+                      command again. The archive of a custom toolchain has the SHA-256 that `subrosa.toml` names. \
+                      At its top or in one directory it has `bin/rustc` of the `release` that `[toolchains.<name>]` \
+                      names.",
     },
     Code {
         code: "SR2005",

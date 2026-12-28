@@ -792,9 +792,16 @@ impl Writer {
         Ok(())
     }
 
-    /// Whether a file or a link of the tree so far has the path `path`, after the prefix.
-    pub(crate) fn holds(&self, path: &str) -> bool {
-        self.nodes.contains_key(path)
+    /// What comes before `path` in the tree so far, after the prefix: nothing, or `<directory>/` for the one directory
+    /// at the top that holds it. `None` for no such file or link, and for more than one directory.
+    pub(crate) fn above(&self, path: &str) -> Option<String> {
+        if self.nodes.contains_key(path) {
+            return Some(String::new());
+        }
+        let mut above = (self.nodes.keys())
+            .filter_map(|node| node.strip_suffix(path))
+            .filter(|above| above.find('/') == Some(above.len() - 1));
+        above.next().filter(|_| above.next().is_none()).map(str::to_owned)
     }
 
     /// Finishes the files and the links of the tree. Gives its temporary directory, which goes when the writer drops.

@@ -96,7 +96,7 @@ The domain then builds a copy of its own from `codec/Cargo.toml`, which `sr expo
 A program for a virtual machine can need the `rustc` of its vendor, which no release of Rust holds.
 
 1. Find the release of the compiler, its archive for each host that builds the program, and the SHA-256 of each archive.
-   An archive is a `.tar.gz` file of at most 1 GiB, with `bin` and `lib` at its top.
+   An archive is a `.tar.gz` file of at most 1 GiB. It holds `bin/rustc` at its top or in one directory.
    It also holds the standard library of each target of the program.
 2. Pin the toolchain in the root `subrosa.toml`, and select it by its name:
 

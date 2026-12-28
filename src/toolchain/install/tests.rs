@@ -512,11 +512,12 @@ fn an_archive_that_does_not_verify_or_unpack_writes_no_record() {
     assert_eq!(names, locks);
 }
 
-/// Contract: the archive of a custom toolchain holds a whole sysroot at its top, as `tar -C <sysroot> .` writes it, and its
-/// view holds each file of that archive and no other one. The install needs no dist. An archive with no `bin/rustc` at its
-/// top, such as one in the form of the Rust dist, is SR2004, and the store gets no record and no file of it.
-/// Catches a path that keeps its `./`, a lost hard link, a list of rustup that names no component, a refusal for want of
-/// the key `dist`, and a view with no compiler. Oracle: `cases.txt` of `make.py`, and the log of the origin.
+/// Contract: the archive of a custom toolchain holds a whole sysroot at its top, as `tar -C <sysroot> .` writes it, or
+/// in one directory beside other tools, as that of Solana does. Its view holds each file of that sysroot and no other
+/// one. The install needs no dist. An archive with no `bin/rustc` there, such as one in the form of the Rust dist, is
+/// SR2004, and the store gets no record and no file of it. Catches a path that keeps its `./` or its directory, a tool
+/// of the vendor in the sysroot, a lost hard link, a list of rustup that names no component, a refusal for want of the
+/// key `dist`, and a view with no compiler. Oracle: `cases.txt` of `make.py`, and the log of the origin.
 #[test]
 fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
     let scratch = Scratch::new("custom");
@@ -540,8 +541,9 @@ fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
             view.map(|view| (*view).clone())
         })
     };
-    let custom = view("custom").unwrap();
-    assert_eq!(listed(&custom), hosted(cases("custom")));
+    for archive in ["custom", "nested"] {
+        assert_eq!(listed(&view(archive).unwrap()), hosted(cases("custom")), "{archive}");
+    }
     let kept = ["files", "components"].map(|dir| listed(&store.join("toolchains-v1").join(dir)));
     let [refusal] = &view("rustc").unwrap_err()[..] else {
         panic!("one refusal");
@@ -557,7 +559,7 @@ fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
         names.filter(|path| !path.ends_with(".lock")).collect::<Vec<_>>()
     };
     assert_eq!(records(&found[1]), records(&kept[1]));
-    let asked = ["custom", "rustc"].map(|archive| format!("/dist/{DATE}/{archive}.tar.gz 200"));
+    let asked = ["custom", "nested", "rustc"].map(|archive| format!("/dist/{DATE}/{archive}.tar.gz 200"));
     assert_eq!(origin::taken(&log), asked);
 }
 

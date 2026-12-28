@@ -63,8 +63,12 @@ def tar(top, component, files):
     return buffer.getvalue()
 
 
-def sysroot(files, links):
-    # A whole sysroot at the top of its archive, with each directory, as `tar -C <sysroot> -c .` writes it.
+def sysroot(files, links, top=""):
+    # A whole sysroot in the directory `top` of its archive, with each directory, as `tar -C <sysroot> -c .` writes it.
+    files = [(f"{top}{path}", mode, text) for path, mode, text in files]
+    links = [(f"{top}{path}", f"{top}{target}") for path, target in links]
+    if top:
+        files.append(("llvm/bin/clang", 0o755, "clang\n"))
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
         entry(archive, ".", 0o755)
@@ -109,6 +113,8 @@ LLVM = "libLLVM.so.21.1-rust-1.99.1-stable"
 files = archives["rustc"][2] + archives["rust-std-a"][2][:1] + [("bin/rustc.exe", 0o755, "rustc.exe\n")]
 links = [(f"lib/rustlib/fixture/lib/{LLVM}", f"lib/{LLVM}")]
 open(os.path.join(out, "custom.tar.gz"), "wb").write(gzip(sysroot(files, links)))
+# The same sysroot beside another tool of the vendor.
+open(os.path.join(out, "nested.tar.gz"), "wb").write(gzip(sysroot(files, links, "rust/")))
 texts = {path: (mode, text) for path, mode, text in files}
 for path, (mode, text) in list(texts.items()) + [(path, texts[target]) for path, target in links]:
     kind = "x" if mode & 0o111 else "f"

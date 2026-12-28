@@ -18,8 +18,8 @@
 //! names describe. A view links each file of the records of its set, in a directory that one rename publishes, and it
 //! never changes. It also holds in `lib/rustlib` the files that rustup writes there (`rustup_files`).
 //!
-//! A custom toolchain is one component. The root manifest names its archive, which holds a whole sysroot at its top, and
-//! its view holds the files of that archive alone.
+//! A custom toolchain is one component. The root manifest names its archive, which holds a whole sysroot at its top or
+//! in one directory, and its view holds the files of that sysroot alone.
 
 use std::{
     fs, io,
@@ -872,18 +872,25 @@ impl Extract {
     }
 
     /// Ends the writer, and moves each file of the component to `files/` under its digest, where no equal file is. The
-    /// record of the component. A `whole` sysroot holds `rustc`.
+    /// record of the component. A `whole` sysroot holds `rustc`. A vendor can put it beside other tools, as in `rust/`
+    /// beside `llvm/`, and those go with the writer.
     fn finish(self) -> Result<Record, Refused> {
         let writer = self.writer.ok_or(NO_COMPONENT)?;
-        let rustc = format!("bin/{}", discover::RUSTC);
-        if self.whole && !writer.holds(&rustc) {
-            return Err(Refused::Entry {
-                path: rustc,
-                rule: "is missing",
-            });
-        }
+        let sysroot = match self.whole {
+            true => {
+                let rustc = format!("bin/{}", discover::RUSTC);
+                writer.above(&rustc).ok_or(Refused::Entry {
+                    path: rustc,
+                    rule: "is missing",
+                })?
+            }
+            false => String::new(),
+        };
         let (mut made, mut record) = (FastSet::default(), Vec::new());
         writer.take(|path, node, at| {
+            let Some(path) = path.strip_prefix(&sysroot) else {
+                return Ok(());
+            };
             let item = match *node {
                 Node::File(executable, length, digest) => {
                     let name = file(&digest, executable);

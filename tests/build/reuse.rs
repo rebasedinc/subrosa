@@ -874,6 +874,17 @@ fn udp() {
 
 #[cfg(unix)]
 #[test]
+fn unconnected() {
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    client.send_to(b"x", server.local_addr().unwrap()).unwrap();
+    let (_, from) = server.recv_from(&mut [0]).unwrap();
+    server.send_to(b"y", from).unwrap();
+    assert_eq!(client.recv_from(&mut [0]).unwrap().0, 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn unix() {
     let path = std::env::temp_dir().join("served");
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -928,15 +939,16 @@ fn a_case_keys_no_endpoint_that_its_parent_gave_subrosa() {
 }
 
 /// Contract: a socket that stays inside the tree of a case keeps its pass reusable. A TCP connection whose
-/// two ends are in the trace, a pair of connected UDP sockets, and a Unix stream socket whose peer is the process of the
-/// case each stay inside. Catches a socket of loopback taken as one that reaches past the tree, which runs each such
-/// case again on each run. The first run traces each case. The next reuses each clean pass.
+/// two ends are in the trace, a pair of connected UDP sockets, a pair of UDP sockets that name their peer in each call
+/// (Unix), and a Unix stream socket whose peer is the process of the case each stay inside. Catches a socket of loopback
+/// taken as one that reaches past the tree, which runs each such case again on each run. The first run traces each case.
+/// The next reuses each clean pass.
 #[test]
 fn a_case_that_serves_and_connects_inside_its_tree_is_reused() {
     let scratch = reuse_cases("test-served", SERVED);
     age(&scratch.0);
     let cases: &[&str] = if cfg!(unix) {
-        &["tcp", "udp", "unix"]
+        &["tcp", "udp", "unconnected", "unix"]
     } else {
         &["tcp", "udp"]
     };

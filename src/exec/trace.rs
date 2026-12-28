@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     io::{self, Read},
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -24,7 +24,7 @@ use crate::{
     engine::inputs::{DENIED, USER_HOME, home},
     format::{
         native,
-        trace::{self, Event},
+        trace::{self, Contact, Event},
     },
     model::hash::{FastMap, FastSet},
     plan::Unit,
@@ -1583,15 +1583,21 @@ struct Seen {
 /// socket. A socket of the internet stays inside when it listened, or when each connection of it has a mirror: a
 /// connection of the trace with the reversed pair of addresses, which was open at a time when it was open too. A pair of
 /// addresses is that of one connection at a time, so the mirror is its peer. A listener exchanges no data, and each
-/// socket that an accept gives has its own connection. Each other socket of the internet can reach past the tree: an
-/// unconnected datagram socket takes a datagram from each sender, a failed connect depends on what holds the address,
-/// and a call that the tracer does not see, such as `connectx` of macOS, connects a socket with no event. A Unix stream
-/// socket stays inside when its peer is the process of a record of the trace.
+/// socket that an accept gives has its own connection.
+///
+/// A datagram socket of Unix has no such pair. It stays inside when each send of it goes to an address that a datagram
+/// socket of the run holds then, and when each datagram that it took comes from an address that sent to it before. An
+/// address is that of one socket at a time, but the trace does not see who held it before that socket.
+///
+/// Each other socket of the internet can reach past the tree: a datagram socket with no event of a datagram, a failed
+/// connect, which depends on what holds the address, and a call that the tracer does not see, such as `connectx` of
+/// macOS, which connects a socket with no event. A Unix stream socket stays inside when its peer is the process of a
+/// record of the trace.
 #[derive(Debug, Default)]
 struct Sockets {
-    /// Each socket of the internet: the program of its image, whether it listened, and its last connection.
+    /// Each socket of the internet.
     each: Vec<Socket>,
-    /// Each connection, in the order of the records.
+    /// Each connection and each event of a datagram socket, in the order of the records.
     joins: Vec<Join>,
     /// The socket of each descriptor in the record that the reader reads.
     live: FastMap<u64, usize>,
@@ -1605,16 +1611,18 @@ struct Sockets {
 #[derive(Debug)]
 struct Socket {
     program: String,
-    listened: bool,
-    /// Its last connection in [`Sockets::joins`].
-    last: Option<usize>,
+    /// Whether the record tells with whom it exchanges data: it listened, which exchanges none, or it has a peer.
+    known: bool,
+    /// Its last connection in [`Sockets::joins`], or the first event of a datagram socket.
+    open: Option<usize>,
 }
 
 /// A connection of a socket of the internet: its socket, its addresses, and its times of the monotonic clock of the
 /// host. It is open from `from` up to `to`: the next connect of its socket, or its close. With no `to`, the record
-/// shows it open at `from` alone.
+/// shows it open at `from` alone. An event of a datagram socket has the same form: its first one is open up to the close.
 #[derive(Debug)]
 struct Join {
+    contact: Contact,
     socket: usize,
     local: SocketAddr,
     remote: SocketAddr,
@@ -1636,8 +1644,8 @@ impl Sockets {
         self.live.insert(socket, at);
         self.each.push(Socket {
             program: program.to_owned(),
-            listened: false,
-            last: None,
+            known: false,
+            open: None,
         });
         at
     }
@@ -1645,25 +1653,38 @@ impl Sockets {
     /// The socket of the descriptor `socket` listens.
     fn listen(&mut self, socket: u64) {
         if let Some(&at) = self.live.get(&socket) {
-            self.each[at].listened = true;
+            self.each[at].known = true;
         }
     }
 
-    /// A socket of the image of `program` connected, or an accept gave it: `joined`. An accept makes a socket, and so
-    /// does a connect of a descriptor that names no socket of the record, such as one that the image got from its
-    /// parent. A connect ends the connection before it, as a datagram socket connects again.
+    /// The event `joined` of a socket of the image of `program`. An accept makes a socket, and so does another call of a
+    /// descriptor that names no socket of the record, such as one that the image got from its parent. A connect ends the
+    /// connection before it, as a datagram socket of Windows connects again.
     fn join(&mut self, program: &str, joined: &trace::Joined) {
+        let contact = joined.contact;
         let at = match self.live.get(&joined.socket) {
-            Some(&at) if !joined.accepted => at,
+            Some(&at) if contact != Contact::Accept => at,
             _ => self.open(program, joined.socket),
         };
-        if let Some(last) = self.each[at].last.replace(self.joins.len()) {
-            self.joins[last].to.get_or_insert(joined.time);
+        let (mut local, remote) = (canonical(joined.local), canonical(joined.remote));
+        // A socket of IPv6 that names a peer of IPv4 has each address of both.
+        if remote.is_ipv4() && local.ip().is_unspecified() {
+            local.set_ip(Ipv4Addr::UNSPECIFIED.into());
+        }
+        let socket = &mut self.each[at];
+        socket.known |= contact != Contact::Bind;
+        if matches!(contact, Contact::Connect | Contact::Accept) {
+            if let Some(last) = socket.open.replace(self.joins.len()) {
+                self.joins[last].to.get_or_insert(joined.time);
+            }
+        } else {
+            socket.open.get_or_insert(self.joins.len());
         }
         self.joins.push(Join {
+            contact,
             socket: at,
-            local: canonical(joined.local),
-            remote: canonical(joined.remote),
+            local,
+            remote,
             from: joined.time,
             to: None,
         });
@@ -1672,9 +1693,9 @@ impl Sockets {
     /// The socket of the descriptor `socket` closes at `time`.
     fn close(&mut self, socket: u64, time: u64) {
         if let Some(at) = self.live.remove(&socket)
-            && let Some(last) = self.each[at].last
+            && let Some(open) = self.each[at].open
         {
-            self.joins[last].to.get_or_insert(time);
+            self.joins[open].to.get_or_insert(time);
         }
     }
 
@@ -1687,24 +1708,51 @@ impl Sockets {
                 "`{program}` connected to a Unix socket of a process outside its tree"
             ));
         }
-        let mut pairs: FastMap<(SocketAddr, SocketAddr), Vec<&Join>> = FastMap::default();
+        // The events by the ports of their two addresses, and by the local port alone, as the port 0 names no peer.
+        let mut ports: FastMap<(u16, u16), Vec<&Join>> = FastMap::default();
         for join in &self.joins {
-            pairs.entry((join.local, join.remote)).or_default().push(join);
+            for remote in [join.remote.port(), 0] {
+                ports.entry((join.local.port(), remote)).or_default().push(join);
+            }
         }
-        let mirrored = |join: &Join| {
-            let mirrors = pairs.get(&(join.remote, join.local)).map_or(&[][..], Vec::as_slice);
-            (join.to.into_iter()).any(|to| {
-                (mirrors.iter()).any(|mirror| mirror.to.is_some_and(|end| join.from.max(mirror.from) < to.min(end)))
-            })
+        let inside = |join: &Join| {
+            let of = |port: u16| ports.get(&(join.remote.port(), port)).into_iter().flatten();
+            match join.contact {
+                Contact::Bind => true,
+                Contact::Connect | Contact::Accept => of(join.local.port()).any(|mirror| {
+                    matches!(mirror.contact, Contact::Connect | Contact::Accept)
+                        && (mirror.local, mirror.remote) == (join.remote, join.local)
+                        && (mirror.to.zip(join.to)).is_some_and(|(end, to)| join.from.max(mirror.from) < to.min(end))
+                }),
+                Contact::Send => of(0).any(|peer| {
+                    let open = self.each[peer.socket].open.map(|first| &self.joins[first]);
+                    !matches!(peer.contact, Contact::Connect | Contact::Accept)
+                        && has(peer.local, join.remote)
+                        && open.is_some_and(|open| open.from <= join.from && open.to.is_some_and(|to| join.from < to))
+                }),
+                Contact::Receive => of(join.local.port()).any(|sent| {
+                    sent.contact == Contact::Send
+                        && sent.from <= join.from
+                        && has(sent.local, join.remote)
+                        && has(join.local, sent.remote)
+                }),
+            }
         };
-        if let Some(join) = self.joins.iter().find(|join| !mirrored(join)) {
+        if let Some(join) = self.joins.iter().find(|join| !inside(join)) {
             let program = &self.each[join.socket].program;
             return Some(format!("`{program}` connected to `{}` outside its tree", join.remote));
         }
         (self.each.iter())
-            .find(|socket| !socket.listened && socket.last.is_none())
+            .find(|socket| !socket.known)
             .map(|socket| format!("`{}` opened a socket", socket.program))
     }
+}
+
+/// Whether a socket of the address `own` takes a datagram to the address `to`. A socket that has each address of its
+/// host takes one to loopback. The trace does not tell which other addresses the host has.
+fn has(own: SocketAddr, to: SocketAddr) -> bool {
+    let every = own.ip().is_unspecified() && own.is_ipv4() == to.is_ipv4();
+    own == to || every && to.ip().is_loopback() && own.port() == to.port()
 }
 
 /// The one form of the address `address`: an IPv4 address that IPv6 maps is that IPv4 address. So the two ends of one

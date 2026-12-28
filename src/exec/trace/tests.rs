@@ -19,8 +19,8 @@ fn socket(tag: &[u8], socket: u64, numbers: &[u64]) -> Vec<u8> {
     tag.iter().copied().chain(socket.to_le_bytes()).chain(numbers).collect()
 }
 
-/// The event `J` (a connect) or `T` (an accept) of the socket `fd` at `time`, from `local` to `remote`, with each
-/// address in the form of the table of `src/format/trace.rs`.
+/// The event `tag` of the socket `fd` at `time`, from `local` to `remote`, with each address in the form of the table of
+/// `src/format/trace.rs`.
 fn joined(tag: &[u8], fd: u64, time: u64, (local, remote): (SocketAddr, SocketAddr)) -> Vec<u8> {
     let address = |address: SocketAddr| -> Vec<u8> {
         let port = address.port().to_le_bytes();
@@ -257,12 +257,15 @@ fn an_editor_draft_rejects_a_native_lookup_of_the_saved_document() {
 /// listened, or when each connection of it has a mirror in the trace, with the reversed pair of addresses, open at a
 /// time when it was open too. A connection is open from its event up to the next connect of its socket or its close,
 /// and a connection with no close is open at its event alone. An IPv4 address that IPv6 maps is that IPv4 address. A
+/// datagram socket stays inside only when each send goes to an address that a socket of the trace holds then, and when
+/// each datagram comes from an address that sent to it before. A socket of `0.0.0.0` holds each address of loopback. A
 /// Unix stream socket stays inside only when its peer is the process of a record. Each other socket keeps the result
 /// in its workspace. Catches the main risk of the rule, a socket that reaches a process outside the tree and still lets
 /// a test be reused: a connect or an accept with no mirror, a mirror of another time that a reused port gives, a
-/// connection that the reader takes as open after its close or after the next connect of its socket, an unconnected
-/// datagram socket, and a Unix peer outside the tree. Also catches a mirror that the reader misses in another record or
-/// in another family. Oracle: the verdict of each case, by hand.
+/// connection that the reader takes as open after its close or after the next connect of its socket, a datagram to or
+/// from a peer that is not in the trace at that time, a datagram socket with no peer, and a Unix peer outside the tree.
+/// Also catches a mirror that the reader misses in another record or in another family. Oracle: the verdict of each
+/// case, by hand.
 #[test]
 fn a_socket_stays_inside_its_tree_only_with_its_peer_in_the_trace() {
     let at = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
@@ -288,6 +291,15 @@ fn a_socket_stays_inside_its_tree_only_with_its_peer_in_the_trace() {
         end.clone(),
     ];
     let start = b"P0.1\0/w\0/bin/sh\x001\0sh\0".to_vec();
+    // The socket 6 of `client` and the socket 7 of `server` bind, then `events` follow, then both close.
+    let datagrams = |client: SocketAddr, server: SocketAddr, events: Vec<Vec<u8>>| {
+        let bound = vec![
+            joined(b"n", 6, 1, (client, client)),
+            joined(b"n", 7, 2, (server, server)),
+        ];
+        one([bound, events, vec![socket(b"B", 6, &[20]), socket(b"B", 7, &[21])]].concat())
+    };
+    let every = |port: u16| SocketAddr::from(([0, 0, 0, 0], port));
     let cases = [
         (
             "a server and its client in one process",
@@ -386,6 +398,81 @@ fn a_socket_stays_inside_its_tree_only_with_its_peer_in_the_trace() {
                 socket(b"B", 8, &[35]),
             ]),
             outside(server),
+        ),
+        (
+            "two datagram sockets that name their peer in each call",
+            datagrams(
+                client,
+                server,
+                vec![
+                    joined(b"s", 6, 3, (client, server)),
+                    joined(b"t", 7, 4, (server, client)),
+                    joined(b"s", 7, 5, (server, client)),
+                    joined(b"t", 6, 6, (client, server)),
+                ],
+            ),
+            Purity::Tracked,
+        ),
+        (
+            "a datagram between a socket of each address and one of IPv6 that takes IPv4",
+            datagrams(
+                "[::]:40000".parse().unwrap(),
+                every(8080),
+                vec![
+                    joined(b"s", 6, 3, ("[::]:40000".parse().unwrap(), mapped(8080))),
+                    joined(b"t", 7, 4, (every(8080), client)),
+                ],
+            ),
+            Purity::Tracked,
+        ),
+        (
+            "a datagram from a peer outside the tree",
+            datagrams(client, server, vec![joined(b"t", 7, 4, (server, other))]),
+            outside(other),
+        ),
+        (
+            "a datagram that came before its peer sent one",
+            datagrams(
+                client,
+                server,
+                vec![
+                    joined(b"t", 7, 4, (server, client)),
+                    joined(b"s", 6, 5, (client, server)),
+                ],
+            ),
+            outside(client),
+        ),
+        (
+            "a datagram to a socket that closed",
+            datagrams(
+                client,
+                server,
+                vec![socket(b"B", 7, &[3]), joined(b"s", 6, 4, (client, server))],
+            ),
+            outside(server),
+        ),
+        (
+            "a datagram to the port of a socket of each address on another host",
+            datagrams(
+                client,
+                every(8080),
+                vec![joined(b"s", 6, 3, (client, SocketAddr::from(([10, 0, 0, 1], 8080))))],
+            ),
+            outside(SocketAddr::from(([10, 0, 0, 1], 8080))),
+        ),
+        (
+            "a datagram socket that has an address and no peer",
+            datagrams(
+                client,
+                server,
+                vec![
+                    joined(b"s", 6, 3, (client, server)),
+                    joined(b"t", 7, 4, (server, client)),
+                    joined(b"n", 8, 5, (other, other)),
+                    socket(b"B", 8, &[6]),
+                ],
+            ),
+            Purity::Local("`t` opened a socket".to_owned()),
         ),
         (
             "a Unix stream socket whose peer is the process of the record",

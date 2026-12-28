@@ -38,8 +38,15 @@
 //! | `Y` | socket | The socket listens |
 //! | `J` | socket, time, local address, remote address | The socket connected, at a time after the call |
 //! | `T` | socket, time, local address, remote address | An accept gave the socket, at a time after the call |
+//! | `n` | socket, time, local address, named address | A bind gave the datagram socket its address, at a time after the call (Unix) |
+//! | `s` | socket, time, local address, remote address | The datagram socket sends to the remote address, at a time before the call, or it connected to it, at a time after the call (Unix) |
+//! | `t` | socket, time, local address, remote address | The datagram socket took a datagram from the remote address, at a time after the call (Unix) |
 //! | `B` | socket, time | The socket closes, at a time before the call or at the end of the image |
 //! | `M` | process (4 bytes), start time (8 bytes) | A Unix stream socket has its peer in that process |
+//!
+//! The first datagram of a socket to a peer has the event `s`, and the first one from there has the event `t`. A later one
+//! can have an event too. A receive that asks for no sender, of a socket that did not connect, is the event `N`. A receive
+//! through a function with no hook has no event: `read`, `__recvfrom_chk` of glibc, and `recvmsg_x` of macOS.
 
 //! Tag `o` is a read that opened its file, with what the descriptor or the handle of the open gave of the file: its
 //! index on its volume, its size, its change time, and the time before that query, by the clock that stamps a change
@@ -322,19 +329,34 @@ pub struct Start<'a> {
     pub replaced: bool,
 }
 
-/// A connection of a socket of the internet.
+/// A connection or a datagram of a socket of the internet.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Joined {
+    /// The call of the event.
+    pub contact: Contact,
     /// The descriptor of the socket.
     pub socket: u64,
-    /// The time after the call that connected it.
+    /// The time of the event.
     pub time: u64,
     /// The address of the socket.
     pub local: SocketAddr,
     /// The address of its peer.
     pub remote: SocketAddr,
-    /// Whether an accept gave the socket (`T`), and no connect of it (`J`).
-    pub accepted: bool,
+}
+
+/// A call that gives a socket of the internet its address or a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contact {
+    /// A connect (`J`).
+    Connect,
+    /// An accept, which gave the socket (`T`).
+    Accept,
+    /// A bind of a datagram socket (`n`).
+    Bind,
+    /// A send of a datagram socket to its peer, or its connect (`s`).
+    Send,
+    /// A receive of a datagram socket from its peer (`t`).
+    Receive,
 }
 
 impl<'a> Record<'a> {
@@ -596,12 +618,18 @@ impl<'a> Fields<'a> {
             b'N' => Event::Socket(self.next()?),
             b'I' => Event::Opened(self.number()?),
             b'Y' => Event::Listened(self.number()?),
-            b'J' | b'T' => Event::Joined(Joined {
+            b'J' | b'T' | b'n' | b's' | b't' => Event::Joined(Joined {
+                contact: match tag {
+                    b'J' => Contact::Connect,
+                    b'T' => Contact::Accept,
+                    b'n' => Contact::Bind,
+                    b's' => Contact::Send,
+                    _ => Contact::Receive,
+                },
                 socket: self.number()?,
                 time: self.number()?,
                 local: self.address()?,
                 remote: self.address()?,
-                accepted: tag == b'T',
             }),
             b'B' => Event::Closed(self.number()?, self.number()?),
             b'M' => Event::Peer(u32::from_le_bytes(self.take()?), self.number()?),

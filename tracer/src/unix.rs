@@ -3846,7 +3846,12 @@ type Accept4 = unsafe extern "C" fn(c_int, *mut c_void, *mut u32, c_int) -> c_in
 type SendTo = unsafe extern "C" fn(c_int, *const c_void, usize, c_int, *const c_void, u32) -> isize;
 type SendMessage = unsafe extern "C" fn(c_int, *const Message, c_int) -> isize;
 #[cfg(target_os = "linux")]
-type SendMessages = unsafe extern "C" fn(c_int, *const Messages, c_uint, c_int) -> c_int;
+type SendMessages = unsafe extern "C" fn(c_int, *mut Messages, c_uint, c_int) -> c_int;
+type Receive = unsafe extern "C" fn(c_int, *mut c_void, usize, c_int) -> isize;
+type ReceiveFrom = unsafe extern "C" fn(c_int, *mut c_void, usize, c_int, *mut c_void, *mut u32) -> isize;
+type ReceiveMessage = unsafe extern "C" fn(c_int, *mut Message, c_int) -> isize;
+#[cfg(target_os = "linux")]
+type ReceiveMessages = unsafe extern "C" fn(c_int, *mut Messages, c_uint, c_int, *mut c_void) -> c_int;
 type Socket = unsafe extern "C" fn(c_int, c_int, c_int) -> c_int;
 type Clock = unsafe extern "C" fn(c_int, *mut c_void) -> c_int;
 type Daytime = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
@@ -4867,12 +4872,12 @@ unsafe extern "C" fn connect_nocancel(fd: c_int, address: *const c_void, len: u3
     result
 }
 
-/// Records the connect of the socket `fd` to the address `address` of `len` bytes, which gave `result`. A socket of the
-/// internet that connected, or began to (`EINPROGRESS`), gets the event `J` of its two addresses ([`joined`]). A Unix
-/// stream socket that connected gets the event `M` of its peer ([`peer`]). A Unix socket whose path is under a prefix
-/// that the trace leaves out, such as the private machine admission of subrosa, gets no event. Each other connect is the
-/// event `N` of its address: a failed connect depends on what holds the address, and a datagram socket takes a datagram
-/// of each process.
+/// Records the connect of the socket `fd` to the address `address` of `len` bytes, which gave `result`. A stream socket
+/// of the internet that connected, or began to (`EINPROGRESS`), gets the event `J` of its two addresses ([`joined`]).
+/// A datagram socket gets the event `s`, for each later send goes to that address. A Unix stream socket that connected
+/// gets the event `M` of its peer ([`peer`]). A Unix socket whose path is under a prefix that the trace leaves out,
+/// such as the private machine admission of subrosa, gets no event. Each other connect is the event `N` of its address:
+/// a failed connect depends on what holds the address, and a Unix datagram socket takes a datagram of each process.
 fn connected(fd: c_int, address: *const c_void, len: u32, result: c_int) {
     if tracing().is_none() {
         return;
@@ -4883,24 +4888,30 @@ fn connected(fd: c_int, address: *const c_void, len: u32, result: c_int) {
     match family(address, len) {
         Some(AF_UNIX) if unnamed(name) => {}
         Some(AF_UNIX) if started && stream(fd) && peer(fd) => {}
-        Some(AF_INET | AF_INET6) if started && joined(b'J', fd, Some((address, len))) => {}
+        Some(AF_INET | AF_INET6)
+            if started && joined(if stream(fd) { b'J' } else { b's' }, fd, Some((address, len))) => {}
         _ => name_event(b'N', name),
     }
     set_errno(error);
 }
 
 /// `bind`. A Unix datagram socket that binds a path takes a datagram from each process that names the path, so it is
-/// the event `N` of the path, also under a prefix that the trace leaves out. A bound stream socket exchanges data only
-/// through a connect or an accept, which have their events, and a socket of the internet has its event at `socket`.
+/// the event `N` of the path, also under a prefix that the trace leaves out. A datagram socket of the internet gets the
+/// event `n` of the address that it has now. A bound stream socket exchanges data only through a connect or an accept,
+/// which have their events.
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn bind(fd: c_int, address: *const c_void, len: u32) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `bind`, and the caller keeps its contract.
     let result = unsafe { call(&NEXT, c"bind", -1, |next: Connect| next(fd, address, len)) };
-    if result == 0 && tracing().is_some() && family(address, len) == Some(AF_UNIX) {
+    if result == 0 && tracing().is_some() {
         let error = errno();
         if !stream(fd) {
-            name_event(b'N', socket_name(address, len));
+            match family(address, len) {
+                Some(AF_UNIX) => name_event(b'N', socket_name(address, len)),
+                Some(AF_INET | AF_INET6) => _ = joined(b'n', fd, Some((address, len))),
+                _ => {}
+            }
         }
         set_errno(error);
     }
@@ -4993,14 +5004,13 @@ unsafe extern "C" fn sendto(
     address_len: u32,
 ) -> isize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    sends(fd, address, address_len);
     // SAFETY: the type is that of `sendto`, and the caller keeps its contract.
-    let sent = unsafe {
+    unsafe {
         call(&NEXT, c"sendto", -1, |next: SendTo| {
             next(fd, buffer, len, flags, address, address_len)
         })
-    };
-    sent_to(address, address_len);
-    sent
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -5013,14 +5023,13 @@ unsafe extern "C" fn sendto_nocancel(
     address_len: u32,
 ) -> isize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    sends(fd, address, address_len);
     // SAFETY: the type is that of `sendto`, and the caller keeps its contract.
-    let sent = unsafe {
+    unsafe {
         call(&NEXT, c"sendto$NOCANCEL", -1, |next: SendTo| {
             next(fd, buffer, len, flags, address, address_len)
         })
-    };
-    sent_to(address, address_len);
-    sent
+    }
 }
 
 /// The start of a `struct msghdr` of each host: the address of a send, and its bytes.
@@ -5033,29 +5042,27 @@ struct Message {
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn sendmsg(fd: c_int, message: *const Message, flags: c_int) -> isize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    // SAFETY: the type is that of `sendmsg`, and the caller keeps its contract.
-    let sent = unsafe { call(&NEXT, c"sendmsg", -1, |next: SendMessage| next(fd, message, flags)) };
     // SAFETY: the caller gives a valid message, or null.
     if let Some(message) = unsafe { message.as_ref() } {
-        sent_to(message.name, message.len);
+        sends(fd, message.name, message.len);
     }
-    sent
+    // SAFETY: the type is that of `sendmsg`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"sendmsg", -1, |next: SendMessage| next(fd, message, flags)) }
 }
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" fn sendmsg_nocancel(fd: c_int, message: *const Message, flags: c_int) -> isize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller gives a valid message, or null.
+    if let Some(message) = unsafe { message.as_ref() } {
+        sends(fd, message.name, message.len);
+    }
     // SAFETY: the type is that of `sendmsg`, and the caller keeps its contract.
-    let sent = unsafe {
+    unsafe {
         call(&NEXT, c"sendmsg$NOCANCEL", -1, |next: SendMessage| {
             next(fd, message, flags)
         })
-    };
-    // SAFETY: the caller gives a valid message, or null.
-    if let Some(message) = unsafe { message.as_ref() } {
-        sent_to(message.name, message.len);
     }
-    sent
 }
 
 /// A `struct mmsghdr` of Linux in its 64 bytes: a message, then the rest of its `struct msghdr` and its count of bytes.
@@ -5069,39 +5076,151 @@ struct Messages {
 #[cfg(target_os = "linux")]
 const _: () = assert!(size_of::<Messages>() == 64);
 
-/// `sendmmsg` of Linux: a `sendmsg` of each of `count` messages. The kernel sends at most `UIO_MAXIOV` (1024) of them in
+/// `sendmmsg` of Linux: a `sendmsg` of each of `count` messages. The kernel takes at most `UIO_MAXIOV` (1024) of them in
 /// one call.
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sendmmsg(fd: c_int, messages: *const Messages, count: c_uint, flags: c_int) -> c_int {
+unsafe extern "C" fn sendmmsg(fd: c_int, messages: *mut Messages, count: c_uint, flags: c_int) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller gives `count` messages.
+    for Messages { message, .. } in unsafe { each(messages, count) } {
+        sends(fd, message.name, message.len);
+    }
     // SAFETY: the type is that of `sendmmsg`, and the caller keeps its contract.
-    let sent = unsafe {
+    unsafe {
         call(&NEXT, c"sendmmsg", -1, |next: SendMessages| {
             next(fd, messages, count, flags)
         })
-    };
-    if !messages.is_null() {
-        for at in 0..count.min(1024) as usize {
-            // SAFETY: the caller gives `count` messages.
-            let Messages { message, .. } = unsafe { &*messages.add(at) };
-            sent_to(message.name, message.len);
-        }
     }
-    sent
 }
 
-/// Records a send to the address `address` of `len` bytes, before or after its call: the event `N` of the address,
-/// unless it is a Unix path under a prefix that the trace leaves out. A send of a connected socket names no address,
-/// and its peer has the events of its connect.
-fn sent_to(address: *const c_void, len: u32) {
+/// The messages of a `sendmmsg` or a `recvmmsg` that the kernel takes.
+///
+/// # Safety
+///
+/// `messages` is null, or it holds `count` messages.
+#[cfg(target_os = "linux")]
+unsafe fn each<'a>(messages: *const Messages, count: c_uint) -> &'a [Messages] {
+    match messages.is_null() {
+        true => &[],
+        // SAFETY: the caller gives `count` messages.
+        false => unsafe { core::slice::from_raw_parts(messages, count.min(1024) as usize) },
+    }
+}
+
+/// Records a send of the socket `fd` to the address `address` of `len` bytes, before its call: the event `s` of the
+/// first send to each peer of the internet, and else the event `N` of the address, unless it is a Unix path under a
+/// prefix that the trace leaves out. A send of a connected socket names no address, and its peer has the events of its
+/// connect.
+fn sends(fd: c_int, address: *const c_void, len: u32) {
     if address.is_null() || len == 0 || tracing().is_none() {
         return;
     }
-    let name = socket_name(address, len);
-    if !(family(address, len) == Some(AF_UNIX) && unnamed(name)) {
-        name_event(b'N', name);
+    match family(address, len) {
+        Some(AF_INET | AF_INET6)
+            if !socket::fresh(descriptor(fd), false, bytes(address, len)) || joined(b's', fd, Some((address, len))) => {
+        }
+        Some(AF_UNIX) if unnamed(socket_name(address, len)) => {}
+        _ => name_event(b'N', socket_name(address, len)),
     }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn recv(fd: c_int, buffer: *mut c_void, len: usize, flags: c_int) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `recv`, and the caller keeps its contract.
+    let got = unsafe { call(&NEXT, c"recv", -1, |next: Receive| next(fd, buffer, len, flags)) };
+    took(fd, got, ptr::null(), 0);
+    got
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn recvfrom(
+    fd: c_int,
+    buffer: *mut c_void,
+    len: usize,
+    flags: c_int,
+    address: *mut c_void,
+    address_len: *mut u32,
+) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller gives a valid length, or null.
+    let written = || unsafe { address_len.as_ref() }.map_or(0, |len| *len);
+    let room = written();
+    // SAFETY: the type is that of `recvfrom`, and the caller keeps its contract.
+    let got = unsafe {
+        call(&NEXT, c"recvfrom", -1, |next: ReceiveFrom| {
+            next(fd, buffer, len, flags, address, address_len)
+        })
+    };
+    took(fd, got, address, written().min(room));
+    got
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn recvmsg(fd: c_int, message: *mut Message, flags: c_int) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller gives a valid message, or null.
+    let named = || unsafe { message.as_ref() }.map_or((ptr::null(), 0), |message| (message.name, message.len));
+    let (_, room) = named();
+    // SAFETY: the type is that of `recvmsg`, and the caller keeps its contract.
+    let got = unsafe { call(&NEXT, c"recvmsg", -1, |next: ReceiveMessage| next(fd, message, flags)) };
+    let (address, len) = named();
+    took(fd, got, address, len.min(room));
+    got
+}
+
+/// `recvmmsg` of Linux: a `recvmsg` of each message.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn recvmmsg(
+    fd: c_int,
+    messages: *mut Messages,
+    count: c_uint,
+    flags: c_int,
+    timeout: *mut c_void,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller gives `count` messages.
+    let room = (unsafe { each(messages, count) }.iter())
+        .map(|each| each.message.len)
+        .min();
+    // SAFETY: the type is that of `recvmmsg`, and the caller keeps its contract.
+    let got = unsafe {
+        call(&NEXT, c"recvmmsg", -1, |next: ReceiveMessages| {
+            next(fd, messages, count, flags, timeout)
+        })
+    };
+    // SAFETY: the kernel filled `got` of the messages.
+    for Messages { message, .. } in unsafe { each(messages, c_uint::try_from(got).unwrap_or(0)) } {
+        took(fd, 0, message.name, message.len.min(room.unwrap_or(0)));
+    }
+    got
+}
+
+/// Records what a receive of the socket `fd` gave (`got`, negative for a failure), with the address `address` of its
+/// sender in `len` bytes: the event `t` of the first datagram of each peer of the internet. A stream socket and a Unix
+/// socket give no such address, and they have their other events. A connected datagram socket takes datagrams of its
+/// peer only. Another one that asks for no sender is the event `N`. A `read` of a socket has no hook.
+fn took(fd: c_int, got: isize, address: *const c_void, len: u32) {
+    let from = bytes(address, len);
+    let internet = matches!(socket::family(from), Some(AF_INET | AF_INET6));
+    if got < 0 || tracing().is_none() || !(internet || from.is_empty()) || !socket::fresh(descriptor(fd), true, from) {
+        return;
+    }
+    let error = errno();
+    let mut own = [0u8; ADDRESS];
+    let mut has = |call| {
+        let len = name_of(fd, call, &mut own) as usize;
+        matches!(socket::family(&own[..len]), Some(AF_INET | AF_INET6))
+    };
+    if match internet {
+        true => !joined(b't', fd, Some((address, len))),
+        false => !stream(fd) && has(getsockname) && !has(getpeername),
+    } {
+        name_event(b'N', b"socket");
+    }
+    set_errno(error);
 }
 
 /// Whether the trace leaves out the path `name` of a Unix socket.
@@ -5148,8 +5267,8 @@ fn name_of(
     }
 }
 
-/// Writes the event `tag` (`J` or `T`) of the socket `fd` of the internet ([`socket::joined`]), with `remote`, the
-/// address of a connect and its bytes, or with none the address of the peer.
+/// Writes the event `tag` of the socket `fd` of the internet ([`socket::joined`]), with `remote`, the address of its
+/// call and its bytes, or with none the address of the peer.
 fn joined(tag: u8, fd: c_int, remote: Option<(*const c_void, u32)>) -> bool {
     let remote = remote.map(|(address, len)| bytes(address, len));
     socket::joined(tag, descriptor(fd), remote, |peer, out| {
@@ -5941,10 +6060,10 @@ mod glibc {
     };
 
     use super::{
-        AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, accessed, call,
-        changed, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, keys, made, mode,
-        real::Open, record, removed, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags,
-        stat_relative, stat_result, tracing,
+        AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Message, Messages, Nftw,
+        accessed, call, changed, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, keys,
+        made, mode, real::Open, record, recvfrom, recvmmsg, recvmsg, removed, reopened, replace, scanned, served_open,
+        set_errno, socket, stat_call, stat_flags, stat_relative, stat_result, tracing,
     };
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
@@ -6449,6 +6568,9 @@ mod glibc {
 
         pub(super) const FUTEX: c_long = 202;
         pub(super) const CLOSE: c_long = 3;
+        pub(super) const RECVFROM: c_long = 45;
+        pub(super) const RECVMSG: c_long = 47;
+        pub(super) const RECVMMSG: c_long = 299;
         pub(super) const OPEN: c_long = 2;
         pub(super) const OPENAT: c_long = 257;
         pub(super) const RENAMEAT2: c_long = 316;
@@ -6486,6 +6608,9 @@ mod glibc {
 
         pub(super) const FUTEX: c_long = 98;
         pub(super) const CLOSE: c_long = 57;
+        pub(super) const RECVFROM: c_long = 207;
+        pub(super) const RECVMSG: c_long = 212;
+        pub(super) const RECVMMSG: c_long = 243;
         pub(super) const OPENAT: c_long = 56;
         pub(super) const RENAMEAT2: c_long = 276;
         pub(super) const NEWFSTATAT: c_long = 79;
@@ -6716,6 +6841,30 @@ mod glibc {
                 socket::closing(descriptor(a as c_int));
                 forward()
             }
+            // The UDP crate of quinn calls `recvmmsg` so.
+            // SAFETY: the arguments are those of the call, and the caller keeps its contract.
+            kernel::RECVFROM => unsafe {
+                recvfrom(
+                    a as c_int,
+                    b as *mut c_void,
+                    c.cast_unsigned() as usize,
+                    d as c_int,
+                    e as *mut c_void,
+                    f as *mut u32,
+                ) as c_long
+            },
+            // SAFETY: as above.
+            kernel::RECVMSG => unsafe { recvmsg(a as c_int, b as *mut Message, c as c_int) as c_long },
+            // SAFETY: as above.
+            kernel::RECVMMSG => c_long::from(unsafe {
+                recvmmsg(
+                    a as c_int,
+                    b as *mut Messages,
+                    c.cast_unsigned() as c_uint,
+                    d as c_int,
+                    e as *mut c_void,
+                )
+            }),
             kernel::CLOCK_GETTIME => {
                 if !super::host::steady(a as c_int) {
                     record::mark(record::CLOCK);
@@ -6803,7 +6952,7 @@ mod interpose {
         clock_gettime, clock_gettime_nsec_np, gettimeofday, time, timespec_get,
         getentropy, arc4random, arc4random_buf, arc4random_uniform, random_hook = "CCRandomGenerateBytes",
         CCRandomCopyBytes,
-        getaddrinfo, socket, bind, listen, connect, accept, close, sendto, sendmsg,
+        getaddrinfo, socket, bind, listen, connect, accept, close, sendto, sendmsg, recv, recvfrom, recvmsg,
         connect_nocancel = "connect$NOCANCEL", accept_nocancel = "accept$NOCANCEL",
         close_nocancel = "close$NOCANCEL", sendto_nocancel = "sendto$NOCANCEL",
         sendmsg_nocancel = "sendmsg$NOCANCEL",

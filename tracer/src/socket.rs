@@ -22,6 +22,14 @@ const SOCKETS: usize = 1 << 16;
 /// The bits of a handle of Windows that are always 0.
 const LOW: u32 = if cfg!(windows) { 2 } else { 0 };
 
+/// The pairs of a socket and a peer whose datagrams have an event, each as its hash ([`fresh`]). So a peer costs one
+/// event, and not one for each datagram. A pair can leave the table for another one, and its next datagram then has an
+/// event again.
+#[cfg(unix)]
+static MET: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+/// The count of the closes of [`TRACKED`]. A descriptor names another socket after a close, so each pair is new again.
+static CLOSES: AtomicU64 = AtomicU64::new(0);
+
 fn bit(socket: u64) -> Option<(&'static AtomicU64, u64)> {
     let at = usize::try_from(socket >> LOW).ok().filter(|&at| at < SOCKETS)?;
     Some((&TRACKED[at / 64], 1 << (at % 64)))
@@ -43,12 +51,38 @@ pub(crate) fn tracked(socket: u64) -> bool {
     bit(socket).is_some_and(|(word, bit)| word.load(Relaxed) & bit != 0)
 }
 
+/// Whether [`MET`] has no datagram that the socket `socket` sent to the address `peer`, or that it `took` from there.
+/// It has it then.
+#[cfg(unix)]
+pub(crate) fn fresh(socket: u64, took: bool, peer: &[u8]) -> bool {
+    let words = peer.chunks(8).map(|part| {
+        let mut word = [0; 8];
+        word[..part.len()].copy_from_slice(part);
+        u64::from_ne_bytes(word)
+    });
+    let pair = [CLOSES.load(Relaxed), socket << 1 | u64::from(took)]
+        .into_iter()
+        .chain(words);
+    let pair = pair.fold(0, |hash: u64, word| {
+        let hash = (hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        hash ^ hash >> 32
+    });
+    let at = (pair % 512) as usize;
+    let (first, second) = (&MET[at], &MET[at ^ 1]);
+    let new = first.load(Relaxed) != pair && second.load(Relaxed) != pair;
+    if new {
+        second.store(first.swap(pair, Relaxed), Relaxed);
+    }
+    new
+}
+
 /// The socket `socket` closes: a socket of [`TRACKED`] gets the event `B` before the call.
 pub(crate) fn closing(socket: u64) {
     if let Some((word, bit)) = bit(socket)
         && word.load(Relaxed) & bit != 0
         && word.fetch_and(!bit, Relaxed) & bit != 0
     {
+        CLOSES.fetch_add(1, Relaxed);
         push([b"B", &socket.to_le_bytes(), &now().to_le_bytes()]);
     }
 }
@@ -69,9 +103,10 @@ pub(crate) fn close_each() {
     }
 }
 
-/// The child of a fork drops each socket of [`TRACKED`].
+/// The child of a fork drops each socket of [`TRACKED`], and each pair is new to it.
 #[cfg(unix)]
 pub(crate) fn forget() {
+    CLOSES.fetch_add(1, Relaxed);
     for word in &TRACKED {
         if word.load(Relaxed) != 0 {
             word.store(0, Relaxed);
@@ -104,8 +139,8 @@ pub(crate) fn family(bytes: &[u8]) -> Option<u16> {
     })
 }
 
-/// Writes the event `tag` (`J` or `T`) of the socket `socket` of the internet: the time after its call, the address of
-/// the socket, and `remote`, the address of a connect, or with none the address of the peer. `name` writes the address
+/// Writes the event `tag` (`J`, `T`, `n`, `s`, or `t`) of the socket `socket` of the internet: the time, the address of
+/// the socket, and `remote`, the address of its call, or with none the address of the peer. `name` writes the address
 /// of the socket, or of its peer (`true`), into its buffer and gives its length, which is 0 when the call fails. Its
 /// close then gets the event `B`. Returns `false`, and writes nothing, when an address does not read or is of another
 /// family.

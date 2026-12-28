@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use subrosa::format::trace::{self, Event, FileQuery, Joined, Made, Record, Start, parse};
+use subrosa::format::trace::{self, Contact, Event, FileQuery, Joined, Made, Record, Start, parse};
 
 fn run(data: &[u8]) {
     let backend = std::path::Path::new("/backend");
@@ -128,13 +128,19 @@ fn write(record: &Record<'_>) -> Vec<u8> {
             Event::Opened(socket) => [&b"I"[..], &socket.to_le_bytes()].concat(),
             Event::Listened(socket) => [&b"Y"[..], &socket.to_le_bytes()].concat(),
             Event::Joined(Joined {
+                contact,
                 socket,
                 time,
                 local,
                 remote,
-                accepted,
             }) => {
-                let tag = if *accepted { b"T" } else { b"J" };
+                let tag = match contact {
+                    Contact::Connect => b"J",
+                    Contact::Accept => b"T",
+                    Contact::Bind => b"n",
+                    Contact::Send => b"s",
+                    Contact::Receive => b"t",
+                };
                 let (local, remote) = (address(local), address(remote));
                 [&tag[..], &socket.to_le_bytes(), &time.to_le_bytes(), &local, &remote].concat()
             }

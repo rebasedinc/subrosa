@@ -1,6 +1,8 @@
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use super::{Call, Event, Held, Joined, Made, Record, Start, UNSEEN_ENVIRONMENT, UNSEEN_PLACE, Validation, parse};
+use super::{
+    Call, Contact, Event, Held, Joined, Made, Record, Start, UNSEEN_ENVIRONMENT, UNSEEN_PLACE, Validation, parse,
+};
 
 /// The bytes of a record by hand, in the form that the tracer writes: the magic word, the length, the flags, the
 /// process 7 that started at 9, then a frame for each event: its length, the event, and zeros up to a multiple of 4.
@@ -147,12 +149,12 @@ fn a_record_reads_each_event_of_the_table() {
 }
 
 /// Contract (module doc, the table of socket events): each number of a socket event is little-endian, an address is its
-/// family, its port, its IP address in the order of the network, and the scope of family 6, and `T` is an accept where
-/// `J` is a connect. Catches a field read at a wrong offset or in the wrong byte order, a port read in the order of the
-/// network, a scope that the reader drops, and an accept read as a connect. Oracle: the bytes by hand.
+/// family, its port, its IP address in the order of the network, and the scope of family 6, and each tag names one call.
+/// Catches a field read at a wrong offset or in the wrong byte order, a port read in the order of the network, a scope
+/// that the reader drops, an accept read as a connect, and a receive read as a send. Oracle: the bytes by hand.
 #[test]
 fn a_record_reads_each_event_of_a_socket() {
-    let events: [&[u8]; 7] = [
+    let events: [&[u8]; 10] = [
         b"H0\0/bin/t\0",
         b"I\x05\0\0\0\0\0\0\0",
         b"Y\x05\0\0\0\0\0\0\0",
@@ -161,12 +163,25 @@ fn a_record_reads_each_event_of_a_socket() {
           \x06\xbb\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\x03\0\0\0",
         // Socket 7 at time 0x0103, from 127.0.0.1:8080 to 127.0.0.1:50000 (0xc350).
         b"T\x07\0\0\0\0\0\0\0\x03\x01\0\0\0\0\0\0\x04\x90\x1f\x7f\0\0\x01\x04\x50\xc3\x7f\0\0\x01",
+        // Socket 8 at the times 0x0104 to 0x0106, from 127.0.0.1:8080 to port 0, then with 127.0.0.1:50000.
+        b"n\x08\0\0\0\0\0\0\0\x04\x01\0\0\0\0\0\0\x04\x90\x1f\x7f\0\0\x01\x04\0\0\x7f\0\0\x01",
+        b"s\x08\0\0\0\0\0\0\0\x05\x01\0\0\0\0\0\0\x04\x90\x1f\x7f\0\0\x01\x04\x50\xc3\x7f\0\0\x01",
+        b"t\x08\0\0\0\0\0\0\0\x06\x01\0\0\0\0\0\0\x04\x90\x1f\x7f\0\0\x01\x04\x50\xc3\x7f\0\0\x01",
         // Socket 6 at time 0x012c.
         b"B\x06\0\0\0\0\0\0\0\x2c\x01\0\0\0\0\0\0",
         // Process 0x0107, which started at 0x0109.
         b"M\x07\x01\0\0\x09\x01\0\0\0\0\0\0",
     ];
     let loopback = |port| SocketAddr::from(([127, 0, 0, 1], port));
+    let datagram = |contact, time, port| {
+        Event::Joined(Joined {
+            contact,
+            socket: 8,
+            time,
+            local: loopback(8080),
+            remote: loopback(port),
+        })
+    };
     let bytes = record(0, &events);
     assert_eq!(
         parse(&bytes).map(|record| record.events),
@@ -174,19 +189,22 @@ fn a_record_reads_each_event_of_a_socket() {
             Event::Opened(5),
             Event::Listened(5),
             Event::Joined(Joined {
+                contact: Contact::Connect,
                 socket: 6,
                 time: 0x0102,
                 local: loopback(8080),
                 remote: SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 3)),
-                accepted: false,
             }),
             Event::Joined(Joined {
+                contact: Contact::Accept,
                 socket: 7,
                 time: 0x0103,
                 local: loopback(8080),
                 remote: loopback(50000),
-                accepted: true,
             }),
+            datagram(Contact::Bind, 0x0104, 0),
+            datagram(Contact::Send, 0x0105, 50000),
+            datagram(Contact::Receive, 0x0106, 50000),
             Event::Closed(6, 0x012c),
             Event::Peer(0x0107, 0x0109),
         ])

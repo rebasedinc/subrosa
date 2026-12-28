@@ -6838,6 +6838,71 @@ fn import_keeps_the_full_lock_audit_without_a_cargo_policy() {
     assert!(err.contains("2 packages · full lock · audit only"), "{err}");
 }
 
+/// Contract: a finding of the full lock names the shortest path that ships, with the feature that adds an optional
+/// package, and `sr why package` shows that path too. A member that nobody can publish needs no license. Catches a path
+/// of the tests alone, which the license rule does not count, and the refusal of a fuzz crate after an import.
+/// Oracle: cargo-deny 0.22.3 passes `ident` for the default features, and refuses it with `--all-features`.
+#[test]
+fn an_audit_names_the_path_that_counts() {
+    let dir = scratch::Scratch::new("audit-path").unwrap();
+    let ws = dir.join("ws");
+    let package = |name: &str, rest: &str| format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2024'\n{rest}");
+    write_files(
+        &ws,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers=['glob','fuzz']\nexclude=['vendor']\nresolver='3'\n",
+            ),
+            (
+                "rust-toolchain.toml",
+                &format!("[toolchain]\nchannel='{}'\n", pinned::channel()),
+            ),
+            (
+                "Cargo.lock",
+                "version=4\n[[package]]\nname='fuzz'\nversion='1.0.0'\ndependencies=['glob']\n\
+                 [[package]]\nname='glob'\nversion='1.0.0'\ndependencies=['ident','sample']\n\
+                 [[package]]\nname='ident'\nversion='1.0.0'\n\
+                 [[package]]\nname='sample'\nversion='1.0.0'\ndependencies=['ident']\n",
+            ),
+            (
+                "glob/Cargo.toml",
+                &package(
+                    "glob",
+                    "license='MIT'\n[dependencies]\nsample={path='../vendor/sample',optional=true}\n\
+                     [dev-dependencies]\nident.path='../vendor/ident'\n[features]\nrandom=['dep:sample']\n",
+                ),
+            ),
+            ("glob/src/lib.rs", ""),
+            (
+                "fuzz/Cargo.toml",
+                &package("fuzz", "publish=false\n[dependencies]\nglob.path='../glob'\n"),
+            ),
+            ("fuzz/src/lib.rs", ""),
+            (
+                "vendor/sample/Cargo.toml",
+                &package("sample", "license='MIT'\n[dependencies]\nident.path='../ident'\n"),
+            ),
+            ("vendor/sample/src/lib.rs", ""),
+            ("vendor/ident/Cargo.toml", &package("ident", "license='Unicode-3.0'\n")),
+            ("vendor/ident/src/lib.rs", ""),
+            ("deny.toml", "[licenses]\nallow=['MIT']\n"),
+        ],
+    );
+    let (code, _, err) = native(&dir, &["import", "--offline"]);
+    assert_eq!(code, Some(0), "{err}");
+    fs::write(ws.join("subrosa.toml"), with_advisories(&ws)).unwrap();
+    let (code, _, err) = native(&dir, &["audit", "--offline"]);
+    let errors: Vec<_> = err.lines().filter(|line| line.starts_with("error")).collect();
+    let refused = "error[SR6020]: package `ident 1.0.0` violates `license`";
+    assert_eq!((code, errors), (Some(1), vec![refused]), "{err}");
+    let path = "required by full lock (glob/random → sample → ident, glob → ident)";
+    assert!(err.contains(path), "{err}");
+    let (code, out, err) = native(&dir, &["why", "package", "ident", "--offline"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("path: glob → sample 1.0.0 → ident 1.0.0\n"), "{out}");
+}
+
 /// Contract: an imported policy judges the graph that cargo-deny judges. `kit` names `bond` below `cfg(any())`, and also as
 /// an optional dependency whose feature is off, as `zerocopy` names its derive crate. It names `spare` only as
 /// `spare?/std`. Only the tests and the Windows code of `app` use `leaf` without `kit`. Catches the refusal of a package

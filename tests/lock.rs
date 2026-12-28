@@ -4472,9 +4472,10 @@ fn init_reports_the_files_it_creates_and_the_command_that_works_here() {
 }
 
 /// Contract: each locked package record lists shortest member paths, requirements,
-/// and version reasons. Reports conflicts preventing newer versions and fixes permitting them, or that `sr update`
-/// takes them. Also names newer releases outside all requirements. JSON writes one `why` record. A name that no lock
-/// holds is SR6012. A lock that holds only the records of the name answers for each. Catches non-shortest paths, lost
+/// and version reasons. A path that only a test needs is there when no other one exists. Reports conflicts preventing
+/// newer versions and fixes permitting them, or that `sr update` takes them. Also names newer releases outside all
+/// requirements. JSON writes one `why` record. A name that no lock holds is SR6012. A lock that holds only the records of
+/// the name answers for each. Catches non-shortest paths, a path of the tests that hides the path of the program, lost
 /// requirements, and incorrect newer-version feasibility. Catches omitted records and packages treated as absent when
 /// alone in the lock. Oracle: the fixture (`alpha` 1.0.0, 1.1.0, and 2.0.0, and `beta 0.3.1` on `alpha ^1`), read by
 /// hand.
@@ -4496,9 +4497,10 @@ fn why_a_package_has_its_place_and_its_version() {
     assert_eq!((code, stdout.as_str()), (Some(0), exact), "{stderr}");
     scratch.write(
         "project/subrosa.toml",
-        "[package]\nname = \"app\"\n\n[deps]\nbeta = \"0.3\"\n",
+        "[package]\nname = \"app\"\n\n[deps]\nbeta = \"0.3\"\n\n[test-deps]\nalpha = \"1\"\n",
     );
     let kept = "alpha 1: 1.0.0 in subrosa.lock\n  path: app → beta 0.3.1 → alpha 1.0.0\n\
+                \x20 required: `subrosa.toml` requires `alpha ^1` at `test-deps.alpha`\n\
                 \x20 required: `beta 0.3.1` requires `alpha ^1`\n\
                 \x20 reason: the lock keeps `1.0.0`, and `sr update alpha` takes `1.1.0`\n\
                 \x20 reason: the newest release is `2.0.0`, and no requirement on `alpha` takes it\n";

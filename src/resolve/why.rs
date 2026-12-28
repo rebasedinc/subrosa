@@ -11,7 +11,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Cx, Failure, Query, inputs::Drift},
     format::{semver::Version, state::persist},
-    project::{self, Root},
+    project::{self, DepClass, Root},
 };
 
 /// At most this many paths from a member to a package.
@@ -26,7 +26,8 @@ pub struct Why {
     pub identity: String,
     /// Its version.
     pub version: Version,
-    /// Each shortest path from a member to it, at most 8, as the name and the version of each package.
+    /// Each shortest path from a member to it, at most 8, as the name and the version of each package. A path that only a
+    /// test has, or no build, is there when no other one exists.
     pub paths: Vec<Vec<String>>,
     /// Each requirement on it: the key of a manifest, or the requirement of a dependent version.
     pub required: Vec<String>,
@@ -199,22 +200,43 @@ fn graph(request: &super::ResolveRequest, names: &crate::model::Interner, soluti
             from[to as usize].push(From::Edge(at, edge));
         }
     }
-    // The distance of each record from a member, through the requirements and the edges.
-    let mut distance = vec![usize::MAX; records.len()];
-    let mut next: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
-    for &record in solution.requirements().iter().flatten() {
-        if distance[record as usize] == usize::MAX {
-            distance[record as usize] = 1;
-            next.push_back(record as usize);
-        }
-    }
-    while let Some(at) = next.pop_front() {
-        for &(_, to) in records[at].edges() {
-            if distance[to as usize] == usize::MAX {
-                distance[to as usize] = distance[at] + 1;
-                next.push_back(to as usize);
+    let dep = |came: From| match came {
+        From::Requirement(requirement) => &request.requirements[requirement].dep,
+        From::Edge(at, edge) => &records[at].candidate().deps[edge as usize],
+    };
+    let shipped = |came: From| {
+        let dep = dep(came);
+        dep.class != DepClass::Test && dep.spec().condition().is_none_or(|when| !when.never())
+    };
+    // The distance of each record from a member, through the requirements and the edges that `takes` takes.
+    let reach = |takes: &dyn Fn(From) -> bool| {
+        let mut distance = vec![usize::MAX; records.len()];
+        let mut next: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        for (requirement, &record) in solution.requirements().iter().enumerate() {
+            if let Some(record) = record
+                && distance[record as usize] == usize::MAX
+                && takes(From::Requirement(requirement))
+            {
+                distance[record as usize] = 1;
+                next.push_back(record as usize);
             }
         }
+        while let Some(at) = next.pop_front() {
+            for &(edge, to) in records[at].edges() {
+                if distance[to as usize] == usize::MAX && takes(From::Edge(at, edge)) {
+                    distance[to as usize] = distance[at] + 1;
+                    next.push_back(to as usize);
+                }
+            }
+        }
+        distance
+    };
+    // A path that only a test has, or no build, explains the record only when no other one does.
+    let mut takes: &dyn Fn(From) -> bool = &shipped;
+    let mut distance = reach(takes);
+    if distance[target] == usize::MAX {
+        takes = &|_| true;
+        distance = reach(takes);
     }
     let shown = |at: usize| {
         let candidate = records[at].candidate();
@@ -228,7 +250,7 @@ fn graph(request: &super::ResolveRequest, names: &crate::model::Interner, soluti
     let mut paths = Vec::new();
     let mut pending = vec![(target, vec![shown(target)])];
     while let Some((at, path)) = pending.pop() {
-        for &came in &from[at] {
+        for &came in from[at].iter().filter(|&&came| takes(came)) {
             match came {
                 From::Requirement(requirement) if distance[at] == 1 => {
                     let mut whole = vec![member(requirement)];
@@ -256,17 +278,15 @@ fn graph(request: &super::ResolveRequest, names: &crate::model::Interner, soluti
     for &came in &from[target] {
         let text = match came {
             From::Requirement(requirement) => {
-                let requirement = &request.requirements[requirement];
-                let wanted = want(&requirement.dep).and_then(|(_, _, wanted, ..)| wanted.map(ToString::to_string));
-                let super::Key { manifest, path } = &requirement.id;
+                let wanted = want(dep(came)).and_then(|(_, _, wanted, ..)| wanted.map(ToString::to_string));
+                let super::Key { manifest, path } = &request.requirements[requirement].id;
                 format!(
                     "`{manifest}` requires `{target_name} {}` at `{path}`",
                     wanted.unwrap_or_else(|| "*".to_owned())
                 )
             }
-            From::Edge(dependent, edge) => {
-                let dep = &records[dependent].candidate().deps[edge as usize];
-                let wanted = want(dep).and_then(|(_, _, wanted, ..)| wanted.map(ToString::to_string));
+            From::Edge(dependent, _) => {
+                let wanted = want(dep(came)).and_then(|(_, _, wanted, ..)| wanted.map(ToString::to_string));
                 format!(
                     "`{}` requires `{target_name} {}`",
                     shown(dependent),

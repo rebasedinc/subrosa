@@ -18,6 +18,7 @@ A lock also holds the packages below a condition that no target meets, such as `
 
 `build-scripts` permits named packages. Omit it to permit all. An empty list permits none.
 `build-scripts-workspace` defaults to true. The resolver applies package bans and feature rules to the same packages.
+A workspace package with `publish = []` and no license passes the license rules.
 A standalone audit does not enforce policy on a later Cargo trial.
 
 ## Decide
@@ -34,6 +35,8 @@ A summary can precede a refusal. Check warnings and report the actual scope.
 - `SR6019` means required evidence is unavailable or invalid. Restore trusted inputs before retrying.
 - On `SR7007`, restore the missing offline input. Even [vendored sources](vendor.md) can require registry metadata for an audit.
 - `SR6020` identifies a violation. Keep the package, version, rule, notes and help. Stop execution and reuse.
+  `required by` starts with the shortest path from a workspace package. `glob/random → sample` means that the feature `random` of `glob` adds `sample`.
+  The scope `full-lock` counts each feature of a workspace package.
 - `--deny-exit-code` combines error bits for advisories (1), bans (2), licenses (4) and sources (8).
   Preserve diagnostics. Exit 2 in this mode can mean a ban.
 

@@ -3313,7 +3313,10 @@ fn full_lock_scopes_duplicate_exemptions_to_the_configured_targets() {
         "app/subrosa.toml",
         "[package]\nname='app'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nremote={package='cfg-if',version='1',registry='crates-io',when='cfg(windows)'}\n",
     );
-    scratch.write("util/subrosa.toml", "[package]\nname='cfg-if'\nversion='1.0.4'\n");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='cfg-if'\nversion='1.0.4'\npublish=['crates-io']\n",
+    );
     scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
     scratch.write("registry/cf/g-/cfg-if", super::sources::CFG_IF);
     fs::write(

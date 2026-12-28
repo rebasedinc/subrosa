@@ -682,11 +682,21 @@ async fn assess(
                     if entry.parents.is_empty() {
                         return "full lock".into();
                     }
-                    let paths = entry
-                        .parents
-                        .iter()
-                        .map(|parent| format!("{parent} → {name}"))
-                        .collect::<Vec<_>>();
+                    let (mut path, mut at) = (vec![name.to_owned()], entry);
+                    // Each step is nearer to a member.
+                    while let Some((before, feature)) = &at.before {
+                        at = &closure[*before];
+                        let feature = feature
+                            .as_ref()
+                            .map(|feature| format!("/{feature}"))
+                            .unwrap_or_default();
+                        path.push(format!("{}{feature}", at.name));
+                    }
+                    path.reverse();
+                    let first = entry.before.as_ref().map(|(before, _)| &closure[*before].name);
+                    let others = (entry.parents.iter().filter(|parent| Some(*parent) != first))
+                        .map(|parent| format!("{parent} → {name}"));
+                    let paths: Vec<_> = first.map(|_| path.join(" → ")).into_iter().chain(others).collect();
                     format!("full lock ({})", paths.join(", "))
                 },
                 findings: &mut findings,
@@ -1366,7 +1376,9 @@ impl Check<'_> {
                     .as_ref()
                     .is_some_and(|publish| publish.iter().all(|r| registries.contains(r)))
         });
-        if private {
+        // No one can publish a member with an empty list of registries, so it needs no license.
+        let unpublished = self.member && manifest.publish.as_ref().is_some_and(Vec::is_empty);
+        if private || unpublished && matches!(review, Ok(None)) {
             return;
         }
         let license = review.as_ref().ok().and_then(Option::as_deref);

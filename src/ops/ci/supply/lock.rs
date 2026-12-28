@@ -5,7 +5,7 @@ use crate::{
     digest::Sha256,
     engine::{Cx, Failure, Query, Value},
     format::{lock, semver::Version, state::persist},
-    model::Interner,
+    model::{Interner, Sym},
     plan,
     project::{self, Dep, DepClass, Package, Root, Source},
     resolve, source, store, toolchain,
@@ -22,6 +22,9 @@ pub(super) struct Entry {
     pub(super) revision: Option<String>,
     pub(super) dir: String,
     pub(super) parents: Vec<String>,
+    /// The package before it on its shortest path from a member, with the feature that adds it. A path without test and
+    /// build dependencies goes first, because a rule can leave these out.
+    pub(super) before: Option<(usize, Option<String>)>,
     pub(super) wildcards: Vec<String>,
     pub(super) constraints: Vec<crate::format::semver::VersionReq>,
     pub(super) member: bool,
@@ -39,6 +42,7 @@ persist!(Entry {
     revision,
     dir,
     parents,
+    before,
     wildcards,
     constraints,
     member,
@@ -61,6 +65,8 @@ struct Edge<'a> {
     role: DepClass,
     /// The entry of the manifest. A lock can hold an edge that no entry explains.
     dep: Option<&'a Dep>,
+    /// The first active feature that adds an optional entry.
+    feature: Option<Sym>,
     /// Whether the graph of the policy has it. A lock also holds the dependencies below `cfg(any())`, and a lock of Cargo
     /// those that only a weak feature names.
     built: bool,
@@ -111,6 +117,7 @@ impl Graph {
                         checksum,
                         revision,
                         parents: Vec::new(),
+                        before: None,
                         wildcards: Vec::new(),
                         constraints: Vec::new(),
                         member: false,
@@ -310,6 +317,7 @@ impl Graph {
                         child,
                         role: dep.class,
                         dep: Some(dep),
+                        feature: None,
                         built,
                         selected,
                     })
@@ -321,6 +329,7 @@ impl Graph {
                         child,
                         role: DepClass::Normal,
                         dep: None,
+                        feature: None,
                         built: true,
                         selected: true,
                     });
@@ -366,10 +375,18 @@ impl Graph {
                 }
             }
         }
-        for (edges, added) in edges.iter_mut().zip(&added) {
+        for (id, edges) in edges.iter_mut().enumerate() {
             for edge in edges {
-                let on = edge.on(added, names);
-                (edge.built, edge.selected) = (edge.built && on, edge.selected && on);
+                let active = edge.on(&added[id], names);
+                (edge.built, edge.selected) = (edge.built && active, edge.selected && active);
+                if let (Some(dep), Some(package), Some(on)) =
+                    (edge.dep.filter(|dep| dep.spec().optional), &packages[id], &on[id])
+                {
+                    let adds = |entry| entry == project::Entry::Dep(names.text(dep.name));
+                    edge.feature = (package.features.iter())
+                        .find(|feature| on.contains(names.text(feature.name)) && feature.entries(names).any(adds))
+                        .map(|feature| feature.name);
+                }
             }
         }
         edges
@@ -379,6 +396,7 @@ impl Graph {
     /// that graph has only the parents that the graph holds.
     fn filter(
         &mut self,
+        names: &Interner,
         edges: &[Vec<Edge<'_>>],
         roots: &[bool],
         policy: &project::supply::Supply,
@@ -388,38 +406,47 @@ impl Graph {
         let reachable = |follows: &dyn Fn(&Edge<'_>) -> bool| {
             // A locked package that no other one names is required too.
             let root = |id: usize| (entry(id).member || roots[id]) && !unpublished.contains(&id) && !entry(id).excluded;
-            let mut seen: Vec<bool> = (0..edges.len()).map(root).collect();
-            let mut stack: Vec<usize> = (0..edges.len()).filter(|&id| seen[id]).collect();
-            // Each package enters the stack once, even in a development cycle.
-            while let Some(parent) = stack.pop() {
+            let mut queue: Vec<usize> = (0..edges.len()).filter(|&id| root(id)).collect();
+            let mut before = vec![None; edges.len()];
+            for &root in &queue {
+                before[root] = Some((root, None));
+            }
+            // Each package enters the queue once, even in a development cycle.
+            let mut at = 0;
+            while let Some(&parent) = queue.get(at) {
+                at += 1;
                 for edge in &edges[parent] {
-                    if !seen[edge.child] && !entry(edge.child).excluded && follows(edge) {
-                        seen[edge.child] = true;
-                        stack.push(edge.child);
+                    if before[edge.child].is_none() && !entry(edge.child).excluded && follows(edge) {
+                        before[edge.child] = Some((parent, edge.feature));
+                        queue.push(edge.child);
                     }
                 }
             }
-            seen
+            before
         };
         // A second path can keep an excluded root or one of its dependencies in scope.
         let scope = reachable(&|edge| edge.built);
-        let without = |class: DepClass| reachable(&|edge| edge.role != class && edge.selected);
-        let normal = (policy.license_exclude_dev || policy.duplicates_exclude_dev).then(|| without(DepClass::Test));
-        let runtime = policy.license_exclude_build.then(|| without(DepClass::Build));
+        let without = |classes: &[DepClass]| reachable(&|edge| !classes.contains(&edge.role) && edge.selected);
+        let shipped = without(&[DepClass::Test, DepClass::Build]);
+        let normal = without(&[DepClass::Test]);
+        let runtime = policy.license_exclude_build.then(|| without(&[DepClass::Build]));
         let mut parents = vec![BTreeSet::new(); edges.len()];
         for (parent, edges) in edges.iter().enumerate() {
             for edge in edges {
-                if !scope[edge.child] || scope[parent] && edge.built {
+                if scope[edge.child].is_none() || scope[parent].is_some() && edge.built {
                     parents[edge.child].insert(entry(parent).name.clone());
                 }
             }
         }
         for (i, item) in self.items.iter_mut().enumerate() {
-            item.entry.excluded |= !scope[i];
-            let dev_only = normal.as_ref().is_some_and(|reach| !reach[i]);
+            item.entry.excluded |= scope[i].is_none();
+            item.entry.before = (shipped[i].or(normal[i]).or(scope[i]))
+                .filter(|&(before, _)| before != i)
+                .map(|(before, feature)| (before, feature.map(|feature| names.text(feature).to_owned())));
+            let dev_only = normal[i].is_none();
             item.entry.skip_duplicates |= policy.duplicates_exclude_dev && dev_only;
             item.entry.skip_license =
-                (policy.license_exclude_dev && dev_only) || runtime.as_ref().is_some_and(|reach| !reach[i]);
+                (policy.license_exclude_dev && dev_only) || runtime.as_ref().is_some_and(|reach| reach[i].is_none());
         }
         parents
     }
@@ -614,7 +641,7 @@ impl Graph {
                 .map_err(|why| vec![Diagnostic::error("SR6023", why)])?;
             self.vet(&edges, &roots, &audits)?;
         }
-        let parents = self.filter(&edges, &roots, policy, &unpublished);
+        let parents = self.filter(&cx.names().read(), &edges, &roots, policy, &unpublished);
         if let Some(scan) = &policy.scan {
             let mut pending: Vec<_> = scripts.keys().copied().collect();
             let mut seen = vec![false; self.items.len()];

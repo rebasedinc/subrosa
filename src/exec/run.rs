@@ -198,11 +198,13 @@ impl Exec<'_> {
         let mut said = self.said(index, miss, directives)?;
         let wrote = trace.as_ref().is_some_and(|trace| trace.source);
         // The trace shows each nested build, by `$CARGO` or by the Cargo of `PATH`, and a proxy of rustup starts it twice.
-        // The user can change the script of a member alone.
+        // The user can change the script of a member alone. No workspace can hold a project of the temporary directory.
         let member = self.units.units[self.lowering.unit(index).0].member();
+        let temporary = miss.operation.temporary();
+        let probe = |args| (Nested::of(args).manifest).is_some_and(|path| Path::new(path).starts_with(&temporary));
         let mut commands: Vec<&[String]> = Vec::new();
         for args in trace.iter().filter(|_| member).flat_map(|trace| &trace.cargo) {
-            if builds(args) && !commands.contains(&&**args) {
+            if builds(args) && !probe(args) && !commands.contains(&&**args) {
                 commands.push(args);
             }
         }
@@ -567,9 +569,19 @@ pub(super) fn reported(miss: &Miss, index: usize, mark: char) -> Vec<String> {
     lines
 }
 
-/// Whether the Cargo command `args` builds.
+/// Whether the Cargo command `args` builds. With `-- --version` or `-- --print <fact>`, rustc answers and compiles
+/// nothing, other than for the two facts of a link.
 fn builds(args: &[String]) -> bool {
+    let has = |words: &[&str]| {
+        let mut asked = args
+            .iter()
+            .skip_while(|arg| *arg != "--")
+            .flat_map(|arg| arg.split('='));
+        asked.any(|word| words.contains(&word))
+    };
+    let answers = has(&["--version", "-V", "-vV", "--print"]) && !has(&["native-static-libs", "link-args"]);
     (args.first()).is_some_and(|word| matches!(word.as_str(), "build" | "rustc" | "check" | "run" | "test" | "install"))
+        && !(args[0] == "rustc" && answers)
 }
 
 /// The selectors of one nested Cargo command. Each value retains its argument boundary.

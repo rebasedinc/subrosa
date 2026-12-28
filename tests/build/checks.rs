@@ -118,7 +118,8 @@ fn a_check_keeps_its_own_evidence_after_an_untracked_script() {
 /// runs the build script of its own member once. Catches flattened arguments, the consumer used as the producer, a
 /// wrong table or variable, unstructured cached warnings, help that does not key the facts it reads, a nested build
 /// that no text names, a declaration without the features of the command, a read that Cargo refuses, and a nested build
-/// that writes a `Cargo.lock` into a checkout with no Cargo files.
+/// that writes a `Cargo.lock` into a checkout with no Cargo files. Also catches a warning for a question to rustc or
+/// for a project of the temporary directory: one script of Polkadot gave 14 warnings for one build (2026-12-28).
 /// Oracle: the rules above, the pinned compiler's host, and the fixture library's export, by hand. Cargo gives the
 /// variable of `[build-dependencies]` only to the run of a script (`-Z bindeps`), so `env!` fails there.
 #[test]
@@ -183,11 +184,20 @@ fn a_nested_build_names_its_artifact_need() {
     scratch.write(
         "util/build.rs",
         r#"fn main() {
-    let ran = std::process::Command::new("cargo")
-        .args(["build", "--manifest-path", "../plugin space/Cargo.toml", "--no-default-features", "--features=fast"])
-        .args(["--target-dir", &std::env::var("OUT_DIR").unwrap()])
-        .status();
-    assert!(ran.unwrap().success());
+    let cargo = |args: &[&str], manifest: &str, last: &[&str]| {
+        let mut command = std::process::Command::new("cargo");
+        command.args(args).args(["--target-dir", &std::env::var("OUT_DIR").unwrap(), "--manifest-path", manifest]);
+        assert!(command.args(last).status().unwrap().success());
+    };
+    let plugin = "../plugin space/Cargo.toml";
+    cargo(&["build", "--no-default-features", "--features=fast"], plugin, &[]);
+    cargo(&["rustc", "--quiet"], plugin, &["--", "--print", "sysroot"]);
+    cargo(&["rustc", "--quiet"], plugin, &["--", "--version"]);
+    let probe = std::env::temp_dir().join("probe");
+    std::fs::create_dir_all(probe.join("src")).unwrap();
+    std::fs::write(probe.join("src/lib.rs"), "").unwrap();
+    std::fs::write(probe.join("Cargo.toml"), "[package]\nname = \"probe\"\n\n[workspace]\n").unwrap();
+    cargo(&["check"], probe.join("Cargo.toml").to_str().unwrap(), &[]);
 }
 "#,
     );

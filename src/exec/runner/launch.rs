@@ -59,7 +59,6 @@ impl Tested {
             peak: None,
             cpu: None,
             granted: 0,
-            grant: None,
             cases: Vec::new(),
             ui_coverage: None,
             stdout: None,
@@ -591,8 +590,8 @@ impl<'r> Launch<'r> {
         let words: Vec<String> = (tests.args.iter().filter_map(|arg| arg.to_str()))
             .map(str::to_owned)
             .collect();
-        // The doctests of a library run on the threads of their grant. So a
-        // `--test-threads` of the arguments gives way to the count of the run, which stays within the cap.
+        // The run gives the doctests of a library the count of their threads. So a `--test-threads` of the arguments
+        // gives way to it. The count stays within that cap.
         let class = tests.class;
         let mut args = match doctest && class == Class::Shared {
             true => libtest_args(doctest, &without_threads(&tests.args)),
@@ -853,15 +852,18 @@ impl<'r> Launch<'r> {
             started,
         ))
         .await?;
-        let (width, known) = self.width(listed.unlisted, earlier.as_ref(), chosen.chosen.len());
-        let (held, place) = (self.grant(slot.held, (&listed, &chosen, run), (width, known), started)).await?;
+        let (held, place) = (self.grant(slot.held, (&listed, &chosen, run), earlier.as_ref(), started)).await?;
         // The history of a run counts its time from its grant, so a wait for the grant takes no token from it.
-        let (granted, tokens) = (Instant::now(), u64::try_from(held.tokens.len()).unwrap_or(u64::MAX));
+        let granted = Instant::now();
         self.spec.args.extend(std::mem::take(&mut self.args));
-        // libtest runs at most one doctest, or one case of a run of one process, for each token of the grant, and for
-        // each place of the group.
+        // libtest takes the count of its threads once, at its start, and starts no more of them than it has tests. A
+        // thread can wait for a process or a timer. So the threads of a run of one process are the jobs, and its tokens
+        // are only the CPU time that it uses. A group with `threads` bounds them by its places, and a cap of the threads
+        // or the `cores` of a group by the tokens.
         if chosen.shared && (self.doctest || self.tested.shared_process) {
-            let count = (place.as_ref()).map_or(held.tokens.len(), |(_, count)| held.tokens.len().min(*count));
+            let bounded = held.cap.is_some() || run.cores.is_some();
+            let most = if bounded { held.tokens.len() } else { self.jobs };
+            let count = place.as_ref().map_or(most, |(_, places)| most.min(*places));
             let threads = libtest_args(self.doctest, &[format!("--test-threads={count}").into()]);
             self.spec.args.extend(threads);
         }
@@ -874,7 +876,7 @@ impl<'r> Launch<'r> {
                     .await?;
             }
         }
-        (self.tested.granted, self.tested.grant) = (rt::elapsed(granted), (!alone).then_some(tokens));
+        self.tested.granted = rt::elapsed(granted);
         kept(self.runtime, &self.target, &mut self.tested).await;
         // A run of one process gives the line of each case that it ran at its end.
         if let Some(feed) = self.feed.as_ref().filter(|_| !alone) {
@@ -1180,7 +1182,7 @@ impl<'r> Launch<'r> {
         self.tested.shared_process =
             self.harness == Harness::Libtest && shared && self.settings.shared(&listed.candidates);
         let alone = self.harness == Harness::Libtest && shared && !self.tested.shared_process;
-        // The cases of one process run on the threads of their grant, as doctests do.
+        // The run gives the cases of one process the count of their threads, as it does for doctests.
         if self.tested.shared_process {
             self.args = without_threads(&self.args);
         }
@@ -1590,41 +1592,28 @@ impl<'r> Launch<'r> {
         }
     }
 
-    /// The threads of a run of one process, and whether the run knows their count: one for each of its `chosen` cases,
-    /// and one for a replay of libFuzzer, which runs one input at a time. A run of doctests that lists none takes one
-    /// for each case of its last run. With no history it knows no count, so it takes the tokens that are free, up to
-    /// the cap, and waits for no more: a wait for each token can wait behind a build script that waits for a test. A
-    /// run with history asks for the tokens that its last run used: its CPU time over the time from its grant to its
-    /// end, rounded up. A run that used each token of its grant can use more, so it asks for twice its grant.
-    fn width(&self, unlisted: bool, earlier: Option<&History>, chosen: usize) -> (usize, bool) {
-        let (width, known) = match self.harness {
-            Harness::Fuzz => (1, true),
-            _ if unlisted => earlier.map_or((usize::MAX, false), |earlier| (earlier.cases.len(), true)),
-            _ => (chosen, true),
-        };
-        let width = match earlier.and_then(|earlier| Some((earlier.cpu?, earlier.micros, earlier.grant))) {
-            Some((cpu, micros, grant)) => {
-                let used = usize::try_from(cpu.div_ceil(micros.max(1))).unwrap_or(usize::MAX);
-                match grant.and_then(|grant| usize::try_from(grant).ok()) {
-                    Some(grant) if used >= grant => width.min(grant.saturating_mul(2)),
-                    _ => width.min(used),
-                }
-                .max(1)
-            }
-            None => width,
-        };
-        (width, known)
-    }
-
     /// Returns the inventory token before the body requests its places. A shared root lets the command select each ungrouped case.
-    /// A nested run can grow its inherited grant. A run in one process takes all its threads before launch.
+    /// A nested run can grow its inherited grant. A run of one process takes all its tokens before launch: those that its
+    /// last run used, which is its CPU time over the time from its grant to its end, rounded up, and at most one for each
+    /// case. A replay of libFuzzer runs one input at a time. A run of doctests that lists none has the cases of its last
+    /// run. With no history it takes the tokens that are free, up to the cap, and waits for no more: a wait for each
+    /// token can wait behind a build script that waits for a test.
     async fn grant(
         &mut self,
         mut token: Option<Token>,
         (listed, chosen, run): (&Listed, &Chosen, CaseSettings),
-        (width, known): (usize, bool),
+        earlier: Option<&History>,
         started: Instant,
     ) -> Result<(Grant, Option<(OwnedSemaphorePermit, usize)>), Done> {
+        let cases = match self.harness {
+            Harness::Fuzz => Some(1),
+            _ if listed.unlisted => earlier.map(|earlier| earlier.cases.len()),
+            _ => Some(chosen.chosen.len()),
+        };
+        let width = cases.unwrap_or(usize::MAX);
+        let used = earlier
+            .and_then(|earlier| usize::try_from(earlier.cpu?.div_ceil(earlier.micros.max(1))).ok())
+            .unwrap_or(usize::MAX);
         let mut place = None;
         if let (false, Some((group, threads))) = (chosen.alone, run.threads)
             && let Some(places) = self.group_places[group].clone()
@@ -1658,8 +1647,8 @@ impl<'r> Launch<'r> {
                 true => own,
                 false => match (run.cores, &place) {
                     (Some(_), _) => run.tokens(),
-                    (None, Some((_, count))) => *count,
-                    (None, None) if listed.listed => width,
+                    (None, Some((_, count))) => used.min(*count),
+                    (None, None) if listed.listed => used.min(width),
                     (None, None) => 1,
                 },
             }
@@ -1670,7 +1659,7 @@ impl<'r> Launch<'r> {
             test: self.test,
             slots: Slots::Cases {
                 most,
-                whole: !chosen.alone && known,
+                whole: !chosen.alone && cases.is_some(),
             },
             token,
             send,

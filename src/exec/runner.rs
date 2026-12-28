@@ -441,8 +441,6 @@ pub struct Tested {
     pub cpu: Option<u64>,
     /// The microseconds of its run from its grant to its end: the wall time of its processes. 0 with no grant.
     pub granted: u64,
-    /// The tokens of the grant of a run of one process.
-    pub grant: Option<u64>,
     /// Each case with what it gave, in the order of the list.
     pub cases: Vec<(String, Case)>,
     /// The inputs that the compile-fail comparator covered in a fresh pass.

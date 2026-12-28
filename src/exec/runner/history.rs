@@ -42,8 +42,6 @@ pub struct History {
     pub(super) peak: Option<u64>,
     /// The CPU microseconds of the processes of a run of one process. So its next run asks for the tokens that it used.
     pub(super) cpu: Option<u64>,
-    /// The tokens of the grant of a run of one process.
-    pub(super) grant: Option<u64>,
     /// The last shared process with a result or a reason that prevented one.
     pub(super) step: Option<Step>,
     /// The record of each case, in the order of the run.
@@ -271,7 +269,6 @@ impl History {
             micros: last.map_or(tested.granted, |last| last.micros),
             peak: last.map_or(tested.peak, |last| last.peak),
             cpu: last.map_or(tested.cpu, |last| last.cpu),
-            grant: last.map_or(tested.grant, |last| last.grant),
             step: match last {
                 Some(_) => previous,
                 None if !each && !tested.failed() && tested.decision.execution == Reason::Untraced => previous,
@@ -324,13 +321,13 @@ impl History {
     }
 
     /// The payload of the note, version 6 of the area. Each integer is little-endian, and each field has one size. A
-    /// value that does not exist is zero bytes, and its flag is clear, so each note has one spelling. The header is 78
-    /// bytes: the flags (`u8`: bit 0 a peak, 1 a CPU time, 2 a grant, 3 a step, 4 a seed of the step, 5 a failed
-    /// step, 6 a flaky step), the microseconds, the peak, the CPU, and the grant (`u64` each), the key of the step (33
-    /// bytes), its seed (`u64`), and the count of cases (`u32`). Each case is 63 bytes and its name: its outcome (`u8`:
-    /// 0 passed, 1 failed, 2 ignored), its flags (`u8`: bit 0 flaky, 1 a time, 2 a peak, 3 a key, 4 a seed, 5 a known
-    /// grant, 6 the grant of its run, 7 the mark of SR5072), its microseconds and its peak (`u64` each), its key (33
-    /// bytes), its seed (`u64`), the length of its name (`u32`), then its name in UTF-8.
+    /// value that does not exist is zero bytes, and its flag is clear, so each note has one spelling. The header is 70
+    /// bytes: the flags (`u8`: bit 0 a peak, 1 a CPU time, 2 a step, 3 a seed of the step, 4 a failed step, 5 a flaky
+    /// step), the microseconds, the peak, and the CPU (`u64` each), the key of the step (33 bytes), its seed (`u64`),
+    /// and the count of cases (`u32`). Each case is 63 bytes and its name: its outcome (`u8`: 0 passed, 1 failed, 2
+    /// ignored), its flags (`u8`: bit 0 flaky, 1 a time, 2 a peak, 3 a key, 4 a seed, 5 a known grant, 6 the grant of
+    /// its run, 7 the mark of SR5072), its microseconds and its peak (`u64` each), its key (33 bytes), its seed (`u64`),
+    /// the length of its name (`u32`), then its name in UTF-8.
     /// Each key has a tag (`u8`) and a 32-byte digest. Zero identifies a saved result or an absent key.
     /// For a launch, bits 0 through 6 identify why the last pass saved no result.
     /// Bit 7 marks two consecutive passes without results. The digest of a launch then has the length of the cause
@@ -343,14 +340,13 @@ impl History {
         let flags = [
             (self.peak.is_some(), PEAK),
             (self.cpu.is_some(), CPU),
-            (self.grant.is_some(), GRANT),
             (step.is_some(), STEP),
             (step.is_some_and(|step| step.seed.is_some()), STEP_SEED),
             (step.is_some_and(|step| step.failed), STEP_FAILED),
             (step.is_some_and(|step| step.flaky), STEP_FLAKY),
         ];
         bytes.push(flagged(&flags));
-        for value in [Some(self.micros), self.peak, self.cpu, self.grant] {
+        for value in [Some(self.micros), self.peak, self.cpu] {
             bytes.extend_from_slice(&value.unwrap_or(0).to_le_bytes());
         }
         write_key(&mut bytes, step.map(|step| &step.key));
@@ -402,7 +398,6 @@ impl History {
         let micros = u64::from_le_bytes(field(rest)?);
         let peak = value(rest, flags & PEAK != 0)?;
         let cpu = value(rest, flags & CPU != 0)?;
-        let grant = value(rest, flags & GRANT != 0)?;
         let key = read_key(rest, flags & STEP != 0)?;
         if matches!(key, Some(Key::Launch { .. })) && flags & (STEP_FAILED | STEP_FLAKY) != 0 {
             return None;
@@ -459,7 +454,6 @@ impl History {
             micros,
             peak,
             cpu,
-            grant,
             step,
             cases,
         })
@@ -479,18 +473,17 @@ impl History {
 }
 
 /// The bytes of the header of a note, and of a case before its name ([`History::bytes`]).
-const HEADER: usize = 78;
+const HEADER: usize = 70;
 const CASE: usize = 63;
 
 /// The flags of the header of a note: which of its values exist, and the outcome of its step.
 const PEAK: u8 = 1;
 const CPU: u8 = 1 << 1;
-const GRANT: u8 = 1 << 2;
-const STEP: u8 = 1 << 3;
-const STEP_SEED: u8 = 1 << 4;
-const STEP_FAILED: u8 = 1 << 5;
-const STEP_FLAKY: u8 = 1 << 6;
-const HEADER_FLAGS: u8 = PEAK | CPU | GRANT | STEP | STEP_SEED | STEP_FAILED | STEP_FLAKY;
+const STEP: u8 = 1 << 2;
+const STEP_SEED: u8 = 1 << 3;
+const STEP_FAILED: u8 = 1 << 4;
+const STEP_FLAKY: u8 = 1 << 5;
+const HEADER_FLAGS: u8 = PEAK | CPU | STEP | STEP_SEED | STEP_FAILED | STEP_FLAKY;
 
 /// The flags of a case: its flaky mark, which of its values exist, whether it ran on the grant of its run, and its
 /// mark of SR5072.

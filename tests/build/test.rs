@@ -3744,7 +3744,7 @@ fn a_group_of_test_names_takes_no_custom_harness() {
 }
 
 /// Contract: the doctests of a library in a group with
-/// `threads` run at most one doctest for each place of the group and for each token of their grant. libtest gets
+/// `threads` run at most one doctest for each place of the group and for each job. libtest gets
 /// `--test-threads` with that count in place of a `--test-threads` of the arguments, and before `RUST_TEST_THREADS`.
 /// Catches a count of places above the job count, and an argument or a variable that runs more doctests at once than
 /// the group has places. Oracle: the written contract. Each doctest marks itself for 300 ms, then counts the marks, and
@@ -4078,9 +4078,11 @@ fn sr_test_starts_one_rustdoc_for_the_doctests_of_a_library() {
     }
 }
 
-/// Doctests request their previous CPU time divided by elapsed time, rounded up.
-/// A run that used its whole grant requests twice that grant. The effective grant respects the CPU limit.
-/// The local rustdoc records its thread argument for requests of one, three, and four threads.
+/// Doctests run on one thread for each job, because a thread can wait for a process or a timer. They request only the
+/// tokens that their last run used: its CPU time divided by its elapsed time, rounded up. Catches one thread for the
+/// whole run after a start with one free token, or after a run that waited for most of its time. Oracle: the five jobs
+/// and the CPU times of the notes, by hand. A cap of the threads bounds them by the tokens, so the thread argument that
+/// the local rustdoc records then gives the request.
 #[cfg(unix)]
 #[test]
 fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
@@ -4099,9 +4101,9 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
     scratch.write("linked/bin/rustdoc", &rustdoc);
     fs::set_permissions(linked.join("bin/rustdoc"), fs::Permissions::from_mode(0o755)).unwrap();
     let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
-    let test = || {
+    let test = |args: &[&str]| {
         fs::remove_file(&log).unwrap_or_default();
-        let output = scratch.sr(&["--set", &key, "--set", "jobs=5", "test"]);
+        let output = scratch.sr(&[&["--set", &key, "--set", "jobs=5", "test"], args].concat());
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(output.status.code(), Some(0), "{stderr}");
         let threads: Vec<String> = (fs::read_to_string(&log).unwrap().lines())
@@ -4110,31 +4112,34 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
             .collect();
         threads
     };
-    // Gives the note of the doctests the time `micros`, no peak, the CPU time `cpu`, and the grant `grant`. The BLAKE3
-    // digest of the note is its end.
-    let forge = |micros: u64, cpu: u64, grant: u64| {
+    // Gives the note of the doctests a time of 1 s, no peak, and the CPU time `cpu`. The BLAKE3 digest of the note is its
+    // end.
+    let forge = |cpu: u64| {
         let (note, mut bytes, at) = doctest_note(&scratch);
         bytes.truncate(bytes.len() - 32);
-        assert_eq!(bytes[at] & 0b110, 0b110, "the note records a CPU time and a grant");
+        assert_eq!(bytes[at] & 0b10, 0b10, "the note records a CPU time");
         bytes[at] &= !1;
-        for (field, value) in [micros, 0, cpu, grant].into_iter().enumerate() {
+        for (field, value) in [1_000_000, 0, cpu].into_iter().enumerate() {
             let start = at + 1 + field * 8;
             bytes[start..start + 8].copy_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(subrosa::digest::B3::of(&bytes).as_bytes());
         fs::write(&note, bytes).unwrap();
     };
-    test();
+    assert_eq!(test(&[]), ["--test-threads=5"]);
     let slots = std::thread::available_parallelism().unwrap().get();
-    for (cpu, grant, requested) in [(500_000, 4, 1), (2_500_000, 4, 3), (2_000_000, 2, 4)] {
-        forge(1_000_000, cpu, grant);
-        assert_eq!(test(), [format!("--test-threads={}", slots.min(requested))]);
+    for (cpu, tokens) in [(500_000, 1), (2_500_000, 3), (9_000_000, 4)] {
+        forge(cpu);
+        let capped = test(&["--", "--test-threads=4"]);
+        assert_eq!(capped, [format!("--test-threads={}", slots.min(tokens))]);
+        forge(cpu);
+        assert_eq!(test(&[]), ["--test-threads=5"]);
     }
 }
 
 /// The history note of the doctests of a fixture, its bytes, and the start of its payload. The key comes first and ends
-/// with the target, the profile, and no features. The payload starts with its flags (bit 0 a peak, bit 1 a CPU time,
-/// bit 2 a grant), then the time, the peak, the CPU time, and the grant as `u64` each, little-endian.
+/// with the target, the profile, and no features. The payload starts with its flags (bit 0 a peak, bit 1 a CPU time),
+/// then the time, the peak, and the CPU time as `u64` each, little-endian.
 fn doctest_note(scratch: &Scratch) -> (PathBuf, Vec<u8>, usize) {
     let after = |bytes: &[u8], word: &[u8]| Some(bytes.windows(word.len()).position(|at| at == word)? + word.len());
     (fs::read_dir(scratch.0.join("store/history-v6")).unwrap().flatten())

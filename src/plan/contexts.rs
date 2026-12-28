@@ -93,17 +93,7 @@ pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>,
     for package in &project.packages {
         let package = package.decode()?;
         let names = project.names.read();
-        let policy = (package.feature_policy.as_ref()).unwrap_or(&FeaturePolicy::Mode("default"));
-        let mut selected = expand((&package, &names), policy, &base)?;
-        if let Some(policy) = &package.test_policy {
-            for mut context in expand((&package, &names), policy, &base)? {
-                context.tested = true;
-                match selected.iter_mut().find(|known| known.name == context.name) {
-                    Some(known) => *known = context,
-                    None => selected.push(context),
-                }
-            }
-        }
+        let mut selected = declared((&package, &names), &FeaturePolicy::Mode("default"), &base)?;
         let default = enabled((&package, &names), &base);
         for context in &mut selected {
             context.default = enabled((&package, &names), &context.request) == default;
@@ -119,6 +109,31 @@ pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>,
         contexts.append(&mut selected);
     }
     Ok(contexts)
+}
+
+/// Each context that the `[policy]` of `package` names once: those of `features`, or of `absent` with no such key, then
+/// each other one of `test-features`. Each request is `base` with the features of its context.
+///
+/// # Errors
+///
+/// An invalid feature policy.
+fn declared(
+    (package, names): (&Package, &Interner),
+    absent: &FeaturePolicy,
+    base: &Request,
+) -> Result<Vec<Context>, Failure> {
+    let policy = package.feature_policy.as_ref().unwrap_or(absent);
+    let mut selected = expand((package, names), policy, base)?;
+    if let Some(policy) = &package.test_policy {
+        for mut context in expand((package, names), policy, base)? {
+            context.tested = true;
+            match selected.iter_mut().find(|known| known.name == context.name) {
+                Some(known) => *known = context,
+                None => selected.push(context),
+            }
+        }
+    }
+    Ok(selected)
 }
 
 /// What the features of `request` turn on in `package`. The name `default` itself turns on nothing.

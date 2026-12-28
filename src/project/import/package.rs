@@ -444,19 +444,12 @@ impl Manifest<'_, '_, '_> {
         }
     }
 
-    /// Reports each `fuzz` crate, whose corpus can be on this machine only.
+    /// Reports the `fuzz` crates, whose corpora can be on this machine only.
     fn fuzz(&mut self) {
-        let Self {
-            member, names, file, ..
-        } = *self;
-        let report = &mut *self.report;
-        for krate in (member.package.crates.iter()).filter(|krate| krate.kind == CrateKind::Fuzz) {
-            let name = names.text(krate.name);
-            let why = format!(
-                "it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/{name}/`. `cargo fuzz init` makes \
-                 git ignore `corpus/`, so the corpus can be on this machine only"
-            );
-            report.push(line("SR3004", file, format!("the `[[bin]]` `{name}`"), &why));
+        if (self.member.package.crates.iter()).any(|krate| krate.kind == CrateKind::Fuzz) {
+            let why = "it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/<name>/`. `cargo fuzz init` \
+                       makes git ignore `corpus/`, so the corpus can be on this machine only";
+            (self.report).push(line("SR3004", self.file, "each `[[bin]]`".to_owned(), why));
         }
     }
 
@@ -782,7 +775,7 @@ pub(super) fn lints_text(
             report.push(line(
                 "SR3002",
                 file,
-                format!("lints of `{tool}`"),
+                format!("the lint `{tool}::{}`", lint.name),
                 "native lints cover rustc, clippy, and rustdoc",
             ));
             continue;

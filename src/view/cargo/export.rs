@@ -1428,9 +1428,12 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
                         .any(|held| held.name == krate.name && held.kind == "fuzz")
                 })
         });
-        for krate in fuzz.clone() {
+        let named: Vec<String> = fuzz.clone().map(|krate| format!("`{}`", krate.name)).collect();
+        if !named.is_empty() {
             let cargo = "Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.";
-            lines.push(left_out(&file, &format!("the fuzz crate `{}`", krate.name), cargo));
+            let crates = if named.len() == 1 { "crate" } else { "crates" };
+            let item = format!("the fuzz {crates} {}", crate::diagnostic::and(&named));
+            lines.push(left_out(&file, &item, cargo));
         }
         for group in &package.groups {
             let cargo = "Cargo can enable two features of one group.";

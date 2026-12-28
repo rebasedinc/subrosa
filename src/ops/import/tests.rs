@@ -3824,13 +3824,10 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         fs::remove_dir_all(&dir).unwrap_or_default();
         (lines, written, imported.cargo)
     };
-    let named = |name: &str| {
-        format!(
-            "SR3004 fuzz/Cargo.toml: the `[[bin]]` `{name}` is not imported as written it is a `fuzz` crate, and \
-             `sr test kind:fuzz` replays its corpus `corpus/{name}/`. `cargo fuzz init` makes git ignore `corpus/`, so \
-             the corpus can be on this machine only"
-        )
-    };
+    let replayed = "SR3004 fuzz/Cargo.toml: each `[[bin]]` is not imported as written it is a `fuzz` crate, and \
+                `sr test kind:fuzz` replays its corpus `corpus/<name>/`. `cargo fuzz init` makes git ignore `corpus/`, so \
+                the corpus can be on this machine only"
+        .to_owned();
     // Import scopes the patches and release profile of the independent workspace.
     let apart = |what: &str| {
         format!(
@@ -3876,8 +3873,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         apart("`profile.dev`"),
         rpath.to_owned(),
         components.clone(),
-        named("fuzz_target_1"),
-        named("second"),
+        replayed.clone(),
     ];
     assert_eq!(
         (found, root, written),
@@ -3943,10 +3939,9 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     let lines = [
         components.clone(),
         rev,
+        replayed.clone(),
         "SR3004 fuzz/Cargo.toml: git patch `libfuzzer-sys` is not imported as written native needs one reference, so the import pins `branch = \"HEAD\"`"
             .to_owned(),
-        named("fuzz_target_1"),
-        named("second"),
     ];
     // The root package holds the workspace lints in the root `[lints]`, which cover each crate, so `lexer` takes no copy.
     // The declared member precedes the separate fuzz workspace.
@@ -3974,8 +3969,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         found,
         [
             components,
-            named("fuzz_target_1"),
-            named("second"),
+            replayed.clone(),
             "SR6013 the `[patch]` entry `log` matches nothing in the resolved graph subrosa.toml, domain `default`, package `log`, replacement { domain = \"default\", from = \"crates-io\", path = \"log\" } no selected dependency requires this replacement in this domain"
                 .to_owned(),
         ]
@@ -3995,7 +3989,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         import("fuzz-member", [&listed, &fuzz.replace("<workspace>", ""), &lock]);
     let toolchain = "SR3002 `fuzz/rust-toolchain.toml` is not imported rustup takes it only when Cargo runs inside `fuzz`. \
                      A lock domain can name the compiler of its members: `[domains.<name>] toolchain`";
-    let lines = vec![toolchain.to_owned(), named("fuzz_target_1"), named("second")];
+    let lines = vec![toolchain.to_owned(), replayed];
     assert_eq!((found, written, locked), (lines, member.to_owned(), String::new()));
     assert!(!root.contains("[domains"), "{root}");
     assert!(

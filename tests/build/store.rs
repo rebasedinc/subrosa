@@ -1433,15 +1433,14 @@ fn state_of(scratch: &Scratch, root: &Path) -> PathBuf {
         .unwrap()
 }
 
-/// Sets the time of the `root` file of the workspace at `root` in the store of `scratch` to `days` days ago, as the
-/// last use of a workspace that no command used since.
-fn unused_for(scratch: &Scratch, root: &Path, days: u64) {
-    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+/// Sets the time of the `root` file of the workspace at `root` in the store of `scratch` to `age` ago, as the last use
+/// of a workspace that no command used since.
+fn unused_for(scratch: &Scratch, root: &Path, age: std::time::Duration) {
     fs::File::options()
         .write(true)
         .open(state_of(scratch, root).join("root"))
         .unwrap()
-        .set_modified(then)
+        .set_modified(std::time::SystemTime::now() - age)
         .unwrap();
 }
 
@@ -1598,8 +1597,8 @@ fn a_sweep_removes_the_oldest_use_first_past_twice_the_working_set() {
         );
     }
     flushed::flushed(&scratch.0.join("store"));
-    unused_for(&scratch, &roots[0].1, 3);
-    unused_for(&scratch, &roots[1].1, 2);
+    unused_for(&scratch, &roots[0].1, std::time::Duration::from_hours(3 * 24));
+    unused_for(&scratch, &roots[1].1, std::time::Duration::from_hours(2 * 24));
     let stats = || {
         let output = scratch.sr(&["store", "stats", "--set", "store-size=1GiB", "--format", "json"]);
         assert_eq!(output.status.code(), Some(0));
@@ -1638,6 +1637,45 @@ fn a_sweep_removes_the_oldest_use_first_past_twice_the_working_set() {
     );
 }
 
+/// A command that runs nothing is also a use of its workspace, and the store keeps the last use to the minute. So a full
+/// store loses the results of the other workspace first. Catches a last use to the hour, with which a sweep took what a
+/// command used seconds before, and the next build ran its script again.
+/// Oracle: the times that the test gives. The last use of `one` is 10 minutes ago, and that of `two` is 5 minutes ago.
+/// Then a build in `one` runs nothing. Each workspace holds a file of 16 MiB, and the target of the sweep is 8 MiB below
+/// the size of the store, so one of the two files goes and the other one stays.
+#[test]
+fn a_sweep_keeps_what_the_last_command_used() {
+    let scratch = Scratch::new("last-use");
+    // Each project is a workspace of its own.
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let [one, two] = ["one", "two"].map(|name| sized(&scratch, name, 16));
+    let build = |root: &Path| {
+        let built = scratch.command(&["build"]).current_dir(root).output().unwrap();
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+    };
+    build(&one);
+    build(&two);
+    unused_for(&scratch, &one, std::time::Duration::from_mins(10));
+    unused_for(&scratch, &two, std::time::Duration::from_mins(5));
+    build(&one);
+    flushed::flushed(&scratch.0.join("store"));
+    let stats = String::from_utf8(scratch.sr(&["store", "stats", "--format", "json"]).stdout).unwrap();
+    let store = (stats.lines().map(Json::parse)).find(|record| record.get("type").text() == "store");
+    let &Json::Number(physical) = store.unwrap().get("physical") else {
+        panic!("{stats}");
+    };
+    // A sweep stops at four fifths of the budget.
+    let size = format!("store-size={}KiB", (physical - (8 << 20)) / 4 * 5 / 1024);
+    let swept = scratch.sr(&["store", "gc", "--set", &size]);
+    assert_eq!(swept.status.code(), Some(0));
+    assert_eq!((holds(&scratch, "one.bin"), holds(&scratch, "two.bin")), (true, false));
+}
+
 /// Contract: a workspace that no command used for 7 days is no root. Its state stays, and its next
 /// command refreshes its last use. A build after a sweep of its outputs places the program that it links. Catches a root
 /// that holds forever, a state that goes with the root, a last use that no command refreshes, and an old program in
@@ -1659,9 +1697,9 @@ fn a_workspace_that_no_command_used_for_7_days_holds_nothing() {
         pinned
     };
     let now = pinned();
-    unused_for(&scratch, &scratch.0, 6);
+    unused_for(&scratch, &scratch.0, std::time::Duration::from_hours(6 * 24));
     assert_eq!(pinned(), now);
-    unused_for(&scratch, &scratch.0, 8);
+    unused_for(&scratch, &scratch.0, std::time::Duration::from_hours(8 * 24));
     assert_eq!(pinned(), 0);
     let swept = scratch.sr(&["store", "gc", "--set", "store-size=0"]);
     assert_eq!(swept.status.code(), Some(0));

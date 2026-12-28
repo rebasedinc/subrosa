@@ -203,7 +203,7 @@ impl Session {
         // its first write, which then reports the error. The filesystems of the store and the workspace need headroom
         // first.
         let store = session.storage.store.clone().map(crate::store::Store::new);
-        // The last use of the workspace is now, to the hour. Its activity lock keeps it live, also for a sweep of headroom.
+        // The last use of the workspace is now, to the minute. Its activity lock keeps it live, also for a sweep of headroom.
         if let (Some(_), State::Loaded(path) | State::Discarded(path, _)) = (&store, &session.state) {
             let root = path.with_file_name("root");
             runtime.blocking(0, move || used(&root)).await;
@@ -1978,14 +1978,14 @@ impl Session {
     }
 }
 
-/// Sets the modification time of the `root` file `file` of a workspace to now when it is more than an hour old, so it
-/// gives the last use of the workspace to the hour. A file that cannot change costs only a sweep
-/// that finds the workspace older.
+/// Sets the modification time of the `root` file `file` of a workspace to now when it is more than a minute old, so it
+/// gives the last use of the workspace to the minute. A write in each command would break the promise that a build with
+/// nothing to do writes nothing. A file that cannot change costs only a sweep that finds the workspace older.
 fn used(file: &Path) {
     let now = std::time::SystemTime::now();
     let old = std::fs::metadata(file)
         .and_then(|metadata| metadata.modified())
-        .is_ok_and(|modified| now.duration_since(modified).is_ok_and(|age| age.as_secs() > 3_600));
+        .is_ok_and(|modified| now.duration_since(modified).is_ok_and(|age| age.as_secs() > 60));
     if old && let Ok(opened) = std::fs::File::options().write(true).open(file) {
         // The current workspace remains live under its activity lock. A later command can update the timestamp.
         drop(opened.set_modified(now));

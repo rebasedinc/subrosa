@@ -410,9 +410,44 @@ pub(crate) fn home(Misplaced { option, home, .. }: &Misplaced) -> String {
         Home::Profile(key) => format!("the profile key `{key}`"),
         Home::Manifest(home) => (*home).to_owned(),
         Home::Sr => "nowhere: subrosa sets it for each invocation".to_owned(),
-        Home::Machine => "nowhere: it fits one machine, so name the CPU in its place".to_owned(),
+        Home::Machine => format!("nowhere, because it fits one machine. Instead, {}", shared_cpu(None)),
     };
     format!("the home of `{option}` is {home}")
+}
+
+/// The help for `target-cpu=native` in the `rustflags` of the `[target]` entry `platform`, or of each target for `None`:
+/// the line that a team can commit. Its CPU fits the target, so it can differ from the CPU of this machine. For each
+/// target, a Mac with Apple silicon names Linux, because rustc compiles for the first of these Macs by default.
+pub(super) fn shared_cpu(platform: Option<&str>) -> String {
+    const APPLE: &str = "aarch64-apple-darwin";
+    let host = crate::toolchain::host();
+    let own = host.as_deref().unwrap_or_default();
+    let apple = platform.is_none() && own == APPLE;
+    let target = platform.unwrap_or(if apple { "x86_64-unknown-linux-gnu" } else { own });
+    if target == APPLE {
+        return "leave it out: rustc compiles for `apple-m1` by default, and each Mac with Apple silicon runs that code"
+            .to_owned();
+    }
+    let (cpu, machines) = match target.split_once('-') {
+        Some(("x86_64", _)) => ("x86-64-v3", "each x86-64 machine with AVX2"),
+        Some(("aarch64", system)) if system.contains("linux") => {
+            ("neoverse-n1", "each Arm server with a Neoverse core")
+        }
+        _ => {
+            return "name a CPU that each machine of the target has in its place, such as `x86-64-v3` for x86-64 or \
+                    `neoverse-n1` for Arm servers, or leave it out"
+                .to_owned();
+        }
+    };
+    let default = if apple {
+        ". A Mac with Apple silicon needs no flag, because rustc compiles for `apple-m1` by default"
+    } else {
+        ""
+    };
+    format!(
+        "write `rustflags = [\"-C\", \"target-cpu={cpu}\"]` in `[target.{target}]`, or leave it out: {machines} runs that \
+         code{default}"
+    )
 }
 
 /// The note of each option of `args` that has a home other than `rustflags`.

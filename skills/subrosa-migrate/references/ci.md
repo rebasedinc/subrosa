@@ -33,7 +33,7 @@ No build, check or test of `sr` takes a setting from a variable of Cargo. So a v
 | `RUSTDOCFLAGS="-D warnings"` | The same key, and `"doc"` in `[policy] required`. Without the key, a broken link is only a warning. |
 | `RUSTFLAGS="--cfg loom"` | `[profile.loom]` with `inherits = "test"` and `cfg = ["loom"]`. Run `sr test --profile loom`. |
 | `RUSTDOCFLAGS="--cfg docsrs"` | `[profile.docsrs]` with `inherits = "dev"` and `cfg = ["docsrs"]`. Run `sr doc --profile docsrs`. |
-| `RUSTFLAGS="-C target-cpu=native"` | `rustflags = ["-C", "target-cpu=apple-m1"]` in the profile, with the name of your CPU |
+| `RUSTFLAGS="-C target-cpu=native"` | `rustflags = ["-C", "target-cpu=x86-64-v3"]` in `[target.x86_64-unknown-linux-gnu]`. `sr import` gives the line for the target of your machine. A Mac with Apple silicon needs no flag. |
 | `RUSTFLAGS="-Zsanitizer=address"` | `--sanitize address` or `--sanitize leak`. Keep Cargo for each other sanitizer. |
 | Another flag of `RUSTFLAGS` | The key that `SR4037` or `SR4004` names, such as `debug` or `rustflags` of a profile |
 | `CARGO_BUILD_TARGET` | `--target TRIPLE`, or `default-target` in the root. [Check more targets](#check-more-targets). |

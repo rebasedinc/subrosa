@@ -2796,14 +2796,14 @@ impl<'d, 'a> Cx<'d, 'a> {
             "overflow-checks" => settings.overflow_checks = self.read.boolean(node, name),
             "debug-assertions" => settings.debug_assertions = self.read.boolean(node, name),
             "frame-pointers" => settings.frame_pointers = self.read.boolean(node, name),
-            _ => settings.rustflags.extend(self.rustflags(node, false)),
+            _ => settings.rustflags.extend(self.rustflags(node, None)),
         }
     }
 
     /// `rustflags`: rustc options, read as rustc reads its command line. SR1015 names the home of each
-    /// option that has one, and SR1008 names a machine-local flag. With `legacy`, a custom `--cfg` is the legacy form of the
-    /// Cargo table, which each build names (SR1023).
-    fn rustflags(&mut self, node: &'d Node<'a>, legacy: bool) -> Vec<String> {
+    /// option that has one, and SR1008 names a machine-local flag. In the `[target]` entry `platform`, a custom `--cfg` is
+    /// the legacy form of the Cargo table, which each build names (SR1023).
+    fn rustflags(&mut self, node: &'d Node<'a>, platform: Option<&str>) -> Vec<String> {
         let flags = self.read.strings(node, "rustflags").unwrap_or_default();
         for Misplaced {
             option,
@@ -2812,7 +2812,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             value,
         } in rustflags::misplaced(flags.iter().map(|(flag, _)| flag.as_str()))
         {
-            if legacy && option == "--cfg" && value.as_deref().is_some_and(rustflags::custom) {
+            if platform.is_some() && option == "--cfg" && value.as_deref().is_some_and(rustflags::custom) {
                 continue;
             }
             let span = flags.get(index).map_or(node.span, |&(_, span)| span);
@@ -2821,7 +2821,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                     let message = "`target-cpu=native` is machine-local and cannot be a project flag".to_owned();
                     self.read
                         .error("SR1008", span, message, "machine-local")
-                        .help("name the CPU in its place, or leave it out: subrosa has no machine key for it")
+                        .help(rustflags::shared_cpu(platform))
                 }
                 Home::Sr => {
                     let message = format!("`{option}` is set by subrosa for every invocation");
@@ -2856,8 +2856,9 @@ impl<'d, 'a> Cx<'d, 'a> {
             return targets;
         };
         for (key, node) in self.read.document.entries(table) {
-            let condition = self.condition(&key.name, key.span);
-            let context = format!("[target.\"{}\"]", key.name);
+            let platform = &*key.name;
+            let condition = self.condition(platform, key.span);
+            let context = format!("[target.\"{platform}\"]");
             let Some(table) = self.read.table(node, &context) else {
                 continue;
             };
@@ -2893,7 +2894,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                         });
                     }
                     "runner" => runner = self.runner(node),
-                    _ => rustflags = self.rustflags(node, true),
+                    _ => rustflags = self.rustflags(node, Some(platform)),
                 }
             }
             if let Some(condition) = condition.filter(|condition| self.platform(condition, key.span)) {

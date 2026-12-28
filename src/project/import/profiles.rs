@@ -329,7 +329,7 @@ fn taken(
         (Home::Machine, ..) => {
             let why = "it is machine-local, so no project holds it, and subrosa has no machine key for it yet";
             let mut line = line("SR3003", file, what, why);
-            line.diagnostic = line.diagnostic.help("leave it out");
+            line.diagnostic = line.diagnostic.help(crate::project::rustflags::shared_cpu(platform));
             (false, Some(line))
         }
     }

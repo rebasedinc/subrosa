@@ -1542,9 +1542,10 @@ fn the_import_report_gives_each_line_its_class() {
 /// root to the home of its class. From `build.rustflags`, a profile flag becomes the key of each built-in profile and of
 /// its `deps` and `host` tables, a lint flag joins the root `[lints]`, also of a lone package, and `--check-cfg` joins the
 /// `[cfg]` of each member. The legacy `--cfg` (SR3010) and each other flag stay in `[target."cfg(all())"]`.
-/// `target-cpu=native` is SR3003, and an option that subrosa sets is SR3008. Each `target.<platform>.rustflags` becomes its
-/// `[target]` entry, in the order of Cargo: each target name, then each `cfg(…)` by its text. `build.rustflags` comes
-/// first in `cfg(all())`, with a SR3004 line, because Cargo takes it only where no flag of a target holds.
+/// `target-cpu=native` is SR3003, whose help names a CPU that the machines of the target share, and an option that subrosa
+/// sets is SR3008. Each `target.<platform>.rustflags` becomes its `[target]` entry, in the order of Cargo: each target
+/// name, then each `cfg(…)` by its text. `build.rustflags` comes first in `cfg(all())`, with a SR3004 line, because Cargo
+/// takes it only where no flag of a target holds.
 /// A GNU linker option stays with its target. A `target.<platform>.runner` becomes the `runner` of its entry, by its path
 /// or by its name in `PATH`. `build-std` of `core` and `alloc` is SR3008, because subrosa builds both.
 /// `build.warnings` becomes the level of `warnings` in the root `[lints]`. A lint of `build.rustdocflags` goes there too,
@@ -1553,7 +1554,8 @@ fn the_import_report_gives_each_line_its_class() {
 /// Preserve a cap and a forced warning after ordinary workspace levels. They affect later source directives.
 /// The load of each import passes. Catches the `crt-static` entries lost, `-D warnings` kept in `rustflags` (SR1015 at
 /// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, a runner lost, and a
-/// denied warning of Cargo or rustdoc that passes after the import.
+/// denied warning of Cargo or rustdoc that passes after the import. Also catches a CPU for the machine of the import on
+/// the line of another target.
 /// Oracle: by hand from the Cargo table, with the `[target]` tables of ripgrep at e89fff89 and of zed at 76659a55, the
 /// corpus revisions.
 #[test]
@@ -1610,6 +1612,24 @@ fn committed_rustflags_take_their_typed_homes() {
                 .to_owned(),
         ]
     };
+    // The line for a CPU of the target, by hand: the target of the machines of CI, and Linux for a Mac.
+    let cpu = |target: &str, cpu: &str, runs: &str| {
+        format!(
+            "write `rustflags = [\"-C\", \"target-cpu={cpu}\"]` in `[target.{target}]`, or leave it out: {runs} runs \
+             that code"
+        )
+    };
+    let (avx2, neoverse) = ("each x86-64 machine with AVX2", "each Arm server with a Neoverse core");
+    let linux = cpu("x86_64-unknown-linux-gnu", "x86-64-v3", avx2);
+    let host = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        format!("{linux}. A Mac with Apple silicon needs no flag, because rustc compiles for `apple-m1` by default")
+    } else if cfg!(windows) {
+        cpu("x86_64-pc-windows-msvc", "x86-64-v3", avx2)
+    } else if cfg!(target_arch = "aarch64") {
+        cpu("aarch64-unknown-linux-gnu", "neoverse-n1", neoverse)
+    } else {
+        linux.clone()
+    };
     // (a) The flags of `build.rustflags` of a workspace.
     let flags = "[build]\nrustflags = [\"-C\", \"force-frame-pointers=yes\", \"-C\", \"debuginfo=0\", \"-D\", \"warnings\", \
                  \"--cfg\", \
@@ -1641,7 +1661,7 @@ fn committed_rustflags_take_their_typed_homes() {
                 "SR3003",
                 "-C target-cpu=native` of `build.rustflags",
                 &["it is machine-local, so no project holds it, and subrosa has no machine key for it yet"],
-                &["leave it out"],
+                &[&host],
             ),
             line(
                 "SR3010",
@@ -1791,6 +1811,52 @@ fn committed_rustflags_take_their_typed_homes() {
             None => assert!(!written[0].contains("[lints"), "{keys}: {}", written[0]),
         }
     }
+    // The CPU of each `[target]` table fits the target of the table, not the machine that imports.
+    let (lines, _) = import(
+        "cpus",
+        &[
+            ("Cargo.toml", &package("cpus")),
+            ("src/lib.rs", ""),
+            (
+                ".cargo/config.toml",
+                "[target.x86_64-unknown-linux-gnu]\nrustflags = \"-Ctarget-cpu=native\"\n\
+                 [target.aarch64-unknown-linux-gnu]\nrustflags = \"-Ctarget-cpu=native\"\n\
+                 [target.aarch64-apple-darwin]\nrustflags = \"-Ctarget-cpu=native\"\n\
+                 [target.'cfg(unix)']\nrustflags = \"-Ctarget-cpu=native\"\n",
+            ),
+        ],
+        &[],
+    );
+    assert_eq!(
+        lines
+            .into_iter()
+            .map(|(_, message, _, help)| (message, help))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "aarch64-apple-darwin",
+                "leave it out: rustc compiles for `apple-m1` by default, and each Mac with Apple silicon runs that code"
+                    .to_owned()
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                cpu("aarch64-unknown-linux-gnu", "neoverse-n1", neoverse)
+            ),
+            (
+                "cfg(unix)",
+                "name a CPU that each machine of the target has in its place, such as `x86-64-v3` for x86-64 or \
+                 `neoverse-n1` for Arm servers, or leave it out"
+                    .to_owned()
+            ),
+            ("x86_64-unknown-linux-gnu", linux),
+        ]
+        .map(|(platform, help)| (
+            format!(
+                ".cargo/config.toml: `-Ctarget-cpu=native` of `target.{platform}.rustflags` is not imported as written"
+            ),
+            vec![help]
+        ))
+    );
     // (b) The `[target]` tables of ripgrep and zed in a lone package, with `build.rustflags`.
     let tables = "[target.x86_64-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n\
                   [target.i686-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n\n\

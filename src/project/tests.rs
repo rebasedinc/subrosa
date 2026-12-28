@@ -2013,10 +2013,10 @@ fn invalid_toml_points_into_the_manifest_text() {
 
 /// Contract: the help of a diagnostic names the fix. An unknown dependency name suggests
 /// the closest crate, member, or shared requirement. A misplaced `--cfg` or lint level shows its typed spelling, and
-/// a tool lint shows under the table of its tool. `lto` or `panic` in a class table names the profile table, and
-/// another unknown key suggests the closest key. Of equally close names, the first in source order. Catches
-/// suggestions from incorrect names and ties resolved by hash map order. Catches help that drops or misplaces values
-/// and profile tables named for incorrect keys.
+/// a tool lint shows under the table of its tool. `target-cpu=native` shows a CPU that the target shares. `lto` or
+/// `panic` in a class table names the profile table, and another unknown key suggests the closest key. Of equally close
+/// names, the first in source order. Catches suggestions from incorrect names and ties resolved by hash map order.
+/// Catches help that drops or misplaces values and profile tables named for incorrect keys.
 #[test]
 fn help_names_the_fix() {
     let workspace = Scratch::new(&[
@@ -2042,6 +2042,18 @@ fn help_names_the_fix() {
             .collect()
     };
     assert_eq!(help(&workspace), ["did you mean `serde`?"]);
+    // The words of the import for the same flag, in `committed_rustflags_take_their_typed_homes`.
+    let native = Scratch::new(&[(
+        "subrosa.toml",
+        "[package]\nname = \"p\"\n\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-Ctarget-cpu=native\"]\n",
+    )]);
+    assert_eq!(
+        help(&native),
+        [
+            "write `rustflags = [\"-C\", \"target-cpu=x86-64-v3\"]` in `[target.x86_64-unknown-linux-gnu]`, or leave it \
+          out: each x86-64 machine with AVX2 runs that code"
+        ]
+    );
     // Two declared features are equally close to each unknown entry, so the help names the first in source order.
     // Hash-map order varies with the seed of each process, so 24 pairs catch it in all but one of 2^24 runs.
     let words = [

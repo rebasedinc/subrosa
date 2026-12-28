@@ -187,7 +187,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1008",
         summary: "machine-local flag in a project",
-        explanation: "A project manifest sets a flag that only fits one machine, such as `target-cpu=native`. Name the CPU in its place, or leave the flag out. subrosa has no machine key for it.",
+        explanation: "A project manifest sets a flag that only fits one machine, such as `target-cpu=native`. In its place, write the line that the help of the error gives. That line names a CPU that other machines of the target have too, such as `x86-64-v3`. Or leave the flag out. subrosa has no machine key for it.",
     },
     Code {
         code: "SR1009",
@@ -526,6 +526,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR3003",
         summary: "a Cargo setting needs review",
         explanation: "Subrosa names each setting it cannot import as written. Keep the Cargo configuration for builds that depend on unsupported settings. \
+                      For `target-cpu=native`, the help gives a line that a team can commit. Its CPU fits other machines of the target too. \
                       An imported exception with no date ends 90 days after the import. Review it before that day, and set its reason and expiry in the native policy. \
                       A URL-scoped patch stops import and export before either writes a Cargo file. Review the named patch.",
     },

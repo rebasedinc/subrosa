@@ -1000,13 +1000,14 @@ async fn plan(
         engine.share(store.clone());
     }
     machine.lend(engine, env);
+    let day = import::review_day();
     let read = async {
-        let (translation, packages) = import::plan(&mut At { runtime, engine }, &root, Vec::new()).await?;
+        let (translation, packages) = import::plan(&mut At { runtime, engine }, &root, Vec::new(), Some(&day)).await?;
         if translation.unresolved.is_empty() {
             return Ok((translation, packages));
         }
         let revisions = query::revisions(runtime, &request, &translation.unresolved).await?;
-        import::plan(&mut At { runtime, engine }, &root, revisions).await
+        import::plan(&mut At { runtime, engine }, &root, revisions, Some(&day)).await
     };
     match read.await {
         Ok((translation, packages)) => Ok(Planned {
@@ -1403,7 +1404,7 @@ async fn write(
                 },
                 &found,
                 &outline.settings,
-                import::PolicyAction::Import,
+                import::PolicyAction::Write,
             )
             .await?;
             let export = super::export::rendered(&mut native, runtime, &found, policies).await?;

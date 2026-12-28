@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 from benchmark_checks import EXE
-from migration import AUDIT, DENY, baseline, policies, policy_changes, records, review, translate
+from migration import AUDIT, DENY, baseline, policies, policy_changes, records, translate
 
 # cargo-deny 0.22.3 names its default database by the hash of its URL.
 DATABASE = "advisory-db-3157b0e258782691"
@@ -134,11 +134,8 @@ def supply_chain(root, cargo, sr, run, item, env, plan, digest):
             keep(prefix + "cargo-deny", cargo_deny(run(args, root)), "cargo-deny")
 
     def decide(stage):
-        """The decision of the workspace policy. An exception that waits for a person stops the audit of Cargo files."""
+        """The decision of the workspace policy."""
         result = run([*command, "--deny-exit-code"], root)
-        errors = {event["code"] for event in records(result[1]) if event.get("severity") == "error"}
-        if stage != "native" and errors == {"SR3003"}:
-            return
         keep(stage, audit(result, snapshot, stage, issues), "cargo" if stage == "native" else "native")
         missed(stage, "cargo-audit", "cargo-deny")
 
@@ -160,9 +157,7 @@ def supply_chain(root, cargo, sr, run, item, env, plan, digest):
         if not translate(root, sr, run, stage, issues):
             return
         policy_changes(root, policy, issues, stage)
-        if stage == "import":
-            review(root)
-        else:
+        if stage == "export":
             # A native root would make the last audit read the native policy again.
             (root / "subrosa.toml").unlink()
             (root / "subrosa.lock").unlink()

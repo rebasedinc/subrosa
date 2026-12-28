@@ -106,7 +106,7 @@ impl Query for TrialLowering {
     type Value = Lowering;
 
     async fn compute(cx: &mut Cx<'_>, root: &PathBuf) -> Result<Lowering, Failure> {
-        let (translation, packages) = plan(cx, root, Vec::new()).await?;
+        let (translation, packages) = plan(cx, root, Vec::new(), None).await?;
         let CargoLocks {
             root: translated,
             independent: fuzz,
@@ -1188,7 +1188,7 @@ fn unified_tests(
 }
 
 /// The root policy and each setting that needs review. Cargo-deny uses the first file in its search order.
-async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<(String, Vec<Line>), Failure> {
+async fn supply_policy(r: &mut impl Reads, root: &Path, until: Option<&str>) -> Result<(String, Vec<Line>), Failure> {
     let mut deny = None;
     for path in supply::DENY {
         if let Some(bytes) = r.read(&root.join(path)).await? {
@@ -1203,7 +1203,7 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<(String, Vec<L
             deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
             audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
         ],
-        &mut supply::Exceptions::default(),
+        &mut supply::Exceptions::ending(until),
     );
     lines.extend(reviews);
     if vet {
@@ -1217,7 +1217,7 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<(String, Vec<L
 
 /// An audit must refuse a policy that needs review before the trial selects a compiler.
 pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), Failure> {
-    let (_, mut lines) = supply_policy(r, root).await?;
+    let (_, mut lines) = supply_policy(r, root, None).await?;
     if lines.iter().any(|line| line.diagnostic.code == "SR3006") {
         let configured = r
             .get::<super::config::Machine>(&"advisory-trust".to_owned())
@@ -1288,7 +1288,8 @@ async fn keep_rustfmt(
 
 /// Everything import reads from the Cargo workspace at an absolute root and its Cargo and rustup build configuration,
 /// with the variables of the environment. Gives the translation and each member package as Cargo lowers it, keyed by directory.
-/// `revisions` gives the full revision of each short `rev`.
+/// `revisions` gives the full revision of each short `rev`, and `until` the day on which an import ends an exception with
+/// no date.
 ///
 /// # Errors
 ///
@@ -1299,6 +1300,7 @@ pub(crate) async fn plan(
     r: &mut impl crate::engine::Reads,
     root: &Path,
     mut revisions: Vec<(String, String)>,
+    until: Option<&str>,
 ) -> Result<(Translation, Vec<(String, crate::engine::Value<Package>)>), Failure> {
     let root = root.to_path_buf();
     let membership = r.get::<CargoMembership>(&root).await?;
@@ -1388,7 +1390,7 @@ pub(crate) async fn plan(
         packages.push(package);
     }
     let nextest = r.read(&root.join(nextest::FILE)).await?;
-    let (supply, mut lines) = supply_policy(r, &root).await?;
+    let (supply, mut lines) = supply_policy(r, &root, until).await?;
     // A virtual workspace has no root package, so its manifest is not a member.
     let virtual_root;
     let root_manifest = match members.iter().position(|member| member.dir.is_empty()) {
@@ -1515,7 +1517,7 @@ pub(crate) async fn plan(
 
 mod nextest;
 pub(super) mod supply;
-pub(crate) use supply::{PolicyAction, export_policy, has_cargo_policy, native_policy, vet};
+pub(crate) use supply::{PolicyAction, export_policy, has_cargo_policy, native_policy, review_day, vet};
 pub(crate) mod table;
 #[cfg(test)]
 mod tests;

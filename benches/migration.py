@@ -153,13 +153,6 @@ def policy_changes(root, original, issues, stage):
                                "original": sorted(original), "saved": sorted(saved)})
 
 
-def review(root):
-    """Do the part of a person: give each imported exception of a policy a reason and an end. `sr export` waits for them."""
-    manifest = root / "subrosa.toml"
-    text = re.sub(r"imported from [\w./-]+\. Review before use", "reviewed", manifest.read_text(encoding="utf-8"))
-    manifest.write_text(text.replace("expires = 1970-01-01", "expires = 2099-12-31"), encoding="utf-8", newline="\n")
-
-
 def translate(root, sr, run, stage, issues):
     command, manifest = (["import"], "subrosa.toml") if stage == "import" else (["export", "--locked"], "Cargo.toml")
     events = run([*sr, "--format", "json", *command], root, stage, issues)
@@ -222,8 +215,6 @@ def migrate(tree, root, cargo, sr, run, item, plan):
             policy_changes(root, policy, issues, stage)
             if stage == "import":
                 item["deterministic"] = True
-                review(root)
-                review(second)
     item["policy_preserved"] = not any("error" in i for i in issues)
     # The agent run of the migration skill counts until these files change.
     # Each file of a twin has a new change time, and Git would read them all again.

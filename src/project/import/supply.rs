@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 pub(super) const DENY: [&str; 4] = ["deny.toml", ".deny.toml", ".cargo/deny.toml", ".config/deny.toml"];
 pub(super) const AUDIT: &str = ".cargo/audit.toml";
 
-/// Return the converted policy, unsupported keys and exceptions that still need review.
+/// Return the converted policy, unsupported keys and exceptions that an import dated.
 pub(super) fn convert(
     inputs: [Option<(&str, &[u8])>; 2],
     exceptions: &mut Exceptions<'_>,
@@ -946,10 +946,9 @@ pub(crate) fn has_cargo_policy(bytes: Option<&[u8]>) -> Result<bool, Vec<Diagnos
     Ok(cargo_files(&policy_document(bytes)?)? != [None, None])
 }
 
-/// Import can report a pending review. Only a checked export requires every original file on disk.
+/// Only a checked export requires every original file on disk.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PolicyAction {
-    Import,
     Write,
     Check,
 }
@@ -977,14 +976,11 @@ pub(crate) async fn export_policy(
         reviewed: &native.exceptions,
         ..Exceptions::default()
     };
-    let (text, mut lines, reviews) = convert(
+    let (text, mut lines, _) = convert(
         original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))),
         &mut exceptions,
     );
     lines.retain(|line| line.diagnostic.code != "SR3006");
-    if action != PolicyAction::Import {
-        lines.extend(reviews);
-    }
     if !lines.is_empty() {
         return Err(refuse(lines));
     }
@@ -1379,17 +1375,36 @@ fn ignored(
     Some(())
 }
 
-/// Import has no reviews. Export compares every typed row in order after filling only the gaps in the Cargo entry.
+/// The end of an exception that has no date in Cargo and that no import dated: a trial and an audit accept what Cargo
+/// accepts.
+const NO_END: &str = "9999-12-31";
+
+/// The day on which an exception with no date ends after an import of today: a person reviews it in these 90 days.
+pub(crate) fn review_day() -> String {
+    let date = toml::Date::from_unix_days(crate::resolve::instant() / 86_400 + 90);
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+/// The native rows of the exceptions of a Cargo policy. Export compares every typed row in order after it fills only the
+/// gaps of the Cargo entry.
 #[derive(Default)]
 pub(super) struct Exceptions<'a> {
+    /// The end that an import gives an exception with no date.
+    until: Option<&'a str>,
     deadlines: Vec<(usize, &'a Exception)>,
     rows: Vec<String>,
     reviewed: &'a [Exception],
     reviews: Vec<Line>,
 }
 
-impl Exceptions<'_> {
-    /// A missing reason also disables a supplied expiry. Report the date the reviewer must restore.
+impl<'a> Exceptions<'a> {
+    pub(super) fn ending(until: Option<&'a str>) -> Self {
+        Self {
+            until,
+            ..Self::default()
+        }
+    }
+
     fn push(
         &mut self,
         (file, path): (&str, &str),
@@ -1403,37 +1418,30 @@ impl Exceptions<'_> {
         let native = self.reviewed.get(index);
         let reason = reason
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| native.map(|e| e.reason.as_str()));
-        let deadline = native.filter(|e| expires.is_none() && (e.relative || e.expires != 0));
-        if let Some(row) = deadline {
+            .or_else(|| native.map(|e| e.reason.as_str()))
+            .map_or_else(|| format!("imported from {file}"), str::to_owned);
+        if expires.is_none()
+            && let Some(row) = native
+        {
             self.deadlines.push((index, row));
-        }
-        let missing = match (reason.is_none_or(placeholder), expires.is_none() && deadline.is_none()) {
-            (true, true) => Some("`reason` and `expires`"),
-            (true, false) => Some("`reason`"),
-            (false, true) => Some("`expires`"),
-            (false, false) => None,
-        };
-        if let Some(fields) = missing {
+        } else if expires.is_none()
+            && let Some(day) = self.until
+        {
             let scope = match (package, version) {
                 ("*", _) => String::new(),
                 (_, Some(v)) => format!(" on {package:?} ({v})"),
                 (_, None) => format!(" on {package:?}"),
             };
-            let note = format!("the exception for {rule:?}{scope} is inactive");
-            let restore = expires
-                .map(|date| format!(" and restore `expires = {date}`"))
-                .unwrap_or_default();
+            let note = format!("the exception for {rule:?}{scope} has no date, so it ends on {day}");
             let mut review = line("SR3003", file, path.to_owned(), &note);
             review.diagnostic = review.diagnostic.help(format!(
-                "Remove obsolete exceptions from the Cargo policy before import. For an approved exception, supply {fields}{restore} \
-                 in `subrosa.toml` at `policy.supply-chain.exceptions[{index}]`."
+                "review it before that day, and set its `reason` and `expires` in `subrosa.toml` at \
+                 `policy.supply-chain.exceptions[{index}]`. From that day, the supply-chain check refuses it"
             ));
             self.reviews.push(review);
         }
-        let expires = expires.filter(|_| missing.is_none()).unwrap_or("1970-01-01");
+        let expires = expires.or(self.until).unwrap_or(NO_END);
         let version = version.map(|v| format!(", version = {}", quote(v))).unwrap_or_default();
-        let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
         self.rows.push(format!(
             "{{ package = {}{version}, rule = {}, reason = {}, expires = {expires} }}",
             quote(package),
@@ -1441,11 +1449,4 @@ impl Exceptions<'_> {
             quote(&reason)
         ));
     }
-}
-
-pub(in crate::project) fn placeholder(reason: &str) -> bool {
-    reason
-        .strip_prefix("imported from ")
-        .and_then(|s| s.strip_suffix(". Review before use"))
-        .is_some_and(|file| file == AUDIT || DENY.contains(&file))
 }

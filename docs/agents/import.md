@@ -28,6 +28,9 @@ Subrosa gives the directory of these files another name and leaves out the dep-i
 The patterns of `include` and `exclude` stay as they are. A malformed one stops the import, and so does an `include` that matches no path (`SR3002`).
 `SR3004` names the hidden files that `cargo package` packs and [sr package](package.md) leaves out. Name each needed one in `include`.
 
+An exception of `deny.toml` or `.cargo/audit.toml` with no date ends 90 days after the import. `SR3003` names the day and the entry in `subrosa.toml`.
+From that day, `supply-chain` and [sr export](export.md) refuse it until a person sets its `reason` and `expires`.
+
 For Nextest setup scripts, inspect each command and the test code that uses its output (`SR3002`).
 Declare [workspace fixtures](test.md#run-a-fixture) in the root manifest after import.
 Keep other setup steps until you verify equivalent behavior.

@@ -1185,18 +1185,12 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     } else {
                         return Err("a supply-chain exception needs an expiry date or an advisory duration".into());
                     };
-                    let reason = string(entry, "reason")?;
-                    if (relative || expires != 0) && super::import::supply::placeholder(&reason) {
-                        return Err(format!(
-                            "replace the imported reason for `{package}` rule `{rule}` before setting its expiry"
-                        ));
-                    }
                     policy.exceptions.push(Exception {
                         version,
                         package,
                         rule,
                         via,
-                        reason,
+                        reason: string(entry, "reason")?,
                         expires,
                         relative,
                     });

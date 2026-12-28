@@ -526,7 +526,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR3003",
         summary: "a Cargo setting needs review",
         explanation: "Subrosa names each setting it cannot import as written. Keep the Cargo configuration for builds that depend on unsupported settings. \
-                      An incomplete exception stays inactive. Review its scope and supply the missing reason or expiry in the native policy before export. \
+                      An imported exception with no date ends 90 days after the import. Review it before that day, and set its reason and expiry in the native policy. \
                       A URL-scoped patch stops import and export before either writes a Cargo file. Review the named patch.",
     },
     Code {

@@ -7121,6 +7121,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     let example = fs::read_to_string(root.join("example/Cargo.toml")).unwrap();
     assert!(!example.lines().any(|line| line.starts_with("license")), "{example}");
     assert!(native.contains("license = \"MIT\""));
+    let day = review_day();
     for expected in [
         "exclude-dev = true",
         "exclude-unpublished = true",
@@ -7147,7 +7148,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "yanked = \"allow\"",
         r#"rule = "RUSTSEC-2026-0013", reason = "timed", expires = "P30D""#,
         "rule = \"RUSTSEC-2026-0011\", reason = \"disabled\", expires = 2028-01-01",
-        "rule = \"RUSTSEC-2026-0012\", reason = \"imported from .cargo/deny.toml. Review before use\", expires = 1970-01-01",
+        "rule = \"RUSTSEC-2026-0012\", reason = \"imported from .cargo/deny.toml\", expires = 2029-01-02",
         "rule = \"RUSTSEC-2026-0010\", reason = \"unreachable\", expires = 2028-03-01",
         "package = \"legacy\", version = \"=1.0.1\", rule = \"yanked\"",
         "allow-workspace = true",
@@ -7163,8 +7164,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "std-rust-version = \"1.69\"",
         "std-ignore-rust-version = \"transitive\"",
         "package = \"once_cell\", version = \"=1.21.4\", rule = \"std-replacements\", reason = \"keep the fallible API\"",
-        "rule = \"RUSTSEC-2026-9999\"",
-        "expires = 1970-01-01",
+        &format!("rule = \"RUSTSEC-2026-9999\", reason = \"imported from .cargo/audit.toml\", expires = {day}"),
     ] {
         assert!(native.contains(expected), "{expected}: {native}");
     }
@@ -7333,9 +7333,17 @@ fn a_first_audit_reads_the_workspace_of_a_fuzz_crate() {
     );
 }
 
-/// An ignore that needs review must not drop the other Cargo Audit settings or grant a waiver.
+/// The day that is 90 days after today: an import of today ends an exception with no date there.
+fn review_day() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let today = i64::try_from(now.unwrap().as_secs() / 86_400).unwrap();
+    let day = subrosa::format::toml::Date::from_unix_days(today + 90);
+    format!("{:04}-{:02}-{:02}", day.year, day.month, day.day)
+}
+
+/// An ignore with no date must not drop the other Cargo Audit settings, and the export accepts it until its last day.
 #[test]
-fn pending_advisory_review_preserves_the_yank_policy() {
+fn an_ignored_advisory_gets_a_date_and_preserves_the_yank_policy() {
     let dir = scratch::Scratch::new("pending-advisory").unwrap();
     let ws = dir.join("ws");
     write_files(
@@ -7351,21 +7359,17 @@ fn pending_advisory_review_preserves_the_yank_policy() {
     );
     let (code, out, err) = native(&dir, &["import"]);
     assert_eq!(code, Some(0), "{out} {err}");
+    let day = review_day();
     for expected in [
         ".cargo/audit.toml: advisories.ignore[0]",
-        r#"exception for "RUSTSEC-2026-9997" is inactive"#,
+        &format!(r#"exception for "RUSTSEC-2026-9997" has no date, so it ends on {day}"#),
         "policy.supply-chain.exceptions[0]",
-        "supply `reason` and `expires`",
     ] {
         assert!(err.contains(expected), "{err}");
     }
     let text = fs::read_to_string(ws.join("subrosa.toml")).unwrap();
-    assert!(
-        text.contains(
-            r#"rule = "RUSTSEC-2026-9997", reason = "imported from .cargo/audit.toml. Review before use", expires = 1970-01-01"#
-        ),
-        "{text}"
-    );
+    let row = format!(r#"rule = "RUSTSEC-2026-9997", reason = "imported from .cargo/audit.toml", expires = {day}"#);
+    assert!(text.contains(&row), "{text}");
     assert!(
         text.contains(
             r#"".cargo/audit.toml" = "[advisories]\nignore=['RUSTSEC-2026-9997']\n[yanked]\nenabled=false\n""#
@@ -7373,8 +7377,7 @@ fn pending_advisory_review_preserves_the_yank_policy() {
         "{text}"
     );
     let (code, out, err) = native(&dir, &["export", "--check"]);
-    assert_eq!(code, Some(1), "{out} {err}");
-    assert!(err.contains(".cargo/audit.toml: advisories.ignore[0]"), "{err}");
+    assert_eq!(code, Some(0), "{out} {err}");
 }
 
 /// Export must restore both imported policies exactly. A shadow file or an edit on either side must stop export.
@@ -7433,7 +7436,7 @@ fn cargo_policy_round_trip_refuses_drift() {
     run(&["export", "--check"], 1);
 }
 
-/// Only a complete review can activate a license exception. Each license keeps its scope and the original Cargo bytes.
+/// A license exception holds from the import on, also after a review. Each license keeps its scope and the original Cargo bytes.
 #[test]
 fn license_review_survives_export_without_granting_a_different_exception() {
     let dir = scratch::Scratch::new("license-review").unwrap();
@@ -7469,12 +7472,11 @@ fn license_review_survives_export_without_granting_a_different_exception() {
             "{out}"
         );
     }
+    run(&["export", "--check"], None);
     let manifest = ws.join("subrosa.toml");
-    let original = fs::read_to_string(&manifest).unwrap();
-    let marker = "imported from deny.toml. Review before use";
-    let reviewed = original
-        .replace(marker, "Reviewed the license of app")
-        .replace("1970-01-01", "2999-01-01");
+    let reviewed = (fs::read_to_string(&manifest).unwrap())
+        .replace("imported from deny.toml", "Reviewed the license of app")
+        .replace(&review_day(), "2999-01-01");
     fs::write(&manifest, &reviewed).unwrap();
     run(&["export", "--check"], None);
     fs::remove_file(ws.join("deny.toml")).unwrap();
@@ -7490,21 +7492,16 @@ fn license_review_survives_export_without_granting_a_different_exception() {
     fs::write(&manifest, reviewed.replacen("2999-01-01", "2000-01-01", 1)).unwrap();
     run(&["export", "--check"], Some("expired"));
     run(&["export"], Some("expired"));
-    fs::write(
-        &manifest,
-        original
-            .replacen("1970-01-01", "2999-01-01", 1)
-            .replace(marker, "Reviewed ISC"),
-    )
-    .unwrap();
-    run(&["export"], Some("licenses.exceptions[0]"));
     assert_eq!(fs::read(ws.join("deny.toml")).unwrap(), policy.as_bytes());
 }
 
-/// The team chooses when builds enforce an imported policy. A later date alone cannot approve an exception.
+/// Contract: an exception that `cargo deny` accepts with no reason and no date holds for 90 days after the import. A build
+/// that enforces the policy passes, and from the last day it stops until a person reviews the exception. Catches an
+/// import that turns the exception off, so that the first check of the team fails, and an exception that never ends.
+/// Oracle: cargo-deny accepts the policy of the fixture, and the owner set the 90 days.
 #[test]
-fn build_refuses_a_license_review_with_only_a_new_date() {
-    let dir = scratch::Scratch::new("pending-reason").unwrap();
+fn a_build_accepts_an_imported_exception_until_its_last_day() {
+    let dir = scratch::Scratch::new("dated-exception").unwrap();
     let ws = dir.join("ws");
     write_files(
         &ws,
@@ -7521,15 +7518,17 @@ fn build_refuses_a_license_review_with_only_a_new_date() {
     assert_eq!(code, Some(0), "{out} {err}");
     let pin = format!("toolchains.stable={}", pinned::sysroot());
     let build = ["--set", &pin, "build", "--offline", "--locked"];
+    let required =
+        with_advisories(&ws).replace("[policy]\n", "[policy]\nrequired = ['check', 'test', 'supply-chain']\n");
+    fs::write(ws.join("subrosa.toml"), &required).unwrap();
     let (code, out, err) = native(&dir, &build);
     assert_eq!(code, Some(0), "{out} {err}");
-    let required = with_advisories(&ws)
-        .replace("[policy]\n", "[policy]\nrequired = ['check', 'test', 'supply-chain']\n")
-        .replace("1970-01-01", "2999-01-01");
-    fs::write(ws.join("subrosa.toml"), required).unwrap();
+    let ended = required.replace(&review_day(), "2026-01-01");
+    assert_ne!(ended, required);
+    fs::write(ws.join("subrosa.toml"), ended).unwrap();
     let (code, out, err) = native(&dir, &build);
     assert_eq!(code, Some(1), "{out} {err}");
-    assert!(err.contains("replace the imported reason"), "{err}");
+    assert!(err.contains("expired-exception"), "{err}");
 }
 
 /// Export must retain a supplied reason and the inclusive last day of a Cargo ignore when the reviewer fills the gap.
@@ -7548,19 +7547,21 @@ fn advisory_review_preserves_the_supplied_fields() {
     );
     let (code, out, err) = native(&dir, &["import"]);
     assert_eq!(code, Some(0), "{out} {err}");
-    for expected in [
-        "supply `expires` in `subrosa.toml` at `policy.supply-chain.exceptions[0]`",
-        "supply `reason` and restore `expires = 2999-01-01` in `subrosa.toml` at `policy.supply-chain.exceptions[1]`",
-        r#"exception for "yanked" on "legacy" (=1.0.1)"#,
-        r#"exception for "std-replacements" on "once_cell" (=1.21.4)"#,
+    let day = review_day();
+    for (exception, index) in [
+        (r#""RUSTSEC-2026-9999""#, 0),
+        (r#""yanked" on "legacy" (=1.0.1)"#, 2),
+        (r#""std-replacements" on "once_cell" (=1.21.4)"#, 3),
     ] {
-        assert!(err.contains(expected), "{err}");
+        let dated = format!("the exception for {exception} has no date, so it ends on {day}");
+        assert!(err.contains(&dated), "{err}");
+        assert!(err.contains(&format!("exceptions[{index}]")), "{err}");
     }
+    assert!(!err.contains("RUSTSEC-2026-9998"), "{err}");
     let manifest = ws.join("subrosa.toml");
-    let reviewed = fs::read_to_string(&manifest)
-        .unwrap()
-        .replace("imported from deny.toml. Review before use", "Feature disabled")
-        .replace("1970-01-01", "2999-01-01");
+    let reviewed = (fs::read_to_string(&manifest).unwrap())
+        .replace("imported from deny.toml", "Feature disabled")
+        .replace(&day, "2999-01-01");
     fs::write(&manifest, &reviewed).unwrap();
     let (code, out, err) = native(&dir, &["export", "--check"]);
     assert_eq!(code, Some(0), "{out} {err}");

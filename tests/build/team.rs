@@ -478,7 +478,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     drop(all);
     let miss = output(&mut build(&empty, &setting), 0);
     assert!(
-        miss.contains("a team blob is missing") && miss.contains("\"compiled\":1,\"reused\":0"),
+        miss.contains("a team blob of `util-0.0.0` is missing") && miss.contains("\"compiled\":1,\"reused\":0"),
         "{miss}"
     );
     consumer.write("util/src/data", "changed");
@@ -524,7 +524,9 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
 }
 
 /// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent. Their lock
-/// domain names only a profile, so the compiler of the project, which the policy admits, builds them.
+/// domain names only a profile, so the compiler of the project, which the policy admits, builds them. `util` names only
+/// `mid`, and rustc finds `leaf` in the directory of its library. A policy that hides the names in that directory gives
+/// `can't find crate`, and the store then takes only two records.
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
     use super::sources::{registry_line, registry_tree, util_lock};
@@ -535,26 +537,36 @@ fn registry_paths_survive_a_fresh_team_restore() {
             &["util"],
             "\n[domains.own]\nmembers = [\"util\"]\nprofile = \"release\"\n",
         );
-        let checksum = "1".repeat(64);
         let lock = util_lock(&format!(
-            "requires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"
+            "requires.deps=[{{key=\"deps.mid\", version=\"^1\"}}]\n\n\
+             [package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{}\"\n\n\
+             [package.\"mid 1\"]\nversion=\"1.0.0\"\nsha256=\"{}\"\ndeps=[\"leaf\"]\n",
+            "1".repeat(64),
+            "2".repeat(64)
         ));
         for file in ["subrosa.lock", "subrosa.own.lock"] {
             s.write(file, &lock);
         }
-        s.write("util/subrosa.toml", "[package]\nname=\"util\"\n[deps]\nleaf=\"1\"\n");
+        s.write("util/subrosa.toml", "[package]\nname=\"util\"\n[deps]\nmid=\"1\"\n");
         s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
         s.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));
-        let leaf = registry_tree("leaf", '1');
-        s.write(
-            &format!("{leaf}/Cargo.toml"),
-            "[package]\nname=\"leaf\"\nversion=\"1.0.0\"\nedition=\"2021\"\n",
-        );
-        s.write(&format!("{leaf}/src/lib.rs"), "pub const SOURCE: &str = file!();");
+        let needs = r#"{"name":"leaf","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+        s.write("registry/3/m/mid", &registry_line("mid", needs, '2'));
+        for (name, digit, deps, code) in [
+            ("leaf", '1', "", "pub const SOURCE: &str = file!();"),
+            ("mid", '2', "[dependencies]\nleaf=\"1\"\n", "pub use leaf::SOURCE;"),
+        ] {
+            let tree = registry_tree(name, digit);
+            s.write(
+                &format!("{tree}/Cargo.toml"),
+                &format!("[package]\nname=\"{name}\"\nversion=\"1.0.0\"\nedition=\"2021\"\n{deps}"),
+            );
+            s.write(&format!("{tree}/src/lib.rs"), code);
+        }
         s.write(
             "util/src/lib.rs",
             r#"const _: () = {
-    let actual = leaf::SOURCE.as_bytes();
+    let actual = mid::SOURCE.as_bytes();
     let expected = if cfg!(windows) { br"leaf-1.0.0\src\lib.rs" } else { b"leaf-1.0.0/src/lib.rs" };
     assert!(actual.len() == expected.len());
     let mut i = 0;
@@ -585,15 +597,71 @@ fn registry_paths_survive_a_fresh_team_restore() {
         protected(&mut build(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
         0,
     );
-    assert!(built.contains("\"compiled\":2,\"reused\":0"), "{built}");
+    assert!(built.contains("\"compiled\":3,\"reused\":0"), "{built}");
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
-        "Published 2 team build records",
+        "Published 3 team build records",
         "{built}"
     );
     let fresh = checkout("team-registry-fresh");
     let hit = output(&mut build(&fresh), 0);
-    assert!(hit.contains("\"compiled\":0,\"reused\":2"), "{hit}");
+    assert!(hit.contains("\"compiled\":0,\"reused\":3"), "{hit}");
+}
+
+/// Contract: a result that this machine compiled serves each later build of it, with the team store and without it. A result
+/// that came from the store serves only a build that names its signer. The producer says how many units it leaves out, for
+/// each reason. Catches a key that names the store for a local result, with which each switch compiled all units again, and
+/// a producer that shares a part of a project in silence. Oracle: the counts by hand, from one library and one program that
+/// do not change.
+#[test]
+fn a_local_result_serves_a_build_with_the_team_store_and_without_it() {
+    let checkout = |name| {
+        let s = Scratch::new(name);
+        s.write(
+            "subrosa.lock",
+            &super::sources::util_lock("\n[member.app]\ndir = \"app\"\n"),
+        );
+        s
+    };
+    let (url, _, log) = bucket();
+    let first = checkout("team-switch");
+    let setting = format!("{url} {}", verifier(&first));
+    let compiler = compiler(&first);
+    let build = |s: &Scratch, remote: &str| {
+        let mut command = s.command(&["--set", &compiler, "build", "--release", "--format", "json"]);
+        if !remote.is_empty() {
+            command.env("SUBROSA_REMOTE", remote);
+        }
+        command
+    };
+    let counts = |s: &Scratch, remote: &str, counts: &str| {
+        let text = output(&mut build(s, remote), 0);
+        assert!(text.contains(counts), "{text}");
+    };
+    let (compiled, reused) = ("\"compiled\":2,\"reused\":0", "\"compiled\":0,\"reused\":2");
+    counts(&first, &setting, compiled);
+    counts(&first, "", reused);
+    let second = checkout("team-switch-back");
+    counts(&second, "", compiled);
+    let requests = log.lock().unwrap().len();
+    counts(&second, &setting, reused);
+    assert_eq!(log.lock().unwrap().len(), requests);
+    let producer = checkout("team-switch-producer");
+    let staged = output(
+        protected(&mut build(&producer, &setting)).env("SUBROSA_REMOTE_STAGE", producer.0.join("handoff")),
+        0,
+    );
+    let summary = "the team store leaves out 1 of 2 units";
+    assert_eq!(staged.matches(summary).count(), 1, "{staged}");
+    assert!(staged.contains("1 with another output than a Rust library"), "{staged}");
+    assert_eq!(
+        output(&mut signer(&producer, &setting), 0).trim(),
+        "Published 1 team build records"
+    );
+    let consumer = checkout("team-switch-consumer");
+    counts(&consumer, &setting, "\"compiled\":1,\"reused\":1");
+    counts(&consumer, "", "\"compiled\":1,\"reused\":1");
+    counts(&consumer, &setting, reused);
 }
 
 /// A tool verifies actual bytes even above 1 MiB, where an ordinary final link names its output by action.

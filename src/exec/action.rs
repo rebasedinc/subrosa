@@ -868,10 +868,26 @@ impl Exec<'_> {
         (self.lowering.backend_library(self.units, names, unit)).filter(|backend| !backend.distribution)
     }
 
+    /// Looks up the invocation digest `invocation` of action `index`, and before it that of a result of the team store
+    /// ([`Exec::restored`]).
+    pub(super) async fn lookup(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (index, invocation): (usize, B3),
+        access: Access,
+    ) -> Result<Result<Reused, Keyed>, Failed> {
+        if let Some(shared) = self.restored(index, &invocation)
+            && let Ok(reused) = self.find(cx, (index, shared), access).await?
+        {
+            return Ok(Ok(reused));
+        }
+        self.find(cx, (index, invocation), access).await
+    }
+
     /// Checks each observed set of the invocation digest `invocation` of action `index` against its inputs, and gives
     /// an earlier result or the checked sets. A build or a check first recalls the result of the last lookup
     /// ([`Recall`]).
-    pub(super) async fn lookup(
+    async fn find(
         &mut self,
         cx: &mut Cx<'_>,
         (index, invocation): (usize, B3),
@@ -1039,7 +1055,8 @@ impl Exec<'_> {
             let (_, context) = self.lowering.runs.get(index - self.lowering.package.len())?;
             Some(self.units.units[context.index()].id)
         } else if self.plain_library(unit) {
-            Some(self.encode(index, Files::Names))
+            let context = self.encode(index, Files::Names);
+            Some(self.team_key(index, &context).unwrap_or(context))
         } else {
             None
         };
@@ -1241,7 +1258,8 @@ impl Exec<'_> {
             self.test_metadata.remove(&index);
             invocation = self.invocation(index);
         }
-        if impure || !slot && self.before.get(&identity).is_none_or(|&(key, _)| key != invocation) {
+        let known = |key: B3| key == invocation || self.restored(index, &invocation) == Some(key);
+        if impure || !slot && !self.before.get(&identity).is_some_and(|&(key, _)| known(key)) {
             return Ok(Err(self.bound_key(index, invocation)));
         }
         self.case_project(cx, index).await;
@@ -1626,7 +1644,9 @@ impl Exec<'_> {
     }
 
     pub(super) fn invocation(&self, index: usize) -> B3 {
-        self.encode(index, Files::Current)
+        let base = self.encode(index, Files::Current);
+        let shared = self.produces().then(|| self.team_key(index, &base));
+        shared.flatten().unwrap_or(base)
     }
 
     /// The names a build script inherits. Each action supplies its own temporary directory.
@@ -1695,16 +1715,7 @@ impl Exec<'_> {
         for library in self.loaded(index) {
             key.loads(library);
         }
-        let base = key.finish();
-        if let Some(host) = self.team_host(&names, index) {
-            let mut shared = Encoder::new(Domain::Fingerprint);
-            shared.str("subrosa team compiler v1");
-            shared.u64(crate::format::trace::OBSERVATION);
-            shared.digest(&host);
-            shared.digest(&base);
-            return shared.finish();
-        }
-        base
+        key.finish()
     }
 
     /// The closure digest of `library`. Uses metadata when `metadata` holds. Includes the
@@ -3168,17 +3179,17 @@ impl Exec<'_> {
         };
         spec.observation = observer;
         let confinement = miss.team.as_ref().map(|build| {
+            // rustc lists the directory of each library to find the ones that it links in turn.
             let mut inputs = Vec::new();
             for dep in &self.units.libraries(unit) {
                 let at = dep.index();
                 if let Some(done) = &self.done[at] {
-                    inputs.extend(
-                        done.artifacts
-                            .iter()
-                            .map(|(name, _)| self.store.path(&done.dir).join(name)),
-                    );
+                    let dir = self.store.path(&done.dir);
+                    inputs.extend(done.artifacts.iter().map(|(name, _)| dir.join(name)));
+                    inputs.push(dir);
                 } else if let Some(released) = &self.released[at] {
-                    inputs.push(self.store.path(&released.dir).join(&released.name));
+                    let dir = self.store.path(&released.dir);
+                    inputs.extend([dir.join(&released.name), dir]);
                 }
             }
             let mut strict = spec.clone();
@@ -3193,7 +3204,7 @@ impl Exec<'_> {
                 .map(|file| (strict, file));
             (
                 policy,
-                Arc::clone(&build.portable),
+                (build.unit.clone(), Arc::clone(&build.portable)),
                 self.store.clone(),
                 miss.dir.clone(),
             )
@@ -3237,11 +3248,11 @@ impl Exec<'_> {
                         .blocking(project.1.len(), move || super::cases::create(&project))
                         .await?;
                 }
-                if let Some((policy, portable, store, dir)) = confinement
+                if let Some((policy, (unit, portable), store, dir)) = confinement
                     && let Some(result) = super::team::compile(
                         (runtime, &token, stop),
                         policy,
-                        &portable,
+                        (&unit, &portable),
                         (&store, &dir),
                         (index, heard),
                     )
@@ -3495,19 +3506,20 @@ impl Exec<'_> {
         if let Some(team) = &miss.team {
             // Dep-info reports every source and environment read of a compiler without procedural macros.
             // Absolute source names and runtime values can identify the producer even in remapped output.
-            if !info.env.is_empty() || info.paths.iter().any(|name| Path::new(name).is_absolute()) {
-                team.portable.store(false, std::sync::atomic::Ordering::Relaxed);
-            }
-            if let Some((prefix, package)) = &team.stored {
-                for path in &mut info.paths {
-                    if let Ok(tail) = Path::new(path).strip_prefix(prefix) {
-                        *path = package
-                            .join(tail)
-                            .into_os_string()
-                            .into_string()
-                            .map_err(|_| unreadable(package, &"the package path is not UTF-8"))?;
+            let mut foreign = !info.env.is_empty();
+            for path in &mut info.paths {
+                let snapshot = (team.stored.as_ref())
+                    .and_then(|(snapshot, package)| Some(package.join(Path::new(path).strip_prefix(snapshot).ok()?)));
+                match snapshot {
+                    Some(source) => {
+                        *path = (source.into_os_string().into_string())
+                            .map_err(|_| unreadable(Path::new("dep-info"), &"the package path is not UTF-8"))?;
                     }
+                    None => foreign |= Path::new(path).is_absolute(),
                 }
+            }
+            if foreign {
+                team.portable.store(false, std::sync::atomic::Ordering::Relaxed);
             }
         }
         // A tool can name a path of the store by its real path, as Clippy names its configuration.

@@ -25,7 +25,7 @@ pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};
 pub use discover::named as locked_rustup_name;
 pub(crate) use discover::{RUSTC, has_local, trial as rustup_trial};
-pub(crate) use facts::{ArtifactName, probed, refused};
+pub(crate) use facts::{ArtifactName, beside, probed, refused};
 pub use facts::{Facts, Library, Sanitizer, Target};
 #[cfg(feature = "editor")]
 pub(crate) use install::no_dist;

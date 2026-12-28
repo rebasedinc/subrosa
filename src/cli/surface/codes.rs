@@ -1718,7 +1718,9 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5080",
         summary: "a team build stays local or fails",
         explanation: "Subrosa reports why a unit stays local or a team exchange fails. A producer needs a locked compiler \
-                      and an enforced read policy. A consumer verifies the signer, namespace, action key, and each output. \
+                      and an enforced read policy. It shares only a Rust library with no macro, no `rustflags` and no \
+                      build script, and gives the number of units that it leaves out for each reason. \
+                      A consumer verifies the signer, namespace, action key, and each output. \
                       A bad signature or digest fails the build. An unavailable store causes a local compile unless \
                       `remote-required` is true. Check the endpoint and verifier in `remote`.",
     },

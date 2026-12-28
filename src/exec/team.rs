@@ -122,11 +122,11 @@ pub(super) async fn policy(
         identity.str(&remote.verifier().to_string());
         identity.bytes(manifest.as_bytes());
         let mut complete = true;
-        for subdir in [
-            PathBuf::from(if cfg!(windows) { "bin" } else { "lib" }),
-            PathBuf::from("lib/rustlib").join(&compiler.host).join("lib"),
-        ] {
-            let dir = sysroot.join(&subdir);
+        let library = format!("lib/rustlib/{}/lib", compiler.host);
+        // An enforced compiler reads no file of another component. So a toolchain has one key with them and without them.
+        let others = crate::toolchain::beside(cx, sysroot, &compiler.host).await?;
+        for subdir in [if cfg!(windows) { "bin" } else { "lib" }, &library] {
+            let dir = sysroot.join(subdir);
             let entries = cx.get::<DirEntries>(&dir).await?;
             let Some(entries) = entries.as_ref() else {
                 complete = false;
@@ -134,7 +134,9 @@ pub(super) async fn policy(
             };
             tools.push(dir.clone());
             for entry in entries {
-                // The compiler crates of `rustc-dev`, which the fact collector links, share this directory.
+                if subdir == library && entry.name.to_str().is_some_and(|name| others.contains(name)) {
+                    continue;
+                }
                 if tools.len() > 1024 {
                     complete = false;
                     break;
@@ -307,8 +309,10 @@ async fn runtime(
 #[derive(Debug)]
 pub(super) struct Build {
     pub(super) key: B3,
+    /// The package and its version, which each message names.
+    pub(super) unit: String,
     pub(super) observed: Observed,
-    /// The virtual package directory and its immutable source in the local store.
+    /// The snapshot of a package of the store, and the package itself.
     pub(super) stored: Option<(PathBuf, PathBuf)>,
     expected: Option<B3>,
     pub(super) cwd: PathBuf,
@@ -391,46 +395,107 @@ fn snapshot(
 }
 
 impl Exec<'_> {
-    pub(super) fn team_host(&self, names: &Interner, index: usize) -> Option<B3> {
-        let policy = self.team.as_ref()?;
+    /// The key of action `index` in the team store, from the key `base` of its invocation. `None` when the store leaves its
+    /// unit out. It names the signer, so no build that trusts another one takes a result of it.
+    pub(super) fn team_key(&self, index: usize, base: &B3) -> Option<B3> {
+        let host = self.team_host(self.team.as_ref()?, &self.names.read(), index).ok()?;
+        let mut shared = Encoder::new(Domain::Fingerprint);
+        shared.str("subrosa team compiler v1");
+        shared.u64(OBSERVATION);
+        shared.digest(&host);
+        shared.digest(base);
+        Some(shared.finish())
+    }
+
+    /// Whether this build shares its results. Its enforced compiler builds each of them, so each has the key of the store.
+    pub(super) fn produces(&self) -> bool {
+        self.team.as_ref().is_some_and(|team| team.remote.stage.is_some())
+    }
+
+    /// The key of the result that this machine took from the team store for action `index` with the invocation `base`.
+    pub(super) fn restored(&self, index: usize, base: &B3) -> Option<B3> {
+        let shared = self.team_key(index, base).filter(|_| !self.produces())?;
+        self.store.invocation_path(&shared).exists().then_some(shared)
+    }
+
+    /// What the team key of action `index` holds of the compiler and the host, or why the store leaves its unit out.
+    fn team_host(&self, policy: &Policy, names: &Interner, index: usize) -> Result<B3, &'static str> {
         if index >= self.lowering.len() || self.candidate.is_some() {
-            return None;
+            return Err("outside a build");
         }
         let (unit, run) = self.lowering.unit(index);
         let u = &self.units.units[unit];
         let code = &self.units.codegen[u.codegen.index()];
         let tool = self.tool == Some(index) && u.kind == CrateKind::Bin;
-        let host = if tool {
-            let mut key = Encoder::new(Domain::Fingerprint);
-            key.digest(&policy.tool.as_ref()?.0);
-            key.str(names.text(u.krate));
-            key.finish()
-        } else {
-            if u.kind != CrateKind::Lib
-                || self.lowering.final_link(self.units, index)
-                || !u.crate_types.of(u.kind).all(|kind| matches!(kind, "lib" | "rlib"))
-            {
-                return None;
-            }
-            policy.host?
-        };
+        let library = u.kind == CrateKind::Lib
+            && !self.lowering.final_link(self.units, index)
+            && u.crate_types.of(u.kind).all(|kind| matches!(kind, "lib" | "rlib"));
+        if run || !tool && !library {
+            return Err("with another output than a Rust library");
+        }
+        if self.lowering.run_of[unit].is_some() {
+            return Err("with the output of a build script");
+        }
+        if self.lowering.expands[unit] {
+            return Err("with a macro");
+        }
+        if !code.rustflags.is_empty() {
+            return Err("with `rustflags`");
+        }
         // The policy admits the compiler of the request alone. A lock domain that names only a profile has the same one.
-        let plain = !run
-            && self.lowering.compiler(u).identity == self.lowering.compilers[0].identity
-            && names.text(u.triple) == self.compiler(unit).host
-            && !u.harness
-            && u.set.is_none()
-            && self.lowering.run_of[unit].is_none()
-            && !self.lowering.expands[unit]
-            && self.lowering.slot_unit(self.units, names, index).is_none()
-            && !self.lowering.runs_clippy(unit)
-            && !self.lowering.opaque_backend(self.units, names, unit)
-            && self.lowering.backend_library(self.units, names, unit).is_none()
-            && code.rustflags.is_empty()
-            && !code.coverage
-            && (!tool || code.linker.is_none())
-            && crate::toolchain::lower::package_dir(names, u, None).0 != crate::toolchain::Symbol::ExternalRoot;
-        plain.then_some(host)
+        if self.lowering.compiler(u).identity != self.lowering.compilers[0].identity
+            || names.text(u.triple) != self.compiler(unit).host
+        {
+            return Err("for another machine or with another compiler");
+        }
+        if self.lowering.slot_unit(self.units, names, index).is_some() {
+            return Err("with incremental state");
+        }
+        if crate::toolchain::lower::package_dir(names, u, None).0 == crate::toolchain::Symbol::ExternalRoot {
+            return Err("outside the workspace");
+        }
+        if u.harness
+            || u.set.is_some()
+            || self.lowering.runs_clippy(unit)
+            || self.lowering.opaque_backend(self.units, names, unit)
+            || self.lowering.backend_library(self.units, names, unit).is_some()
+            || code.coverage
+            || tool && code.linker.is_some()
+        {
+            return Err("with a test harness, Clippy, coverage, a custom backend or a custom linker");
+        }
+        let (true, Some((host, _))) = (tool, &policy.tool) else {
+            return policy.host.filter(|_| !tool).ok_or("with no supported compiler");
+        };
+        let mut key = Encoder::new(Domain::Fingerprint);
+        key.digest(host);
+        key.str(names.text(u.krate));
+        Ok(key.finish())
+    }
+
+    /// SR5080 for a producer: the number of units that the team store leaves out, for each reason. `None` when it takes each
+    /// unit, and for a build that shares nothing.
+    pub(super) fn left_out(&self) -> Option<Diagnostic> {
+        let policy = (self.team.as_ref()).filter(|policy| self.produces() && policy.host.is_some())?;
+        let names = self.names.read();
+        let mut reasons = std::collections::BTreeMap::<&str, usize>::new();
+        for index in 0..self.lowering.len() {
+            if let Err(reason) = self.team_host(policy, &names, index) {
+                *reasons.entry(reason).or_default() += 1;
+            }
+        }
+        let mut reasons: Vec<_> = reasons.into_iter().collect();
+        reasons.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        let (out, all) = (
+            reasons.iter().map(|(_, count)| count).sum::<usize>(),
+            self.lowering.len(),
+        );
+        let warning = Diagnostic::warning("SR5080", format!("the team store leaves out {out} of {all} units"));
+        (out > 0).then(|| {
+            (reasons.iter()).fold(warning, |warning, (reason, count)| {
+                warning.note(format!("{count} {reason}"))
+            })
+        })
     }
 
     pub(super) async fn team_build(
@@ -441,12 +506,22 @@ impl Exec<'_> {
         operation: &Arc<Operation>,
         dir: &str,
     ) -> Result<Option<Result<Done, Build>>, Failed> {
-        if self.team_host(&self.names.read(), index).is_none() {
-            return Ok(None);
-        }
-        let policy = self.team.as_ref().expect("the host has a team policy");
+        let Some(policy) = &self.team else { return Ok(None) };
         let (remote, sample) = (Arc::clone(&policy.remote), policy.sample);
+        let shared = match self.produces() {
+            true => (self.team_host(policy, &self.names.read(), index).is_ok()).then_some(invocation),
+            false => self.team_key(index, &invocation),
+        };
+        let Some(shared) = shared else { return Ok(None) };
         let unit = self.lowering.unit(index).0;
+        let label = {
+            let names = self.names.read();
+            format!(
+                "{}-{}",
+                names.text(self.units.units[unit].package),
+                self.lowering.version(unit)
+            )
+        };
         let package = self.package_dir(unit, &self.names.read());
         let (src, store, stage, budget) = (
             package.clone(),
@@ -475,9 +550,10 @@ impl Exec<'_> {
             })
             .await;
         if let Err(error) = checked {
-            cx.runtime()
-                .notices()
-                .write(&Diagnostic::warning("SR5080", format!("the unit stays local: {error}")));
+            cx.runtime().notices().write(&Diagnostic::warning(
+                "SR5080",
+                format!("`{label}` stays local: {error}"),
+            ));
             return Ok(None);
         }
         let tree = *cx.get::<Tree>(&(package.clone(), true)).await?;
@@ -492,7 +568,7 @@ impl Exec<'_> {
         let mut action = Encoder::new(Domain::Fingerprint);
         action.str("team build v1");
         action.u64(OBSERVATION);
-        action.digest(&invocation);
+        action.digest(&shared);
         action.digest(&tree);
         // Dep-info names no variable that rustc reads for itself, such as `RUSTC_BOOTSTRAP`. A path below the root counts
         // by its place, so each checkout gives one key.
@@ -562,7 +638,7 @@ impl Exec<'_> {
                         .blocking(0, move || {
                             restore(
                                 (&held, &op, &dir),
-                                invocation,
+                                shared,
                                 inputs,
                                 &workspace,
                                 (manifest, &transfer),
@@ -573,12 +649,12 @@ impl Exec<'_> {
                         .await
                         .map_err(failed)?;
                     self.written.extend(written);
-                    return Ok(Some(Ok(self.done(index, (invocation, local_inputs), record))));
+                    return Ok(Some(Ok(self.done(index, (shared, local_inputs), record))));
                 }
                 Ok(Lookup::Miss) => (),
                 Ok(Lookup::Incomplete) => cx.runtime().notices().write(&Diagnostic::warning(
                     "SR5080",
-                    "a team blob is missing. Building the unit locally",
+                    format!("a team blob of `{label}` is missing. Building the unit locally"),
                 )),
                 Err(error) => {
                     if remote.required || error.kind() == io::ErrorKind::InvalidData {
@@ -602,18 +678,18 @@ impl Exec<'_> {
             return Ok(None);
         };
         let cwd = operation.file("team-src");
-        let u = &self.units.units[unit];
-        let stored = (crate::toolchain::lower::base(u) == crate::toolchain::Symbol::Store).then(|| {
-            let name = format!("{}-{}", self.names.read().text(u.package), self.lowering.version(unit));
-            (PathBuf::from(name), package.clone())
-        });
-        let snapshot_dir = cwd.join(stored.as_ref().map_or(name, |(prefix, _)| prefix.as_path()));
+        let stored = crate::toolchain::lower::base(&self.units.units[unit]) == crate::toolchain::Symbol::Store;
+        let place = match stored {
+            true => PathBuf::from(&label),
+            false => name.to_owned(),
+        };
         let tmp = operation.file("team-tmp");
-        let (budget, src, dest, temp) = (
+        let (budget, src, dest, temp, top) = (
             cx.runtime().buffers().clone(),
             package.clone(),
-            snapshot_dir.clone(),
+            cwd.join(&place),
             tmp.clone(),
+            cwd.clone(),
         );
         let result = cx
             .runtime()
@@ -621,19 +697,24 @@ impl Exec<'_> {
                 fs::create_dir(&temp)?;
                 #[cfg(windows)]
                 crate::sys::fs::grant(&temp)?;
-                snapshot(&budget, &src, Some(&dest), 0, &mut (65536, 512 << 20))
+                let actual = snapshot(&budget, &src, Some(&dest), 0, &mut (65536, 512 << 20))?;
+                Ok((actual == Some(tree)).then_some(crate::sys::fs::real(&top)?))
             })
             .await;
-        if !matches!(result,Ok(Some(actual)) if actual==tree) {
-            let reason = result
-                .err()
-                .map_or_else(|| "the source changed during capture".to_owned(), |e| e.to_string());
-            cx.runtime().notices().write(&Diagnostic::warning(
-                "SR5080",
-                format!("the unit stays local: {reason}"),
-            ));
-            return Ok(None);
-        }
+        let cwd = match result {
+            Ok(Some(cwd)) => cwd,
+            result => {
+                let reason = result.err().map_or_else(
+                    || "the source changed during capture".to_owned(),
+                    |e: io::Error| e.to_string(),
+                );
+                cx.runtime().notices().write(&Diagnostic::warning(
+                    "SR5080",
+                    format!("`{label}` stays local: {reason}"),
+                ));
+                return Ok(None);
+            }
+        };
         #[cfg(windows)]
         let image = {
             let policy = self.team.as_mut().expect("a team build has a policy");
@@ -693,9 +774,10 @@ impl Exec<'_> {
         }
         Ok(Some(Err(Build {
             key,
+            unit: label,
             private,
             observed,
-            stored,
+            stored: stored.then(|| (cwd.join(place), package)),
             expected,
             cwd,
             tmp,
@@ -803,7 +885,7 @@ impl Build {
         if let Some(reason) = reason {
             self.notices.write(&Diagnostic::warning(
                 "SR5080",
-                format!("the result stays local: {reason}"),
+                format!("the result of `{}` stays local: {reason}", self.unit),
             ));
         }
         Ok(())
@@ -814,7 +896,7 @@ impl Build {
 pub(super) async fn compile(
     (runtime, token, stop): (&rt::Context, &rt::Token, &super::action::Stop),
     spec: io::Result<(crate::sys::process::ProcessSpec, Option<(PathBuf, String)>)>,
-    portable: &std::sync::atomic::AtomicBool,
+    (name, portable): (&str, &std::sync::atomic::AtomicBool),
     (store, dir): (&store::Store, &str),
     (index, heard): (usize, &super::action::Heard),
 ) -> io::Result<Option<crate::sys::process::ProcessResult>> {
@@ -874,7 +956,9 @@ pub(super) async fn compile(
     runtime.notices().write(
         &Diagnostic::warning(
             "SR5080",
-            "the compiler could not complete within the team read policy. Building the unit locally",
+            format!(
+                "the compiler of `{name}` could not complete within the team read policy. Building the unit locally"
+            ),
         )
         .note(detail),
     );
@@ -892,15 +976,16 @@ impl Build {
         deps: &[PathBuf],
         op: &Operation,
     ) -> io::Result<Option<(PathBuf, String)>> {
-        if let Some((prefix, _)) = &self.stored {
-            // rustc records this relative spelling in both file!() and dep-info.
+        // The snapshot of a package of the store takes the place of the package. So rustc names each file as in an ordinary
+        // compile, and both compiles give the same bytes.
+        if let Some((snapshot, package)) = &self.stored {
             for arg in &mut spec.args {
-                if let Ok(suffix) = Path::new(arg).strip_prefix(&spec.dir) {
-                    *arg = prefix.join(suffix).into_os_string();
+                if let Ok(suffix) = Path::new(arg).strip_prefix(package) {
+                    *arg = snapshot.join(suffix).into_os_string();
                 }
             }
         }
-        spec.dir = crate::sys::fs::real(&self.cwd)?;
+        spec.dir = self.stored.as_ref().map_or(&self.cwd, |(snapshot, _)| snapshot).clone();
         let physical_store = crate::sys::fs::real(store)?;
         if physical_store != store {
             // The kernel grants the physical path. rustc probes each --extern and -L input by the spelling it receives.
@@ -938,8 +1023,9 @@ impl Build {
             (sysroot, "/subrosa/toolchain"),
             #[cfg(windows)]
             (self.image.as_path(), "/subrosa/toolchain"),
-            (&spec.dir, "."),
             (out, "/subrosa/store/output"),
+            // rustc takes the last prefix that matches, and the snapshot is in the store.
+            (&spec.dir, self.stored.as_ref().map_or(".", |_| &self.unit)),
         ] {
             let mut value = std::ffi::OsString::from("--remap-path-prefix=");
             value.push(from);
@@ -1012,19 +1098,21 @@ impl Build {
                 }
                 _ => String::new(),
             };
-            for path in self
-                .tools
+            use std::fmt::Write as _;
+            // A plan can have hundreds of libraries, so each one gives one short rule: its directory, which rustc lists.
+            let dirs = deps
                 .iter()
-                .chain(link)
-                .chain(deps)
-                .map(PathBuf::as_path)
-                .chain(argfile)
-            {
+                .filter(|path| path.is_dir())
+                .map(|path| ("subpath", path.as_path()));
+            let inputs =
+                (self.tools.iter().chain(link).map(PathBuf::as_path).chain(argfile)).map(|path| ("literal", path));
+            let mut above = std::collections::BTreeSet::new();
+            for (rule, path) in inputs.chain(dirs) {
                 let name = quote(path)?;
-                use std::fmt::Write as _;
-                write!(files, " (literal {name})").expect("writing a String succeeds");
-                parents.push(' ');
-                parents.push_str(&name);
+                write!(files, " ({rule} {name})").expect("writing a String succeeds");
+                if above.insert(path.parent()) {
+                    write!(parents, " {name}").expect("writing a String succeeds");
+                }
             }
             if files.len() + parents.len() > 80000 {
                 return Err(io::Error::other(
@@ -1049,12 +1137,10 @@ impl Build {
             let inputs = self.tools.iter().cloned();
             #[cfg(windows)]
             let inputs = [self.cwd.clone(), self.image.clone()].into_iter();
-            spec.read_policy = Some(
-                inputs
-                    .chain(deps.iter().cloned())
-                    .chain(argfile.map(Path::to_owned))
-                    .collect(),
-            );
+            // The files of a directory take its grant on Windows, and a token holds a limited number of grants. On Linux, a
+            // directory gives only its names.
+            let deps = deps.iter().filter(|path| cfg!(target_os = "linux") || path.is_dir());
+            spec.read_policy = Some(inputs.chain(deps.cloned()).chain(argfile.map(Path::to_owned)).collect());
         }
         Ok(file)
     }

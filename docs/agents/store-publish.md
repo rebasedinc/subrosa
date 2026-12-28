@@ -8,7 +8,9 @@ Publish signed library records only from an authorized signing job after a prote
    `SUBROSA_REMOTE_BLOBS` can name a separate blob endpoint. Give consumers read access only.
 3. Give each protected build a private `SUBROSA_REMOTE_STAGE` directory. Require a locked compiler and enforced input restrictions.
    Share eligible native `lib` or `rlib` units on macOS Arm64, GNU/Linux x64 or Arm64, or Windows x64 MSVC.
-   Linux producers need Landlock ABI 3 or later. Exclude harnesses, incremental builds and custom backends.
+   Linux producers need Landlock ABI 3 or later.
+   The producer leaves out a unit with a build script, a macro, `rustflags`, a test harness, incremental state or a custom backend.
+   One `SR5080` gives the number of units for each reason. Report it with the records.
    The root `[env]` is part of each key. Give producers and consumers the same values.
 4. Transfer that handoff to the signer. Set the same endpoint, verifier and stage contents.
    Run `sr --format json store publish` with write access. Require exit 0. Report `remote-published.records`, including zero.
@@ -16,4 +18,5 @@ Publish signed library records only from an authorized signing job after a prote
 5. In a fresh store, check `remote-cache.hits`, `bytes`, `lookup_us`, `transfer_us` and `verify_us` alongside [build counts](build.md).
    `SUBROSA_REMOTE_REQUIRED=true` makes unavailability fatal. The action enables this by default for team stores. The CLI defaults to local fallback.
    `--offline` skips the team store, even when it is required.
+   A build with the store and a build without it share each result that this machine compiled. A result from the store serves only a build that names its signer.
    Inspect `SR5080` for local exclusions or exchange errors. Stop on a bad signature or digest.

@@ -15,6 +15,7 @@ The producer needs a locked compiler. Linux producers also need Landlock ABI 3 o
    Keep write credentials and the seed out of builds and [pull requests](https://docs.github.com/en/actions/reference/security/secure-use).
 5. Build the same revision with an empty local store. Use `sr --format json build --release --locked`.
    Look for `remote-cache` with positive `hits`. Zero published records means the signer shared nothing.
+   `SR5080` in the log of the producer counts the units that it left out, for each reason.
 
 The store shares eligible native libraries. Binaries and test passes stay separate.
 To run compiled tests on another host, [build a test bundle](test-bundle.md).

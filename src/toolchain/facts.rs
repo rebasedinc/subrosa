@@ -261,15 +261,26 @@ pub(super) async fn borrowed(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> R
     if files(cx, dir.clone(), core).await?.is_none() {
         return Ok(None);
     }
-    // rustup puts the crates of `rustc-dev` and the LLVM of `llvm-tools` beside the library of the host. The manifest in
-    // the identity names them.
-    let mut others = FastSet::default();
-    for component in ["rustc-dev", "llvm-tools-preview"] {
-        let listed = cx.take(&rustlib.join(format!("manifest-{component}-{target}"))).await?;
-        let listed = String::from_utf8_lossy(listed.as_deref().map_or(&[], |bytes| bytes));
-        others.extend((listed.lines()).filter_map(|line| Some(line.rsplit(['/', '\\']).next()?.to_owned())));
-    }
+    let others = beside(cx, sysroot, target).await?;
     files(cx, dir, |name| !others.contains(name)).await
+}
+
+/// The names of the files that rustup puts beside the standard library of `target` in `sysroot` for other components: the
+/// crates of `rustc-dev`, and the LLVM of `llvm-tools`. The manifest in the identity names both.
+pub(crate) async fn beside(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> Result<FastSet<String>, Failure> {
+    let mut names = FastSet::default();
+    for component in ["rustc-dev", "llvm-tools-preview"] {
+        let list = sysroot.join(format!("lib/rustlib/manifest-{component}-{target}"));
+        let listed = cx.take(&list).await?;
+        let listed = String::from_utf8_lossy(listed.as_deref().map_or(&[], |bytes| bytes)).into_owned();
+        names.extend(
+            listed
+                .lines()
+                .filter_map(|line| line.rsplit(['/', '\\']).next())
+                .map(str::to_owned),
+        );
+    }
+    Ok(names)
 }
 
 /// SR2008 for `sanitizer` on `target`. Each note gives the line of rustc in the `errors` of its probe.

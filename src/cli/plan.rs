@@ -1529,7 +1529,7 @@ fn finished(
             .note("a key misses an input, or a tool is not deterministic");
         super::report(stderr, stdout, &warning, format, environment);
     }
-    if let Some(warning) = &report.remote_error {
+    for warning in report.remote_error.iter().chain(&report.left_out) {
         super::report(stderr, stdout, warning, format, environment);
     }
     if report.remote.hits > 0 {

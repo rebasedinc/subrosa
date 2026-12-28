@@ -258,6 +258,8 @@ pub struct Report {
     pub remote: store::team::Measurement,
     /// The first optional team store outage in this command.
     pub remote_error: Option<Diagnostic>,
+    /// The units that a producer cannot share, by the reason.
+    pub left_out: Option<Diagnostic>,
     /// Each diagnostic of the actions that ran or took an earlier result, with no repeat, in the order that it came. The
     /// store keeps what rustc reported, also for a warning that the lint severity denies.
     pub rendered: Vec<Given>,
@@ -832,6 +834,9 @@ async fn executor<'p>(
     let team = team::policy(cx, &toolchains[0], &compilers[0].sysroot, (root, request)).await?;
     let mut exec = scope(cx, (root, request, store), (units, lowering), compilers).await?;
     exec.team = team;
+    if let Some(warning) = exec.left_out() {
+        report(cx, |report| report.left_out = Some(warning));
+    }
     // rust-lang/rust#159415 added the metadata flags on 2026-07-17, during the 1.99 release cycle.
     exec.doc_parts = toolchain.nightly()
         && toolchain

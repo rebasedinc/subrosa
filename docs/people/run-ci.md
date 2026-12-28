@@ -43,7 +43,7 @@ required = ["check", "test", "features", "targets", "doc"]
 | `features` | An error in a feature set that the package declares |
 | `targets` | An error on a target of `[toolchain] targets` |
 | `msrv` | An error with the `rust-version` of a package |
-| `doc` | A denied lint in the documentation, such as a broken link with `warnings = "deny"` |
+| `doc` | A denied lint in the documentation, such as a broken link with `warnings = "deny"`. It takes the features of `[package.metadata.docs.rs]`. |
 | `fmt` | A file that `sr fmt` would change |
 | `supply-chain` | A dependency that [your policy refuses](require-an-audit.md) |
 
@@ -74,7 +74,8 @@ The warning `SR4032` names each set in `features` where no test runs.
 
 ## Check other targets
 
-The check `targets` takes the libraries and programs of each package on each target of `[toolchain] targets`. It links no program.
+The check `targets` takes the libraries and programs of each package on each target of `[toolchain] targets`.
+List each host that runs `sr` there too. The check generates no code, so `sr build --target` finds an error in assembly.
 If a package supports a target only with some features, or not at all, say so in its `subrosa.toml`:
 
 ```toml

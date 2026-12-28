@@ -58,4 +58,6 @@ Keep the failure in the comparison. `sr fix` leaves the test configuration uncha
 SR5078 reports missing host write protection. Record it separately from a build or test failure.
 A procedural macro that writes into the `OUT_DIR` of its own package fails with SR5003, because other builds use that saved directory.
 Select a feature of its crate that stops the write, such as `hermetic` of `sailfish`.
+On Linux Arm64, `sr` links with the lld of the toolchain, and Cargo with the linker of the system. A tool that reads machine code can give another result.
+To keep that linker, write `linker = "cc"` in `[target.aarch64-unknown-linux-gnu]`.
 Keep every required check while comparing results.

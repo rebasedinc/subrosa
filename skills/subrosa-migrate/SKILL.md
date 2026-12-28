@@ -26,6 +26,7 @@ A package trial supplies evidence only for that package. Report every unfinished
 2. Read the project's instructions and check `git status --short --branch`.
    Verify the installer's registration in the root `AGENTS.md` or `CLAUDE.md`.
    If the registration is missing, run `sr skill install` before changing the project.
+   If `git check-ignore AGENTS.md` prints the name, only this machine gets the registration. Ask the team where to put it.
    Account for its skill files and instruction edits in the baseline. Preserve all other user changes.
 3. Identify each Cargo workspace, its lockfile, its toolchain, and its build prerequisites.
    Check nested workspaces, excluded packages, generated sources, and submodules.
@@ -72,7 +73,7 @@ Record the last completed step and the next action before pausing.
 3. Review cache wrappers and test runners before importing them. Remove a project hook only when its replacement covers its jobs.
 4. Run `sr import` in the selected workspace. Review the native manifests, locks, Cargo export, and diagnostics.
    `sr import --apply-fixes` also changes supported task commands and dependency schedules. Review those edits separately.
-5. Check settings the import could not translate (SR3003). Use the diagnostic to distinguish a manual setting from a blocked import.
+5. Read each SR3002, SR3003 and SR3004 of the import. They name a lost setting, a setting to review and a changed meaning.
    Keep the old tool for any requirement the native project cannot express.
 6. Edit native settings in `subrosa.toml`. Use `sr export` to regenerate Cargo files.
    Verify each kept export with `cargo metadata --locked --format-version 1` and its Cargo workflow.

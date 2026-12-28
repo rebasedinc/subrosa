@@ -36,12 +36,13 @@ No build, check or test of `sr` takes a setting from a variable of Cargo. So a v
 | `RUSTFLAGS="-C target-cpu=native"` | `rustflags = ["-C", "target-cpu=apple-m1"]` in the profile, with the name of your CPU |
 | `RUSTFLAGS="-Zsanitizer=address"` | `--sanitize address` or `--sanitize leak`. Keep Cargo for each other sanitizer. |
 | Another flag of `RUSTFLAGS` | The key that `SR4037` or `SR4004` names, such as `debug` or `rustflags` of a profile |
-| `CARGO_BUILD_TARGET` | `--target TRIPLE`, or `default-target` in the root. To check more targets, list them in `[toolchain] targets` and require `"targets"`. |
+| `CARGO_BUILD_TARGET` | `--target TRIPLE`, or `default-target` in the root. [Check more targets](#check-more-targets). |
 | `CARGO_PROFILE_DEV_PANIC`, `_OVERFLOW_CHECKS`, `_DEBUG_ASSERTIONS` | `panic`, `overflow-checks` or `debug-assertions` in `[profile.dev]` |
 | Another `CARGO_PROFILE_*` | Delete it, because it changes only speed and output. If the job ships the output, write the key in the profile. |
 | `CARGO_TARGET_<TRIPLE>_RUNNER`, `_LINKER` | `runner = ["PROGRAM", "ARGUMENT"]` or `linker = "PROGRAM"` in `[target.TRIPLE]` |
 | `RUSTUP_TOOLCHAIN` | `channel` in `[toolchain]` |
 | `RUST_TEST_THREADS=1` | `[test.groups.serial]` with `tests = ["package:greet"]` and `threads = 1` |
+| `NEXTEST_PROFILE` | The `sr test` command that `SR3009` of the import names for this profile |
 | `RUST_BACKTRACE` | Keep it. A failed test then prints its frames. Saved passes stay valid. |
 | `CARGO_REGISTRY_TOKEN` | Keep it for `sr publish`. |
 | `CARGO_TERM_COLOR=always` | Delete it. Add `--color always` to the command. |
@@ -58,9 +59,10 @@ No build, check or test of `sr` takes a setting from a variable of Cargo. So a v
 | `--lib`, `--bins`, `--tests`, `--benches`, `--examples` | `--kind lib`, `bin`, `test`, `bench` or `example` for `sr check` and `sr build` |
 | `--all-features` | The same for one command. For `sr ci`, write `features = ["mode:all"]` and `test-features = ["mode:all"]` in `[policy]` of the package. |
 | `--no-default-features` | The same for one command. For `sr ci`, use `"mode:none"` in the same keys. |
+| `--config KEY=VALUE` | `--set KEY=VALUE` for a key of the root `subrosa.toml`. `sr ci` takes one set of flags, so keep a step of its own. |
 | `--exclude NAME` | Name each other member with `--package`. `sr ci` takes each member. Give a program for another target or compiler its own [lock domain](https://subrosa.sh/docs/embed-a-program). |
 | `--no-fail-fast`, `--keep-going` | Delete them. This is the default. |
-| `--message-format json` | `--format json`, which writes native records |
+| `--message-format json` | `--format json`, which writes native records. If a tool reads the messages of Cargo, keep the flag. `sr build` takes it. |
 | `--test NAME`, `--doc` | `crate:NAME`, `kind:doctest` |
 | `-- --ignored`, `-- --include-ignored` | The same for `sr test` |
 | `-- --skip NAME`, a default filter of Nextest | `'!NAME'` for one command. For each run, `[test]` with `select = ["!test:*NAME*"]` in the root. |
@@ -70,6 +72,7 @@ No build, check or test of `sr` takes a setting from a variable of Cargo. So a v
 
 In the next table, a name in quotation marks is an entry of `[policy] required` in the root `subrosa.toml`.
 `sr ci --locked` runs all entries in one job. Keep one job for each operating system.
+`"check"` also builds each fuzz crate. If its build script reads a file that Git ignores, first run the command that fetches the file.
 
 | Step | Native form |
 | --- | --- |
@@ -78,17 +81,35 @@ In the next table, a name in quotation marks is an entry of `[policy] required` 
 | `taiki-e/install-action`, `cargo install` | Delete it with the last tool that it installs. |
 | `cargo fmt` | `"fmt"`. First run `sr fmt` and commit its edits, because it formats code that rustfmt leaves alone. |
 | `cargo clippy` | `"check"`. The import writes `[lints.clippy]` when the project runs Clippy. |
-| `cargo test`, `cargo nextest run` | `"test"` |
+| `cargo clippy --all-targets --target TRIPLE` | `sr check --locked --workspace --target TRIPLE --kind test --kind bench --kind example` in a step of its own. `"targets"` checks only the libraries and programs. |
+| `cargo build --target TRIPLE` | `sr build --locked --target TRIPLE` in a step of its own, with the same packages, kinds and features. `"targets"` generates no code, so it misses an error in assembly. |
+| `cargo test`, `cargo nextest run` | `"test"`. It also runs the doctests, which Nextest never runs. For a Nextest job on another target, run `sr test --locked --workspace --target TRIPLE '!kind:doctest'`. |
+| `cargo nextest run --no-default-features` | `test-features = ["mode:none"]` in `[policy]` of the package. It also runs the doctests, which Nextest never runs. If one fails, run `sr test --locked -p NAME --no-default-features '!kind:doctest'` in place of the key. |
 | `cargo hack --each-feature` | `"features"`, and `features = ["mode:none", "mode:each", "mode:all"]` in `[policy]` of the package. Keep `--feature-powerset`. |
 | `cargo msrv verify`, a job with the oldest compiler | `"msrv"`. Run `sr check --msrv --workspace` once, and commit `subrosa.lock`. |
 | A job with a beta or another nightly compiler | Keep Cargo. Each run takes the compiler of the lock. |
-| `cargo doc` | `"doc"`. `SR4027` names each crate that it leaves out. |
+| `cargo doc` | `"doc"`. `SR4027` names each crate that it leaves out. For `--all-features`, write `all-features = true` in `[package.metadata.docs.rs]` of the package. |
 | `cargo deny`, `cargo audit` | `"supply-chain"` |
 | `cargo udeps`, `cargo machete` | `"features"`, which fails with `SR4017` on an unused dependency |
 | `cargo llvm-cov` | `sr test --locked --coverage lcov` writes `target/coverage/lcov.info`. Add `"llvm-tools"` to `components`. Keep a step for Cobertura or a minimum coverage. |
 | `cargo semver-checks` | Keep it. It reads the exported `Cargo.toml` files. |
 | An action that shows Clippy findings on GitHub | Delete it. `sr` writes the annotations and the job summary. |
 | Another check, such as Miri, `actionlint` or a benchmark service | Keep it. |
+
+## Check more targets
+
+1. List each target in `targets` of `[toolchain]` in the root. If the import wrote the key `std` there, rename it.
+   Add each host that runs `sr`, because no other target builds then (`SR4005`).
+2. Add `"targets"` to `[policy] required`.
+3. If a package does not support these targets, such as `xtask`, add this table to its `subrosa.toml`:
+
+   ```toml
+   [policy.targets]
+   "*" = []
+   ```
+
+4. If a package supports a target only with some features, name them, such as `wasm32v1-none = "none"`.
+5. Run `sr lock`, `sr export` and `sr ci --locked`.
 
 ## Select checks and reports
 

@@ -96,8 +96,6 @@ pub(super) struct Exec<'p> {
     pub(super) foreign: Option<String>,
     /// The tools of Xcode on a macOS host, with the SDK of `SDKROOT` when the user names one.
     pub(super) xcode: Option<Xcode>,
-    /// The C and C++ drivers of a Mac build script. An embedding caller can use the drivers in `/usr/bin`.
-    pub(super) apple_drivers: Option<PathBuf>,
     /// Whether a user variable read by a build script names each tool kind: `CC`, `CXX`, or `AR`. subrosa supplies no tool
     /// of a named kind.
     pub(super) named: [bool; 3],

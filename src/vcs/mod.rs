@@ -476,23 +476,11 @@ fn located() -> Option<(PathBuf, Option<fs::Tuple>)> {
     Some((found, tuple))
 }
 
-/// Git from the selected developer directory, as `xcrun` finds it. Checks `DEVELOPER_DIR`, the `xcode-select
-/// --switch` link, Xcode, then command line tools.
+/// The git of the selected developer directory, as `xcrun` finds it.
 #[cfg(target_os = "macos")]
 fn developer() -> Option<PathBuf> {
-    let selected = (std::env::var_os("DEVELOPER_DIR").map(PathBuf::from))
-        .or_else(|| std::fs::read_link("/var/db/xcode_select_link").ok());
-    let defaults = [
-        "/Applications/Xcode.app/Contents/Developer",
-        "/Library/Developer/CommandLineTools",
-    ]
-    .map(PathBuf::from);
-    (selected
-        .into_iter()
-        .flat_map(|dir| [dir.join("Contents/Developer"), dir]))
-    .chain(defaults)
-    .map(|dir| dir.join("usr/bin/git"))
-    .find(|git| git.is_file())
+    let git = crate::toolchain::selected()?.join("usr/bin/git");
+    git.is_file().then_some(git)
 }
 
 #[cfg(test)]

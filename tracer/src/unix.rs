@@ -229,7 +229,8 @@ const PROT_READ_WRITE: c_int = 3;
 const F_OK: c_int = 0;
 const X_OK: c_int = 1;
 const AF_UNIX: u16 = 1;
-/// The variable that names subrosa to the tracer, which starts subrosa in place of each program that loads no tracer (Linux).
+/// The variable that names subrosa to the tracer. On Linux, the tracer starts subrosa in place of each program that loads no
+/// tracer, and on macOS in place of a launcher of the developer tools.
 const SUPERVISOR: &[u8] = b"SUBROSA_TRACE_SUPERVISOR";
 /// The variable that names the AppArmor profiles that confine a program, one on each line (Linux).
 #[cfg(target_os = "linux")]
@@ -2626,8 +2627,8 @@ fn strings(list: *const *const c_char) -> impl Iterator<Item = &'static [u8]> {
     entries(list).map(|entry| unsafe { CStr::from_ptr(entry) }.to_bytes())
 }
 
-/// Child startup data: token, environment, program, and backing memory. For supervised programs, also holds
-/// replacement subrosa path and arguments.
+/// Child startup data: token, environment, program, and backing memory. When subrosa starts in place of the program, also
+/// holds the path and the arguments of subrosa ([`routed`]).
 struct Start {
     token: Text<TOKEN>,
     program: Text<PATH>,
@@ -2725,18 +2726,27 @@ impl Start {
                     scratch,
                 });
             }
+            #[cfg(target_os = "linux")]
+            let route = None;
             #[cfg(target_os = "macos")]
-            if foreign(&program) {
-                return Some(Self {
-                    token,
-                    program,
-                    argc,
-                    arguments,
-                    env,
-                    route: None,
-                    scratch,
-                });
-            }
+            let route = match foreign(&program) {
+                true if launcher(state, &program) => {
+                    let head = [c"--sr-launch".as_ptr(), scratch.text(&[program.as_bytes()])?];
+                    Some(routed(state, &head, argv, &mut scratch)?)
+                }
+                true => {
+                    return Some(Self {
+                        token,
+                        program,
+                        argc,
+                        arguments,
+                        env,
+                        route: None,
+                        scratch,
+                    });
+                }
+                false => None,
+            };
             let list = scratch.pointers(given + 2)?;
             if given != 0 {
                 // SAFETY: the first `given` entries are live until the call returns. Scratch is private.
@@ -2779,7 +2789,7 @@ impl Start {
                 argc,
                 arguments,
                 env: list.cast_const(),
-                route: None,
+                route,
                 scratch,
             })
         })();
@@ -2881,6 +2891,21 @@ fn foreign(program: &Text<PATH>) -> bool {
     program.push(path) && macho::foreign(start_of(&program, other))
 }
 
+/// Whether `program` is a launcher of the developer tools, as `/usr/bin/cc` and each other name of its file. A launcher
+/// loads no tracer, and only starts the tool of its name in the selected developer directory. subrosa starts that tool
+/// in the same way, so the trace holds the tool and its children. An image of subrosa starts the launcher itself.
+#[cfg(target_os = "macos")]
+fn launcher(state: &State, program: &Text<PATH>) -> bool {
+    // Darwin has the device in the first four bytes, and the number of the file in the second word.
+    let file = |path: *const c_char| {
+        let mut stat = [0u64; 32];
+        (lookup(Call::Stat, path, stat.as_mut_ptr().cast()) == 0).then_some((stat[0] & 0xFFFF_FFFF, stat[1]))
+    };
+    !state.supervisor.as_bytes().is_empty()
+        && !record::OWN.load(Relaxed)
+        && file(program.as_ptr()).is_some_and(|own| file(c"/usr/bin/cc".as_ptr()) == Some(own))
+}
+
 /// Whether the trace leaves out the absolute path `path`, which else takes its form outside ([`skipped`]).
 pub(crate) fn skips(path: &mut Text<PATH>, follow: bool) -> bool {
     tracing().is_some_and(|state| skipped(state, path, follow))
@@ -2927,7 +2952,25 @@ fn confined(state: &State, fd: c_int) -> bool {
         .any(|name| name == path || Some(name) == file)
 }
 
-/// Only the supervisor sees these arguments. It starts the program with the original environment.
+/// The start of subrosa in place of a program with the arguments `argv`: only subrosa sees the arguments `head` before
+/// them. It starts the program with the original environment.
+fn routed(
+    state: &State,
+    head: &[*const c_char],
+    argv: *const *const c_char,
+    scratch: &mut Scratch,
+) -> Option<(*const c_char, *const *const c_char)> {
+    let sr = state.supervisor.as_ptr();
+    let list = scratch.pointers(head.len() + entries(argv).count() + 2)?;
+    let texts = [sr].into_iter().chain(head.iter().copied()).chain(entries(argv));
+    for (at, text) in texts.chain([ptr::null()]).enumerate() {
+        // SAFETY: the scratch holds the path of subrosa, each argument, and the terminating null.
+        unsafe { *list.add(at) = text };
+    }
+    Some((sr, list.cast_const()))
+}
+
+/// The start of subrosa as the supervisor of `program`.
 #[cfg(target_os = "linux")]
 fn supervisor(
     state: &State,
@@ -2937,7 +2980,6 @@ fn supervisor(
     scratch: &mut Scratch,
 ) -> Option<(*const c_char, *const *const c_char)> {
     let head = [
-        state.supervisor.as_ptr(),
         c"--sr-supervise".as_ptr(),
         state.prefix.as_ptr(),
         scratch.text(&[token])?,
@@ -2947,17 +2989,7 @@ fn supervisor(
         state.document_setting.as_ptr(),
         scratch.text(&[program.as_bytes()])?,
     ];
-    let given = entries(argv).count();
-    let list = scratch.pointers(head.len() + given + 1)?;
-    // SAFETY: scratch holds the header, all arguments and the terminating null.
-    unsafe {
-        ptr::copy_nonoverlapping(head.as_ptr(), list, head.len());
-        if given != 0 {
-            ptr::copy_nonoverlapping(argv, list.add(head.len()), given);
-        }
-        *list.add(head.len() + given) = ptr::null();
-    }
-    Some((state.supervisor.as_ptr(), list.cast_const()))
+    routed(state, &head, argv, scratch)
 }
 
 /// What the tracer reads of the ELF images of the host (Linux): the program headers, the notes, and the mode of a

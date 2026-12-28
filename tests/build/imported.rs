@@ -445,8 +445,8 @@ fn an_imported_split_layout_uses_the_compiler_of_each_target() {
 }
 
 /// An imported Mac build script gets the same C and C++ search paths as Cargo for each invocation.
-/// The system drivers supply the oracle, including when the caller sets an SDK or excludes standard headers.
-/// The driver prints its arguments even when this machine has no local header directory.
+/// Under Cargo, the launchers in `/usr/bin` supply the oracle, including when the caller sets an SDK or excludes standard
+/// headers or libraries. The driver prints its arguments even when this machine has no local header directory.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_build_script_searches_the_same_headers_as_cargo() {
@@ -476,37 +476,33 @@ fn a_mac_build_script_searches_the_same_headers_as_cargo() {
     let script = r#"use std::{env, fs, path::Path, process::Command};
 fn main() {
     let sdk = SDK;
-    let target = env::var("TARGET").unwrap();
     let mut search = String::new();
-    for (key, system, lang) in [("CC", "/usr/bin/cc", "c"), ("CXX", "/usr/bin/c++", "c++")] {
-        let cc = env::var_os(format!("{key}_{target}")).unwrap_or_else(|| system.into());
-        if key == "CC" {
-            let compile = Command::new(&cc).args(["-fsyntax-only", "probe.c"]).output().unwrap();
-            assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
-        }
-        for case in ["default", "by-name", "named-sdk", "explicit-env", "explicit-arg", "joined-arg", "no-headers", "no-system-headers"] {
-            let mut command = Command::new(&cc);
+    let compile = Command::new("/usr/bin/cc").args(["-fsyntax-only", "probe.c"]).output().unwrap();
+    assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
+    for (name, lang) in [("cc", "c"), ("c++", "c++")] {
+        for case in ["default", "by-name", "named-sdk", "explicit-env", "explicit-arg", "joined-arg", "linker-arg", "no-headers", "no-system-headers", "no-libraries"] {
+            let mut command = Command::new(Path::new("/usr/bin").join(name));
             match case {
                 "by-name" => {
-                    let driver = Path::new(&cc);
-                    command = Command::new(driver.file_name().unwrap());
-                    command.env("PATH", driver.parent().unwrap());
+                    command = Command::new(name);
+                    command.env("PATH", "/usr/bin");
                 }
                 "named-sdk" => { command.env("SDKROOT", "macosx"); }
                 "explicit-env" => { command.env("SDKROOT", sdk); }
                 "explicit-arg" => { command.args(["-isysroot", sdk]); }
                 "joined-arg" => { command.arg(format!("--sysroot={sdk}")); }
+                "linker-arg" => { command.arg(format!("-Wl,-syslibroot,{sdk}")); }
                 "no-headers" => { command.arg("-nostdinc"); }
                 "no-system-headers" => { command.args(["-Xclang", "-nostdsysteminc"]); }
+                "no-libraries" => { command.arg("-Wl,-Z"); }
                 _ => {}
             }
-            let action = command.args(["-###", "-E", "-x", lang, "/dev/null"]).output().unwrap();
+            let action = command.args(["-###", "-x", lang, "/dev/null"]).output().unwrap();
             let stderr = String::from_utf8(action.stderr).unwrap();
-            assert!(action.status.success(), "{key} {case}: {stderr}");
-            let args = stderr.lines().find(|line| line.contains("\"-cc1\"")).unwrap();
-            let paths: Vec<_> = args.split('"').skip(1).step_by(2)
-                .filter(|arg| arg.starts_with("-I") || arg.contains("/include") || arg.ends_with(".sdk")).collect();
-            search.push_str(&format!("{key} {case} {paths:?}\n"));
+            assert!(action.status.success() && stderr.contains("\"-cc1\""), "{name} {case}: {stderr}");
+            let paths: Vec<_> = stderr.split('"').skip(1).step_by(2)
+                .filter(|arg| ["-I", "-L"].iter().any(|path| arg.starts_with(path)) || arg.contains("/include") || arg.ends_with(".sdk")).collect();
+            search.push_str(&format!("{name} {case} {paths:?}\n"));
         }
     }
     fs::write(Path::new(&env::var_os("OUT_DIR").unwrap()).join("search"), search).unwrap();

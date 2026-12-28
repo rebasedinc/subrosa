@@ -28,12 +28,12 @@ pub(crate) const MSVC_ROLE: &str = "--sr-msvc-linker";
 use super::action::Exec;
 #[cfg(target_os = "macos")]
 use super::action::Miss;
-#[cfg(target_os = "macos")]
-use crate::format::response;
 use crate::toolchain::{DEVELOPER_DIR, lower::Listing};
 #[cfg(any(target_os = "macos", windows))]
 use crate::{cli, sys::process};
 use crate::{diagnostic::Diagnostic, format::archive, model::Interner};
+#[cfg(target_os = "macos")]
+use crate::{format::response, toolchain};
 
 #[cfg(target_os = "macos")]
 pub(super) const MAC_LINKER: &str = "SUBROSA_MAC_LINKER";
@@ -66,43 +66,6 @@ impl Query for LinkerEntry {
     }
 }
 
-/// A shared view of the selected compiler paths and SDK. Each driver runs in place and needs no private environment.
-#[cfg(target_os = "macos")]
-pub(super) fn apple_drivers(
-    store: &crate::store::Store,
-    tools: &crate::toolchain::Xcode,
-    implicit: &Path,
-    sr: &Path,
-) -> io::Result<PathBuf> {
-    use crate::digest::{Domain, Encoder};
-    use crate::sys::fs::At;
-    let mut key = Encoder::new(Domain::Fingerprint);
-    key.str(&crate::store::build());
-    for path in [sr, &tools.clang, &tools.clangxx, &tools.sdk, implicit] {
-        key.bytes(path.as_os_str().as_bytes());
-    }
-    let tools_dir = store.toolchains("drivers").join(key.finish().hex().digits(32));
-    store.hold(&tools_dir);
-    let dir = tools_dir.join("apple-cc");
-    fs::create_dir_all(&dir).at(&dir)?;
-    for (name, target) in [
-        ("clang", sr),
-        ("clang++", sr),
-        ("c", &tools.clang),
-        ("cxx", &tools.clangxx),
-        ("sdk", &tools.sdk),
-        ("implicit", implicit),
-    ] {
-        let link = dir.join(name);
-        match std::os::unix::fs::symlink(target, &link) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && fs::read_link(&link).at(&link)? == target => {
-            }
-            made => made.at(&link)?,
-        }
-    }
-    Ok(dir)
-}
-
 /// The empty identifier stops dsymutil's search at the private compiler output.
 /// The tool then uses the executable name for the dSYM identifier, as it does outside an application bundle.
 #[cfg(target_os = "macos")]
@@ -128,55 +91,62 @@ pub(super) fn debug_tool_path(tools: Option<&crate::toolchain::Xcode>, env: &mut
     }
 }
 
-/// Applies the macOS compiler search paths for this invocation, as xcrun(1) specifies.
+/// The private argument that starts the tool of a launcher of the developer tools, before the path of the launcher and
+/// the arguments of its caller. The tracer gives it ([`crate::sys::tracer`]).
 #[cfg(target_os = "macos")]
-fn apple_cc(dir: &Path, cxx: bool, args: &[OsString]) -> io::Result<Command> {
-    let sdk = env::var_os("SDKROOT").filter(|value| !value.is_empty());
-    // Apple's launcher resolves a named SDK, including an SDK from another platform.
-    if sdk
-        .as_ref()
-        .is_some_and(|value| value != "macosx" && !Path::new(value).is_absolute())
-    {
-        let mut command = Command::new(if cxx { "/usr/bin/c++" } else { "/usr/bin/cc" });
-        command.args(args);
-        return Ok(command);
+const LAUNCH: &str = "--sr-launch";
+
+/// The tool that `launcher`, a name of the launcher of the developer tools in `/usr/bin`, starts with the arguments
+/// `args`: the tool of its name in the selected developer directory, with the SDK and the search paths of xcrun(1). A
+/// launcher loads no tracer, and this start reads the same files, so the trace of the tool is complete. The tool gets no
+/// `MANPATH`, which only `man` reads. `None` when the launcher must answer itself: it asks `xcodebuild` for an SDK or a
+/// toolchain by name, and searches `PATH` for a tool that the directory does not have.
+#[cfg(target_os = "macos")]
+fn launched(launcher: &Path, args: &[OsString]) -> Option<Command> {
+    let given = |name| env::var_os(name).filter(|value| !value.is_empty());
+    let name = launcher.file_name()?.to_str()?;
+    if given("TOOLCHAINS").is_some() || ["swift", "sourcekit", "lldb"].iter().any(|tool| name.starts_with(tool)) {
+        return None;
     }
-    let native = fs::read_link(dir.join(if cxx { "cxx" } else { "c" }))?;
-    let mut command = Command::new(native);
+    let developer = toolchain::selected()?;
+    // The launcher gives the tool its real path, and the SDK the spelling of the selection.
+    let real = fs::canonicalize(&developer).ok()?;
+    let tools = toolchain::DEVELOPER_TOOLS.map(|dir| real.join(dir).join(name));
+    let mut command = Command::new(tools.iter().find(|tool| tool.is_file())?);
     command.args(args);
-    if sdk.as_deref() == Some(OsStr::new("macosx")) {
-        command.env("SDKROOT", fs::read_link(dir.join("sdk"))?);
-    } else if sdk.is_none() {
-        command.env("SDKROOT", fs::read_link(dir.join("implicit"))?);
-        let mut headers = true;
-        let mut libraries = true;
-        for arg in args {
-            let arg = arg.as_bytes();
-            if arg.starts_with(b"-isysroot") || arg == b"--sysroot" || arg.starts_with(b"--sysroot=") {
-                return Ok(command);
-            }
-            headers &= !matches!(arg, b"-nostdinc" | b"-nostdsysteminc");
-            libraries &= !matches!(arg, b"-Z" | b"-Wl,-Z");
+    if given(DEVELOPER_DIR).is_some() {
+        command.env(DEVELOPER_DIR, &developer);
+    }
+    if matches!(name, "make" | "gnumake") {
+        return Some(command);
+    }
+    if let Some(sdk) = given("SDKROOT") {
+        return Path::new(&sdk).join("SDKSettings.plist").is_file().then_some(command);
+    }
+    command.env("SDKROOT", toolchain::implicit_sdk(&developer)?);
+    let (mut headers, mut libraries) = (true, true);
+    for arg in args.iter().map(|arg| arg.to_string_lossy()) {
+        let root = ["-isysroot", "-syslibroot", "-Wl,-syslibroot", "--sysroot"];
+        if arg == "-sdk" || root.iter().any(|option| arg.starts_with(option)) {
+            return Some(command);
         }
-        for (include, name, local) in [
-            (headers, "CPATH", "/usr/local/include"),
-            (libraries, "LIBRARY_PATH", "/usr/local/lib"),
-        ] {
-            if include {
-                let mut paths = OsString::new();
-                if let Some(prior) = env::var_os(name) {
-                    paths = prior;
-                    paths.push(":");
-                }
-                paths.push(local);
-                command.env(name, paths);
-            }
+        headers &= arg != "-nostdinc" && !arg.contains("-nostdsysteminc");
+        libraries &= arg != "-Z" && arg != "-Wl,-Z";
+    }
+    for (searched, name, local) in [
+        (headers, "CPATH", "/usr/local/include"),
+        (libraries, "LIBRARY_PATH", "/usr/local/lib"),
+    ] {
+        if searched {
+            let paths: Vec<OsString> = env::var_os(name).into_iter().chain([local.into()]).collect();
+            command.env(name, paths.join(OsStr::new(":")));
         }
     }
-    Ok(command)
+    Some(command)
 }
 
-/// Handles a private native link. A normal start registers the program for later compiler calls.
+/// Handles a private native link, and the start of a developer tool in place of its launcher. A normal start registers
+/// the program for later compiler calls.
 #[cfg(any(target_os = "macos", windows))]
 pub fn linker_entry(program: &Path, args: &[OsString]) -> Option<ExitCode> {
     #[cfg(windows)]
@@ -194,14 +164,18 @@ pub fn linker_entry(program: &Path, args: &[OsString]) -> Option<ExitCode> {
         false => env::current_exe().ok()?,
     };
     #[cfg(target_os = "macos")]
-    if let Some(dir) = source.parent().filter(|dir| dir.ends_with("apple-cc"))
-        && let Some(name @ ("clang" | "clang++")) = source.file_name().and_then(OsStr::to_str)
+    if let [role, launcher, given @ ..] = args
+        && role == LAUNCH
     {
-        let error = match apple_cc(dir, name == "clang++", args) {
-            Ok(command) => process::replace(command),
-            Err(error) => error,
-        };
-        let failed = Diagnostic::error("SR5016", "cannot start the Mac C compiler").note(error.to_string());
+        // The first argument of the caller is the name that the launcher does not use.
+        let given = given.get(1..).unwrap_or_default();
+        let command = launched(Path::new(launcher), given).unwrap_or_else(|| {
+            let mut own = Command::new(launcher);
+            own.args(given);
+            own
+        });
+        let message = format!("cannot start the developer tool `{}`", launcher.display());
+        let failed = Diagnostic::error("SR5016", message).note(process::replace(command).to_string());
         return Some(cli::error(args, &failed));
     }
     #[cfg(target_os = "macos")]
@@ -450,11 +424,11 @@ impl Exec<'_> {
     }
 
     /// The variables of the tools of Xcode for action `index` on a macOS host, each with the value that
-    /// subrosa gives it. A link for macOS gets the SDK in `SDKROOT`. Build scripts get the variables that the `cc` crate
-    /// reads. The C drivers set an implicit SDK only when they run. macOS targets also get target-specific tools. A kind of tool
-    /// that the user names gets no value, so the script keeps the tool of the user. A build script also gets the
-    /// `DEVELOPER_DIR` of the user, so the `xcrun` that it starts selects the developer directory of these tools. An
-    /// entry of the root `[env]` wins.
+    /// subrosa gives it. A link for macOS gets the SDK in `SDKROOT`. A build script gets the `DEVELOPER_DIR` of the user,
+    /// which selects the developer directory of each tool that it starts. For a target of Linux it also gets the
+    /// variables that the `cc` crate reads, because the host has no compiler of that target under the name that the crate
+    /// takes. A kind of tool that the user names gets no value, so the script keeps the tool of the user. An entry of the
+    /// root `[env]` wins.
     pub(super) fn xcode_vars(&self, index: usize) -> Vec<(String, Option<PathBuf>)> {
         let (build, run) = self.lowering.unit(index);
         let unit = if run {
@@ -502,26 +476,16 @@ impl Exec<'_> {
             let link = self.lowering.listing(self.units, index) == Some(Listing::Traced);
             return if link && macos { vec![sdk] } else { Vec::new() };
         }
-        let [cc, cxx, ar] = self.named;
+        let [cc, cxx, _] = self.named;
         let given = |named: bool, path: &PathBuf| (!named).then(|| path.clone());
-        let compiler = |name, system| {
-            self.apple_drivers
-                .as_ref()
-                .map_or_else(|| PathBuf::from(system), |dir| dir.join(name))
-        };
-        let (clang, clangxx) = (compiler("clang", "/usr/bin/cc"), compiler("clang++", "/usr/bin/c++"));
-        let mut vars = vec![("HOST_CC".to_owned(), given(cc, &clang))];
+        let mut vars = Vec::new();
         if let Some(selected) = &xcode.selected
             && self.given(DEVELOPER_DIR).is_none()
         {
             vars.push((DEVELOPER_DIR.to_owned(), Some(selected.clone())));
         }
         let triple = self.names.read().text(target.triple).to_owned();
-        if macos {
-            for (named, tool, path) in [(cc, "CC", &clang), (cxx, "CXX", &clangxx), (ar, "AR", &xcode.ar)] {
-                vars.push((format!("{tool}_{triple}"), given(named, path)));
-            }
-        } else if triple.contains("-linux-") && !triple.ends_with("-android") {
+        if triple.contains("-linux-") && !triple.ends_with("-android") {
             vars.push((format!("CC_{triple}"), given(cc, &xcode.clang)));
             vars.push((format!("CXX_{triple}"), given(cxx, &xcode.clangxx)));
         }

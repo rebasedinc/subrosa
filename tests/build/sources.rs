@@ -2050,6 +2050,76 @@ fn a_locked_script_that_starts_a_program_of_macos_keeps_its_result() {
     assert_eq!(build(), "profile=dev · 1 compiled, 5 reused\n");
 }
 
+/// Contract: on macOS, the script of a member that starts a developer tool of `/usr/bin` keeps its result, and what the
+/// tool reads is an input of the script. The launcher there loads no tracer, so subrosa starts the tool of the selected
+/// developer directory in its place, also when another tool starts it. The tool gets what its launcher gives it, also
+/// from a `DEVELOPER_DIR` that names an application through a link. `cc -g` starts `dsymutil`, which lists each directory
+/// above its output. Catches a script of `make` that runs again in each build or after each new file beside the project,
+/// and the old result after a change of a header that only `cc` reads. Oracle: the output of `/usr/bin/make`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_script_that_starts_the_developer_tools_of_macos_keeps_its_result() {
+    let scratch = Scratch::new("developer-tools");
+    scratch.root(&["app"], "");
+    for (path, text) in [
+        ("app/subrosa.toml", "[package]\nname = \"app\"\n"),
+        (
+            "app/src/main.rs",
+            "fn main() {\n    print!(\"{}\", env!(\"MADE\"));\n}\n",
+        ),
+        ("app/value.c", "#include \"value.h\"\nVALUE\n"),
+        ("app/debug.c", "int main(void) { return 0; }\n"),
+        (
+            "app/value.mk",
+            "$(info $(MAKE)|$(SDKROOT)|$(CPATH)|$(DEVELOPER_DIR))\nall:\n\tcc -E -P value.c\n",
+        ),
+        (
+            "app/build.rs",
+            "use std::process::Command;\nfn main() {\n    \
+             let made = Command::new(\"make\").args([\"-s\", \"-f\", \"value.mk\"]).output();\n    \
+             let made = String::from_utf8(made.unwrap().stdout).unwrap();\n    \
+             println!(\"cargo::rustc-env=MADE={}\", made.replace('\\n', \";\"));\n    \
+             let out = std::env::var(\"OUT_DIR\").unwrap() + \"/debug\";\n    \
+             assert!(Command::new(\"cc\").args([\"-g\", \"debug.c\", \"-o\", &out]).status().unwrap().success());\n}\n",
+        ),
+    ] {
+        scratch.write(path, text);
+    }
+    let selected = Command::new("xcode-select").arg("--print-path").output().unwrap();
+    let mut selected = PathBuf::from(String::from_utf8(selected.stdout).unwrap().trim());
+    if let Some(app) = selected.ancestors().find(|dir| dir.extension() == Some("app".as_ref())) {
+        let link = scratch.0.join("Xcode.app");
+        std::os::unix::fs::symlink(app, &link).unwrap();
+        selected = link;
+    }
+    for (value, developer) in [("1", None), ("2", None), ("2", Some(&selected))] {
+        scratch.write("app/value.h", &format!("#define VALUE {value}\n"));
+        let give = |command: &mut Command| {
+            command
+                .env("PATH", "/usr/bin:/bin")
+                .envs(developer.map(|dir| ("DEVELOPER_DIR", dir)));
+        };
+        let mut make = Command::new("/usr/bin/make");
+        give(
+            make.env_clear()
+                .args(["-s", "-f", "value.mk"])
+                .current_dir(scratch.0.join("app")),
+        );
+        let made = String::from_utf8(make.output().unwrap().stdout).unwrap();
+        assert!(made.ends_with(&format!("\n{value}\n")), "{made}");
+        let run = || {
+            let mut command = scratch.command(&["run"]);
+            give(&mut command);
+            let output = command.output().unwrap();
+            assert_eq!(output.stdout, made.replace('\n', ";").as_bytes(), "{output:?}");
+            summary(&output)
+        };
+        run();
+        scratch.write(&format!("beside-{value}"), "");
+        assert_eq!(run(), "profile=dev · 0 compiled, 3 reused\n");
+    }
+}
+
 /// The line of `cfg-if 1.0.4` in the index of crates.io, recorded 2026-10-22, and the SHA-256 of its archive in
 /// `tests/fixtures/gzip/cfg-if-1.0.4.crate`.
 pub(super) const CFG_IF: &str = concat!(

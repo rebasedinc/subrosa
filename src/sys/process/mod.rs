@@ -128,6 +128,10 @@ pub(crate) use unix::{receive_descriptor, send_descriptor};
 #[cfg(windows)]
 pub(crate) use windows::{Completion, DraftSource, completion_info, gone, trees};
 
+/// The setting that names subrosa to the tracer, which starts it in place of a program that loads no tracer.
+#[cfg(unix)]
+pub(crate) const SUPERVISOR: &str = "SUBROSA_TRACE_SUPERVISOR";
+
 static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Keeps `program` as the program of subrosa. Only the `main` of subrosa calls this, so a test harness or another program that

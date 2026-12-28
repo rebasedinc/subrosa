@@ -99,8 +99,8 @@ pub(super) struct Tracer {
     /// The names that a path can hold inside it and still stay out: each line of `prefixes` that names the store, and
     /// the `lib/rustlib/` of each line that names the sysroot.
     embedded: Vec<String>,
-    /// The developer directory of Xcode on macOS. The tracer enters each tool program. A missing record therefore
-    /// leaves a gap. Later Xcode versions can refuse the tracer through library validation.
+    /// The developer directory of Xcode on macOS. The tracer enters each tool there, also one that a launcher in
+    /// `/usr/bin` starts. A tool with library validation, such as `git`, refuses it, and its missing record is a gap.
     entered: Option<PathBuf>,
     /// Whether the run of a build script that asks the `xcrun` of the host about the SDK of macOS keys the answer
     /// ([`Look::Sdk`]): the host has the tools of Xcode, and the run gets the `DEVELOPER_DIR` that selects them. An
@@ -150,12 +150,16 @@ impl Tracer {
             let key = B3::record(Domain::Entropy, &[&seed.to_le_bytes(), case.as_bytes()].concat());
             env.push((ENTROPY.into(), key.hex().digits(64).into()));
         }
-        // The subrosa binary supervises programs the tracer cannot enter. Other library callers lack that supervisor.
-        #[cfg(target_os = "linux")]
+        // The tracer starts subrosa in place of a program that it cannot enter: to supervise it on Linux, and to start a
+        // developer tool without its launcher on macOS. Another program that uses this library has no such subrosa.
+        #[cfg(unix)]
         if let Some(sr) = crate::sys::process::program() {
-            use crate::sys::process::supervise;
-            env.push((supervise::SUPERVISOR.into(), sr.as_os_str().to_owned()));
-            env.push((supervise::CONFINED.into(), supervise::confined().into()));
+            env.push((crate::sys::process::SUPERVISOR.into(), sr.as_os_str().to_owned()));
+            #[cfg(target_os = "linux")]
+            {
+                use crate::sys::process::supervise;
+                env.push((supervise::CONFINED.into(), supervise::confined().into()));
+            }
         }
         // No process enters subrosa: each process of subrosa that a traced process starts loads the tracer itself.
         // The tracer compares this name, in the spelling of a record, with the program of each process that it starts.
@@ -1004,7 +1008,13 @@ pub(super) fn read(
             seen.missed(format!("the record of `{program}` misses an event"));
         }
         seen.unsampled |= record.unsampled || record.missed;
-        let parent = start.as_ref().map(|start: &Started| start.parent.as_str());
+        // subrosa starts a developer tool of macOS in place of its launcher. The parent of the tool is that of the launcher.
+        let launches = |start: &&Started| {
+            let sr = crate::sys::process::program().map(|sr| native::bytes(sr.as_os_str()));
+            start.program != record.program && sr.is_some_and(|sr| *sr == *record.program)
+        };
+        let caller = (start.as_ref().filter(launches)).map_or_else(|| program.clone(), |start| start.parent.clone());
+        let parent = start.as_ref().map(|start| start.parent.as_str());
         let linker = linker(&record, parent, tracer.entered.as_deref());
         let named = start.as_ref().is_some_and(|start| names_its_draft(&record, start));
         (seen.clock, seen.entropy) = (
@@ -1059,6 +1069,19 @@ pub(super) fn read(
                 Event::Mapped(path) => {
                     if matches!(scope, Scope::Test(_)) && seen.first(b'R', path) {
                         seen.path(path, Look::Content);
+                    }
+                }
+                // `dsymutil` lists each directory above its output, up to `/`, for the bundle of an application that gives the
+                // debug data its name. CoreFoundation looks for these names there. No other entry is an input.
+                Event::Listed(_, dir) if program == "dsymutil" => {
+                    let dir = dir.strip_suffix(b"/").unwrap_or(dir);
+                    for name in [&b"Contents"[..], b"Info.plist", b"Resources", b"Support Files"] {
+                        let path = [dir, b"/", name].concat();
+                        let there = native::name(&path).is_some_and(|path| Path::new(&path).exists());
+                        let found = if there { Found::Entry } else { Found::Absent };
+                        if seen.first(b"SAD"[found as usize], &path) {
+                            seen.kind(&path, found);
+                        }
                     }
                 }
                 Event::Listed(held, path) => {
@@ -1242,11 +1265,10 @@ pub(super) fn read(
                     {
                         seen.cargo.push(arguments(&start.args));
                     }
-                    let parent = program.clone();
                     pending.push((
                         start.token.to_vec(),
                         Some(Started {
-                            parent,
+                            parent: caller.clone(),
                             dir: start.dir.to_vec(),
                             program: start.program.to_vec(),
                             args: start.args.iter().map(|arg| arg.to_vec()).collect(),
@@ -2000,13 +2022,6 @@ impl Seen {
         );
         if developer {
             start.push_str(" in the developer directory");
-        } else if matches!(
-            program.to_str(),
-            Some(
-                "/usr/bin/ar" | "/usr/bin/cc" | "/usr/bin/clang" | "/usr/bin/make" | "/usr/bin/nm" | "/usr/bin/ranlib"
-            )
-        ) {
-            start.push_str(" (Apple tool launcher)");
         }
         if let Some(path) = interpreter {
             start.push_str(" with interpreter `");

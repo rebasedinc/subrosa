@@ -879,7 +879,7 @@ async fn executor<'p>(
     Ok(exec)
 }
 
-/// Creates execution state and prepares the native compiler drivers for build scripts.
+/// The state of the execution of `lowering`, with what the host gives its actions.
 async fn scope<'p>(
     cx: &mut Cx<'_>,
     (root, request, store): (&Root, &Request, &Path),
@@ -961,24 +961,6 @@ async fn scope<'p>(
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    let apple_drivers = if let (Some(tools), Some(sr)) = (&xcode, crate::sys::process::program())
-        && !lowering.runs.is_empty()
-        && (!named[0] || !named[1])
-    {
-        let implicit = crate::toolchain::implicit_sdk(cx, &tools.sdk).await?;
-        let (store, tools, sr) = (Store::new(store.to_owned()), tools.clone(), sr.to_owned());
-        Some(
-            cx.runtime()
-                .blocking(0, move || link::apple_drivers(&store, &tools, &implicit, &sr))
-                .await
-                .map_err(|error| vec![store_error(&error)])?,
-        )
-    } else {
-        None
-    };
-    #[cfg(not(target_os = "macos"))]
-    let apple_drivers = None;
     if let Some(tools) = &mut xcode {
         for name in ["SDKROOT", "CPATH", "LIBRARY_PATH"] {
             let value = match entries.iter().find(|(key, _)| key == name) {
@@ -1032,7 +1014,6 @@ async fn scope<'p>(
         native_doc_index: false,
         foreign: None,
         xcode,
-        apple_drivers,
         named,
         jobs: (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count()),
         host,

@@ -645,14 +645,12 @@ pub(crate) async fn prepare(
     Ok(())
 }
 
-/// Xcode tools on macOS. Includes `clang`, `clang++`, and `ar` behind SIP programs `/usr/bin/cc`,
-/// `/usr/bin/c++`, and `/usr/bin/ar`, plus macOS SDK and developer directory. subrosa passes their paths to links and
-/// build scripts so the tracer enters them.
+/// Xcode tools on macOS: the `clang` and the `clang++` behind the launchers `/usr/bin/cc` and `/usr/bin/c++`, the SDK of
+/// macOS, and the developer directory of them. A link takes them with no search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Xcode {
     pub(crate) clang: PathBuf,
     pub(crate) clangxx: PathBuf,
-    pub(crate) ar: PathBuf,
     pub(crate) sdk: PathBuf,
     pub(crate) developer: PathBuf,
     /// The `DEVELOPER_DIR` of the user, which selects `developer`. A build script gets it, so its `xcrun` selects the
@@ -671,8 +669,8 @@ pub(crate) async fn xcode(cx: &mut Cx<'_>) -> Result<Option<Xcode>, Failure> {
     let Some(developer) = developer(cx).await? else {
         return Ok(None);
     };
-    let mut tools = Vec::with_capacity(3);
-    for tool in ["clang", "clang++", "ar"] {
+    let mut tools = Vec::with_capacity(2);
+    for tool in ["clang", "clang++"] {
         let mut found = None;
         for dir in DEVELOPER_TOOLS {
             let path = developer.join(dir).join(tool);
@@ -690,11 +688,10 @@ pub(crate) async fn xcode(cx: &mut Cx<'_>) -> Result<Option<Xcode>, Failure> {
         return Ok(None);
     };
     let selected = (*cx.get::<EnvOs>(&DEVELOPER_DIR.to_owned()).await?).clone();
-    let [clang, clangxx, ar] = <[PathBuf; 3]>::try_from(tools).unwrap_or_default();
+    let [clang, clangxx] = <[PathBuf; 2]>::try_from(tools).unwrap_or_default();
     Ok(Some(Xcode {
         clang,
         clangxx,
-        ar,
         sdk,
         developer,
         selected: selected.map(PathBuf::from),
@@ -744,7 +741,16 @@ pub(crate) async fn sdk_answer(cx: &mut Cx<'_>, name: &OsStr) -> Result<Option<B
 
 /// The directories of the tools of a developer directory, in the order in which `xcrun` searches them: the default
 /// toolchain of Xcode, then those of the Command Line Tools.
-const DEVELOPER_TOOLS: [&str; 2] = ["Toolchains/XcodeDefault.xctoolchain/usr/bin", "usr/bin"];
+pub(crate) const DEVELOPER_TOOLS: [&str; 2] = ["Toolchains/XcodeDefault.xctoolchain/usr/bin", "usr/bin"];
+
+/// The link that `xcode-select --switch` writes, to the developer directory that it selects.
+const SELECTED: &str = "/var/db/xcode_select_link";
+
+/// The developer directories that serve with no selection, in their order.
+const DEVELOPERS: [&str; 2] = [
+    "/Applications/Xcode.app/Contents/Developer",
+    "/Library/Developer/CommandLineTools",
+];
 
 /// The developer directory, as `xcrun` selects it. `DEVELOPER_DIR` comes first, where an app bundle names its
 /// `Contents/Developer`. Then comes the selection of `xcode-select`, the link `/var/db/xcode_select_link`. Then comes
@@ -759,15 +765,10 @@ async fn developer(cx: &mut Cx<'_>) -> Result<Option<PathBuf>, Failure> {
             false => given,
         }));
     }
-    let link = PathBuf::from("/var/db/xcode_select_link");
-    if let Some(selected) = (*cx.get::<RealPath>(&link).await?).clone() {
+    if let Some(selected) = (*cx.get::<RealPath>(&PathBuf::from(SELECTED)).await?).clone() {
         return Ok(Some(selected));
     }
-    for default in [
-        "/Applications/Xcode.app/Contents/Developer",
-        "/Library/Developer/CommandLineTools",
-    ] {
-        let default = PathBuf::from(default);
+    for default in DEVELOPERS.map(PathBuf::from) {
         if *cx.get::<PathKind>(&default).await? == dir {
             return Ok(Some(default));
         }
@@ -775,12 +776,15 @@ async fn developer(cx: &mut Cx<'_>) -> Result<Option<PathBuf>, Failure> {
     Ok(None)
 }
 
+/// The directories of the SDKs of macOS in a developer directory: that of Xcode, then that of the Command Line Tools.
+const SDKS: [&str; 2] = ["Platforms/MacOSX.platform/Developer/SDKs", "SDKs"];
+
 /// The SDK of macOS in `developer`, as `xcrun --show-sdk-path --sdk macosx` names it, with its version, as `xcrun
 /// --show-sdk-version --sdk macosx` prints it: the SDK `MacOSX.sdk` of the platform of Xcode, else of the Command
 /// Line Tools, by the name of its version (`MacOSX<version>.sdk`) when that name is there. The version is the
 /// `Version` of its `SDKSettings.json`.
 async fn sdk(cx: &mut Cx<'_>, developer: &Path) -> Result<Option<(PathBuf, String)>, Failure> {
-    for dir in ["Platforms/MacOSX.platform/Developer/SDKs", "SDKs"] {
+    for dir in SDKS {
         let dir = developer.join(dir);
         let default = dir.join("MacOSX.sdk");
         let Some(settings) = cx.take(&default.join("SDKSettings.json")).await? else {
@@ -796,35 +800,41 @@ async fn sdk(cx: &mut Cx<'_>, developer: &Path) -> Result<Option<(PathBuf, Strin
     Ok(None)
 }
 
-/// Without SDKROOT, Apple's compiler launcher prefers the SDK of the host release.
-/// Try the selected developer directory before the Command Line Tools. Keep the spelling of the default link.
+/// The developer directory that the environment of this process selects, as [`developer`] finds the one of a build. No
+/// engine runs in a process that starts a tool in place of its launcher.
 #[cfg(target_os = "macos")]
-pub(crate) async fn implicit_sdk(cx: &mut Cx<'_>, selected: &Path) -> Result<PathBuf, Failure> {
-    let default = selected.with_file_name("MacOSX.sdk");
-    let Some(os) = crate::sys::host::os_version() else {
-        return Ok(default);
-    };
-    let release = os
-        .match_indices('.')
-        .nth(1)
-        .and_then(|(at, _)| os.get(..at))
-        .unwrap_or(&os);
-    let name = format!("MacOSX{release}.sdk");
-    for path in [
-        default.as_path(),
-        Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"),
-    ] {
-        if let Some(settings) = cx.take(&path.join("SDKSettings.json")).await?
-            && sdk_version(&settings).as_deref() == Some(release)
-        {
-            return Ok(path.to_owned());
+pub(crate) fn selected() -> Option<PathBuf> {
+    if let Some(given) = std::env::var_os(DEVELOPER_DIR).filter(|given| !given.is_empty()) {
+        let given = PathBuf::from(given);
+        let bundled = given.join("Contents/Developer");
+        return Some(if bundled.is_dir() { bundled } else { given });
+    }
+    let default = || DEVELOPERS.map(PathBuf::from).into_iter().find(|dir| dir.is_dir());
+    std::fs::read_link(SELECTED).ok().or_else(default)
+}
+
+/// The SDK that a launcher gives its tool when `SDKROOT` names none: the one of the release of this macOS, from
+/// `developer` or else from the Command Line Tools, and else the default SDK of `developer`. The release comes from the
+/// file that the launcher reads, so the trace of the start holds it. `None` with no SDK in `developer`.
+#[cfg(target_os = "macos")]
+pub(crate) fn implicit_sdk(developer: &Path) -> Option<PathBuf> {
+    let system = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+    let (_, version) = system.split_once("<key>ProductVersion</key>")?;
+    let release: Vec<&str> = version.split(['<', '>']).nth(2)?.split('.').take(2).collect();
+    let release = release.join(".");
+    let default = (SDKS.iter().map(|dir| developer.join(dir).join("MacOSX.sdk"))).find(|sdk| sdk.is_dir())?;
+    let tools = Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+    for sdk in [default.as_path(), tools] {
+        let settings = std::fs::read(sdk.join("SDKSettings.json")).unwrap_or_default();
+        if sdk_version(&settings).as_ref() == Some(&release) {
+            return Some(sdk.to_owned());
         }
-        let named = path.with_file_name(&name);
-        if *cx.get::<PathKind>(&named).await? == Some(kind_value(EntryKind::Dir)) {
-            return Ok(named);
+        let named = sdk.with_file_name(format!("MacOSX{release}.sdk"));
+        if named.is_dir() {
+            return Some(named);
         }
     }
-    Ok(default)
+    Some(default)
 }
 
 /// The value of the key `Version` of the object of the SDK settings `settings`, when it is a string.

@@ -56,7 +56,8 @@ The timings cannot tell you how rustc used the value or how much time a change w
 ## Why does a build script run again on macOS?
 
 Run `sr why rebuild build-script-build`. Look for `missing process records` and a program or interpreter such as `/bin/sh`.
-macOS can hide inputs from a protected child process. So the script of a package in your workspace runs again in each build.
+macOS can hide inputs from a protected child process, such as a shell or the `git` of Apple. So the script of a package in your workspace runs again in each build.
+`cc`, `make` and the other developer tools of Apple hide no input.
 The script of a dependency keeps its result until one of its known inputs changes.
 
 ## Before the next build

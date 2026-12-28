@@ -1182,7 +1182,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5016",
         summary: "a native compiler or linker cannot start or prepare its inputs",
-        explanation: "A Mac build script needs the selected C or C++ compiler and SDK. A Mac link resolves immutable object paths before clang runs. A managed MSVC link uses stable temporary paths before LLD runs. Its arguments cannot be prepared, or the linker cannot start. The compiler reports the failed link. On each target, subrosa also gives stable object names to the archive of each incremental library after its compile, so that each store builds the same archive. When it cannot read that archive, the message names the package. subrosa publishes no result of that action. Check the compiler, linker, SDK, or input path named in the host error. Restore the missing tool or file.",
+        explanation: "On a Mac, subrosa starts the tool of the selected developer directory in place of its launcher in `/usr/bin`, such as `/usr/bin/cc`. A Mac link resolves immutable object paths before clang runs. A managed MSVC link uses stable temporary paths before LLD runs. Its arguments cannot be prepared, or the linker cannot start. The compiler reports the failed link. On each target, subrosa also gives stable object names to the archive of each incremental library after its compile, so that each store builds the same archive. When it cannot read that archive, the message names the package. subrosa publishes no result of that action. Check the compiler, linker, SDK, or input path named in the host error. Restore the missing tool or file.",
     },
     Code {
         code: "SR5017",

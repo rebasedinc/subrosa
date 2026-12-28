@@ -3938,112 +3938,41 @@ fn a_link_observes_its_linker_and_the_files_that_it_read() {
     assert_eq!((processes.len(), &*back), (0, &*first));
 }
 
-/// A package whose build script reports its Xcode tools and runs the optional probe.
-#[cfg(target_os = "macos")]
-const XCODE: &[(&str, &str)] = &[
-    ("subrosa.toml", "[package]\nname = \"tools\"\n"),
-    (
-        "build.rs",
-        r#"fn main() {
-    let var = |name: &str| std::env::var(name).unwrap_or_default();
-    let target = var("TARGET");
-    let [cc, cxx, ar] = ["CC", "CXX", "AR"].map(|tool| var(&format!("{tool}_{target}")));
-    assert_eq!(cc, var("HOST_CC"));
-    let name = |path: String| {
-        let path = std::path::Path::new(&path);
-        assert!(path.is_absolute() || path.as_os_str().is_empty());
-        path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-    };
-    println!("cargo::rustc-env=TOOLS={}|{}|{ar}|{}|{}", name(cc), name(cxx), var("CC"), var("SDKROOT"));
-    PROBE
-}"#,
-    ),
-    ("src/lib.rs", "pub const TOOLS: &str = env!(\"TOOLS\");\n"),
-];
-
-/// A Mac build script receives the selected Xcode tools and keeps its own compiler setting.
-/// The script compares its host and target drivers. The compiler supplies the implicit SDK when it runs.
-/// A change of the selected compiler reruns the script. A protected tool that drops the tracer also requires another run.
-/// The system supplies the archive tool path and the protected tool from the selected developer directory.
+/// Contract: a macOS build script that starts a program of the developer directory runs again when that program loads no
+/// tracer, and the reason names the program. `notarytool` refuses the tracer through library validation. Catches a
+/// result that hides what the program read. Oracle: `codesign -d` shows the flag, and the test names the program itself.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_macos_build_script_gets_the_tools_of_xcode() {
+fn a_macos_build_script_runs_again_after_a_developer_tool_with_no_record() {
     use events::Why;
-    let xcrun = |args: &[&str]| {
-        let output = Command::new("xcrun").args(args).output().unwrap();
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    let ar = xcrun(&["--find", "ar"]);
-    let developer = Command::new("xcode-select")
-        .arg("--print-path")
-        .output()
-        .unwrap()
-        .stdout;
-    let notarytool = Path::new(String::from_utf8(developer).unwrap().trim()).join("usr/bin/notarytool");
-    let script = |probe: &str| XCODE[1].1.replace("PROBE", probe);
-    let mut scratch = Scratch::new();
-    let tracked = script("");
-    let root = scratch.write("xcode", &[XCODE[0], ("build.rs", &tracked), XCODE[2]]);
+    let developer = Command::new("xcode-select").arg("--print-path").output().unwrap();
+    let notarytool = Path::new(String::from_utf8(developer.stdout).unwrap().trim()).join("usr/bin/notarytool");
+    let script = format!(
+        "fn main() {{\n    let tool = std::process::Command::new({notarytool:?}).arg(\"--version\").status();\n    \
+         assert!(tool.unwrap().success());\n}}\n"
+    );
+    let files = [
+        ("subrosa.toml", "[package]\nname = \"tools\"\n"),
+        ("build.rs", script.as_str()),
+        ("src/lib.rs", ""),
+    ];
+    let scratch = Scratch::new();
+    let root = scratch.write("tools", &files);
     scratch.plan(&root);
-    let tools = |scratch: &Scratch| {
-        let (build, _) = scratch.run(&root, Mode::Build);
-        let outcome = build.outcome.as_ref().unwrap();
-        let found = outcome.done().find(|done| done.run).unwrap().found.as_ref().unwrap();
-        assert_eq!(found.env[0].0, "TOOLS");
-        (
-            found.env[0].1.text.clone(),
-            reasons(&build).into_iter().map(|(_, why)| why).collect::<Vec<_>>(),
-        )
-    };
-    let (first, _) = tools(&scratch);
-    assert_eq!(first, format!("clang|clang++|{ar}||"));
-    let named = format!("|clang++|{ar}|/usr/bin/cc|");
-    assert_eq!(tools(&scratch), (first, vec![]));
-    // Adding CC replaces the Xcode default. The rebuild names that setting and the changed script output.
-    scratch.env.vars.insert("CC".to_owned(), "/usr/bin/cc".to_owned());
-    let cc = Why::Variable("CC".to_owned());
-    let tools_changed = Why::Variable("TOOLS".to_owned());
-    assert_eq!(tools(&scratch), (named.clone(), vec![cc, tools_changed]));
-    let probe =
-        format!("assert!(std::process::Command::new({notarytool:?}).arg(\"--version\").status().unwrap().success());");
-    fs::write(root.join("build.rs"), script(&probe)).unwrap();
-    assert_eq!(tools(&scratch).0, named);
+    scratch.run(&root, Mode::Build);
+    let (build, _) = scratch.run(&root, Mode::Build);
     let gap = Why::Impure(format!(
         "package `tools` has missing process records. `build_script_build` started `{}` in the developer directory. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes",
         notarytool.display(),
     ));
-    assert_eq!(tools(&scratch), (named, vec![gap]));
-}
-
-/// Contract: a declared tool variable supplied by subrosa retains its first-run value. The `cc` crate's target `CC`
-/// declaration is one example. So a build that keys the script again and changes no input of it takes the earlier
-/// result. Catches missing first-run values for declared Xcode tools, which rerun scripts after a cold build. Oracle:
-/// the reasons of the build after an edit of the library name only the edited file.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_declared_tool_of_xcode_keeps_the_value_of_the_first_run() {
-    use events::Why;
-    let scratch = Scratch::new();
-    let script = "fn main() {\n    println!(\"cargo::rerun-if-changed=build.rs\");\n    \
-                  println!(\"cargo::rerun-if-env-changed=CC_{}\", std::env::var(\"TARGET\").unwrap());\n}\n";
-    let files = [
-        ("subrosa.toml", "[package]\nname = \"declared\"\n"),
-        ("build.rs", script),
-        ("src/lib.rs", "pub fn f() {}\n"),
-    ];
-    let root = scratch.write("declared", &files);
-    scratch.plan(&root);
-    scratch.run(&root, Mode::Build);
-    fs::write(root.join("src/lib.rs"), "pub fn f() {}\n// edit\n").unwrap();
-    let (build, _) = scratch.run(&root, Mode::Build);
-    assert_eq!(reasons(&build), [("declared", Why::File("src/lib.rs".to_owned()))]);
+    assert_eq!(reasons(&build), [("build-script-build", gap)]);
 }
 
 /// Contract: a macOS build script gets the `DEVELOPER_DIR` of the user, as under Cargo. So the `xcrun` that it starts
-/// selects the developer directory whose tools and SDK subrosa gives it. Catches a script with no `DEVELOPER_DIR`,
-/// whose `xcrun` answers for the default developer directory while `SDKROOT` names the SDK of the directory of the
-/// user. Oracle: the test sets the variable to the path that `xcode-select --print-path` gives, and the script
-/// reports the value that it got. Declaring that value must not start a second run.
+/// selects the developer directory of the links of subrosa. Catches a script with no `DEVELOPER_DIR`, whose `xcrun`
+/// answers for the default developer directory. Catches a declared value that starts a second run, or that the record of
+/// the first run leaves out, so a build with an edited library runs the script again. Oracle: the test sets the variable
+/// to the path that `xcode-select --print-path` gives, and the script reports the value that it got.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_macos_build_script_gets_the_developer_directory_of_the_user() {
@@ -4072,6 +4001,12 @@ fn a_macos_build_script_gets_the_developer_directory_of_the_user() {
     assert_eq!(
         (found.env[0].0.as_str(), found.env[0].1.text.as_str()),
         ("DEVELOPER", selected.as_str())
+    );
+    fs::write(root.join("src/lib.rs"), "// edit\n").unwrap();
+    let (build, _) = scratch.run(&root, Mode::Build);
+    assert_eq!(
+        reasons(&build),
+        [("selected", events::Why::File("src/lib.rs".to_owned()))]
     );
 }
 

@@ -1555,10 +1555,8 @@ fn finished(
     let reused = match &run.outcome {
         Ok(outcome) => outcome.done().count().saturating_sub(ran),
         Err(_) => {
-            report.reused_failures
-                + (report.log.events.iter())
-                    .filter(|event| matches!(event.kind, Kind::End(End::Reused, _)))
-                    .count()
+            let reused = (report.log.events.iter()).filter(|event| matches!(event.kind, Kind::End(End::Reused, _)));
+            (report.reused_failures + reused.count()).saturating_sub(run.ahead)
         }
     };
     match format {

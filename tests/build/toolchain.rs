@@ -1393,20 +1393,32 @@ fn a_link_that_holds_two_standard_libraries_names_the_library_of_the_other_compi
     }
 }
 
+/// Whether `store` holds the result of an action that made a file whose name starts with `name`.
+fn recorded(store: &Path, name: &str) -> bool {
+    (fs::read_dir(store).into_iter().flatten().flatten())
+        .filter(|area| area.file_name().to_string_lossy().starts_with("results-v"))
+        .flat_map(|area| fs::read_dir(area.path()).into_iter().flatten().flatten())
+        .filter_map(|record| fs::read(record.path()).ok())
+        .any(|bytes| bytes.windows(name.len()).any(|at| at == name.as_bytes()))
+}
+
 /// Contract: the root pins a custom toolchain, by its release and by an archive for each host, and a lock domain
-/// selects it. A build of the program of the domain gets the archive of this host, and compiles the program with it. An
-/// unchanged build, an edit of the application, another profile of the command, and a second checkout get and compile
-/// nothing of the domain, which names its own profile. `sr lock`, an update, and a command that needs no file of the
-/// domain get nothing, also on a host with no archive. There, a build of the program is SR2001 before a compile. An
-/// archive with another SHA-256 or another release than the manifest is SR2004. The target set of the project does not
-/// bound the domain. An archive can have no Clippy, and a check of the program then takes the lints of `rustc` alone. A
-/// sanitizer of the command does not reach the program. A `[target]` entry selects the toolchain for its target with no
-/// domain. The list of the toolchains names it, and the removal of unused ones keeps it. Catches a download for a
-/// command that needs none, a result that only one checkout or one profile can take, an archive that the manifest does
-/// not name, a compile before a refusal, SR4005 for the target of a guest, a list that fails on an archive with the
-/// files of rustup, and a request to the dist for a channel with the name of the toolchain. Also catches SR2005 and
-/// SR2008 for a toolchain that has no Clippy and takes no sanitizer. Oracle: the release and the commit in the `rustc
-/// -vV` of the packed toolchain, the SHA-256 of the archive, the log of the origin, and the actions by hand.
+/// selects it. A build of the program of the domain gets the archive of this host, and compiles the program with it. A
+/// third-party crate of the application compiles while the archive downloads, and the summary of the build counts it
+/// one time, also when the application fails. An unchanged build, an edit of the application, another profile of the
+/// command, and a second checkout get and compile nothing of the domain, which names its own profile. `sr lock`, an
+/// update, and a command that needs no file of the domain get nothing, also on a host with no archive. There, a build
+/// of the program is SR2001 before a compile. An archive with another SHA-256 or another release than the manifest is
+/// SR2004. The target set of the project does not bound the domain. An archive can have no Clippy, and a check of the
+/// program then takes the lints of `rustc` alone. A sanitizer of the command does not reach the program. A `[target]`
+/// entry selects the toolchain for its target with no domain. The list of the toolchains names it, and the removal of
+/// unused ones keeps it. Catches a download for a command that needs none, a compile of a third-party crate that waits
+/// for the archive or that the summary counts as reused too, a result that only one checkout or one profile can take,
+/// an archive that the manifest does not name, a compile before a refusal, SR4005 for the target of a guest, a list
+/// that fails on an archive with the files of rustup, and a request to the dist for a channel with the name of the
+/// toolchain. Also catches SR2005 and SR2008 for a toolchain that has no Clippy and takes no sanitizer. Oracle: the
+/// release and the commit in the `rustc -vV` of the packed toolchain, the SHA-256 of the archive, the log of the
+/// origin, which holds the archive until the store has the result of the crate, and the actions by hand.
 #[test]
 fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     let (release, old) = super::old_rustc();
@@ -1431,7 +1443,18 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
         .unwrap();
     let hash = stored(tar.stdout.take().unwrap(), &archive).hex().digits(64).to_owned();
     assert!(tar.wait().unwrap().success());
-    let (url, log) = origin::origin(move |_| (200, Vec::new(), fs::read(&archive).unwrap()));
+    // The archive goes out only after the store holds the result of `leaf`. After two minutes with none, no archive does.
+    let results = scratch.0.join("store");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let (url, log) = origin::origin(move |_| {
+        while !recorded(&results, "libleaf-") {
+            if std::time::Instant::now() > deadline {
+                return (504, Vec::new(), Vec::new());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (200, Vec::new(), fs::read(&archive).unwrap())
+    });
     let domain = "[domains.guest]\nmembers = [\"guest\"]\ntoolchain = \"nightly-vm\"\nprofile = \"release\"\n";
     let root = |(release, target, sha256): (&str, &str, &str), selection: &str| {
         let own = format!(
@@ -1442,7 +1465,8 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
         scratch.root(&["util", "app", "guest"], &own);
     };
     let embedded = |guest: &str| {
-        let manifest = format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\nguest = {guest}\n");
+        let deps = format!("leaf = \"1\"\nutil = true\nguest = {guest}\n");
+        let manifest = format!("[package]\nname = \"app\"\n\n[deps]\n{deps}");
         scratch.write("app/subrosa.toml", &manifest);
     };
     let program = "static GUEST: &[u8] = include_bytes!(env!(\"CARGO_BIN_FILE_GUEST\"));\n\n\
@@ -1456,9 +1480,16 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
         "[package]\nname = \"guest\"\nedition = \"2021\"\n",
     );
     scratch.write("guest/src/main.rs", "fn main() {\n    println!(\"guest\");\n}\n");
+    scratch.write("registry/le/af/leaf", &super::sources::registry_line("leaf", "", '1'));
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    let leaf = super::sources::registry_tree("leaf", '1');
+    let manifest = "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n";
+    scratch.write(&format!("{leaf}/Cargo.toml"), manifest);
+    scratch.write(&format!("{leaf}/src/lib.rs"), "pub fn leaf() {}\n");
+    let index = format!("index={}", scratch.0.join("registry").display());
     // The exit code, the crate of each start, the requests, and the output.
     let run = |dir: &Path, args: &[&str]| {
-        let mut command = scratch.command(&[&["--format", "json"], args].concat());
+        let mut command = scratch.command(&[&["--format", "json", "--set", &index], args].concat());
         let output = command.current_dir(dir).output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let starts = super::compiled(&stdout);
@@ -1487,7 +1518,14 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
     let asked = [format!("/{host}.tar.gz 200")];
     passes(&["lock"], &[], &[]);
     passes(&["check", "-p", "util"], &["util"], &[]);
-    passes(&build, &["app", "guest", "util"], &asked);
+    // The build takes the result of `leaf` from the store, but its summary counts the compile beside the install.
+    scratch.write("app/src/main.rs", "fn main() {\n    1\n}\n");
+    let (code, started, requests, stdout) = run(&scratch.0, &build);
+    assert_eq!((code, &requests), (Some(1), &asked.to_vec()), "{stdout}");
+    assert_eq!(started, ["app", "guest", "util"], "{stdout}");
+    assert!(stdout.contains("\"compiled\":4,\"reused\":0"), "{stdout}");
+    scratch.write("app/src/main.rs", program);
+    passes(&build, &["app"], &[]);
     let bytes = fs::read(app(&scratch)).unwrap();
     for sysroot in [pinned::sysroot(), &old] {
         let library = format!("/rustc/{}", field(sysroot, "commit-hash: "));
@@ -1497,7 +1535,7 @@ fn a_lock_domain_gets_its_custom_toolchain_from_the_archive_of_the_host() {
         );
     }
     passes(&build, &[], &[]);
-    passes(&[&build[..], &["--release"]].concat(), &["app", "util"], &[]);
+    passes(&[&build[..], &["--release"]].concat(), &["app", "leaf", "util"], &[]);
     passes(&[&build[..], &["--sanitize", "address", "--plan"]].concat(), &[], &[]);
     let second = beside.join("second");
     for file in [

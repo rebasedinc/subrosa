@@ -393,6 +393,20 @@ pub(super) async fn toolchain(
     Ok(Some((located, set)))
 }
 
+/// Whether the store lacks the toolchain that subrosa installs for `selection`, so its first reader waits for the install.
+///
+/// # Errors
+///
+/// Those of [`Install`].
+pub(crate) async fn absent(cx: &mut Cx<'_>, selection: &Selection) -> Result<bool, Failure> {
+    let install = cx.prepare::<Install>(selection).await?;
+    let manifest = selection.pin.as_ref().map(|pin| pin.manifest);
+    Ok(match (&*install, cx.store()) {
+        (Some((Some(_), set)), Some(store)) => !held(&Store::new(store.to_path_buf()), (None, manifest, set)).is_dir(),
+        _ => false,
+    })
+}
+
 /// SR2001 for a component that the channel manifest of the toolchain `name` lacks for `target`, or SR2003 for a
 /// standard library that it lacks.
 pub(super) fn lacks(name: &str, component: &str, target: &str) -> Diagnostic {

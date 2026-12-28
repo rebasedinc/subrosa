@@ -29,7 +29,7 @@ pub(crate) use facts::{ArtifactName, beside, probed, refused};
 pub use facts::{Facts, Library, Sanitizer, Target};
 #[cfg(feature = "editor")]
 pub(crate) use install::no_dist;
-pub(crate) use install::{Install, Release, Requested, Sysroot, Unpublished, held, held_by, host, keep};
+pub(crate) use install::{Install, Release, Requested, Sysroot, Unpublished, absent, held, held_by, host, keep};
 pub use lower::{Arg, Found, Lowering, Mode, Part, Sink, Symbol};
 
 use crate::{

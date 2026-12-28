@@ -23,8 +23,8 @@ pub(crate) use docs::collisions;
 pub(crate) use fetch::{Fetched, Locked, acquire, locked};
 pub use profile::Codegen;
 pub(crate) use units::link_name;
+pub(crate) use units::{Ahead, DomainFeatures, FeatureNames, KeptIds, Lto, Plan, doctests};
 pub use units::{Cause, Docs, Input, Kept, Listed, Place, ReplacedTest, Request, Role, Unit, Units};
-pub(crate) use units::{DomainFeatures, FeatureNames, KeptIds, Lto, Plan, doctests};
 
 /// Each node after its dependencies, or the nodes of a cycle in path order.
 pub(crate) fn dependency_order<E>(inputs: &[Vec<E>], target: impl Fn(&E) -> usize) -> Result<Vec<usize>, Vec<usize>> {

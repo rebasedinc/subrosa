@@ -19,6 +19,8 @@ pub struct Build {
     pub placed: Option<crate::engine::Value<Vec<crate::exec::Placed>>>,
     /// What this run did. A warm no-op ran nothing, and its diagnostics come from the records of their actions.
     pub report: crate::exec::Report,
+    /// How many actions of the report ran beside the install of a compiler. The build took their results from the store.
+    pub ahead: usize,
     /// Reports SR4004 for ignored `RUSTFLAGS`, SR5006 for unwritten event logs, and SR5012 for inputs changed during
     /// actions. Reports SR1018 for Cargo test layouts and SR5015 for files under `tests/` that no compile reads. Reports
     /// SR5053 for each final file that two crates give.

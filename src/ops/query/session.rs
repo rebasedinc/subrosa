@@ -296,6 +296,19 @@ impl Session {
         if plan.tool.is_some() {
             project::config::no_manifest_keys(request.set, "a tool builds with the keys of its own package")?;
         }
+        // A plan that waits for the compiler of a context starts this build beside the install.
+        let ahead = crate::plan::Request {
+            docs: None,
+            deps: true,
+            ..plan.clone()
+        };
+        let report = crate::exec::Report {
+            jobs: self.jobs.unwrap_or_else(|| runtime.tokens().count()),
+            budget: Some(self.budget),
+            ..Default::default()
+        };
+        let key = (root.clone(), ahead, (mode, store.clone()));
+        self.engine.lend(crate::plan::Ahead(Some((key, report))));
         let mut with_fixtures = None;
         // The root `[test]` configures each run of `sr test`. A campaign of `sr fuzz` takes
         // none of it, because its budget bounds it.
@@ -906,6 +919,7 @@ impl Session {
                 .into_iter()
                 .collect(),
             report: report.ordered(),
+            ahead: 0,
             stale: None,
             handed: false,
             selection: None,
@@ -949,7 +963,9 @@ impl Session {
         // The lint severity and the lowering of the plan have this one key.
         let lowered = (root.clone(), plan.clone(), mode);
         // The plan gives its errors here. A warm no-op does not decode it.
-        self.engine.encoded::<crate::plan::Plan>(runtime, &key).await?;
+        let planned = self.engine.encoded::<crate::plan::Plan>(runtime, &key).await;
+        let ahead = self.engine.reclaim::<crate::plan::Ahead>().and_then(|ahead| ahead.0);
+        planned?;
         let ignored = self.judged(runtime, request, root, (plan, tests.is_some())).await?;
         let severity = self.engine.get::<crate::exec::Severity>(runtime, &lowered).await?;
         let testing = tests.as_ref().is_some_and(|tests| !tests.no_run);
@@ -979,7 +995,17 @@ impl Session {
         // The evictor of the command frees room in the store beside the build and its runs.
         let room = Arc::new(crate::exec::Room::default());
         let (offer, mut taken) = rt::channel();
+        // What ran beside the install of a compiler ran in this command, although the store gives it to this build. A
+        // unit that failed there runs again here. Each warning of a unit comes again with the unit, but a command tells
+        // SR5078 one time.
+        let mut ahead = ahead.map(|(_, report)| report).unwrap_or_default();
+        ahead.warnings.retain(|warning| warning.code == "SR5078");
+        let early = (ahead.ran + ahead.reused_failures).saturating_sub(ahead.failed.len());
         self.engine.lend(crate::exec::Report {
+            ran: early,
+            remote: ahead.remote,
+            asked: ahead.asked,
+            warnings: ahead.warnings,
             offer: matches!(self.worker, Worker::Offered).then_some(offer),
             fail_fast,
             feed,
@@ -1177,6 +1203,7 @@ impl Session {
             outcome,
             placed,
             report: report.ordered(),
+            ahead: early,
             warnings,
             stale,
             handed: self.handed,

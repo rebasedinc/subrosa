@@ -4,6 +4,7 @@
 use std::{
     borrow::Cow,
     collections::hash_map,
+    convert::Infallible,
     fmt, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,6 +15,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::{self, B3, Hashing},
     engine::{Cx, Failure, Query, Value, inputs::FileDigest, resource},
+    exec::{Built, Report},
     format::{
         cfg::{Class as CfgClass, Condition, class, setting},
         semver::Version,
@@ -26,11 +28,11 @@ use crate::{
     project::{
         Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, Edition, Entry, Load, NamedCompiler, Outline, Package,
         Profile, ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY, Target as DepTarget,
-        ambiguous, display, inside, registry, undeclared, unreplaced,
+        ambiguous, config::Settings, display, inside, registry, undeclared, unreplaced,
     },
     resolve::{self, Bound, Owner, Solved},
-    source::{Acquired, Tree, Trees},
-    sys::fs::slashed,
+    source::{Acquired, CargoHome, Origins, Tree, Trees},
+    sys::{fs::slashed, rt},
     toolchain::{self, Facts, Mode, Sanitizer, Selection},
 };
 
@@ -973,6 +975,51 @@ impl Query for FeatureNames {
     }
 }
 
+/// The build that an operation starts while its plan waits for the compiler of a context ([`beside`]): its key, a
+/// request of third-party units ([`Request::deps`]), and its report. `None` while that build runs.
+#[derive(Debug)]
+pub(crate) struct Ahead(pub(crate) Option<(<Built as Query>::Key, Report)>);
+
+/// Marks the engine of the build of [`Ahead`], whose plan leaves out each crate of a compiler that the store lacks.
+#[derive(Debug)]
+struct Partial;
+
+/// The platform of `selection`, the compiler of a context. While the store lacks that compiler, the build of [`Ahead`]
+/// runs beside its install, in an engine and a store operation of its own. The end of the install ends the build. The
+/// whole plan then takes each result from the store.
+async fn beside(cx: &mut Cx<'_>, selection: &Selection) -> Result<toolchain::Platform, Failure> {
+    let waits = cx.lent::<Ahead>().is_some_and(|ahead| ahead.0.is_some()) && toolchain::absent(cx, selection).await?;
+    let ahead = (cx.lent::<Ahead>().filter(|_| waits)).and_then(|ahead| ahead.0.take());
+    let Some((key, report)) = ahead else {
+        return toolchain::platform(cx, selection.clone(), (None, None)).await;
+    };
+    let (runtime, mut engine) = (cx.runtime(), cx.apart());
+    if let Some(settings) = cx.lent::<Settings>() {
+        engine.lend(settings.clone());
+    }
+    if let Some(origins) = cx.lent::<Origins>() {
+        engine.lend(origins.clone());
+    }
+    if let Some(home) = cx.lent::<CargoHome>() {
+        engine.lend(home.clone());
+    }
+    // A lock that this build repairs stays in memory.
+    engine.lend(resolve::UpdateEdits::default());
+    engine.lend(Partial);
+    engine.lend(report);
+    let build = rt::boxed(|| async {
+        // The build of the whole plan compiles a unit that fails here again, and reports it.
+        drop(engine.get::<Built>(runtime, &key).await);
+        std::future::pending::<Infallible>().await
+    });
+    let install = toolchain::platform(cx, selection.clone(), (None, None));
+    let Err(platform) = rt::until(install, build).await;
+    if let Some(ahead) = cx.lent::<Ahead>() {
+        ahead.0 = Some((key, engine.reclaim().unwrap_or_default()));
+    }
+    platform
+}
+
 /// The unit graph of a request.
 #[derive(Debug)]
 pub(crate) struct Plan;
@@ -1564,6 +1611,8 @@ struct Walk {
     /// The domain whose sets the walk gives ([`DomainFeatures`]). Such a walk loads no other compiler
     /// ([`Outline::apart`]).
     within: Option<usize>,
+    /// Whether the plan leaves out each crate of a compiler that the store lacks ([`Partial`]).
+    partial: bool,
     /// For an installed program, the place of its package and the directory of the workspace that gives its profiles
     /// ([`ProgramProfile`]).
     program: Option<(Place, PathBuf)>,
@@ -1694,6 +1743,7 @@ impl Walk {
             compilers: [(0, compiler)].into_iter().collect(),
             msrv: msrv.cloned(),
             within: None,
+            partial: cx.lent::<Partial>().is_some(),
             program: None,
             facts: Vec::new(),
             requested: Target::REQUESTED,
@@ -1768,7 +1818,7 @@ impl Walk {
             return Ok(Target::REQUESTED.host);
         }
         let selection = (*named).as_ref().unwrap_or_else(|| &self.compilers[&0].selection);
-        let platform = toolchain::platform(cx, selection.clone(), (None, None)).await?;
+        let platform = beside(cx, selection).await?;
         let identity = platform.toolchain.identity.digest();
         let known = (self.compilers.values()).find(|known| known.identity == identity && known.profile == profile);
         let host = known.map_or(self.facts.len(), |known| known.host);
@@ -1782,6 +1832,17 @@ impl Walk {
         let compiler = Compiler::of(selection, (profile, cfgs), &platform.toolchain, host);
         self.compilers.insert(context, compiler);
         Ok(host)
+    }
+
+    /// Whether the plan leaves out the crates of `context`, because the store lacks their compiler ([`Partial`]).
+    async fn leaves(&self, cx: &mut Cx<'_>, context: usize) -> Result<bool, Failure> {
+        if !self.partial {
+            return Ok(false);
+        }
+        match &*cx.get::<NamedCompiler>(&(self.root.clone(), context)).await? {
+            Some(selection) => toolchain::absent(cx, selection).await,
+            None => Ok(false),
+        }
     }
 
     /// Gives the compiler of the request the cfgs of the profile `name` of `profiles`.
@@ -2088,6 +2149,11 @@ impl Walk {
             if self.msrv.is_some() {
                 let (context, _) = self.machine(&*cx.get::<Load>(&self.root).await?, domain, self.requested);
                 self.compilers.insert(context, self.compilers[&0].clone());
+            } else if self.partial {
+                let (context, _) = self.machine(&*cx.get::<Load>(&self.root).await?, domain, self.requested);
+                if self.leaves(cx, context).await? {
+                    continue;
+                }
             }
             let requested = self.on(cx, domain, self.requested).await?;
             // The plan of `sr test` checks each test that a `ui` crate replaces, and holds no test harness of a crate
@@ -3060,7 +3126,7 @@ impl Walk {
 
     /// Selects artifact crates and records their edges in the context that the entry names, for the compiler of the
     /// package that gives them. None for a file of another compiler in the walk of the sets of a domain: the sets need
-    /// no such file, and it would install that compiler.
+    /// no such file, and it would install that compiler. None too for a file that the plan leaves out ([`Walk::leaves`]).
     async fn files(
         &mut self,
         cx: &mut Cx<'_>,
@@ -3096,7 +3162,7 @@ impl Walk {
             Some(triple) => (outline.context(domain, &triple), triple),
             None => self.machine(&outline, domain, like),
         };
-        if self.within.is_some_and(|within| outline.apart(within, context)) {
+        if self.within.is_some_and(|within| outline.apart(within, context)) || self.leaves(cx, context).await? {
             return Ok(None);
         }
         let target = self.at(cx, domain, (context, like.role, triple)).await?;

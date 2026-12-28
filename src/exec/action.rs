@@ -40,7 +40,7 @@ use crate::{
         BitSet, Id, Interner, Names,
         hash::{FastMap, FastSet},
     },
-    plan::{Input, Unit, Units},
+    plan::{Artifact, Input, Unit, Units},
     project::{CrateKind, Root},
     store::{self, Look, Observed, Operation, PathSet, Purity, Recorded, Sealed, Slot, Store},
     sys::{
@@ -1674,7 +1674,7 @@ impl Exec<'_> {
             key.external_package(&crate::sys::fs::normal(&self.root.join(dir)));
         }
         if let Some(backend) = self.observed_backend(&names, index) {
-            let mut env = self.started(true);
+            let mut env = self.started(true, true);
             self.loader(index, &mut env);
             key.backend_host(crate::sys::fs::boot().unwrap_or_default(), &env, &backend.library);
         }
@@ -2130,11 +2130,17 @@ impl Exec<'_> {
     }
 
     /// The variables of the host and of the root `[env]` that the process of an action starts with. A compile also gets
-    /// the commit of `HEAD` ([`Exec::revisions`]).
-    fn started(&self, compile: bool) -> Vec<(OsString, OsString)> {
+    /// the commit of `HEAD` ([`Exec::revisions`]). A script gets the variables that keep the time out of its archives and
+    /// of its C code, unless `[env]` or the shell sets them. The date is the first one that a ZIP archive can hold. The
+    /// script of a member gets no date, because it can show the time of the build to the users of the program.
+    fn started(&self, compile: bool, member: bool) -> Vec<(OsString, OsString)> {
+        const TIMES: [(&str, &str); 2] = [("ZERO_AR_DATE", "1"), ("SOURCE_DATE_EPOCH", "315532800")];
+        let times = if compile { 0 } else { 2 - usize::from(member) };
+        let times = TIMES[..times].iter().map(|&(name, value)| (name.into(), value.into()));
         let revisions = (self.revisions.iter().filter(|_| compile))
             .filter_map(|(name, value)| Some((OsString::from(name), value.clone()?)));
-        (self.host.iter().chain(&self.entries).cloned())
+        times
+            .chain(self.host.iter().chain(&self.entries).cloned())
             .chain(revisions)
             .collect()
     }
@@ -2900,7 +2906,8 @@ impl Exec<'_> {
             None if debug_output => out.strip_prefix(&self.root).unwrap_or(&out),
             None => &out,
         };
-        let mut resolved = self.resolved((&names, unit), (compiler_out, slot), self.started(!run));
+        let started = self.started(!run, self.units.units[unit].member());
+        let mut resolved = self.resolved((&names, unit), (compiler_out, slot), started);
         match miss.copy.is_some() {
             true => (self.lowering).lower_copy(self.units, &names, index, &mut resolved),
             false => self
@@ -2956,6 +2963,18 @@ impl Exec<'_> {
         }
         if run && let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
             *path = super::materialize::search(self.compiler(unit).tools(), path);
+        }
+        // The debug data of C code names no output directory, because each run gets another one. A compiler takes the last
+        // prefix that matches, so these prefixes come after that of the store.
+        if run && let Some((_, remap)) = env.iter_mut().find(|(name, _)| name == "CARGO_TRIM_PATHS_REMAP") {
+            let needs = self.lowering.needs(self.units, index).into_iter();
+            let runs = needs.filter(|need| need.artifact == Artifact::Run);
+            let dirs = runs.filter_map(|need| self.dir(need.action as usize));
+            for dir in dirs.chain([&*miss.dir]) {
+                remap.push(if cfg!(windows) { ";" } else { ":" });
+                remap.push(self.store.path(dir).join(""));
+                remap.push("=");
+            }
         }
         env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
         self.loader(index, &mut env);
@@ -3317,7 +3336,7 @@ impl Exec<'_> {
         let out = self.store.path(&miss.dir);
         let names = self.names.read();
         let unit = self.lowering.unit(index).0;
-        let mut resolved = self.resolved((&names, unit), (&out, None), self.started(true));
+        let mut resolved = self.resolved((&names, unit), (&out, None), self.started(true, true));
         self.lowering.lower(self.units, &names, index, &mut resolved);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut resolved);
         let Resolved {

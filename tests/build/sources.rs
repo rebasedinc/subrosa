@@ -1411,6 +1411,130 @@ fn bundle(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// Contract (Linux and macOS): a build script and a procedural macro walk a `HashMap` in one order, in each run and on
+/// each host. So a change that leaves their output as it was compiles no crate that uses it. Two packages, and two threads
+/// of one script, still get different keys, because code makes the names of its temporary files from them, as the crate
+/// `cc` does with 10 attempts. On Linux, a script with the static C runtime runs under the supervisor and gets the same.
+/// No macro has that runtime, so that project has a plain macro. Catches an order that each run takes from the host:
+/// equal inputs then give another program in each store, and each edit compiles every dependent again. Also catches equal
+/// keys in 12 threads, which then make one file. Oracle: the text of a build in an empty store, and the two units that the
+/// edits change, by hand: the run of the script of `util`, and `util` with the new comment.
+#[cfg(unix)]
+#[test]
+fn a_script_and_a_macro_walk_a_hash_map_in_one_order() {
+    let order = "let order = (0..64).collect::<std::collections::HashSet<u32>>();\n    \
+                 let order = order.iter().map(u32::to_string).collect::<Vec<_>>().join(\" \");";
+    let script = format!(
+        r##"use std::hash::{{BuildHasher, Hasher, RandomState}};
+fn main() {{
+    println!("cargo::rerun-if-changed=input");
+    {order}
+    let name = || RandomState::new().build_hasher().finish();
+    std::fs::write(std::env::var("OUT_DIR").unwrap() + "/order", format!("{{order}} {{}}", name())).unwrap();
+    let threads: Vec<_> = (0..12).map(|_| std::thread::spawn(name)).collect();
+    let names = threads.into_iter().map(|thread| thread.join().unwrap());
+    assert_eq!(names.collect::<std::collections::BTreeSet<u64>>().len(), 12);
+}}
+"##
+    );
+    let expands = format!(
+        "#[proc_macro]\npub fn order(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{\n    {order}\n    \
+         proc_macro::TokenTree::from(proc_macro::Literal::string(&order)).into()\n}}\n"
+    );
+    let plain = "#[macro_export]\nmacro_rules! order {\n    () => {\n        \"\"\n    };\n}\n";
+    let runtime = "\n[target.\"cfg(all())\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
+    let library = "pub const SCRIPT: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/order\"));\n\
+                   pub const MACRO: &str = mac::order!();\n";
+    let program = "const SCRIPT: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/order\"));\nfn main() {\n    \
+                   assert_ne!(SCRIPT, util::SCRIPT);\n    println!(\"{} {} {SCRIPT}\", util::SCRIPT, util::MACRO);\n}\n";
+    for (flags, kind, source) in [
+        ("", "\n[crates.mac]\nkind = \"proc-macro\"\n", &*expands),
+        (runtime, "", plain),
+    ]
+    .into_iter()
+    .take(if cfg!(target_os = "linux") { 2 } else { 1 })
+    {
+        let scratch = Scratch::new("map-order");
+        scratch.root(&["util", "mac", "app"], flags);
+        scratch.repeatable();
+        scratch.write("mac/subrosa.toml", &format!("[package]\nname = \"mac\"\n{kind}"));
+        scratch.write("mac/src/lib.rs", source);
+        scratch.write(
+            "util/subrosa.toml",
+            "[package]\nname = \"util\"\n\n[deps]\nmac = true\n",
+        );
+        scratch.write("util/src/lib.rs", library);
+        scratch.write("app/src/main.rs", program);
+        for package in ["util", "app"] {
+            scratch.write(&format!("{package}/build.rs"), &script);
+            scratch.write(&format!("{package}/input"), "one");
+        }
+        let first = scratch.sr(&["run", "-p", "app"]);
+        let other = scratch.sr_in("other", &["run", "-p", "app"]);
+        assert_eq!(other, (Some(0), String::from_utf8(first.stdout).unwrap()));
+        scratch.write("util/input", "two");
+        scratch.write("util/src/lib.rs", &format!("{library}// A comment.\n"));
+        let edited = scratch.sr(&["build", "-p", "app"]);
+        assert_eq!(summary(&edited), "profile=dev · 2 compiled, 5 reused\n");
+    }
+}
+
+/// Contract (Linux and macOS): each run of a script gives the same object of C code with debug data, also when the script
+/// generates the code, and when the code includes a header that the script of a dependency wrote. Catches an object that
+/// names the output directory of a run: each run gets a new one, so no second run gives equal bytes. The script gives the
+/// compiler the prefixes that the crate `cc` takes from `CARGO_TRIM_PATHS_REMAP`. Oracle: a second run of each script in
+/// one store, and the object of an empty store after an edit of `low` that keeps its header.
+#[cfg(unix)]
+#[test]
+fn c_code_has_the_same_debug_data_in_each_run() {
+    let scratch = Scratch::new("debug-data");
+    scratch.root(&["low", "high"], "");
+    scratch.repeatable();
+    let low = |further: &str| {
+        let script = format!(
+            "fn main() {{\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             let header = \"static int low(int x) {{ return x + 1; }}\\n\";\n    \
+             std::fs::write(format!(\"{{out}}/low.h\"), header).unwrap();\n    \
+             println!(\"cargo::metadata=include={{out}}\");\n{further}}}\n"
+        );
+        scratch.write("low/build.rs", &script);
+    };
+    low("");
+    scratch.write("low/subrosa.toml", "[package]\nname = \"low\"\nlinks = \"low\"\n");
+    scratch.write("low/src/lib.rs", "");
+    scratch.write(
+        "high/subrosa.toml",
+        "[package]\nname = \"high\"\n\n[deps]\nlow = true\n",
+    );
+    scratch.write(
+        "high/build.rs",
+        r##"fn main() {
+    let read = |name| std::env::var(name).unwrap();
+    let out = read("OUT_DIR");
+    let source = format!("{out}/high.c");
+    std::fs::write(&source, "#include <low.h>\nint high(int x) { return low(x); }\n").unwrap();
+    let remap = read("CARGO_TRIM_PATHS_REMAP");
+    let prefixes = remap.split(':').map(|pair| format!("-fdebug-prefix-map={pair}"));
+    let mut cc = std::process::Command::new("cc");
+    cc.args(prefixes).args(["-g", "-c", &source, "-o", &format!("{out}/high.o")]);
+    assert!(cc.args(["-I", &read("DEP_LOW_INCLUDE")]).status().unwrap().success());
+}
+"##,
+    );
+    scratch.write(
+        "high/src/main.rs",
+        "fn main() {\n    let object = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/high.o\"));\n    \
+         print!(\"{}\", object.escape_ascii());\n}\n",
+    );
+    let first = scratch.sr(&["run", "-p", "high"]);
+    let object = String::from_utf8(first.stdout).unwrap();
+    assert!(object.contains("low.h"), "{}", String::from_utf8_lossy(&first.stderr));
+    let verified = scratch.sr(&["build", "-p", "high", "--verify-reuse"]);
+    assert!(verified.status.success(), "{verified:?}");
+    low("    println!(\"cargo::rerun-if-changed=build.rs\");\n");
+    assert_eq!(scratch.sr_in("other", &["run", "-p", "high"]), (Some(0), object));
+}
+
 /// Contract (from an index): registry packages consume artifacts from other packages. Schema-3 index
 /// lines and `Cargo.toml` declare the need. `mid`'s build script runs build-dependency binary `tool`, declared with
 /// `artifact = "bin"`. It builds for the host and links no library. The script reads Cargo names:

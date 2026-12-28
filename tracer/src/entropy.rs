@@ -18,6 +18,13 @@
 //!   keeps and that a failure prints. It is a test value, not a secret.
 //!
 //! A test of subrosa proves each served byte equal to the output of rscrypto.
+//!
+//! An image of a build gets no key. On Linux and macOS, it gives std the keys of its hash maps itself (`keys`): a hash of
+//! its package and its token, then the number of the request. So a script or a macro that walks a `HashMap` gives equal
+//! bytes in each run and on each host. No two threads, images, or packages get the same keys, because code also makes the
+//! names of its temporary files from them, such as the crate `cc`. A proc macro always gets the number 0, so no thread of
+//! rustc and no other macro changes its order. Each other request gets the entropy of the host, because a package can
+//! make a secret from it. Windows has one function for both, so it fixes neither.
 
 use super::blake3::{CHUNK_END, CHUNK_START, KEYED_HASH, ROOT, block_words, compress, compress_cv};
 use core::{

@@ -7086,7 +7086,8 @@ fn each_form_of_a_windows_name_gives_one_name() {
 /// clock and whether it requested system entropy, and a socket of the internet has its event `I` also when it connects
 /// nothing. Each case of a libtest binary runs alone with `--exact`, as `sr test` runs it, under the tracer of
 /// the store, through the start of each action. `clock` reads `SystemTime`, `instant` reads only `Instant`, `map` makes
-/// a `HashMap`, whose seeds std requests, `device` reads `/dev/urandom` (Unix), `other` reads the clock as a subrosa of
+/// a `HashMap`, whose seeds std requests and a run with no seed takes from the system on Windows alone
+/// (`tracer/src/entropy.rs`), `device` reads `/dev/urandom` (Unix), `other` reads the clock as a subrosa of
 /// another version (Unix), `boot` reads the ID of this boot and `uuid` a UUID that the kernel draws for each read
 /// (Linux), `socket` binds a UDP socket and connects nothing, so its record has the event `I` and no other socket
 /// event, and `empty` does nothing, so libtest, std, and the C library request nothing of their own. Catches a hook
@@ -7132,7 +7133,7 @@ fn a_test_record_marks_the_realtime_clock_entropy_and_each_socket() {
     let mut expected = vec![
         ("clock", true, false, BTreeSet::new()),
         ("instant", false, false, BTreeSet::new()),
-        ("map", false, true, BTreeSet::new()),
+        ("map", false, cfg!(windows), BTreeSet::new()),
         ("socket", false, false, socket),
         ("empty", false, false, BTreeSet::new()),
     ];

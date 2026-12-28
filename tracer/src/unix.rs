@@ -338,6 +338,8 @@ struct State {
     entropy: Text<96>,
     /// The stream of the entropy of the image, or none: the image serves no request.
     stream: Option<entropy::Stream>,
+    /// The hash of the package that the image builds ([`keys`]).
+    package: u64,
     pid: c_int,
 }
 
@@ -358,6 +360,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     confined: Text::new(),
     entropy: Text::new(),
     stream: None,
+    package: 0,
     pid: 0,
 }));
 
@@ -785,6 +788,8 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
     unsafe {
         real::realpath(c"/".as_ptr(), Text::<PATH>::new().buffer().as_mut_ptr().cast())
     };
+    let package = |entry: &&[u8]| entry.starts_with(b"CARGO_PKG_NAME=") || entry.starts_with(b"CARGO_PKG_VERSION=");
+    state.package = strings(env).filter(package).fold(0, hash);
     // SAFETY: `getpid` has no precondition.
     state.pid = unsafe { getpid() };
     if !begin(state) {
@@ -5236,6 +5241,28 @@ fn draw(out: *mut u8, len: usize) -> bool {
     entropy::serve(state.stream.as_ref(), out)
 }
 
+/// `hash` with the bytes of `text` (FNV-1a).
+fn hash(hash: u64, text: &[u8]) -> u64 {
+    text.iter().fold(hash ^ 0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Writes the keys of the hash maps of std into the `len` bytes at `buffer`, for a call that returns to `at`
+/// (`entropy.rs`). Returns `false`, and writes nothing, for another count of bytes, in a test run, which serves each
+/// request from its stream, and in a process that is not the image.
+fn keys(buffer: *mut c_void, len: usize, at: usize) -> bool {
+    static REQUESTS: AtomicU64 = AtomicU64::new(1);
+    let Some(state) = tracing().filter(|state| len == 16 && state.stream.is_none() && own(state)) else {
+        return false;
+    };
+    let request = if late(at) { 0 } else { REQUESTS.fetch_add(1, Relaxed) };
+    let keys = [hash(state.package, state.token.as_bytes()), request];
+    // SAFETY: the caller of the request owns these writable bytes, 16 as in the two keys.
+    unsafe { ptr::copy_nonoverlapping(keys.as_ptr().cast(), buffer, len) };
+    true
+}
+
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn clock_gettime(clock: c_int, time: *mut c_void) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -5345,12 +5372,19 @@ unsafe extern "C" fn clock_gettime_nsec_np(clock: c_int) -> u64 {
     unsafe { call(&NEXT, c"clock_gettime_nsec_np", 0, |next: Nanoseconds| next(clock)) }
 }
 
-/// `CCRandomGenerateBytes` of CommonCrypto: std takes the seeds of each `HashMap` and each other request for entropy
-/// from it.
+asking!(
+    /// `CCRandomGenerateBytes` of CommonCrypto: std takes the seeds of each `HashMap` and each other request for entropy
+    /// from it. The crates that make a secret call `getentropy`.
+    #[cfg(target_os = "macos")]
+    random_hook => random_at, "rdx", "x2"
+);
+
 #[cfg(target_os = "macos")]
-#[expect(non_snake_case, reason = "the name of the C function")]
-unsafe extern "C" fn CCRandomGenerateBytes(buffer: *mut c_void, len: usize) -> c_int {
+unsafe extern "C" fn random_at(buffer: *mut c_void, len: usize, at: usize) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if keys(buffer, len, at) {
+        return 0;
+    }
     // SAFETY: the type is that of `CCRandomGenerateBytes`, and the caller keeps its contract.
     let status = unsafe { call(&NEXT, c"CCRandomGenerateBytes", -1, |next: Fill| next(buffer, len)) };
     // `kCCSuccess`.
@@ -5852,8 +5886,8 @@ mod glibc {
 
     use super::{
         AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, accessed, call,
-        changed, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, real::Open,
-        record, removed, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags,
+        changed, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, keys, made, mode,
+        real::Open, record, removed, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags,
         stat_relative, stat_result, tracing,
     };
 
@@ -6331,10 +6365,19 @@ mod glibc {
         }
     }
 
-    /// `getrandom` of glibc 2.25: std takes the seeds of each `HashMap` and each other request for entropy from it.
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn getrandom(buffer: *mut c_void, len: usize, flags: c_uint) -> isize {
+    asking!(
+        /// `getrandom` of glibc 2.25: std takes the seeds of each `HashMap` and each other request for entropy from it.
+        /// Only the first asks for bytes that need no secret (`GRND_INSECURE`).
+        #[unsafe(no_mangle)]
+        getrandom => getrandom_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn getrandom_at(buffer: *mut c_void, len: usize, flags: c_uint, at: usize) -> isize {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        const GRND_INSECURE: c_uint = 4;
+        if flags == GRND_INSECURE && keys(buffer, len, at) {
+            return 16;
+        }
         // SAFETY: the type is that of `getrandom`, and the caller keeps its contract.
         let got = unsafe { call(&NEXT, c"getrandom", -1, |next: Getrandom| next(buffer, len, flags)) };
         if let Ok(got) = usize::try_from(got) {
@@ -6701,7 +6744,8 @@ mod interpose {
         execve, execv, execvp, posix_spawn, posix_spawnp, posix_spawn_file_actions_addchdir_np, system, popen, _exit,
         _Exit,
         clock_gettime, clock_gettime_nsec_np, gettimeofday, time, timespec_get,
-        getentropy, arc4random, arc4random_buf, arc4random_uniform, CCRandomGenerateBytes, CCRandomCopyBytes,
+        getentropy, arc4random, arc4random_buf, arc4random_uniform, random_hook = "CCRandomGenerateBytes",
+        CCRandomCopyBytes,
         getaddrinfo, socket, bind, listen, connect, accept, close, sendto, sendmsg,
         connect_nocancel = "connect$NOCANCEL", accept_nocancel = "accept$NOCANCEL",
         close_nocancel = "close$NOCANCEL", sendto_nocancel = "sendto$NOCANCEL",

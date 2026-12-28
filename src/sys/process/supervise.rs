@@ -23,8 +23,10 @@
 //! run keeps no result.
 
 use std::{
+    env,
     ffi::{CString, OsStr, OsString},
     fs::{self, File},
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, BufWriter, Read, Write},
     mem::zeroed,
     os::{
@@ -338,6 +340,8 @@ fn supervise(args: &[OsString]) -> ExitCode {
     record.push(token);
     let (skips, sources) = (Skips::read(skip), prefixes(source.as_bytes()));
     let stream = stream(seed, token);
+    let mut image = DefaultHasher::new();
+    (["CARGO_PKG_NAME", "CARGO_PKG_VERSION"].map(env::var_os), token).hash(&mut image);
     let mut command = Command::new(program);
     command.arg0(name).args(rest);
     let first = [b"H".as_slice(), token.as_bytes(), b"\0", program.as_bytes(), b"\0"].concat();
@@ -382,6 +386,7 @@ fn supervise(args: &[OsString]) -> ExitCode {
                     unsampled: false,
                     entropy: stream.is_none(),
                     stream,
+                    keys: [image.finish(), 0],
                     seized: FastSet::default(),
                 };
                 run_server(record, &started, report)
@@ -751,6 +756,9 @@ struct Record {
     /// The stream of the entropy of a test run, which each process of the subtree takes in the order of its calls. None
     /// for each other run.
     stream: Option<rscrypto::Blake3XofReader>,
+    /// The last keys that a run of a build gave to the hash maps of std (`tracer/src/entropy.rs`): the hash of its
+    /// package and its token, and the number of the request.
+    keys: [u64; 2],
     /// Each thread that the server seized at its call `execve` and did not let go yet: the exec stops before its image
     /// runs. A thread whose exec failed stays until its next stop.
     seized: FastSet<libc::pid_t>,
@@ -1053,11 +1061,11 @@ impl Record {
 
     /// The answer of a test run to the call `getrandom` of `notification`: the next bytes of
     /// its stream, at most [`SERVED`], in the buffer of the call, and their count, as the kernel answers. A call takes a
-    /// short count, as `getrandom` gives one. A buffer that takes no byte gets `EFAULT`, as from the kernel. `None` lets
-    /// the call go on: another call, no stream, or flags that the kernel refuses.
+    /// short count, as `getrandom` gives one. A buffer that takes no byte gets `EFAULT`, as from the kernel. A run of a
+    /// build answers the request of std for the keys of its hash maps. `None` lets the call go on: another call, no
+    /// stream, or flags that the kernel refuses.
     fn random(&mut self, notification: &libc::seccomp_notif) -> Option<libc::seccomp_notif_resp> {
         let data = &notification.data;
-        let stream = self.stream.as_mut()?;
         let both = libc::GRND_RANDOM | libc::GRND_INSECURE;
         // The kernel takes the flags from the low 32 bits of their register.
         let flags = u32::try_from(data.args[2] & 0xFFFF_FFFF).ok()?;
@@ -1070,7 +1078,16 @@ impl Record {
         }
         let pid = libc::pid_t::try_from(notification.pid).ok()?;
         let mut bytes = vec![0; usize::try_from(data.args[1]).ok()?.min(SERVED)];
-        rscrypto::Xof::squeeze(stream, &mut bytes);
+        match &mut self.stream {
+            Some(stream) => rscrypto::Xof::squeeze(stream, &mut bytes),
+            None if flags == libc::GRND_INSECURE && bytes.len() == 16 => {
+                self.keys[1] += 1;
+                for (bytes, key) in bytes.as_chunks_mut().0.iter_mut().zip(self.keys) {
+                    *bytes = key.to_ne_bytes();
+                }
+            }
+            None => return None,
+        }
         // The process waits in its call, which takes no other answer.
         let written = poke(pid, data.args[0], &bytes);
         let (val, error) = match written {

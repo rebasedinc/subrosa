@@ -222,3 +222,33 @@ fn another_worktree_takes_a_result_for_the_same_shell() {
     assert_eq!(run("two", "o1"), ("n1 o1".to_owned(), true));
     assert_eq!(run("two", "o2"), ("n1 o2".to_owned(), false));
 }
+
+/// Contract: a build script gets the variables that keep the time of its run out of its archives and of its C code. Each
+/// script gets `ZERO_AR_DATE`. The script of a dependency also gets `SOURCE_DATE_EPOCH`. That of a member gets none,
+/// because a program can show its users when it was built. The root `[env]` and the shell can set another date. Catches a
+/// library that differs in each build of one source, a member that shows the date of 1980, and a date of a packager that
+/// does not reach each script. Oracle: 1980-01-01 00:00 UTC, the first date of a ZIP archive: 3,652 days of 86,400 s.
+#[test]
+fn a_script_gets_the_variables_that_keep_the_time_out_of_its_output() {
+    let scratch = Scratch::new("script-times");
+    let script = "fn main() {\n    let read = |name| std::env::var(name).unwrap_or(\"none\".to_owned());\n    \
+                  println!(\"cargo::rustc-env=TIMES={} {}\", read(\"ZERO_AR_DATE\"), read(\"SOURCE_DATE_EPOCH\"));\n}\n";
+    scratch.write("dep/Cargo.toml", &package("dep"));
+    scratch.write("dep/build.rs", script);
+    scratch.write("dep/src/lib.rs", "pub const TIMES: &str = env!(\"TIMES\");\n");
+    let deps = "[deps]\ndep = { path = \"../../dep\" }\n";
+    scratch.write("ws/app/subrosa.toml", &format!("[package]\nname = \"app\"\n\n{deps}"));
+    scratch.write("ws/app/build.rs", script);
+    let program = "fn main() {\n    println!(\"{}, {}\", dep::TIMES, env!(\"TIMES\"));\n}\n";
+    scratch.write("ws/app/src/main.rs", program);
+    let run = |entries: &str, shell: &[(&str, &str)]| {
+        scratch.write("ws/subrosa.toml", &manifest(&["app"], entries));
+        let mut command = scratch.command(&["run"]);
+        command.current_dir(scratch.0.join("ws")).envs(shell.iter().copied());
+        printed(&command.output().unwrap())
+    };
+    let shell = [("SOURCE_DATE_EPOCH", "7")];
+    assert_eq!(run("", &[]), "1 315532800, 1 none");
+    assert_eq!(run("", &shell), "1 7, 1 7");
+    assert_eq!(run("\n[env]\nSOURCE_DATE_EPOCH = \"8\"\n", &shell), "1 8, 1 8");
+}

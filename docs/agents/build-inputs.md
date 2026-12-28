@@ -39,6 +39,14 @@ Subrosa reads no variable of Cargo or rustup. A build script and a compile get h
 Such a name is an input, also when the shell does not set it. A shell script or `make` asks for no name, so its build script must name the variable with `cargo::rerun-if-env-changed`.
 An entry of `[env]` is a string, `{ path = "DIR" }` below the root, or `{ git = "revision" }`. The last one is the commit of `HEAD`, which only a compile gets.
 
+Equal inputs give equal bytes, so a build script gets no time and no random order that its code did not ask for:
+
+- Each script gets `ZERO_AR_DATE=1`. The script of a dependency also gets `SOURCE_DATE_EPOCH=315532800`, which is 1 January 1980. An entry of `[env]` or a variable of the shell replaces the value.
+- The script of a member gets no `SOURCE_DATE_EPOCH`, because a program can show when it was built. Set the variable to fix that time.
+- On Linux and macOS, the hash maps of the standard library have one order in each run of a script or a procedural macro. Threads that start at one time can swap their orders. For such threads, and on Windows, sort the entries before you write them.
+- Each other request for random data gets it from the host. Set `CONST_RANDOM_SEED` in `[env]` for the crate `const-random`.
+- `CARGO_TRIM_PATHS_REMAP` keeps the directories of the store out of the debug data of C code. The crate `cc` applies it from version 1.4.3. A script that starts a compiler itself must apply each pair.
+
 | Signal | Action |
 | --- | --- |
 | `SR4037` error | The shell asks for a check that the run does not make, such as `RUSTFLAGS="-D warnings"`. Use the option or the manifest text of its `help`. Unset the variable only when nobody needs the check. |

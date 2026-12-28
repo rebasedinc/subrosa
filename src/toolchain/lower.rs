@@ -1620,7 +1620,8 @@ impl Lowering {
         self.package_env(units, names, (build.index(), copy), PackageEnv::Script, out);
         self.artifact_env(units, names, build.index(), out);
         // The `cc` crate (1.4.3 and later) gives each C and C++ compile the remaps of Cargo `trim-paths` from these
-        // variables. So a native library of a build script names each file of the store from the store, as rustc does.
+        // variables. So a native library of a build script names each file of the store from the store, as rustc does. The
+        // launch adds the output directory of each run, which no key holds.
         out.var_at("CARGO_TRIM_PATHS_REMAP", Symbol::Store, &["/="]);
         out.var("CARGO_TRIM_PATHS_SCOPE", &["object"]);
         out.var("DEBUG", &[if codegen.debug == "none" { "false" } else { "true" }]);

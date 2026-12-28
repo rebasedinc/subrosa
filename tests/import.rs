@@ -3637,7 +3637,8 @@ fn commented_workspace(dir: &Path) {
              The command line of the fixture.\n\"\"\" # The summary.\n# Cargo has no use of it.\nauthors = [\"t\"]\n\n\
              # The binary of the fixture.\n[[bin]]\n\
              name = \"cli\"\npath = \"src/main.rs\"\ntest = false # Cargo runs no test of it.\n\n\
-             [target.'cfg(unix)'.dependencies]\n# The library on Unix.\napp.workspace = true\n\n\
+             # The dependencies of Unix.\n[target.'cfg(unix)'.dependencies]\n# The library on Unix.\n\
+             app.workspace = true\n\n\
              [target.'cfg(windows)'.dependencies]\n# The library on Windows.\napp = { workspace = true }\n"
                 .to_owned(),
         ),
@@ -3672,7 +3673,8 @@ fn commented_workspace(dir: &Path) {
 /// above the native line of its item, in the order of the Cargo file. A comment line belongs to the first key or header
 /// below it, and a trailing comment to the key or the header of its line. A comment inside a value of more than one
 /// line belongs to the key of the value. A key of a dotted key takes the native line of the key of its line, and two
-/// entries of one name share one native line. An item with no native line gives its comments to the nearest native line
+/// entries of one name share one native line. `[deps]` holds the entries of each platform, so the comment of the header of
+/// one platform goes to its first entry. An item with no native line gives its comments to the nearest native line
 /// of its table, else to the end of the file. Its block starts with a line that names it, and an empty line ends it,
 /// before the comments of that native line. The comments of `rust-toolchain.toml` go to the root `subrosa.toml`. A `#`
 /// in a string is no comment, and CRLF endings and a last line with no ending keep each comment. Each `exclude` entry
@@ -3760,7 +3762,7 @@ fn an_import_leaves_a_green_ci_and_keeps_each_comment() {
                all-features = true\n# Cargo.toml: lib.name\n# The library keeps its name.\n";
     let cli = "[package]\nname = \"cli\"\n# Cargo.toml: package.authors\n# Cargo has no use of it.\n\n\
                # The summary.\ndescription = \"The command line of the fixture.\\n\"\npublish = true\n\n\
-               [deps]\n# The library on Unix.\n# The library on Windows.\n\
+               [deps]\n# The dependencies of Unix.\n# The library on Unix.\n# The library on Windows.\n\
                app = [{ member = \"app\", version = \"*\", when = \"cfg(unix)\" }, { member = \"app\", version = \"*\", when = \"cfg(windows)\" }]\n\n# The binary of the fixture.\n[crates.cli]\n\
                kind = \"bin\"\n# Cargo runs no test of it.\ntest = false\n";
     let toolchain = format!(

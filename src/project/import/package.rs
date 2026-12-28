@@ -320,12 +320,6 @@ impl Manifest<'_, '_, '_> {
                     None => vec![table],
                 }
             }
-            let mut headers: Vec<Vec<&str>> = Vec::new();
-            for path in deps.iter().map(|dep| cargo_path(dep, cargo_table)) {
-                if !headers.contains(&path) {
-                    headers.push(path);
-                }
-            }
             // Keep declaration order. Only a repeated name needs storage for the other platform entries.
             let mut groups = crate::model::hash::FastMap::default();
             for &dep in &deps {
@@ -414,17 +408,20 @@ impl Manifest<'_, '_, '_> {
                         .collect();
                     texts = vec![format!("[{}]", tables.join(", "))];
                 }
-                // The native entry is the native line of each entry of Cargo that it holds.
+                // The native entry is the native line of each entry of Cargo that it holds. `[deps]` holds the entries of
+                // each platform, so the comments of the header of one platform go to its first entry.
                 for other in group {
                     let mut path = cargo_path(other, cargo_table);
+                    if other.platform.is_some() {
+                        entries.item(&path);
+                    }
                     path.push(&other.name);
                     entries.item(&path);
                 }
                 writeln!(entries, "{} = {}", key(&dep.name), texts[0]).unwrap_or_default();
             }
             if !entries.is_empty() {
-                let headers: Vec<&[&str]> = headers.iter().map(Vec::as_slice).collect();
-                text.table(&format!("[{table}]"), &headers, &entries);
+                text.table(&format!("[{table}]"), &[&[cargo_table]], &entries);
             }
         }
     }

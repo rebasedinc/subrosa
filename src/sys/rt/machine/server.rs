@@ -9,7 +9,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     task::Poll,
@@ -54,11 +54,16 @@ const TICK: Duration = Duration::from_millis(100);
 /// finds the service live registers in less than a millisecond, and a command that starts it takes 9 to 14 ms. An idle
 /// service has no other timer.
 const IDLE: Duration = Duration::from_secs(600);
+/// The most replies that wait for the writer of one client. A client that asks and cancels many times in a moment, as
+/// for its index files, gets its replies later on a busy host. Only a client that reads nothing reaches this bound.
+const REPLIES: usize = 1 << 16;
 
 #[derive(Debug)]
 struct Peer {
     control: host::Stream,
-    replies: Option<mpsc::SyncSender<Message>>,
+    replies: Option<mpsc::Sender<Message>>,
+    /// The replies that the writer did not take yet.
+    queued: Arc<AtomicUsize>,
     threads: Vec<JoinHandle<()>>,
     root: Option<usize>,
     lifetime: bool,
@@ -92,6 +97,7 @@ impl Peer {
         Ok(Self {
             control,
             replies: None,
+            queued: Arc::default(),
             threads: vec![thread],
             root: None,
             lifetime: false,
@@ -100,22 +106,18 @@ impl Peer {
         })
     }
 
-    /// A fresh connection has room for its small welcome. Later replies have a bounded writer queue.
+    /// A fresh connection has room for its small welcome. Later replies wait for a writer, at most [`REPLIES`] of them.
     fn hello(&mut self, welcome: &Message, client: usize, events: Arc<rt::Sender<Event>>) -> io::Result<()> {
         send(&mut self.control, welcome)?;
         if self.lifetime {
             return Ok(());
         }
         let mut writer = host::copy(&self.control)?;
-        let Message::Welcome(cores, ..) = welcome else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a hello requires a welcome",
-            ));
-        };
-        let (replies, queued) = mpsc::sync_channel(usize::from(*cores) * 4 + 8);
+        let (replies, waiting) = mpsc::channel();
+        let queued = Arc::clone(&self.queued);
         let thread = rt::io_thread().name("sr-admission-reply".to_owned()).spawn(move || {
-            for message in queued {
+            for message in waiting {
+                queued.fetch_sub(1, Ordering::Relaxed);
                 if send(&mut writer, &message).is_err() {
                     break;
                 }
@@ -129,9 +131,8 @@ impl Peer {
     }
 
     fn send(&self, message: Message) -> bool {
-        self.replies
-            .as_ref()
-            .is_some_and(|replies| replies.try_send(message).is_ok())
+        self.queued.fetch_add(1, Ordering::Relaxed) < REPLIES
+            && (self.replies.as_ref()).is_some_and(|replies| replies.send(message).is_ok())
     }
 }
 
@@ -653,6 +654,7 @@ impl<'r> Service<'r> {
                 })
             });
             if !sent {
+                self.events.send(Event::Gone(grant.key.client));
                 self.release(grant.key)?;
             }
             free.take(&grant.limits, grant.memory);

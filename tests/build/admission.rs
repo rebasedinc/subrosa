@@ -607,6 +607,68 @@ fn an_admission_root_too_long_for_a_socket_fails_at_once() {
     );
 }
 
+/// Contract: the admission service keeps a client that reads its replies late, as a client on a busy host does. A fetch
+/// asks for a slot for each index file that waits, and cancels when another grant reads that file. Catches a bound on
+/// the replies that such a client reaches: the service then closes the connection, and the command fails with SR6006
+/// or SR5023. Oracle: one request holds each CPU slot, and 2,048 requests wait and end while the client reads nothing.
+/// After the slots come back, the next request gets its grant. Unix only: the test needs the socket of the service.
+#[cfg(unix)]
+#[test]
+fn own_machine_a_client_that_reads_its_replies_late_keeps_its_connection() {
+    use std::io::{Read, Write};
+    use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
+    use subrosa::format::admission::{self, Class, Demand, Message};
+
+    let scratch = Scratch::new("late-client");
+    let queried = bounded(&mut scratch.command(&["query"]));
+    let stderr = String::from_utf8_lossy(&queried.stderr);
+    assert_eq!(queried.status.code(), Some(0), "{stderr}");
+    let namespace = admission_namespaces().remove(0);
+    let row = 7;
+    let mut private = fs::File::options();
+    let lease = (private.write(true).create(true).mode(0o600))
+        .open(namespace.join(format!("root-{row:04}.lock")))
+        .unwrap();
+    lease.lock().unwrap();
+    let mut service = UnixStream::connect(namespace.join("control.sock")).unwrap();
+    service
+        .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    let mut replies = service.try_clone().unwrap();
+    let mut send = |message| {
+        let bytes = admission::write(&message).unwrap();
+        let size = u32::try_from(bytes.len()).unwrap().to_le_bytes();
+        service.write_all(&[&size[..], &bytes].concat()).unwrap();
+    };
+    let mut reply = || {
+        let mut size = [0; 4];
+        replies.read_exact(&mut size).unwrap();
+        let mut bytes = vec![0; usize::try_from(u32::from_le_bytes(size)).unwrap()];
+        replies.read_exact(&mut bytes).unwrap();
+        admission::read(&bytes).unwrap()
+    };
+    let demand = |cores| Demand {
+        cores,
+        memory: 0,
+        priority: 0,
+        class: Class::Ordinary,
+        unit: None,
+    };
+    send(Message::Hello(std::process::id(), row, false));
+    let Message::Welcome(cores, ..) = reply() else {
+        panic!("the service must welcome the client");
+    };
+    send(Message::Ask(0, demand(cores)));
+    while !matches!(reply(), Message::Granted(0, ..)) {}
+    for request in 1..=2048 {
+        send(Message::Ask(request, demand(1)));
+        send(Message::Cancelled(request));
+    }
+    send(Message::Returned(0));
+    send(Message::Ask(2049, demand(1)));
+    while !matches!(reply(), Message::Granted(2049, ..)) {}
+}
+
 /// Contract: the admission service waits ten minutes for its next client, and exits at once when its namespace
 /// directory goes. Catches a service that exits two seconds after its last client, so that most commands start one.
 /// Also catches a service that outlives the removal of its root by its idle period. Oracle: a query in a new admission

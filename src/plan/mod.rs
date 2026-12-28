@@ -14,7 +14,7 @@ pub(crate) use actions::Lowered;
 #[cfg(feature = "toolchain")]
 pub(crate) use actions::clippy_config;
 pub use actions::{Artifact, Contract, Key, Need};
-pub(crate) use contexts::{Compiler, KINDS, paged, unread_edition};
+pub(crate) use contexts::{Compiler, KINDS, declared, enabled, paged, unread_edition};
 pub use contexts::{
     Context, Features, Promise, borrowed, contexts, feature_requests, features, minimums, promises, targets,
     unused_feature,

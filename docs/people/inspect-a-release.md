@@ -14,6 +14,7 @@ See which files a consumer gets and whether the crate builds outside your worksp
 
 On the warning `SR4036`, the package does not build with a lower version that its manifest permits.
 The archive then requires the version of the lock. Write that version in the manifest, or correct the package.
+If two features exclude each other, name the [feature sets](run-ci.md#check-and-test-optional-features) that build.
 
 On `SR4011`, replace the dependency that no registry can hold. A dependency with `artifact` uses built files of another package.
 Add those files to your package and read them from its directory.

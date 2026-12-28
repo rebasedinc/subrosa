@@ -41,7 +41,7 @@ pub(crate) const KINDS: [CrateKind; 7] = [
 ];
 
 /// One policy context. Planning supplies its units and their feature causes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// `none`, `default`, `all`, or `feature:` and the name of each feature of the set, with a comma between two.
     pub name: String,
@@ -117,7 +117,7 @@ pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>,
 /// # Errors
 ///
 /// An invalid feature policy.
-fn declared(
+pub(crate) fn declared(
     (package, names): (&Package, &Interner),
     absent: &FeaturePolicy,
     base: &Request,
@@ -137,7 +137,7 @@ fn declared(
 }
 
 /// What the features of `request` turn on in `package`. The name `default` itself turns on nothing.
-fn enabled<'n>((package, names): (&Package, &'n Interner), request: &'n Request) -> FastSet<Entry<&'n str>> {
+pub(crate) fn enabled<'n>((package, names): (&Package, &'n Interner), request: &'n Request) -> FastSet<Entry<&'n str>> {
     let all = package.features.iter().filter(|_| request.all_features);
     let listed = request.features.items.as_deref().unwrap_or_default();
     let start = (all.map(|feature| names.text(feature.name)))

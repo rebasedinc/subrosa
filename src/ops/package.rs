@@ -14,8 +14,9 @@ use crate::{
     engine::{Query, Value, inputs::RealPath},
     exec::{Feed, Packed, Report, Shared},
     format::{semver::Version, toml},
-    model::Interner,
-    project::{self, CrateKind, Package, Root},
+    model::{Interner, Names},
+    plan::Context,
+    project::{self, Crate, CrateKind, Entry, FeaturePolicy, Package, Root},
     source::{Archive, Files, Home, Listings, Location, Origins, Packaged, Staged, Unraised},
     store::{PackageReceipt, Store},
     sys::rt,
@@ -148,12 +149,17 @@ pub(super) async fn packaged(
         )
     };
     let mut archives = archived(session, runtime, all.iter().map(|name| key(name, &Vec::new()))).await?;
-    let mut proofs: Vec<(String, Result<Vec<String>, String>)> = Vec::new();
+    let mut proofs: Vec<(String, Proof)> = Vec::new();
     let (mut verified, mut toolchain) = (None, None);
     if wanted.verify && !wanted.list {
-        let packages: Vec<_> = (all.iter())
-            .filter_map(|name| view.member(name).map(|package| (name.as_str(), package)))
+        let packages: Vec<(&str, &Package)> = (all.iter())
+            .filter_map(|name| {
+                let names = project.names.read();
+                let package = members.iter().find(|package| names.text(package.name) == name)?;
+                Some((name.as_str(), &**package))
+            })
             .collect();
+        let mut roots = ROOTS + 1;
         // The scratch root can make `target/` in the root, which is a write of the run.
         session.engine.wrote(&real.join("target"))?;
         // Each archive with a raised requirement also has a form with the requirements of its manifest.
@@ -171,12 +177,23 @@ pub(super) async fn packaged(
                 let raised = archives.iter().find(of).map_or(&[][..], |(archive, _)| &archive.raised);
                 let lowest = (raised.iter().map(|edge| (edge.registry.clone(), edge.package.clone()))).collect();
                 let asked: Vec<_> = packages.iter().filter(|(known, _)| known == name).copied().collect();
+                // A consumer can take each feature, so a package that names no set proves all of them at once.
+                let absent = FeaturePolicy::Mode("all");
+                let mut sets = Vec::new();
+                for (_, package) in &asked {
+                    sets.extend(crate::plan::declared((package, &project.names.read()), &absent, &plan)?);
+                }
+                roots += sets.len();
                 let scratch = Scratch {
                     archives: &forms,
+                    names: &project.names,
                     asked,
                     lowest,
                 };
-                proofs.push((name.clone(), proof(runtime, request, &real, scratch, &held).await));
+                proofs.push((
+                    name.clone(),
+                    proof(runtime, request, &real, (&scratch, &sets), &held).await,
+                ));
             }
             for ((_, packages), (_, proof)) in written.iter_mut().zip(&proofs) {
                 packages.retain(|name| proof.as_ref().is_ok_and(|linked| linked.contains(name)));
@@ -185,13 +202,14 @@ pub(super) async fn packaged(
         }
         let scratch = Scratch {
             archives: &archives,
+            names: &project.names,
             asked: packages.into_iter().take(asked).collect(),
             lowest: Vec::new(),
         };
-        let built = scratch.built(runtime, request, &real, (&held, feed())).await?;
+        let built = (scratch.built(runtime, request, &real, (&Context::default(), &held, feed()))).await?;
         (verified, toolchain) = (Some(built.build), Some(built.toolchain));
-        let (dir, kept) = (real.join("target/package"), ROOTS + 1 + proofs.len());
-        runtime.blocking(0, move || pruned(&dir, kept)).await;
+        let dir = real.join("target/package");
+        runtime.blocking(0, move || pruned(&dir, roots)).await;
     }
     drop(session.engine.reclaim::<Report>());
     // The receipt and the file of each archive come last, and only after a verification that passed.
@@ -354,41 +372,53 @@ async fn archived(
     Ok(archives)
 }
 
-/// The proof of the requirements that the manifest of the one package of `scratch` writes: a check of its archive with
-/// each of its features, where each package of `scratch.lowest` has the lowest version that the solution permits. A pass
-/// gives the packages that a crate of the package links on this host. A failure gives its first error.
+/// What the checks with the lowest versions gave: the packages that they link on this host, or the first set that fails
+/// and its first error.
+type Proof = Result<Vec<String>, (String, String)>;
+
+/// The proof of the requirements that the manifest of the one package of `scratch` writes: a check of its archive in each
+/// set of `sets`, where each package of `scratch.lowest` has the lowest version that the solution of the set permits.
 async fn proof(
     runtime: &rt::Context,
     request: &Request<'_>,
     real: &Path,
-    scratch: Scratch<'_>,
+    (scratch, sets): (&Scratch<'_>, &[Context]),
     held: &Store,
-) -> Result<Vec<String>, String> {
-    let said = |error: &Diagnostic| format!("error[{}]: {}", error.code, error.message);
-    let built = match scratch.built(runtime, request, real, (held, None)).await {
-        Ok(built) if built.build.passed() => return Ok(built.linked),
-        Ok(built) => built.build,
-        Err(errors) => return Err(errors.first().map(said).unwrap_or_default()),
-    };
+) -> Proof {
+    let mut linked = Vec::new();
+    for set in sets {
+        match scratch.built(runtime, request, real, (set, held, None)).await {
+            Ok(built) if built.build.passed() => linked.extend(built.linked),
+            Ok(built) => return Err((set.name.clone(), first(&built.build))),
+            Err(errors) => return Err((set.name.clone(), errors.first().map(said).unwrap_or_default())),
+        }
+    }
+    Ok(linked)
+}
+
+/// `error` on one line.
+fn said(error: &Diagnostic) -> String {
+    format!("error[{}]: {}", error.code, error.message)
+}
+
+/// The first error of a build that failed.
+fn first(built: &Build) -> String {
     let report = &built.report;
     if let Some(given) = report.rendered.iter().find(|given| given.reported.is_error()) {
         let code = (given.reported.code()).map_or_else(String::new, |code| format!("[{code}]"));
         let message = given.reported.message();
         let place =
             (given.reported.primary()).map_or_else(String::new, |span| format!(" ({}:{})", span.file, span.line));
-        return Err(format!(
-            "error{code}: {}{place}",
-            message.lines().next().unwrap_or_default()
-        ));
+        return format!("error{code}: {}{place}", message.lines().next().unwrap_or_default());
     }
     let coded = built.outcome.as_ref().err().and_then(|errors| errors.first());
     let coded = coded.or(built.stale.as_ref()).map(said);
-    Err(coded.or_else(|| report.unsaid.first().cloned()).unwrap_or_default())
+    coded.or_else(|| report.unsaid.first().cloned()).unwrap_or_default()
 }
 
 /// SR4036 for `archive`, which raises requirements of its manifest to the versions that the lock tested: each one, and
-/// why. `proof` is what the check with the lowest versions gave, or `None` with `--no-verify`.
-fn bounds(archive: &Archive, proof: Option<&Result<Vec<String>, String>>) -> Diagnostic {
+/// why. `proof` is what the checks with the lowest versions gave, or `None` with `--no-verify`.
+fn bounds(archive: &Archive, proof: Option<&Proof>) -> Diagnostic {
     let name = &archive.name;
     let mut raised = Vec::new();
     for Raised {
@@ -415,22 +445,25 @@ fn bounds(archive: &Archive, proof: Option<&Result<Vec<String>, String>>) -> Dia
     let warning = raised.into_iter().fold(warning, Diagnostic::note);
     let why = match proof {
         None => "`--no-verify` makes no check with a lower version".to_owned(),
-        Some(Ok(_)) => format!("no crate of `{name}` links it on this host, so no check proves a lower version"),
-        Some(Err(first)) => {
-            format!("the check of `{name}` with each feature and the lowest permitted versions fails: {first}")
-        }
+        Some(Ok(_)) => format!("no check of `{name}` on this host links it, so none proves a lower version"),
+        Some(Err((set, first))) => format!(
+            "the check of `{name}` in the feature context `{set}` with the lowest permitted versions fails: {first}"
+        ),
     };
-    warning
-        .note(why)
-        .help("write the tested version in the manifest, or correct the package for the lower one")
+    warning.note(why).help(
+        "write the tested version in the manifest, or correct the package for the lower one. `[policy] features` names \
+         the sets of features that the check takes",
+    )
 }
 
 /// A scratch root in `target/package/`, a workspace of its own that depends on packages as a consumer does.
 struct Scratch<'a> {
     /// The archive of each package of the command, which its session takes as a staged version.
     archives: &'a [Archived],
+    /// The names of the packages.
+    names: &'a Names,
     /// The packages that it depends on, each at the version of its archive.
-    asked: Vec<(&'a str, &'a view::read::Package)>,
+    asked: Vec<(&'a str, &'a Package)>,
     /// The registry and the name of each package that takes its lowest permitted version, for a [`proof`]. Empty for the
     /// verification of the archives.
     lowest: Vec<(String, String)>,
@@ -446,14 +479,14 @@ struct Verified {
 }
 
 impl Scratch<'_> {
-    /// Builds the packages as dependency units, or checks them for a [`proof`], with the events of the build in `feed`.
-    /// Its resolve prefers the versions of the lock of the project.
+    /// Builds the packages with the features of `set` as dependency units, or checks them for a [`proof`], with the events
+    /// of the build in `feed`. Its resolve prefers the versions of the lock of the project.
     async fn built(
-        self,
+        &self,
         runtime: &rt::Context,
         request: &Request<'_>,
         real: &Path,
-        (held, feed): (&Store, Option<Arc<Feed>>),
+        (set, held, feed): (&Context, &Store, Option<Arc<Feed>>),
     ) -> Result<Verified, Vec<Diagnostic>> {
         let proves = !self.lowest.is_empty();
         let staged: Vec<Staged> = (self.archives.iter())
@@ -466,7 +499,7 @@ impl Scratch<'_> {
                 archive: held.blob_path(&archive.blob),
             })
             .collect();
-        let manifest = self.manifest(real, runtime).await?;
+        let manifest = self.manifest(real, runtime, set).await?;
         // The name of the scratch root: the BLAKE3 of its manifest, and of the name, the version, and the checksum of
         // each staged version.
         let named: String = (staged.iter())
@@ -512,7 +545,7 @@ impl Scratch<'_> {
         let consumer = self.consumer().to_owned();
         let asked: Vec<String> = self.asked.iter().map(|(name, _)| (*name).to_owned()).collect();
         if let Some(mut origins) = session.engine.reclaim::<Origins>() {
-            (origins.staged, origins.lowest) = (staged, self.lowest);
+            (origins.staged, origins.lowest) = (staged, self.lowest.clone());
             session.engine.lend(origins);
         }
         let found = project::find(runtime, &mut session.engine, &start).await;
@@ -568,11 +601,11 @@ impl Scratch<'_> {
     }
 
     /// The `subrosa.toml` of the scratch root: an empty `[workspace]`, and its package with one edge for each package
-    /// that it depends on, at its exact version, in its registry. Its crate is empty and takes the first edition, which
-    /// each toolchain of a project knows. A package with binaries is an artifact need, with its library when it has one.
-    /// A [`proof`] takes each feature, because a consumer can. The manifest copies the `[toolchain] channel`, the
-    /// `[registries]`, and the `[policy]` of the root at `real`.
-    async fn manifest(&self, real: &Path, runtime: &rt::Context) -> Result<String, Vec<Diagnostic>> {
+    /// that it depends on, at its exact version, in its registry, with the features of `set`. Its crate is empty and takes
+    /// the first edition, which each toolchain of a project knows. Each program that the features turn on is an artifact
+    /// need, with the library of its package. The manifest copies the `[toolchain] channel`, the `[registries]`, and the
+    /// `[policy]` of the root at `real`.
+    async fn manifest(&self, real: &Path, runtime: &rt::Context, set: &Context) -> Result<String, Vec<Diagnostic>> {
         let path = real.join(crate::MANIFEST);
         let root = runtime
             .blocking(0, move || std::fs::read_to_string(path))
@@ -582,6 +615,7 @@ impl Scratch<'_> {
             "[workspace]\n\n[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[deps]\n",
             self.consumer()
         );
+        let names = self.names.read();
         for &(name, package) in &self.asked {
             let Some((archive, _)) = self.archives.iter().find(|(archive, _)| archive.name == name) else {
                 continue;
@@ -590,19 +624,32 @@ impl Scratch<'_> {
             if archive.registry != crate::source::CRATES_IO {
                 parts.push(format!("registry = {}", toml::quote(&archive.registry)));
             }
-            if !self.lowest.is_empty() && !package.features.is_empty() {
-                let features: Vec<String> = package.features.iter().map(|(name, _)| toml::quote(name)).collect();
-                parts.push(format!("features = [{}]", features.join(", ")));
+            let every = package.features.iter().filter(|_| set.request.all_features);
+            let every = every.map(|feature| names.text(feature.name));
+            let features: Vec<&str> = every.chain(set.features().iter().map(String::as_str)).collect();
+            if !features.is_empty() {
+                parts.push(format!("features = {}", toml::string_array(features)));
             }
-            let has = |kinds: &[CrateKind]| {
-                package
-                    .crates
-                    .iter()
-                    .any(|krate| kinds.iter().any(|kind| krate.kind == kind.as_str()))
+            if !set.request.default_features {
+                parts.push("default-features = false".to_owned());
+            }
+            let library =
+                (package.crates.iter()).any(|krate| matches!(krate.kind, CrateKind::Lib | CrateKind::ProcMacro));
+            let enabled = crate::plan::enabled((package, &names), &set.request);
+            let on = |krate: &Crate| {
+                (krate.requires.iter()).all(|&feature| enabled.contains(&Entry::Feature(names.text(feature))))
             };
-            if has(&[CrateKind::Bin]) {
-                parts.push("artifact = [\"bin\"]".to_owned());
-                if has(&[CrateKind::Lib, CrateKind::ProcMacro]) {
+            let mut programs: Vec<String> = (package.crates.iter())
+                .filter(|krate| krate.kind == CrateKind::Bin && on(krate))
+                .map(|krate| format!("bin:{}", names.text(krate.name)))
+                .collect();
+            // With no crate to build, each program is a need, and the error names the features that it requires.
+            if programs.is_empty() && !library {
+                programs.push("bin".to_owned());
+            }
+            if !programs.is_empty() {
+                parts.push(format!("artifact = {}", toml::string_array(programs)));
+                if library {
                     parts.push("lib = true".to_owned());
                 }
             }
@@ -630,9 +677,9 @@ async fn linked(
         .collect())
 }
 
-/// The tables of the root manifest `text` that a scratch root takes: `channel` of `[toolchain]`, and `[registries]`
-/// and `[policy]` whole. Each value keeps its text, under the header of its table. A text that does not parse gives
-/// none.
+/// The tables of the root manifest `text` that a scratch root takes: `channel` of `[toolchain]`, `[registries]` whole,
+/// and `[policy]` without the keys of a package, which name features that the scratch package lacks. Each value keeps
+/// its text, under the header of its table. A text that does not parse gives none.
 fn copied(text: &str) -> String {
     let mut out = String::new();
     let Ok(document) = toml::parse(text.as_bytes()) else {
@@ -663,6 +710,9 @@ fn copied(text: &str) -> String {
 fn tables(document: &toml::Document<'_>, text: &str, path: &str, table: &toml::Table<'_>, out: &mut String) {
     let mut below = Vec::new();
     for (key, node) in document.entries(table) {
+        if path == "policy" && project::PACKAGE_POLICY.contains(&&*key.name) {
+            continue;
+        }
         match &node.value {
             toml::Value::Table(inner) if inner.kind != toml::TableKind::Inline => below.push((key, node)),
             toml::Value::Array(array) if array.kind == toml::ArrayKind::OfTables => below.push((key, node)),

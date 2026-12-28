@@ -14,7 +14,8 @@ Inspect a native crate with `sr --format json package -p NAME --list`. Omit `--l
   `--allow-dirty` permits the difference and warns. Use it only with approval. `--list` warns in place of an error.
   With no commit of a Git repository, each file of the directory enters, and `SR4035` warns that no commit names the archive.
 - `SR4036` warns when an archive raises a requirement of the manifest to the version of the lock, and gives the reason.
-  Without it, a check with each feature and the lowest permitted versions passed. `--no-verify` makes no such check, so it raises each requirement.
+  Without it, each feature set of `[policy] features` passed a check with the lowest permitted versions.
+  With no such key, the check takes all features at once. `--no-verify` makes no check, so it raises each requirement.
 - For a release, require exit 0 and `package.verified=true` for each archive under `target/package/`.
   Check `name`, `version`, `archive`, `sha256`, `files`, `bytes` and `compressed`. `--no-verify` skips the consumer build.
 - Stop on a failed compile (`SR5003`), missing metadata (`SR1004`), registry selection (`SR4010`), unsupported dependencies (`SR4011`), invalid files (`SR4012`) or consumer failure (`SR4013`).

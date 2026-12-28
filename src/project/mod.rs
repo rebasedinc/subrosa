@@ -43,8 +43,8 @@ pub(crate) use discover::{
 use discover::{Discover, Globbed, Members};
 pub(crate) use discover::{FormatSettings, buffer_settings, format_settings};
 pub(crate) use manifest::{
-    BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
-    TABLES, THIRD_PARTY, TOP, between, fixture, moving, rooted, schema, valid_channel,
+    BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PACKAGE_POLICY, PANIC, REQUIRED, ROOT_ONLY,
+    SPLIT_DEBUGINFO, TABLES, THIRD_PARTY, TOP, between, fixture, moving, rooted, schema, valid_channel,
 };
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
 pub(crate) use read::{is_crate_name, is_name, refused};

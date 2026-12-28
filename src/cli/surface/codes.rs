@@ -1012,13 +1012,15 @@ pub(super) const CODES: &[Code] = &[
         code: "SR4036",
         summary: "requirement that an archive raises",
         explanation: "A consumer can take each version that a published requirement permits. So `sr package` and \
-                      `sr publish` check the archive once more, with each of its features, and with the lowest version \
-                      that each requirement of its manifest permits. Every other package keeps the version of the \
-                      lock. When the check passes, the archive keeps the requirement of the manifest. The archive \
-                      raises a requirement to the version of the lock when that check fails, when no crate of the \
-                      package links the dependency on this host, and with `--no-verify`, which makes no check. A note \
-                      names each such requirement and its new form, and the last note gives the reason. Write the \
-                      version of the lock in the manifest, or correct the package for the lower one.",
+                      `sr publish` check the archive again, with the lowest version that each requirement of its \
+                      manifest permits. They check each feature set of `[policy] features`, or all features at once \
+                      with no such key. A feature that no set turns on gets no check. Every other package keeps the \
+                      version of the lock. When each check passes, the archive keeps the requirement of the manifest. \
+                      The archive raises a requirement to the version of the lock when a check fails, when no check \
+                      links the dependency on this host, and with `--no-verify`, which makes no check. A note names \
+                      each such requirement and its new form, and the last note gives the reason. Write the version of \
+                      the lock in the manifest, or correct the package for the lower one. If two features exclude each \
+                      other, name the sets that build in `[policy] features`.",
     },
     Code {
         code: "SR4037",

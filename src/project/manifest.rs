@@ -878,8 +878,9 @@ const POLICY: &[ManifestKey] = &[
         values: FEATURE_MODES,
         ..key(
             "features",
-            "The feature sets that `sr ci` checks for this package: a mode, or a list. An entry of the list is a \
-             feature, a mode such as `mode:default`, or an array of features that one check turns on together.",
+            "The feature sets that `sr ci` checks for this package, and `sr package` with the lowest permitted versions: \
+             a mode, or a list. An entry of the list is a feature, a mode such as `mode:default`, or an array of features \
+             that one check turns on together.",
         )
     },
     ManifestKey {
@@ -895,6 +896,8 @@ const POLICY: &[ManifestKey] = &[
          `features`. The key `*` is each other target, and a target with no entry takes the default features.",
     ),
 ];
+/// The keys of `[policy]` that hold for the package of their manifest alone, so a member can have them too.
+pub(crate) const PACKAGE_POLICY: [&str; 3] = ["features", "test-features", "targets"];
 /// The rules of `[policy.allow]`. The invariant of unused dependencies reads `unused-dependencies`.
 const RULES: &[ManifestKey] = &[
     key("duplicates", "Each duplicate that the policy allows."),
@@ -3504,7 +3507,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         };
         for (key, node) in self.entries(table, POLICY, "[policy]") {
             let name = &*key.name;
-            if !matches!(name, "features" | "test-features" | "targets") && self.role == Role::Member {
+            if !PACKAGE_POLICY.contains(&name) && self.role == Role::Member {
                 let message = format!("`policy.{name}` is only allowed in the root manifest");
                 self.read
                     .push(self.read.error("SR1002", key.span, message, "not allowed in a member"));

@@ -1077,12 +1077,14 @@ fn releases(scratch: &Scratch, name: &str, releases: &[(&str, char, &str, &str)]
 }
 
 /// Contract: the archive of a package permits the versions of a dependency that its manifest permits, when the package
-/// builds with the lowest of them and with each of its features. The other packages keep the versions of the lock in that
-/// check. Else the archive permits no version below that of the lock, and SR4036 gives the requirement, the new one, and
-/// the reason: the first error of that check, a dependency that no crate links on this host, or `--no-verify`. Catches a
-/// requirement that rises with no message, one published as written though a permitted version fails, a check
-/// with the default features alone, a check that also lowers a package that the manifest does not name, and a pass that
-/// proves a dependency of another target. Oracle: rustc, which finds `new` only in the source of `lower` 1.0.5, and the
+/// builds with the lowest of them in each feature set of `[policy] features`, or with all of its features when it names
+/// no set. The other packages keep the versions of the lock in that check. Else the archive permits no version below
+/// that of the lock, and SR4036 gives the requirement, the new one, and the reason: the first error of that check and its
+/// feature set, a dependency that no check links on this host, or `--no-verify`. Catches a requirement that rises with no
+/// message, one published as written though a permitted version fails, a check with the default features alone, a check
+/// that turns on two features that exclude each other or stops on a program that its features turn off, a check of the
+/// first set alone, a check that also lowers a package that the manifest does not name, and a pass that proves a
+/// dependency of another target. Oracle: rustc, which finds `new` only in the source of `lower` 1.0.5, and the
 /// requirements of the manifests, by hand.
 #[test]
 fn a_published_requirement_permits_each_version_that_a_check_proves() {
@@ -1151,10 +1153,13 @@ fn a_published_requirement_permits_each_version_that_a_check_proves() {
     assert!(manifest.contains("lower = { version = \"^1.0.5\" }"), "{manifest}");
     assert!(warning.starts_with(&format!("{raised}{reason}")), "{warning}");
     // It needs 1.0.5, first in each build, then with a feature that no default turns on.
-    let failed =
-        "  = note: the check of `app` with each feature and the lowest permitted versions fails: error[E0432]: \
-                  unresolved import `lower::new` (app-0.1.0/src/lib.rs:1)\n"
-            .replace('/', std::path::MAIN_SEPARATOR_STR);
+    let failed = |set: &str, line: u8| {
+        let place = format!("app-0.1.0/src/lib.rs:{line}").replace('/', std::path::MAIN_SEPARATOR_STR);
+        format!(
+            "{raised}  = note: the check of `app` in the feature context `{set}` with the lowest permitted versions fails: \
+             error[E0432]: unresolved import `lower::new` ({place})\n"
+        )
+    };
     let optional = "[deps]\nlower = { version = \"1.0.0\", optional = true }\n\n[features]\nmore = [\"dep:lower\"]\n";
     for (deps, library) in [
         ("[deps]\nlower = \"1.0.0\"\n", "pub use lower::new;\n"),
@@ -1163,14 +1168,35 @@ fn a_published_requirement_permits_each_version_that_a_check_proves() {
         project(deps, library, "1.0.5");
         let (manifest, warning) = package(&[]);
         assert!(manifest.contains("lower = { version = \"^1.0.5\""), "{manifest}");
-        assert!(warning.starts_with(&format!("{raised}{failed}")), "{warning}");
+        assert!(warning.starts_with(&failed("all", 1)), "{warning}");
     }
+    // No build takes both features, so the package names the two sets that build. First neither needs 1.0.5, then only
+    // the second one. The program needs a feature of the first.
+    let sets = "[deps]\nlower = \"1.0.0\"\n\n[crates.tool]\nkind = \"bin\"\npath = \"src/tool.rs\"\nrequires = [\"left\"]\n\n\
+                [features]\nleft = []\nright = []\n\n[policy]\nfeatures = [\"left\", \"right\"]\n";
+    let exclusive = "#[cfg(all(feature = \"left\", feature = \"right\"))]\ncompile_error!(\"select one\");\n";
+    scratch.write("app/src/tool.rs", "fn main() {}\n");
+    project(sets, &format!("{exclusive}pub use lower::old;\n"), "1.0.5");
+    let (manifest, warning) = package(&[]);
+    assert_eq!(
+        (manifest.contains("lower = { version = \"^1.0.0\" }"), &*warning),
+        (true, ""),
+        "{manifest}"
+    );
+    project(
+        sets,
+        &format!("{exclusive}#[cfg(feature = \"right\")] pub use lower::new;\n"),
+        "1.0.5",
+    );
+    let (manifest, warning) = package(&[]);
+    assert!(manifest.contains("lower = { version = \"^1.0.5\" }"), "{manifest}");
+    assert!(warning.starts_with(&failed("feature:right", 3)), "{warning}");
     // No host of the tests has these targets. One line names the requirement of both.
     let foreign = "[deps]\nlower = [{ version = \"1.0.0\", when = 'cfg(target_os = \"wasi\")' }, { version = \"1.0.0\", \
                    when = 'cfg(target_os = \"hermit\")' }]\n";
     project(foreign, "", "1.0.5");
     let (manifest, warning) = package(&[]);
-    let reason = "  = note: no crate of `app` links it on this host, so no check proves a lower version\n";
+    let reason = "  = note: no check of `app` on this host links it, so none proves a lower version\n";
     assert!(manifest.contains("lower = { version = \"^1.0.5\" }"), "{manifest}");
     assert!(warning.starts_with(&format!("{raised}{reason}")), "{warning}");
     // `outer` takes its lowest version, and `lower`, which `app` does not name, that of the lock.

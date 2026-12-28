@@ -36,6 +36,9 @@ use crate::{
 /// The rule by which Windows compares names, which the tracer follows too.
 #[path = "../../tracer/src/case.rs"]
 mod case;
+/// The programs that ask for each variable by its name, which the tracer knows too.
+#[path = "../../tracer/src/names.rs"]
+mod names;
 
 /// The tracer library of the host of `sr`, which `build.rs` compiles from `tracer/src/` with the toolchain that builds
 /// `sr`. So each toolchain of a project gets the same library, and none compiles it. Empty on a host that the tracer
@@ -59,7 +62,7 @@ const TEMPORARY: [&str; 3] = ["TMPDIR", "TEMP", "TMP"];
 
 /// The root `[env]` in the variables of a trace, where the empty name is the whole environment. A program that gives the
 /// tracer no name that it reads can list what it gets ([`super::action::Exec::supplied`]).
-pub(super) const TABLE: &str = "[env]";
+pub(super) use names::TABLE;
 
 /// The variable of the key of the entropy of a test run (`tracer/src/entropy.rs`). Its value is the entropy of the run,
 /// which the seed of a reused pass names, so it stays out of each observed set.
@@ -981,6 +984,7 @@ pub(super) fn read(
         Scope::Candidate(.., source) | Scope::Compile { draft: source, .. } => *source,
         _ => None,
     };
+    let script = !scope.compiles() && !matches!(scope, Scope::Test(_));
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
     // subrosa gave, and each image that became the program of such a run with no end in its record.
     let (mut opened, mut closed, mut handed) = (Vec::new(), Vec::new(), Vec::new());
@@ -1089,7 +1093,7 @@ pub(super) fn read(
         // Self-named image records indicate starts through unobserved C-library calls, such as `/bin/sh` inside
         // `system`. No start event names the program, so its own record does.
         if token.contains(&b'~') && !record.program.is_empty() {
-            seen.started(record.program, compile, &checkout);
+            seen.started(record.program, (compile, script), &checkout);
         }
         // The tracer of this subrosa saw no start of the image, so the program of each image is an input of its run.
         if let Some(events) = seen.delegated.as_mut().filter(|_| !record.program.is_empty()) {
@@ -1305,7 +1309,7 @@ pub(super) fn read(
                     // its doctests.
                     let made = (skipped.iter()).any(|dir| after(start.program, dir.as_bytes()).is_some());
                     if !start.program.is_empty() && !made {
-                        seen.started(start.program, compile, &checkout);
+                        seen.started(start.program, (compile, script), &checkout);
                     }
                     let started = native::name(start.program);
                     let stem = started.as_deref().and_then(|name| Path::new(name).file_stem());
@@ -1939,9 +1943,13 @@ impl Seen {
     /// A process started `program`. Its bytes do not tell whether the host lets a run execute it, so a run that is no
     /// `compile` also keys that right (Unix). No record names a variable that the shell of a script reads. A script of the
     /// checkout is code of the project. It can use each variable of its compile, and its own path. A script of the host,
-    /// such as a `clang` of the Android NDK, can use an entry of the root `[env]`.
-    fn started(&mut self, program: &[u8], compile: bool, checkout: &[u8]) {
+    /// such as a `clang` of the Android NDK, can use an entry of the root `[env]`. So can each program that a build script
+    /// starts (`of_script`) and that asks for no name.
+    fn started(&mut self, program: &[u8], (compile, of_script): (bool, bool), checkout: &[u8]) {
         self.path(program, Look::Content);
+        if of_script && !names::names_variables(program) {
+            self.variables.insert(TABLE.to_owned());
+        }
         if cfg!(unix) && !compile {
             let reply = (trace::Call::Executable, trace::Validation::Repeat, false);
             self.replied(reply, &[1], program, checkout);

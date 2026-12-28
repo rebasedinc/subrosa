@@ -35,7 +35,7 @@
 //! | `u` | as `o` | It opened the path to read it and to change it. The open has an event `W` too |
 //! | `V` | path | The host refused its write of the path: the rights of the path, or a write rule. On Windows this library holds the rule of a rename check (`windows::refuses`) |
 //! | `K` | path | It gave the file of the path another name (a hard link): it read the path and moved its change time |
-//! | `E` | name | It read the variable |
+//! | `E` | name | It read the variable, or can list the environment of a script that lacks a part of it (`[env]`) |
 //! | `e` | name | Code that it loaded after its start read the variable, or can list the environment (an empty name) |
 //! | `j` | path | It loaded this library after its start, and the library can call another one outside the system |
 //! | `N` | address | It made a socket that can reach past the tree (`socket`), used one with the address, or looked up a name |
@@ -101,6 +101,7 @@ mod inject;
 #[cfg(target_os = "macos")]
 mod macho;
 pub mod metadata;
+mod names;
 mod record;
 mod socket;
 #[cfg(unix)]

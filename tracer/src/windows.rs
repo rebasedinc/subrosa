@@ -17,6 +17,7 @@ use core::{
 use crate::{
     case, entropy,
     inject::{self, Handle, Injection, Owned, Token},
+    names,
     record::{self, Intent, PATH, Shared, TOKEN, Text, end, gap, push, served},
     socket::{self, ADDRESS, AF_INET, AF_INET6},
 };
@@ -366,7 +367,8 @@ struct State {
     /// The rule of a rename check, or nothing: the prefixes of the saved workspace, an empty line, and the prefixes of
     /// the directories that the action writes ([`refuses`]).
     keep: Text<{ PATH * 4 }>,
-    /// The variables of the shell that the run of a build script lacks, each with a line break, or nothing.
+    /// The variables of the shell and of the root `[env]` that the run of a build script lacks, each with a line break, or
+    /// nothing.
     lacked: Text<PATH>,
     document: Option<Identity>,
     reader: Option<super::metadata::DraftReader>,
@@ -2921,13 +2923,18 @@ fn read_variable(name: Option<&[u16]>) {
     let mut out = Text::<PATH>::new();
     if name.is_some_and(|units| text(&mut out, units)) {
         event(if late() { b'e' } else { b'E' }, out.as_bytes());
-        let mut lacked = state().lacked.as_bytes().split_inclusive(|&byte| byte == b'\n');
-        if lacked.any(|line| (line.strip_suffix(b"\n")).is_some_and(|line| line.eq_ignore_ascii_case(out.as_bytes()))) {
+        if lacks(out.as_bytes()) {
             terminate();
         }
     } else {
         gap();
     }
+}
+
+/// Whether the run of a script lacks the variable `name`.
+fn lacks(name: &[u8]) -> bool {
+    let mut lines = state().lacked.as_bytes().split_inclusive(|&byte| byte == b'\n');
+    lines.any(|line| (line.strip_suffix(b"\n")).is_some_and(|line| line.eq_ignore_ascii_case(name)))
 }
 
 unsafe extern "system" fn variable_u(env: Handle, name: *const Unicode, value: *mut Unicode) -> i32 {
@@ -4962,6 +4969,12 @@ unsafe fn initialize(
         push([b"H", state.token.event(), state.program.event()]);
         ACTIVE.store(true, Release);
         let _guard = Guard::enter()?;
+        let state = self::state();
+        let table = names::TABLE.as_bytes();
+        if state.token.as_bytes() != b"0" && lacks(table) && !names::names_variables(state.program.as_bytes()) {
+            event(b'E', table);
+            terminate();
+        }
         let mut cookie = ptr::null_mut();
         // SAFETY: the pinned tracer owns this callback until process exit. Registration runs outside the loader lock.
         if unsafe { LdrRegisterDllNotification(0, loaded, ptr::null_mut(), &raw mut cookie) } < 0 {

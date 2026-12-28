@@ -121,7 +121,7 @@ impl Exec<'_> {
         if self.lowering.unit(index).1 {
             text.push(SCRIPT_ENV.to_owned());
             text.extend(
-                self.script_variables()
+                self.script_variables(index)
                     .map(|name| format!("${}={{supplied}}", name.to_string_lossy())),
             );
         }

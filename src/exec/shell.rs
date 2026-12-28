@@ -18,6 +18,12 @@
 //!   starts or loads gets none, because the tools of the host ask for one at each start ([`session`]). A script gets no
 //!   name that only macOS gives, because its libraries ask for one in the process of the script ([`macos`]).
 //!
+//! The build script of a dependency gets an entry of the root `[env]` in the same way: after a question for its name. So an
+//! entry that names a directory of the checkout binds only the scripts that read it, and a new value runs only these again.
+//! A shell, `make` or Perl takes its environment with no question. A script that starts such a program gets each entry
+//! ([`trace::TABLE`]), and starts again before that program runs. The names that a program reads with no question that the
+//! tracer sees go to each script ([`on_request`]).
+//!
 //! An observed set holds each name with the digest of its value, and never the value. A name with `=` at its end stands for
 //! the variable as subrosa alone gives it, which the shell never changes: one that a tool only read, or a credential that
 //! the code did not get. No variable can have such a name.
@@ -29,11 +35,12 @@ use std::{
     borrow::Cow,
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::PathBuf,
 };
 
 use super::{
+    HOST,
     action::{Exec, Miss, UnkeyedEnv, Value, keyed},
     link, trace,
 };
@@ -137,6 +144,29 @@ fn listed(list: &[&str], name: &str) -> bool {
     })
 }
 
+/// Whether the build script of a dependency gets the entry `name` of the root `[env]` only after a question for it. A
+/// credential has its own rule. The loader, rustc, and a C toolchain also run where no record shows their questions, so
+/// each script gets each name that they read.
+fn on_request(name: &str) -> bool {
+    const STARTS: &[&str] = &["DYLD_", "LD_", "RUST"];
+    const ENDS: &[&str] = &["_DEPLOYMENT_TARGET", "_INCLUDE_PATH"];
+    const NAMES: &[&str] = &[
+        "CPATH",
+        "DEVELOPER_DIR",
+        "LIBRARY_PATH",
+        "SDKROOT",
+        "SOURCE_DATE_EPOCH",
+        "TOOLCHAINS",
+        "ZERO_AR_DATE",
+    ];
+    !session(name)
+        && !(credential::secret(name) || credential::named(name))
+        && !STARTS.iter().any(|start| name.starts_with(start))
+        && !ENDS.iter().any(|end| name.ends_with(end))
+        && !NAMES.contains(&name)
+        && !HOST.iter().any(|known| same_variable(known, name))
+}
+
 /// The name of the variable that `known` of an observed set stands for.
 pub(super) fn name(known: &str) -> &str {
     known.strip_suffix('=').unwrap_or(known)
@@ -181,18 +211,32 @@ struct Environment<'e> {
     /// Whether the action runs a build script, and whether its package is a member of the workspace.
     run: bool,
     member: bool,
+    /// Each entry of the root `[env]` that the action does not get ([`Exec::unasked`]).
+    unasked: Vec<&'e (OsString, OsString)>,
     tools: OnceCell<Vec<(String, Option<PathBuf>)>>,
     invocation: OnceCell<UnkeyedEnv>,
 }
 
-impl Environment<'_> {
+impl<'e> Environment<'e> {
     fn invocation(&self) -> &UnkeyedEnv {
         self.invocation.get_or_init(|| self.exec.unkeyed_env(self.index))
+    }
+
+    /// The entry `name` of the root `[env]` that the action does not get.
+    fn unasked(&self, name: &str) -> Option<&'e OsString> {
+        let same = |known: &OsString| known.to_str().is_some_and(|known| same_variable(known, name));
+        self.unasked
+            .iter()
+            .find(|(known, _)| same(known))
+            .map(|(_, value)| value)
     }
 
     /// The variable `name` as subrosa gives it, `Some(None)` when it leaves the variable unset, or `None` when it does not
     /// decide. `path` also takes a value that names a path of the worktree ([`UnkeyedEnv::paths`]).
     fn own(&self, name: &str, path: bool) -> Option<Value> {
+        if self.unasked(name).is_some() {
+            return None;
+        }
         let find = |known: &[(String, Value)]| {
             let found = known.iter().find(|(known, _)| same_variable(known, name));
             found.map(|(_, value)| value.clone())
@@ -201,7 +245,13 @@ impl Environment<'_> {
         (self.exec.given(name))
             .or_else(|| link::xcode_var(tools(), name))
             .or_else(|| match self.run {
-                true => None,
+                // A program that asks for no name can list each entry, so a new one runs the script of a dependency again.
+                true => (!self.member && name == trace::TABLE).then(|| {
+                    let names: Vec<_> = (self.exec.requested(self.index))
+                        .map(|(name, _)| name.as_os_str())
+                        .collect();
+                    Some(names.join(OsStr::new("=")))
+                }),
                 false => {
                     let known = self.invocation();
                     find(&known.selected).or_else(|| path.then(|| find(&known.paths)).flatten())
@@ -235,10 +285,12 @@ impl Environment<'_> {
     /// The digest that `known`, a name of an observed set, has now.
     async fn now(&self, cx: &mut Cx<'_>, known: &String) -> Result<Option<B3>, Failure> {
         let (name, alone) = (name(known), known.ends_with('='));
-        match self.own(name, !alone) {
-            Some(value) => Ok(keyed(&value)),
-            None if alone => Ok(None),
-            None => Ok(*cx.get::<Shell>(known).await?),
+        match (self.own(name, !alone), self.unasked(name)) {
+            (Some(value), _) => Ok(keyed(&value)),
+            // The run of the set got the entry, and the next start gets it too ([`Exec::declared`]).
+            (None, Some(entry)) => Ok(keyed(&Some(entry.clone()))),
+            (None, None) if alone => Ok(None),
+            (None, None) => Ok(*cx.get::<Shell>(known).await?),
         }
     }
 
@@ -248,7 +300,15 @@ impl Environment<'_> {
         let wanted = wanted.entry(self.index).or_default();
         let before = wanted.len();
         for (name, late) in asked {
-            if wanted.iter().any(|known| same_variable(known, name)) || self.own(name, !late).is_some() {
+            if wanted.iter().any(|known| same_variable(known, name)) {
+                continue;
+            }
+            // The set of an earlier run names the table as a variable that its tools read.
+            if self.unasked(name).is_some() || self::name(name) == trace::TABLE && !self.unasked.is_empty() {
+                wanted.insert(self::name(name).to_owned());
+                continue;
+            }
+            if self.own(name, !late).is_some() {
                 continue;
             }
             match self.asked(name, late) {
@@ -274,14 +334,43 @@ impl Exec<'_> {
             index,
             run,
             member: self.units.units[unit].member(),
+            unasked: self.unasked(index),
             tools: OnceCell::new(),
             invocation: OnceCell::new(),
         }
     }
 
-    /// Whether action `index` must start again: its code asked for a variable that the shell sets and that the action did
-    /// not get at its start. Each such name goes into its next start ([`Exec::declared`]), so it can lack no name two times.
-    /// `asked` gives each name, and whether only late code asked for it.
+    /// Each entry of the root `[env]` that action `index`, the build script of a dependency, gets only after a question
+    /// ([`on_request`]). The key of its invocation holds none of them. So its result serves each checkout, and each value and
+    /// each project whose entries it does not read.
+    pub(super) fn requested(&self, index: usize) -> impl Iterator<Item = &(OsString, OsString)> {
+        let (unit, run) = self.lowering.unit(index);
+        let dependency = run && !self.units.units[unit].member();
+        (self.entries.iter()).filter(move |(name, _)| dependency && name.to_str().is_some_and(on_request))
+    }
+
+    /// Whether the build script `index` gets each entry, because a program that it starts asks for no name.
+    fn whole(&self, index: usize) -> bool {
+        let wanted = self.wanted.borrow();
+        wanted.get(&index).is_some_and(|wanted| wanted.contains(trace::TABLE))
+    }
+
+    /// Each entry of [`Exec::requested`] that action `index` does not get, because no code asked for it.
+    pub(super) fn unasked(&self, index: usize) -> Vec<&(OsString, OsString)> {
+        if self.whole(index) {
+            return Vec::new();
+        }
+        let wanted = self.wanted.borrow();
+        let asked = |name: &OsStr| {
+            let same = |known: &String| name.to_str().is_some_and(|name| same_variable(known, name));
+            wanted.get(&index).is_some_and(|wanted| wanted.iter().any(same))
+        };
+        self.requested(index).filter(|(name, _)| !asked(name)).collect()
+    }
+
+    /// Whether action `index` must start again: its code asked for a variable that the shell or the root `[env]` sets and
+    /// that the action did not get at its start. Each such name goes into its next start ([`Exec::declared`]), so it can
+    /// lack no name two times. `asked` gives each name, and whether only late code asked for it.
     pub(super) fn lacks<'n>(
         &self,
         cx: &Cx<'_>,
@@ -291,10 +380,11 @@ impl Exec<'_> {
         self.environment(index).lacks(cx, asked)
     }
 
-    /// Each variable of the shell that the run `index` of a build script does not get, although it gets one that it asks for
-    /// ([`Exec::lacks`]). The tracer ends the run at its first question for one. A name of the session is none, because the
-    /// question of a tool for one does not count. After one second of runs that ended so, the next run gets none: it goes to
-    /// its end and finds each other name. So late questions repeat at most one whole run.
+    /// Each variable of the shell or of the root `[env]` that the run `index` of a build script does not get, although it gets
+    /// one that it asks for ([`Exec::lacks`]). The tracer ends the run at its first question for one, and [`trace::TABLE`]
+    /// stands for that of a program which asks for no name. A name of the session is none, because the question of a tool
+    /// for one does not count. After one second of runs that ended so, the next run gets only the table: it goes to its end
+    /// and finds each other name. So late questions repeat at most one whole run.
     pub(super) fn lacked(&self, cx: &Cx<'_>, index: usize) -> Vec<String> {
         const SPENT: u64 = 1_000_000;
         let environment = self.environment(index);
@@ -306,8 +396,15 @@ impl Exec<'_> {
                 && environment.own(name, true).is_none()
                 && environment.asked(name, false).is_some_and(|name| !name.ends_with('='))
         };
-        let names = cx.environment().vars.keys();
-        names.filter(|name| early && gets(name)).cloned().collect()
+        let table = (!environment.unasked.is_empty()).then(|| trace::TABLE.to_owned());
+        let entries = environment
+            .unasked
+            .iter()
+            .filter_map(|(name, _)| Some(name.to_str()?.to_owned()));
+        let names = cx.environment().vars.keys().filter(|name| gets(name)).cloned();
+        (table.into_iter())
+            .chain(entries.chain(names).filter(|_| early))
+            .collect()
     }
 
     /// Each credential that action `index` asked for and did not get, as the variables `env` of its observed set show, with
@@ -332,6 +429,7 @@ impl Exec<'_> {
         self.lacks(cx, index, names.into_iter().map(|name| (name, false)));
         let wanted = self.wanted.borrow();
         (wanted.get(&index).into_iter().flatten())
+            .filter(|name| self.given(name).is_none())
             .filter_map(|name| Some((name.clone(), cx.environment().exact(name)?)))
             .collect()
     }

@@ -3,6 +3,7 @@
 use super::entropy;
 #[cfg(target_os = "macos")]
 use super::macho;
+use super::names;
 use super::record::{self, PATH, Shared, TOKEN, Text, gap, opened, push};
 use super::socket::{self, ADDRESS, AF_INET, AF_INET6};
 
@@ -244,7 +245,8 @@ const DRAFT: &[u8] = b"SUBROSA_TRACE_DRAFT";
 /// The variable of the checkout of a test, one prefix on each line ([`inside`]).
 const CHECKOUT: &[u8] = b"SUBROSA_TRACE_CHECKOUT";
 const DOCUMENT: &[u8] = b"SUBROSA_TRACE_DOCUMENT";
-/// The variable that names the variables of the shell that the run of a build script lacks, each with a line break.
+/// The variable that names the variables of the shell and of the root `[env]` that the run of a build script lacks, each
+/// with a line break.
 const LACKED: &[u8] = b"SUBROSA_TRACE_LACKED";
 /// The variable of the key of the entropy of a test run (`entropy.rs`).
 const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
@@ -810,6 +812,14 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
     state.pid = unsafe { getpid() };
     if !begin(state) {
         return false;
+    }
+    if state.token.as_bytes() != b"0" && lacks(state, names::TABLE.as_bytes()) {
+        let mut program = Text::<PATH>::new();
+        executable(&mut program);
+        if !names::names_variables(program.as_bytes()) {
+            push([b"E", names::TABLE.as_bytes(), b"\0"]);
+            stop();
+        }
     }
     // SAFETY: the handlers are functions of this library, which the process never unloads. So no unload of a library
     // removes them, and they need no handle.
@@ -2716,6 +2726,7 @@ impl Start {
             }
             #[cfg(target_os = "linux")]
             if found && supervised(state, &program, &mut scratch) {
+                unseen(state, program.as_bytes());
                 let route = if state.supervisor.as_bytes().is_empty()
                     || state.supervisor.as_bytes() == program.as_bytes()
                     || preload.is_some_and(|(_, value)| !value.is_empty())
@@ -2742,6 +2753,7 @@ impl Start {
                     Some(routed(state, &head, argv, &mut scratch)?)
                 }
                 true => {
+                    unseen(state, program.as_bytes());
                     return Some(Self {
                         token,
                         program,
@@ -4780,21 +4792,40 @@ unsafe extern "C" fn getenv_at(name: *const c_char, at: usize) -> *mut c_char {
 }
 
 /// Records the read of the variable `name` in a call that returns to `at`. The run of a script that lacks the variable
-/// ends here, and subrosa starts it again with the variable. Each program of its group gets the signal and can remove its
-/// lock files, because a file outside `OUT_DIR` stays for the next start.
+/// ends here ([`stop`]).
 fn read_variable(name: *const c_char, at: usize) {
     if !name.is_null() {
         // SAFETY: the name ends with a NUL byte.
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
         name_event(if late(at) { b'e' } else { b'E' }, name);
         asked(false, at);
-        let lacked = tracing().map_or(&[][..], |state| state.lacked.as_bytes());
-        if (lacked.split_inclusive(|&byte| byte == b'\n')).any(|line| line.strip_suffix(b"\n") == Some(name)) {
-            const SIGTERM: c_int = 15;
-            // SAFETY: the call takes plain integers. subrosa gives each run a process group of its own.
-            unsafe { kill(0, SIGTERM) };
+        if tracing().is_some_and(|state| lacks(state, name)) {
+            stop();
         }
     }
+}
+
+/// Whether the run of a script lacks the variable `name` ([`LACKED`]).
+fn lacks(state: &State, name: &[u8]) -> bool {
+    let mut lines = state.lacked.as_bytes().split_inclusive(|&byte| byte == b'\n');
+    lines.any(|line| line.strip_suffix(b"\n") == Some(name))
+}
+
+/// Ends the run of a script that lacks an entry of the root `[env]` before the image starts `program`, whose questions no
+/// record shows. A script always has each name that a tool of [`names::names_variables`] takes from an entry.
+fn unseen(state: &State, program: &[u8]) {
+    if lacks(state, names::TABLE.as_bytes()) && !names::names_variables(program) {
+        name_event(b'E', names::TABLE.as_bytes());
+        stop();
+    }
+}
+
+/// Ends the run of a script that lacks a variable. subrosa starts it again with the variable. Each program of its group
+/// gets the signal and can remove its lock files, because a file outside `OUT_DIR` stays for the next start.
+fn stop() {
+    const SIGTERM: c_int = 15;
+    // SAFETY: the call takes plain integers. subrosa gives each run a process group of its own.
+    unsafe { kill(0, SIGTERM) };
 }
 
 // Where the image runs. A process can take the path of its worktree with no read of a file: from its working directory,

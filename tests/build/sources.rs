@@ -3861,6 +3861,77 @@ fn main() {
     assert_eq!(scratch.sr(&["store", "verify"]).status.code(), Some(0));
 }
 
+/// Contract: the build script of a dependency gets an entry of the root `[env]` when it, or a program that it starts, asks
+/// for the name. So an entry that names a directory of the checkout binds only the scripts that read it, and a new entry or
+/// a new value runs only these again. A shell asks for no name, so a script that starts one gets each entry. Catches a
+/// second checkout that runs each script again, a script that keeps the directory of the first one, a shell that finds no
+/// value or keeps its result after a new entry, and a script with a shell that runs again after an edit of another crate.
+/// Oracle: the values and the count of the scripts that run, by hand. `plain` starts rustc, which asks for each name.
+#[test]
+fn an_entry_of_env_binds_only_the_dependency_scripts_that_read_it() {
+    let scratch = Scratch::new("script-entries");
+    let script = |word: &str| format!("fn main() {{\n    println!(\"cargo:rustc-env=WORD={{}}\", {word});\n}}\n");
+    let says = |program: &str, args: &str| {
+        let ran = format!("std::process::Command::new({program}).args({args}).output().unwrap().stdout");
+        script(&format!("String::from_utf8({ran}).unwrap().trim_end()"))
+    };
+    let (shell, none) = match cfg!(windows) {
+        true => (says("\"cmd\"", "[\"/C\", \"echo %PLACE%\"]"), "%PLACE%"),
+        false => (says("\"sh\"", "[\"-c\", \"echo $PLACE\"]"), ""),
+    };
+    let plain = says(
+        "std::env::var_os(\"RUSTC\").unwrap()",
+        "[\"--print\", \"crate-name\", \"build.rs\"]",
+    );
+    let asks = script("std::env::var(\"PLACE\").unwrap_or_default()");
+    let files: &[(&str, &str)] = &[("src/lib.rs", "pub const WORD: &str = env!(\"WORD\");\n")];
+    let (url, _) = scripted(
+        &scratch,
+        &[
+            ("plain", &plain, files),
+            ("asks", &asks, files),
+            ("shell", &shell, files),
+        ],
+    );
+    let entries = |mode: &str| format!("\n[env]\nPLACE = {{ path = \"place\" }}\nMODE = \"{mode}\"\n");
+    scratch.root(&["app", "util"], "");
+    let deps = ["plain", "asks", "shell"].map(|name| format!("{name} = {{ git = \"{url}\", branch = \"main\" }}\n"));
+    scratch.write(
+        "app/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\n{}", deps.concat()),
+    );
+    let program = "fn main() {\n    print!(\"{}\\n{}\\n{}\", plain::WORD, asks::WORD, shell::WORD);\n}\n";
+    scratch.write("app/src/main.rs", program);
+    let trace = scratch.0.with_extension("trace.json");
+    let run = |dir: &Path| {
+        let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "run"]);
+        let ran = command.current_dir(dir).output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+        let said = String::from_utf8(ran.stdout).unwrap();
+        let said: Vec<String> = said.split('\n').map(str::to_owned).collect();
+        (said, script_runs(&trace))
+    };
+    // A host can give the directory of the test two names, such as a short one on Windows.
+    let places = |dir: &Path| {
+        let (said, runs) = run(dir);
+        let dir_of = |place: &str| fs::canonicalize(place.strip_suffix("place").unwrap()).unwrap();
+        assert_eq!((&*said[0], dir_of(&said[1])), ("build", fs::canonicalize(dir).unwrap()));
+        assert_eq!(said[2], said[1]);
+        runs
+    };
+    assert_eq!(run(&scratch.0), (["build", "", none].map(str::to_owned).to_vec(), 3));
+    scratch.root(&["app", "util"], &entries("one"));
+    assert_eq!(places(&scratch.0), 2);
+    let two = scratch.0.join("two");
+    super::store::copy_workspace(&scratch, &two, &["app/src/main.rs", "subrosa.lock"]);
+    assert_eq!(places(&two), 2);
+    scratch.root(&["app", "util"], &entries("two"));
+    assert_eq!(places(&scratch.0), 1);
+    scratch.write("app/src/main.rs", &format!("// An edit.\n{program}"));
+    assert_eq!(places(&scratch.0), 0);
+    fs::remove_file(&trace).unwrap();
+}
+
 /// Contract (the write rule): the `xcrun` that a build script of a dependency starts answers with no error, as under
 /// Cargo, and no other dependency chooses its answers. `xcrun` adds each new answer to a cache in the temporary directory
 /// of the user, which no `TMPDIR` moves and which the rule keeps read-only. So each script gets its own cache.

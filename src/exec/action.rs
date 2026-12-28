@@ -428,7 +428,7 @@ pub(super) struct Miss {
     pub(super) lines: Vec<String>,
     /// The variables of the shell that its process gets ([`Exec::declared`]), each with its exact value.
     pub(super) declared: Vec<(String, OsString)>,
-    /// The variables of the shell that the run of a build script does not get ([`Exec::lacked`]).
+    /// The variables of the shell and of the root `[env]` that the run of a build script does not get ([`Exec::lacked`]).
     pub(super) lacked: Vec<String>,
     /// The declarations for Clippy or the complete graph for a script that requested sources.
     pub(super) metadata: Option<Arc<ScriptView>>,
@@ -1649,11 +1649,13 @@ impl Exec<'_> {
         shared.flatten().unwrap_or(base)
     }
 
-    /// The names a build script inherits. Each action supplies its own temporary directory.
-    pub(super) fn script_variables(&self) -> impl Iterator<Item = &OsStr> {
+    /// The names that action `index` inherits, other than each entry that a build script gets only after a question
+    /// ([`Exec::requested`]). Each action supplies its own temporary directory.
+    pub(super) fn script_variables(&self, index: usize) -> impl Iterator<Item = &OsStr> {
+        let given = move |entry: &&(OsString, OsString)| !self.requested(index).any(|known| known == *entry);
         self.host
             .iter()
-            .chain(&self.entries)
+            .chain(self.entries.iter().filter(given))
             .map(|(name, _)| name.as_os_str())
             .filter(|name| name.to_str().is_none_or(|name| !trace::temporary(name)))
     }
@@ -1688,7 +1690,7 @@ impl Exec<'_> {
             .invocation((self.units, &names), index, outputs, Some(&found), closures);
         let (unit, run) = self.lowering.unit(index);
         if run {
-            for name in self.script_variables() {
+            for name in self.script_variables(index) {
                 key.script_variable(name);
             }
         }
@@ -1703,7 +1705,7 @@ impl Exec<'_> {
             key.external_package(&crate::sys::fs::normal(&self.root.join(dir)));
         }
         if let Some(backend) = self.observed_backend(&names, index) {
-            let mut env = self.started(true, true);
+            let mut env = self.started(index);
             self.loader(index, &mut env);
             key.backend_host(crate::sys::fs::boot().unwrap_or_default(), &env, &backend.library);
         }
@@ -2035,10 +2037,13 @@ impl Exec<'_> {
     /// Whether the process of action `index` gets a path of the worktree: in a variable of its invocation, or in an
     /// entry of the root `[env]`. Code of the project, a build script or a proc macro, can take such a path from its
     /// whole environment with no read of a name, so its result serves this workspace alone. A package of the store
-    /// gets no such path from its invocation, and each project shares its result.
+    /// gets no such path from its invocation, and its build script gets an entry only when it asks for one
+    /// ([`Exec::unasked`]). So each project shares its result.
     fn names_worktree(&self, index: usize) -> bool {
+        let unasked = self.unasked(index);
         !self.unkeyed_env(index).paths.is_empty()
-            || (self.entries.iter()).any(|(_, value)| Path::new(value).starts_with(&self.root))
+            || (self.entries.iter())
+                .any(|entry| Path::new(&entry.1).starts_with(&self.root) && !unasked.contains(&entry))
     }
 
     /// Whether the result of action `index` can serve this workspace alone: the action runs code of the project, a
@@ -2073,11 +2078,11 @@ impl Exec<'_> {
             .or_else(|| self.compiler(unit).collector.clone().filter(|_| collects))
     }
 
-    /// The key of the claim and of the output directory of action `index`, from `key`. The run of a build script that can
-    /// bind its result binds it: no record states the spelling of a file that it read. It takes them in its workspace,
-    /// so it waits for no run of another worktree, whose result it cannot take.
+    /// The key of the claim and of the output directory of action `index`, from `key`. The run of a build script whose
+    /// invocation names a path of the worktree binds its result: no record states the spelling of a file that it read. It
+    /// takes them in its workspace, so it waits for no run of another worktree, whose result it cannot take.
     fn bound_key(&self, index: usize, key: B3) -> B3 {
-        match self.lowering.unit(index).1 && self.bound(index) {
+        match self.lowering.unit(index).1 && !self.unkeyed_env(index).paths.is_empty() {
             true => store::local(&key, &self.workspace),
             false => key,
         }
@@ -2143,25 +2148,33 @@ impl Exec<'_> {
             unkeyed.env.selected.extend(self.revisions.iter().cloned());
             // A program that lists its environment also sees a new variable, so the names have a value too.
             let revisions = self.revisions.iter().map(|(name, _)| OsStr::new(name));
-            let names: Vec<&OsStr> = self.script_variables().chain(revisions).collect();
+            let names: Vec<&OsStr> = self.script_variables(index).chain(revisions).collect();
             let names = names.join(OsStr::new("="));
             unkeyed.env.selected.push((trace::TABLE.to_owned(), Some(names)));
         }
         unkeyed.env
     }
 
-    /// The variables of the host and of the root `[env]` that the process of an action starts with. A compile also gets
-    /// the commit of `HEAD` ([`Exec::revisions`]). A script gets the variables that keep the time out of its archives and
-    /// of its C code, unless `[env]` or the shell sets them. The date is the first one that a ZIP archive can hold. The
-    /// script of a member gets no date, because it can show the time of the build to the users of the program.
-    fn started(&self, compile: bool, member: bool) -> Vec<(OsString, OsString)> {
+    /// The variables of the host and of the root `[env]` that the process of action `index` starts with, other than those
+    /// that a build script did not ask for ([`Exec::unasked`]). A compile also gets the commit of `HEAD`
+    /// ([`Exec::revisions`]). A script gets the variables that keep the time out of its archives and of its C code, unless
+    /// `[env]` or the shell sets them. The date is the first one that a ZIP archive can hold. The script of a member gets no
+    /// date, because it can show the time of the build to the users of the program.
+    fn started(&self, index: usize) -> Vec<(OsString, OsString)> {
         const TIMES: [(&str, &str); 2] = [("ZERO_AR_DATE", "1"), ("SOURCE_DATE_EPOCH", "315532800")];
-        let times = if compile { 0 } else { 2 - usize::from(member) };
+        let (unit, run) = self.lowering.unit(index);
+        let times = if run {
+            2 - usize::from(self.units.units[unit].member())
+        } else {
+            0
+        };
         let times = TIMES[..times].iter().map(|&(name, value)| (name.into(), value.into()));
-        let revisions = (self.revisions.iter().filter(|_| compile))
+        let unasked = self.unasked(index);
+        let entries = self.entries.iter().filter(|entry| !unasked.contains(entry));
+        let revisions = (self.revisions.iter().filter(|_| !run))
             .filter_map(|(name, value)| Some((OsString::from(name), value.clone()?)));
         times
-            .chain(self.host.iter().chain(&self.entries).cloned())
+            .chain(self.host.iter().chain(entries).cloned())
             .chain(revisions)
             .collect()
     }
@@ -2932,8 +2945,7 @@ impl Exec<'_> {
             None if debug_output => out.strip_prefix(&self.root).unwrap_or(&out),
             None => &out,
         };
-        let started = self.started(!run, self.units.units[unit].member());
-        let mut resolved = self.resolved((&names, unit), (compiler_out, slot), started);
+        let mut resolved = self.resolved((&names, unit), (compiler_out, slot), self.started(index));
         match miss.copy.is_some() {
             true => (self.lowering).lower_copy(self.units, &names, index, &mut resolved),
             false => self
@@ -3080,11 +3092,19 @@ impl Exec<'_> {
             if !keeps.is_empty() {
                 settings.push(("SUBROSA_TRACE_KEEP".into(), trace::rule(&keeps, &writes)));
             }
-            let lacked: String = (miss.lacked.iter().filter(|name| !holds(&env, name)))
+            let mut lacked: String = (miss.lacked.iter().filter(|name| !holds(&env, name)))
                 .flat_map(|name| [name, "\n"])
                 .collect();
-            // With more names than the tracer takes, the run goes to its end before it starts again.
-            if !lacked.is_empty() && lacked.len() < LACKED {
+            // With more names than the tracer takes, the run goes to its end before it starts again. No later record shows
+            // a program that asks for no name, so the first name, [`trace::TABLE`], stays.
+            if lacked.len() >= LACKED {
+                lacked.truncate(if lacked.starts_with(trace::TABLE) {
+                    trace::TABLE.len() + 1
+                } else {
+                    0
+                });
+            }
+            if !lacked.is_empty() {
                 settings.push(("SUBROSA_TRACE_LACKED".into(), lacked.into()));
             }
             if run && !self.others(index) {
@@ -3386,7 +3406,7 @@ impl Exec<'_> {
         let out = self.store.path(&miss.dir);
         let names = self.names.read();
         let unit = self.lowering.unit(index).0;
-        let mut resolved = self.resolved((&names, unit), (&out, None), self.started(true, true));
+        let mut resolved = self.resolved((&names, unit), (&out, None), self.started(index));
         self.lowering.lower(self.units, &names, index, &mut resolved);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut resolved);
         let Resolved {

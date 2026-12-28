@@ -1622,3 +1622,69 @@ fn a_rust_version_bounds_no_program_of_a_domain_with_its_own_compiler() {
 fn app(scratch: &Scratch) -> PathBuf {
     (scratch.0.join("target/debug")).join(format!("app{}", std::env::consts::EXE_SUFFIX))
 }
+
+/// Contract: a compile with a backend of a path takes that library as an input. An unchanged build compiles nothing. Other
+/// bytes compile each unit again, and the earlier bytes give the earlier results. Only LLVM writes `.dwo` files, so a
+/// Linux object of another backend holds its debug data. Catches a backend whose loader lines `sr` cannot read: no
+/// result of it is then kept, and each build compiles each unit again. Catches a record with no backend, whose result
+/// outlives the library. Catches a profile that asks another backend for `.dwo` files, where the compile fails. Oracle:
+/// Cargo with the same key compiles two units, and nothing the second time. The backend is the one of the compiler
+/// behind a library of this test.
+#[cfg(all(
+    feature = "toolchain",
+    any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))
+))]
+#[test]
+fn a_backend_of_a_path_is_an_input_of_each_compile() {
+    let scratch = Scratch::new("path-backend");
+    // rustc takes a name with a point as a path.
+    let library = scratch.0.join("backend/made.so");
+    let make = |version: u8| {
+        let source = format!(
+            "#![feature(rustc_private)]\nextern crate rustc_codegen_llvm;\nextern crate rustc_codegen_ssa;\n\
+             extern crate rustc_driver;\n#[unsafe(no_mangle)]\npub static VERSION: u8 = {version};\n\
+             #[unsafe(no_mangle)]\npub fn __rustc_codegen_backend() -> \
+             Box<dyn rustc_codegen_ssa::traits::CodegenBackend> {{\n    \
+             rustc_codegen_llvm::LlvmCodegenBackend::new()\n}}\n"
+        );
+        scratch.write("backend/made.rs", &source);
+        let rustc = Path::new(pinned::sysroot()).join("bin/rustc");
+        let args = [
+            "--edition=2024",
+            "--crate-type=dylib",
+            "-Cprefer-dynamic",
+            "made.rs",
+            "-o",
+            "new",
+        ];
+        let made = Command::new(rustc)
+            .args(args)
+            .current_dir(scratch.0.join("backend"))
+            .status();
+        assert!(made.unwrap().success());
+        let bytes = fs::read(scratch.0.join("backend/new")).unwrap();
+        fs::rename(scratch.0.join("backend/new"), &library).unwrap();
+        bytes
+    };
+    let first = make(1);
+    let flag = format!("-Zcodegen-backend={}", library.display());
+    scratch.root(
+        &["util", "app"],
+        &format!("\n[profile.dev]\nrustflags = [\"{flag}\"]\n"),
+    );
+    let build = || {
+        let built = scratch.sr(&["build"]);
+        assert_eq!(built.status.code(), Some(0));
+        summary(&built)
+    };
+    let (compiled, reused) = (
+        "profile=dev · 2 compiled, 0 reused\n",
+        "profile=dev · 0 compiled, 2 reused\n",
+    );
+    assert_eq!((&*build(), &*build()), (compiled, reused));
+    assert_ne!(make(2), first);
+    assert_eq!((&*build(), &*build()), (compiled, reused));
+    fs::write(scratch.0.join("backend/new"), &first).unwrap();
+    fs::rename(scratch.0.join("backend/new"), &library).unwrap();
+    assert_eq!(build(), reused);
+}

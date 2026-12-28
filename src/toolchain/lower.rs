@@ -1495,10 +1495,13 @@ impl Lowering {
         Some(&backends[index].1)
     }
 
-    /// Whether the selected backend can load a library outside the compiler identity.
+    /// Whether the selected backend can load a library outside the compiler identity. A backend of a distribution
+    /// component is a part of its compiler, as the built-in one is.
     pub(crate) fn opaque_backend(&self, units: &Units, names: &Interner, unit: usize) -> bool {
-        self.backend(units, names, unit)
-            .is_some_and(|backend| backend != "llvm" || !self.compiler(&units.units[unit]).builtin_llvm)
+        self.backend(units, names, unit).is_some_and(|name| match name {
+            "llvm" => !self.compiler(&units.units[unit]).builtin_llvm,
+            _ => (self.backend_library(units, names, unit)).is_none_or(|backend| !backend.distribution),
+        })
     }
 
     /// Whether action `index`'s compile gets search directories from run results in `found`, or directories or
@@ -1883,6 +1886,7 @@ impl Lowering {
         self.incremental(units, names, unit)
             && !self.checks(unit)
             && !self.proves(u)
+            && !self.holds_debug(units, names, unit)
             && units.codegen[u.codegen.index()].debug != "none"
             && self.facts(u).has("target_os", Some("linux"))
     }
@@ -1935,12 +1939,15 @@ impl Lowering {
     }
 
     /// Whether the compile of `unit` holds its debug data itself, so it names no file of the store: a compile with
-    /// code of a request that builds once ([`Lowering::once`]). A check keeps the layout of a developer build, so `sr
+    /// code of a request that builds once ([`Lowering::once`]), or a Linux one with another backend than LLVM, which
+    /// alone writes `.dwo` files. A check keeps the layout of a developer build, so `sr
     /// check --all-contexts` shares each check with `sr check`. An explicit `split-debuginfo` of the profile keeps its
     /// layout, and its link takes no strip, which deletes the debug data of a Mac link that does not pack it.
     pub(crate) fn holds_debug(&self, units: &Units, names: &Interner, unit: usize) -> bool {
-        let codegen = &units.codegen[units.units[self.twin(unit)].codegen.index()];
-        self.once
+        let u = &units.units[self.twin(unit)];
+        let codegen = &units.codegen[u.codegen.index()];
+        let whole = || self.backend(units, names, unit).is_some_and(|name| name != "llvm");
+        (self.once || self.facts(u).has("target_os", Some("linux")) && whole())
             && !self.checks(unit)
             && codegen.split_debuginfo.is_none()
             && crate::project::split_debug(codegen.flags(names)).0.is_none()

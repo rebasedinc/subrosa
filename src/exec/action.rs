@@ -821,7 +821,8 @@ impl Exec<'_> {
             && self.observed_backend(&names, index).is_none()
     }
 
-    /// The selected image on a host whose dynamic loader reports both candidate paths and mapped images.
+    /// The selected image outside the compiler, on a host whose dynamic loader reports both candidate paths and mapped
+    /// images.
     fn observed_backend(&self, names: &Interner, index: usize) -> Option<&crate::toolchain::Backend> {
         if !cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))
             || (self.lowering.compilers.iter()).all(|compiler| compiler.backends.is_empty())
@@ -839,7 +840,7 @@ impl Exec<'_> {
         }) {
             return None;
         }
-        self.lowering.backend_library(self.units, names, unit)
+        (self.lowering.backend_library(self.units, names, unit)).filter(|backend| !backend.distribution)
     }
 
     /// Checks each observed set of the invocation digest `invocation` of action `index` against its inputs, and gives
@@ -1344,32 +1345,15 @@ impl Exec<'_> {
         let place = {
             let names = self.names.read();
             self.lowering.slot(self.units, &names, index).map(|mut plan| {
-                if self
-                    .lowering
-                    .backend_library(self.units, &names, self.lowering.unit(index).0)
-                    .is_some()
-                {
+                if self.observed_backend(&names, index).is_some() {
                     let mut key = Encoder::new(Domain::Fingerprint);
                     key.str("backend slot");
                     key.digest(&plan.unit);
                     key.digest(&invocation);
-                    let previous = self.observed_backend(&names, index).and_then(|backend| {
-                        checked
-                            .first()
-                            .filter(|set| set.paths.iter().any(|(_, what, _)| *what == Look::Loader))
-                            .map(|set| (backend, set))
-                    });
-                    if let Some((backend, set)) = previous {
-                        if backend.distribution {
-                            for (path, what, value) in &set.paths {
-                                if *what == Look::Loader {
-                                    Observed::encode_path(&mut key, path, *what, value.as_ref());
-                                }
-                            }
-                        } else {
-                            // An external plugin can select another library from the project inputs.
-                            key.digest(&set.digest());
-                        }
+                    let proved = |set: &&Observed| set.paths.iter().any(|(_, what, _)| *what == Look::Loader);
+                    if let Some(set) = checked.first().filter(proved) {
+                        // An external plugin can select another library from the project inputs.
+                        key.digest(&set.digest());
                     } else {
                         // The first search has no proof. Its slot must start empty, including after interrupted compiles.
                         key.str(operation.id());
@@ -2077,8 +2061,8 @@ impl Exec<'_> {
     fn known_backend(&self, names: &Interner, index: usize) -> Option<PathBuf> {
         let (unit, run) = self.lowering.unit(index);
         let collects = !run && self.lowering.collects(self.units, names, unit);
-        (self.observed_backend(names, index))
-            .filter(|backend| backend.distribution)
+        (self.lowering.backend_library(self.units, names, unit))
+            .filter(|backend| !run && backend.distribution)
             .map(|backend| backend.library.clone())
             .or_else(|| self.compiler(unit).collector.clone().filter(|_| collects))
     }
@@ -3653,7 +3637,8 @@ impl Exec<'_> {
                     .filter(|(_, (_, how, _))| *how == Look::Content)
                     .map(|(index, (name, _, _))| (name.clone(), index))
                     .collect();
-                for input in inputs {
+                // The loader also names the link of the tracer, in the private directory of this run.
+                for input in (inputs.into_iter()).filter(|input| !input.starts_with(miss.operation.dir())) {
                     let name = input.into_os_string();
                     let digest = if let Some(&at) = known.get(&name) {
                         paths[at].1 = Look::Loader;

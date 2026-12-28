@@ -30,9 +30,9 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// The build script makes the compiler `gcc` and the compiler `c++`, and compiles each source of `c/`: a `.c` file with
-/// the first, a `.cc` file with the second. It names an object as the crate `cc` does, by a hash of the directory of the
-/// source.
+/// The build script makes the compilers `gcc`, `c++` and `nvcc`, and compiles each source of `c/`: a `.c` file with the
+/// first, a `.cc` file with the second, and a `.cu` file to PTX with the third. It names an object as the crate `cc` does,
+/// by a hash of the directory of the source.
 const SCRIPT: &str = r#"use std::{env, fs, hash::{DefaultHasher, Hash, Hasher}, process::Command};
 
 fn main() {
@@ -41,15 +41,18 @@ fn main() {
     let mut hasher = DefaultHasher::new();
     env::current_dir().unwrap().hash(&mut hasher);
     let hash = format!("{:016x}", hasher.finish());
-    let tools = ["gcc", "c++"].map(|name| format!("{out}/{name}"));
-    assert!(Command::new("cc").args(["compiler.c", "-o", &tools[0]]).status().unwrap().success());
-    fs::copy(&tools[0], &tools[1]).unwrap();
+    assert!(Command::new("cc").args(["compiler.c", "-o", &format!("{out}/gcc")]).status().unwrap().success());
+    for name in ["c++", "nvcc"] {
+        fs::copy(format!("{out}/gcc"), format!("{out}/{name}")).unwrap();
+    }
     let mut text = format!("{out}/{hash}-\n");
     for part in ["a", "b"] {
-        let c = fs::exists(format!("c/{part}.c")).unwrap();
-        let (tool, source) = (&tools[usize::from(!c)], format!("c/{part}.{}", if c { "c" } else { "cc" }));
+        let ways = [("gcc", "-c", "c"), ("c++", "-c", "cc"), ("nvcc", "--ptx", "cu")];
+        let (tool, option, source) = ways
+            .map(|(tool, option, end)| (format!("{out}/{tool}"), option, format!("c/{part}.{end}")))
+            .into_iter().find(|(.., source)| fs::exists(source).unwrap()).unwrap();
         let object = format!("{out}/{hash}-{part}.o");
-        let ran = Command::new(tool).args(["-c", &source, "-o", &object]).output().unwrap();
+        let ran = Command::new(tool).args([option, &source, "-o", &object]).output().unwrap();
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), format!("made {object}\n"));
         text += &fs::read_to_string(&object).unwrap();
     }
@@ -121,9 +124,10 @@ fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
     assert!(a5 != a4 && b5 != b4, "{a5} {b5}");
 }
 
-/// Contract: a build script of a registry package that runs again compiles no unchanged C++ source again. The script runs
-/// on a private copy of its package, so each path differs between two runs. Catches an update of Rust or of a variable
-/// that compiles a large C++ library again, and an object with a path of an earlier run. Oracle: that of
+/// Contract: a build script of a registry package that runs again compiles no unchanged C++ source and no unchanged CUDA
+/// kernel again. The script runs on a private copy of its package, so each path differs between two runs. Catches an
+/// update of Rust or of a variable that compiles a large C++ library again, an edit of one PTX kernel that compiles each
+/// other one, and an object with a path of an earlier run. Oracle: that of
 /// [`an_edit_compiles_only_the_changed_part_of_a_build_script`].
 #[test]
 fn a_build_script_of_a_package_that_runs_again_compiles_nothing_again() {
@@ -146,7 +150,7 @@ fn a_build_script_of_a_package_that_runs_again_compiles_nothing_again() {
         &format!("{mid}/src/lib.rs"),
         "pub const OBJECTS: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/objects\"));\n",
     );
-    package(&scratch, &mid, "b.cc");
+    package(&scratch, &mid, "b.cu");
     let index = format!("index={}", scratch.0.join("registry").display());
     let build = |again: &str| {
         let mut command = scratch.command(&["build", "--set", &index]);

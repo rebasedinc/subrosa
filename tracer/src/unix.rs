@@ -3028,10 +3028,11 @@ fn compiles(settings: &[u8], program: &[u8], argv: *const *const c_char) -> bool
     };
     let version = |byte: &&u8| matches!(byte, b'0'..=b'9' | b'.' | b'-');
     let end = program.len() - program.iter().rev().take_while(version).count();
-    let named = match program[..end].rsplit(|&byte| matches!(byte, b'/' | b'-')).next() {
-        Some(b"c++" | b"g++" | b"clang++" | b"nvcc") => true,
-        Some(b"cc" | b"gcc" | b"clang") => !kind.is_empty(),
-        _ => false,
+    let options: &[&[u8]] = match program[..end].rsplit(|&byte| matches!(byte, b'/' | b'-')).next() {
+        Some(b"nvcc") => &[b"-c", b"--ptx"],
+        Some(b"c++" | b"g++" | b"clang++") => &[b"-c"],
+        Some(b"cc" | b"gcc" | b"clang") if !kind.is_empty() => &[b"-c"],
+        _ => return false,
     };
     let kept = |arg: *const c_char| {
         // SAFETY: each entry names a C string that lives for the call.
@@ -3039,7 +3040,7 @@ fn compiles(settings: &[u8], program: &[u8], argv: *const *const c_char) -> bool
         let mut path = Text::new();
         !arg.to_bytes().ends_with(b".c") || absolute(AT_FDCWD, arg, &mut path) && !path.as_bytes().starts_with(own)
     };
-    named && strings(argv).any(|arg| arg == b"-c") && entries(argv).all(kept)
+    strings(argv).any(|arg| options.contains(&arg)) && entries(argv).all(kept)
 }
 
 /// What the tracer reads of the ELF images of the host (Linux): the program headers, the notes, and the mode of a

@@ -29,7 +29,7 @@ Build scripts and programs can write elsewhere. Treat their output as data.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.
-On Linux, a build script that runs again compiles only what changed. Each other compile of C++ or CUDA that it starts with `-c` takes its object from the last run, also below `make`, CMake or `$CARGO`.
+On Linux, a build script that runs again compiles only what changed. Each other compile of C++ or CUDA that it starts with `-c`, or with `nvcc --ptx`, takes its result from the last run, also below `make`, CMake or `$CARGO`.
 In the script of a member, this includes C. The compile must have equal arguments, input files and variables. `--verify-reuse` starts each compiler.
 A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
 A build script can build with `$CARGO`. The Cargo of the locked toolchain runs the nested build, and an edit of a file that it read runs the script again.

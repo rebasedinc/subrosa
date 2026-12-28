@@ -2249,6 +2249,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         }
         // The directives of a script name more variables, so the lane decides for a script ([`Exec::failed_run`]).
         let (unit, run) = self.exec.lowering.unit(index);
+        if run {
+            *self.exec.spent.entry(index).or_default() += timing.0;
+        }
         missing.extend(undefined(&emitted.rendered));
         if !run
             && self

@@ -3,8 +3,9 @@
 //! The code of a build gets each variable of the shell that it asks for by name: a build script and each program that it
 //! starts, a proc macro, `env!`, and `option_env!`. The name is then an input of the action, also when the shell does not
 //! set it. An action starts with each name of its newest record. When its trace, its dep-info, or a directive then names
-//! another one that the shell sets, the action starts again with it ([`Exec::lacks`]). So an action starts two times only
-//! in its first build, and a variable that no code asks for changes nothing.
+//! another one that the shell sets, the action starts again with it ([`Exec::lacks`]). So an action starts again only in
+//! its first build, and a variable that no code asks for changes nothing. The run of a script ends at such a question
+//! ([`Exec::lacked`]), so only its start runs again.
 //!
 //! Three kinds of names follow another rule:
 //!
@@ -276,6 +277,25 @@ impl Exec<'_> {
         asked: impl IntoIterator<Item = (&'n String, bool)>,
     ) -> bool {
         self.environment(index).lacks(cx, asked)
+    }
+
+    /// Each variable of the shell that the run `index` of a build script does not get, although it gets one that it asks for
+    /// ([`Exec::lacks`]). The tracer ends the run at its first question for one. A name of the session is none, because the
+    /// question of a tool for one does not count. After one second of runs that ended so, the next run gets none: it goes to
+    /// its end and finds each other name. So late questions repeat at most one whole run.
+    pub(super) fn lacked(&self, cx: &Cx<'_>, index: usize) -> Vec<String> {
+        const SPENT: u64 = 1_000_000;
+        let environment = self.environment(index);
+        let early = environment.run && self.spent.get(&index).is_none_or(|spent| *spent < SPENT);
+        let gets = |name: &str| {
+            name.is_ascii()
+                && !session(name)
+                && !name.starts_with("SUBROSA_")
+                && environment.own(name, true).is_none()
+                && environment.asked(name, false).is_some_and(|name| !name.ends_with('='))
+        };
+        let names = cx.environment().vars.keys();
+        names.filter(|name| early && gets(name)).cloned().collect()
     }
 
     /// Each credential that action `index` asked for and did not get, as the variables `env` of its observed set show, with

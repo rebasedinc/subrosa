@@ -366,6 +366,8 @@ struct State {
     /// The rule of a rename check, or nothing: the prefixes of the saved workspace, an empty line, and the prefixes of
     /// the directories that the action writes ([`refuses`]).
     keep: Text<{ PATH * 4 }>,
+    /// The variables of the shell that the run of a build script lacks, each with a line break, or nothing.
+    lacked: Text<PATH>,
     document: Option<Identity>,
     reader: Option<super::metadata::DraftReader>,
     token: Text<TOKEN>,
@@ -389,6 +391,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     source: Text::new(),
     serve: Text::new(),
     keep: Text::new(),
+    lacked: Text::new(),
     document: None,
     reader: None,
     token: Text::new(),
@@ -2873,11 +2876,16 @@ unsafe extern "system" fn set_information(
     result
 }
 
-/// Records the read of the variable `name`.
+/// Records the read of the variable `name`. A program of a script that lacks the variable ends here. The script then
+/// fails, and subrosa starts it again with the variable.
 fn read_variable(name: Option<&[u16]>) {
     let mut out = Text::<PATH>::new();
     if name.is_some_and(|units| text(&mut out, units)) {
         event(if late() { b'e' } else { b'E' }, out.as_bytes());
+        let mut lacked = state().lacked.as_bytes().split_inclusive(|&byte| byte == b'\n');
+        if lacked.any(|line| (line.strip_suffix(b"\n")).is_some_and(|line| line.eq_ignore_ascii_case(out.as_bytes()))) {
+            terminate();
+        }
     } else {
         gap();
     }
@@ -3276,6 +3284,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
             state().own.event(),
             state().entropy.event(),
             state().keep.event(),
+            state().lacked.event(),
             version.event(),
         ];
         let injected = Injection::new(
@@ -4822,8 +4831,9 @@ unsafe fn initialize(
     let init = || -> Option<()> {
         let mut source = settings.cast_const().cast::<u8>();
         // SAFETY: the injector supplies these terminated UTF-8 fields and keeps them live through this call.
-        let (prefix, skip, package, serve, token, own, entropy, keep, version) = unsafe {
+        let (prefix, skip, package, serve, token, own, entropy, keep, lacked, version) = unsafe {
             (
+                field(&mut source)?,
                 field(&mut source)?,
                 field(&mut source)?,
                 field(&mut source)?,
@@ -4846,6 +4856,7 @@ unsafe fn initialize(
         state.source = package;
         state.serve = serve;
         state.keep = keep;
+        state.lacked = lacked;
         state.document = document;
         state.reader = reader;
         if state.reader.is_some() {
@@ -4898,6 +4909,10 @@ unsafe fn initialize(
         let mut program = Text::new();
         if len == 0 || len >= PATH || !path(&mut program, &units[..len]) {
             return None;
+        }
+        // rustc asks for variables of its own, and its question is none of the script.
+        if program.as_bytes().ends_with(b"/rustc.exe") {
+            state.lacked.truncate(0);
         }
         push([b"H", state.token.event(), program.event()]);
         ACTIVE.store(true, Release);

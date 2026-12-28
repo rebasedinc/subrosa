@@ -1722,6 +1722,7 @@ impl Exec<'_> {
             operation,
             lines: Vec::new(),
             declared,
+            lacked: Vec::new(),
             metadata: None,
             copy: None,
             place: None,

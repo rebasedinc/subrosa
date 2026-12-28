@@ -115,6 +115,39 @@ fn each_code_gets_the_variable_that_it_asks_for_as_with_cargo() {
     );
 }
 
+/// Contract: the run of a build script ends when a program of it asks for a variable of the shell that it lacks, and starts
+/// again with it. A script that ran for one second then finds each other name in one more run. Catches a first build that
+/// repeats the whole work of a script, such as each file of a C library when the shell sets `CFLAGS`, and one that repeats
+/// it for each late question. Oracle: the steps of the script, by hand.
+#[test]
+fn a_script_that_lacks_a_variable_ends_at_its_question() {
+    let scratch = Scratch::new("shell-early-end");
+    let steps = scratch.0.join("steps");
+    let script = format!(
+        "use std::io::Write;\nfn main() {{\n    let ask = |name: &str| std::env::var(name).unwrap_or(\"none\".to_owned());\n    \
+         if std::env::args().len() > 1 {{\n        return print!(\"{{}}\", ask(\"CHILD_INPUT\"));\n    }}\n    \
+         let step = |text: &str| {{\n        \
+         let mut steps = std::fs::OpenOptions::new().create(true).append(true).open({steps:?}).unwrap();\n        \
+         write!(steps, \"{{text}} \").unwrap();\n    }};\n    step(\"start\");\n    \
+         std::thread::sleep(std::time::Duration::from_millis(1100));\n    \
+         let child = std::process::Command::new(std::env::current_exe().unwrap()).arg(\"child\").output().unwrap();\n    \
+         assert!(child.status.success());\n    step(&String::from_utf8(child.stdout).unwrap());\n    \
+         step(&ask(\"FIRST_LATE\"));\n    step(&ask(\"SECOND_LATE\"));\n}}\n"
+    );
+    scratch.write("ws/subrosa.toml", &manifest(&["app"], ""));
+    scratch.write("ws/app/subrosa.toml", "[package]\nname = \"app\"\n");
+    scratch.write("ws/app/build.rs", &script);
+    scratch.write("ws/app/src/main.rs", "fn main() {}\n");
+    let mut command = scratch.command(&["build"]);
+    command.current_dir(scratch.0.join("ws"));
+    let shell = [("CHILD_INPUT", "c1"), ("FIRST_LATE", "l1"), ("SECOND_LATE", "l2")];
+    assert_eq!(printed(&command.envs(shell).output().unwrap()), "");
+    assert_eq!(
+        fs::read_to_string(&steps).unwrap(),
+        "start start c1 none none start c1 l1 l2 "
+    );
+}
+
 /// Contract: the code of a dependency gets no credential of the shell, also when its script declares the name, and no
 /// macro gets one. SR5086 names the package and the variable in each build, also in one that starts nothing, and never
 /// the value. The script and `env!` of a member get it, and `--set` gives it to each one for one run. Catches a package

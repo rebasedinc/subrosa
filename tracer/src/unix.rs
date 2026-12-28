@@ -240,6 +240,8 @@ const SOURCE: &[u8] = b"SUBROSA_TRACE_SOURCE";
 /// The private workspace of a draft build script.
 const DRAFT: &[u8] = b"SUBROSA_TRACE_DRAFT";
 const DOCUMENT: &[u8] = b"SUBROSA_TRACE_DOCUMENT";
+/// The variable that names the variables of the shell that the run of a build script lacks, each with a line break.
+const LACKED: &[u8] = b"SUBROSA_TRACE_LACKED";
 /// The variable of the key of the entropy of a test run (`entropy.rs`).
 const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
 
@@ -248,6 +250,7 @@ const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
 #[cfg_attr(target_os = "macos", link(name = "System"))]
 unsafe extern "C" {
     fn abort() -> !;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
     #[cfg(target_os = "macos")]
     fn dlclose(handle: *mut c_void) -> c_int;
     fn getpid() -> c_int;
@@ -323,6 +326,7 @@ struct State {
     document: Option<crate::metadata::Identity>,
     document_setting: Text<50>,
     draft: Text<PATH>,
+    lacked: Text<PATH>,
     serve: Text<PATH>,
     preload: Text<PATH>,
     supervisor: Text<PATH>,
@@ -341,6 +345,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     skip: Text::new(),
     source: Text::new(),
     draft: Text::new(),
+    lacked: Text::new(),
     document: None,
     document_setting: Text::new(),
     serve: Text::new(),
@@ -617,6 +622,7 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
                 state.document.is_some() && state.document_setting.push(value)
             }
             DRAFT => state.draft.push(value),
+            LACKED => state.lacked.push(value),
             SERVE => state.serve.push(value),
             SUPERVISOR => state.supervisor.push(value),
             #[cfg(target_os = "linux")]
@@ -685,6 +691,10 @@ fn begin(state: &mut State) -> bool {
     let prefix = state.prefix.as_bytes();
     let mut program = Text::<PATH>::new();
     executable(&mut program);
+    // rustc asks for variables of its own, and its question is none of the script.
+    if program.as_bytes().ends_with(b"/rustc") {
+        state.lacked.truncate(0);
+    }
     for attempt in 0..16u64 {
         let mut name = Text::<TOKEN>::new();
         let named = name.push(state.token.as_bytes())
@@ -4263,15 +4273,21 @@ unsafe extern "C" fn getenv_at(name: *const c_char, at: usize) -> *mut c_char {
     value
 }
 
-/// Records the read of the variable `name` in a call that returns to `at`.
+/// Records the read of the variable `name` in a call that returns to `at`. The run of a script that lacks the variable
+/// ends here, and subrosa starts it again with the variable. Each program of its group gets the signal and can remove its
+/// lock files, because a file outside `OUT_DIR` stays for the next start.
 fn read_variable(name: *const c_char, at: usize) {
     if !name.is_null() {
         // SAFETY: the name ends with a NUL byte.
-        name_event(
-            if late(at) { b'e' } else { b'E' },
-            unsafe { CStr::from_ptr(name) }.to_bytes(),
-        );
+        let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+        name_event(if late(at) { b'e' } else { b'E' }, name);
         asked(at);
+        let lacked = tracing().map_or(&[][..], |state| state.lacked.as_bytes());
+        if (lacked.split_inclusive(|&byte| byte == b'\n')).any(|line| line.strip_suffix(b"\n") == Some(name)) {
+            const SIGTERM: c_int = 15;
+            // SAFETY: the call takes plain integers. subrosa gives each run a process group of its own.
+            unsafe { kill(0, SIGTERM) };
+        }
     }
 }
 

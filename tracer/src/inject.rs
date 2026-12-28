@@ -253,7 +253,7 @@ pub(crate) struct Injection {
 unsafe impl Send for Injection {}
 
 impl Injection {
-    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the nine terminated
+    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the ten terminated
     /// fields that `sr_trace` reads. `first` is the suspended first thread of `process`. It initializes the process,
     /// because a runtime can keep the thread that does so as the main thread: `fork` of MSYS hangs without that thread.
     /// The program does not start before the caller resumes `first` after the drop of this value.
@@ -271,7 +271,7 @@ impl Injection {
         if path.last() != Some(&0)
             || path.len() > PATH
             || settings.last().and_then(|part| part.last()) != Some(&0)
-            || terminators != 9
+            || terminators != 10
         {
             return Err(87);
         }

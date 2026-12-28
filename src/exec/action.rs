@@ -174,6 +174,8 @@ pub(super) struct Exec<'p> {
     pub(super) unruled: Cell<bool>,
     /// The variables of the shell that each action gets at its start ([`Exec::declared`]).
     pub(super) wanted: RefCell<FastMap<usize, BTreeSet<String>>>,
+    /// The microseconds that the runs of each build script took in this build ([`Exec::lacked`]).
+    pub(super) spent: FastMap<usize, u64>,
     /// Each package whose code asked for a credential of the shell in this build, with that name (SR5086).
     pub(super) withheld: RefCell<BTreeSet<(String, String)>>,
     /// Each script that asked `$CARGO` for sources which only the complete metadata holds.
@@ -420,6 +422,8 @@ pub(super) struct Miss {
     pub(super) lines: Vec<String>,
     /// The variables of the shell that its process gets ([`Exec::declared`]), each with its exact value.
     pub(super) declared: Vec<(String, OsString)>,
+    /// The variables of the shell that the run of a build script does not get ([`Exec::lacked`]).
+    pub(super) lacked: Vec<String>,
     /// The declarations for Clippy or the complete graph for a script that requested sources.
     pub(super) metadata: Option<Arc<ScriptView>>,
     /// The stamp of the private copy of its package in its output directory that the run of a build script of a package
@@ -1420,6 +1424,7 @@ impl Exec<'_> {
                 operation,
                 lines,
                 declared,
+                lacked: self.lacked(cx, index),
                 metadata,
                 copy: None,
                 place,
@@ -2974,6 +2979,13 @@ impl Exec<'_> {
             if !keeps.is_empty() {
                 settings.push(("SUBROSA_TRACE_KEEP".into(), trace::rule(&keeps, &writes)));
             }
+            let lacked: String = (miss.lacked.iter().filter(|name| !holds(&env, name)))
+                .flat_map(|name| [name, "\n"])
+                .collect();
+            // With more names than the tracer takes, the run goes to its end before it starts again.
+            if !lacked.is_empty() && lacked.len() < LACKED {
+                settings.push(("SUBROSA_TRACE_LACKED".into(), lacked.into()));
+            }
             if run && !self.others(index) {
                 self.scripts.borrow_mut().push(prefix.clone());
             }
@@ -4252,6 +4264,15 @@ fn owns(store: &Store, dir: &str) -> bool {
     store.path(dir).join(OWN).is_dir()
 }
 
+/// The bytes of a setting that the tracer holds as one path (`PATH` in `tracer/src/record.rs`).
+const LACKED: usize = 4096;
+
+/// Whether the environment `env` of a process holds the variable `name`.
+fn holds(env: &[(OsString, OsString)], name: &str) -> bool {
+    env.iter()
+        .any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
+}
+
 /// The write rule of a run, for what the rule refused it.
 struct Rule {
     script: bool,
@@ -4284,9 +4305,7 @@ impl Rule {
             let paths = trace::refused(&rule.trace, !rule.script, &budget, |name, late| {
                 if let Some(only) = missing.get_mut(name) {
                     *only &= late;
-                } else if !(env.iter())
-                    .any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
-                {
+                } else if !holds(&env, name) {
                     missing.insert(name.to_owned(), late);
                 }
             });

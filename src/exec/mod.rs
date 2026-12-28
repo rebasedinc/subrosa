@@ -1051,6 +1051,7 @@ async fn scope<'p>(
         writable: std::cell::OnceCell::new(),
         unruled: std::cell::Cell::new(false),
         wanted: Default::default(),
+        spent: FastMap::default(),
         withheld: Default::default(),
         complete: Default::default(),
         tracer: trace::Tracing::Unneeded,

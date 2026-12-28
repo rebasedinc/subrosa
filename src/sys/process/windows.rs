@@ -892,11 +892,12 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         text("SUBROSA_TRACE_SERVE", false)?,
     );
     // The package of a run of a build script in the store is optional too, and so are the key of the entropy of a test
-    // run and the rule of a rename check.
+    // run, the rule of a rename check, and the variables that the run of a build script lacks.
     let (source, own) = (text("SUBROSA_TRACE_SOURCE", false)?, text("SUBROSA_TRACE_OWN", false)?);
-    let (entropy, keep, version) = (
+    let (entropy, keep, lacked, version) = (
         text("SUBROSA_TRACE_ENTROPY", false)?,
         text("SUBROSA_TRACE_KEEP", false)?,
+        text("SUBROSA_TRACE_LACKED", false)?,
         text("SUBROSA_TRACE_VERSION", true)?,
     );
     let mut settings = Vec::new();
@@ -909,6 +910,7 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         own.as_bytes(),
         entropy.as_bytes(),
         keep.as_bytes(),
+        lacked.as_bytes(),
         version.as_bytes(),
     ] {
         settings.extend_from_slice(field);

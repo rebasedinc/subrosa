@@ -100,15 +100,19 @@ pub(super) fn variables(env: &FastMap<String, String>) -> Vec<(OsString, OsStrin
         .collect()
 }
 
-/// Runs `jobs`, at most one for each token of the runtime at once, with `rustc`, which loads the collector at `collector`,
-/// and the variables `env`. A compile that fails leaves its record ([`failed`]). A compile that does not start or end
-/// leaves no file, so a later save tries again.
-pub(super) async fn run(runtime: &rt::Context, compiler: (&Path, &Path, &FastMap<String, String>), jobs: Vec<Job>) {
-    let jobs = RefCell::new(jobs.into_iter());
+/// Runs `jobs`, at most one for each token of the runtime at once, each with its `rustc`, which loads its collector, and
+/// the variables `env`. A compile that fails leaves its record ([`failed`]). A compile that does not start or end leaves
+/// no file, so a later save tries again.
+pub(super) async fn run<'c>(
+    runtime: &rt::Context,
+    env: &FastMap<String, String>,
+    jobs: impl Iterator<Item = ((&'c Path, &'c Path), Job)>,
+) {
+    let jobs = RefCell::new(jobs);
     let next = || jobs.borrow_mut().next();
     let worker = async || {
-        while let Some(job) = next() {
-            one(runtime, compiler, job).await;
+        while let Some(((rustc, library), job)) = next() {
+            one(runtime, (rustc, library, env), job).await;
         }
     };
     rt::all((0..runtime.tokens().count()).map(|_| worker()).collect()).await;

@@ -1297,6 +1297,44 @@ fn a_lock_domain_builds_its_program_with_its_own_compiler() {
     assert!(code == Some(1) && stderr.contains(refusal), "{stderr}");
 }
 
+/// Contract: a static library is a file, so it crosses two compilers. A Rust program that links it holds two standard
+/// libraries. The linkers of Linux and Windows refuse that, and the error names the library and the kinds that link apart. The
+/// linker of macOS takes it.
+/// Catches a linker error with no cause, and a plan that refuses a library that a linker takes.
+/// Oracle: the linker of each host, and the value of `seven`.
+#[test]
+fn a_link_that_holds_two_standard_libraries_names_the_library_of_the_other_compiler() {
+    let (release, old) = super::old_rustc();
+    let scratch = Scratch::new("two-standard-libraries");
+    let domain = format!("\n[domains.gen]\nmembers = [\"gen\"]\ntoolchain = \"{release}\"\n");
+    scratch.root(&["app", "gen"], &domain);
+    let library = "[package]\nname = \"gen\"\nedition = \"2021\"\n\n[crates.gen]\nkind = \"staticlib\"\n";
+    scratch.write("gen/subrosa.toml", library);
+    let seven = "#[no_mangle]\npub extern \"C\" fn seven() -> usize {\n    std::env::args().take(0).count() + 7\n}\n";
+    scratch.write("gen/src/lib.rs", seven);
+    let app = "[package]\nname = \"app\"\n\n[build-deps]\ngen = { artifact = \"staticlib\" }\n";
+    scratch.write("app/subrosa.toml", app);
+    scratch.write(
+        "app/build.rs",
+        "fn main() {\n    let file = std::env::var(\"CARGO_STATICLIB_FILE_GEN\").unwrap();\n    \
+         let dir = std::path::Path::new(&file).parent().unwrap();\n    \
+         println!(\"cargo::rustc-link-search=native={}\", dir.display());\n    \
+         println!(\"cargo::rustc-link-lib=static=gen\");\n}\n",
+    );
+    let program =
+        "unsafe extern \"C\" {\n    safe fn seven() -> usize;\n}\n\nfn main() {\n    println!(\"{}\", seven());\n}\n";
+    scratch.write("app/src/main.rs", program);
+    let output = scratch.sr(&["--set", &format!("toolchains.{release}={old}"), "build", "-p", "app"]);
+    if cfg!(target_os = "macos") {
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(Command::new(self::app(&scratch)).output().unwrap().stdout, b"7\n");
+    } else {
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let note = "`app` links the static library `gen`, which another compiler builds";
+        assert!(output.status.code() == Some(1) && stderr.contains(note), "{stderr}");
+    }
+}
+
 /// Contract: the root pins a custom toolchain, by its release and by an archive for each host, and a lock domain
 /// selects it. A build of the program of the domain gets the archive of this host, and compiles the program with it. An
 /// unchanged build, an edit of the application, another profile of the command, and a second checkout get and compile
@@ -1503,6 +1541,35 @@ fn an_editor_gets_the_library_sources_of_the_compiler_of_the_package() {
         names.sort_unstable();
         let taken = fs::canonicalize(project.get("sysroot").text()).unwrap();
         assert_eq!((taken, &names[..]), (fs::canonicalize(sysroot).unwrap(), crates));
+    }
+}
+
+/// Contract: one doc directory holds the crates of one compiler. A lock domain that names only a profile has the compiler
+/// of the project, so its crates stay. Those of a domain with its own compiler stay out, and SR4027 names each one.
+/// Catches a crate that the docs leave out for its profile. Oracle: the page of each crate, by hand.
+#[test]
+fn docs_leave_out_the_crates_of_another_compiler_alone() {
+    let (release, old) = super::old_rustc();
+    let scratch = Scratch::new("two-compilers-doc");
+    scratch.write("gen/subrosa.toml", "[package]\nname = \"gen\"\nedition = \"2021\"\n");
+    scratch.write("gen/src/lib.rs", "pub fn seven() -> u8 {\n    7\n}\n");
+    let key = format!("toolchains.{release}={old}");
+    let left = "[SR4027]: the docs leave out the crate `gen` of `gen 0.0.0`\n  = note: another compiler builds the crate `util`";
+    for (names, own) in [
+        (format!("toolchain = \"{release}\""), false),
+        ("profile = \"release\"".to_owned(), true),
+    ] {
+        let domain = format!("\n[domains.gen]\nmembers = [\"gen\"]\n{names}\n");
+        scratch.root(&["util", "gen"], &domain);
+        let output = scratch.sr(&["--set", &key, "doc"]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            (output.status.code(), stderr.contains(left)),
+            (Some(0), !own),
+            "{stderr}"
+        );
+        let pages = ["util", "gen"].map(|name| scratch.0.join("target/doc").join(name).join("index.html").is_file());
+        assert_eq!(pages, [true, own], "{names}");
     }
 }
 

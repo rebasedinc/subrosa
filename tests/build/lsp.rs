@@ -3238,16 +3238,16 @@ fn an_edit_that_only_adds_code_keeps_the_answers() {
 }
 
 /// A server whose saved check covers `one/src/main.rs` with the text `app`, in a package `app` that depends on the
-/// packages `leaf` and `oak-tree` of a local index, whose trees the store already holds. Also gives the tree of `leaf`,
-/// relative to `root`.
+/// packages `leaf` and `oak-tree` of a local index, whose trees the store already holds. The lock domain of `app` names
+/// its profile. Also gives the tree of `leaf`, relative to `root`.
 fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
-    fs::remove_file(root.0.join("subrosa.toml")).unwrap();
+    root.root(
+        &["one"],
+        "\n[domains.own]\nmembers = [\"one\"]\nprofile = \"release\"\n",
+    );
     root.write(
         "one/subrosa.toml",
-        &format!(
-            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\noak-tree = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
-            pinned::channel()
-        ),
+        "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\noak-tree = \"1\"\n",
     );
     root.write("one/src/main.rs", app);
     root.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
@@ -4289,6 +4289,34 @@ fn the_first_query_builds_the_fact_collector() {
     assert_eq!(check(), "profile=dev · 0 compiled, 1 reused\n");
     fs::remove_dir_all(drivers).unwrap();
     assert_eq!(check(), "profile=dev · 0 compiled, 1 reused\n");
+}
+
+/// Contract: the facts of a package come from the compiler of its lock domain. A compiler before Rust 1.100 gives none,
+/// and the answer names it. Catches an answer about the compiler of the project. Oracle: the release of the old compiler.
+#[test]
+fn a_package_of_an_old_compiler_names_it() {
+    let (release, old) = super::old_rustc();
+    let root = Scratch::new("lsp-two-compilers");
+    root.collects();
+    let domain = format!("\n[domains.gen]\nmembers = [\"gen\"]\ntoolchain = \"{release}\"\n");
+    root.root(&["util", "gen"], &domain);
+    root.write("gen/subrosa.toml", "[package]\nname = \"gen\"\nedition = \"2021\"\n");
+    root.write("gen/src/main.rs", "fn main() {}\n");
+    let key = format!("toolchains.{release}={old}");
+    let sr = |args: &[&str]| root.sr(&[&["--set", &key][..], args].concat());
+    assert_eq!(sr(&["check"]).status.code(), Some(0));
+    let output = sr(&[
+        "query",
+        "code",
+        "--operation",
+        "hover",
+        "--position",
+        "1,4",
+        "gen/src/main.rs",
+    ]);
+    let answer = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    let reason = format!("compiler facts need rustc 1.100 or later, and this package uses {release}");
+    assert!(output.status.code() == Some(1) && answer.contains(&reason), "{answer}");
 }
 
 /// Contract: an answer of `sr query code` names the packages and the units that it reads, each unit with its producer,

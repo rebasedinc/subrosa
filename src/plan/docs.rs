@@ -24,14 +24,14 @@ pub(crate) fn steps(units: &Units, lowering: &Lowering, names: &Interner, docs: 
     let named = |unit: Id<Unit>| docs.names(names.text(units.units[unit.index()].package));
     // One rustdoc writes the pages of a request: that of the project, or that of the first root crate when no root crate
     // takes the compiler of the project.
-    let compiler = |unit: Id<Unit>| units.units[unit.index()].compiler;
+    let of = |unit: Id<Unit>| &units.units[unit.index()];
     let stays = roots
         .iter()
         .filter(|&root| named(root))
-        .min_by_key(|&root| compiler(root));
+        .min_by_key(|&root| of(root).compiler);
     let mut apart = Left::new();
     if let Some(stays) = stays {
-        let other = |&unit: &Id<Unit>| compiler(unit) != compiler(stays);
+        let other = |&unit: &Id<Unit>| !lowering.one_compiler(of(unit), of(stays));
         apart.extend(
             roots
                 .iter()
@@ -233,7 +233,7 @@ pub(crate) fn collisions(units: &Units, lowering: &Lowering, names: &Interner) -
         .map(|&(gone, kept)| {
             let warning = Diagnostic::warning("SR4027", format!("the docs leave out the crate {}", label(gone)));
             let (own, other) = (&units.units[gone.index()], &units.units[kept.index()]);
-            if own.compiler != other.compiler {
+            if !lowering.one_compiler(own, other) {
                 return warning
                     .note(format!(
                         "another compiler builds the crate {}, and the doc directory holds the pages of one `rustdoc`",

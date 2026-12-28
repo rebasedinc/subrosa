@@ -32,7 +32,7 @@ use crate::{
     project::{self, Edition, config},
     store::Store,
     sys::{fs::EntryKind, rt},
-    toolchain::{Find, Mode, Toolchain, collector, no_dist},
+    toolchain::{Find, Lowering, Mode, Toolchain, collector, no_dist},
 };
 
 mod calls;
@@ -243,10 +243,12 @@ pub(crate) struct Facts {
     api: Decoded,
     /// The crates that each unit of the plan can name: each extern name with its library, then each crate of the sysroot.
     externs: Externs,
-    /// Each compile of public names whose file the store lacks.
-    jobs: Vec<api::Job>,
-    /// The toolchain of the plan, and the fact collector that its checks load, while the store holds it.
-    compiler: Option<(Value<Toolchain>, Option<PathBuf>)>,
+    /// Each compile of public names whose file the store lacks, with the index of its compiler.
+    jobs: Vec<(usize, api::Job)>,
+    /// The toolchain of each compiler of the plan, and the fact collector that its checks load, while the store holds it.
+    compilers: Vec<(Value<Toolchain>, Option<PathBuf>)>,
+    /// The index in `compilers` of the compiler of the package of `plan`.
+    own: usize,
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
     /// The directory and the edition of each package of the project.
@@ -423,19 +425,16 @@ impl Facts {
     async fn planned(&mut self, runtime: &rt::Context) -> Result<(), Failure> {
         let root = project::find(runtime, &mut self.engine, &self.plan.0).await?;
         let (start, others) = (&self.plan.0, [self.plan.1.as_slice(), &self.wide].concat());
-        let (planned, _, editions) = match super::request(runtime, &mut self.engine, &root, start, &others).await {
+        let (planned, dir, editions) = match super::request(runtime, &mut self.engine, &root, start, &others).await {
             Ok(planned) => planned,
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
         self.editions = editions;
         let key = ((*root).clone(), planned, (Mode::Check, self.store.clone(), true));
-        if self.key.as_ref() == Some(&key) {
-            return Ok(());
-        }
         // After a failure below, these facts are those of no plan.
-        self.key = None;
+        let held = self.key.take();
         let records = match self.engine.get::<Retained>(runtime, &key).await {
-            Ok(records) => (*records).clone(),
+            Ok(records) => records,
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
         // The query of the records planned and lowered the request, so these reads compute nothing.
@@ -446,6 +445,17 @@ impl Facts {
         let lowering = (self.engine)
             .get::<Lowered>(runtime, &(key.0.clone(), key.1.clone(), Mode::Check))
             .await?;
+        {
+            let names = self.engine.names().read();
+            let mut roots = units.roots.iter().map(|root| &units.units[root.index()]);
+            let own = roots.find(|unit| Path::new(names.text(unit.dir)) == dir);
+            self.own = own.map_or(0, |unit| lowering.compiler_at(unit));
+        }
+        if held.as_ref() == Some(&key) {
+            self.key = held;
+            return Ok(());
+        }
+        let records = (*records).clone();
         self.packages = packages((&units, &lowering), &self.engine.names().read(), &self.store);
         let (store, held) = (Store::new(self.store.clone()), std::mem::take(&mut self.known));
         self.known = runtime
@@ -454,25 +464,22 @@ impl Facts {
         if self.wide.is_empty() {
             self.waiting = self.known.iter().any(|known| known.record.producer.is_none());
         }
-        let linked = Linked::of(&units, &self.engine.names().read());
+        let linked = Linked::of(&units, &lowering, &self.engine.names().read());
         self.members.clone_from(&linked.members);
         let producers: Vec<_> = (self.known.iter())
             .map(|known| known.record.producer.as_ref().map(|producer| producer.action))
             .collect();
-        // An editor request selects the toolchain of the project for the host, which the query of the records found.
-        let selection = (*self.engine.get::<project::Selected>(runtime, &key.0).await?).clone();
-        let toolchain = self.engine.get::<Find>(runtime, &selection).await?;
-        let (store, held, collector) = (
-            Store::new(self.store.clone()),
-            std::mem::take(&mut self.api),
-            lowering.compilers[0].collector,
-        );
-        let library = collector.map(|key| store.toolchains(&collected::file(&key)));
-        self.compiler = Some((toolchain, library));
+        let (store, held) = (Store::new(self.store.clone()), std::mem::take(&mut self.api));
+        self.compilers.clear();
+        for compiler in &lowering.compilers {
+            // The query of the records found this toolchain.
+            let toolchain = self.engine.get::<Find>(runtime, &compiler.selection).await?;
+            let library = compiler.collector.map(|key| store.toolchains(&collected::file(&key)));
+            self.compilers.push((toolchain, library));
+        }
+        let collectors: Vec<_> = lowering.compilers.iter().map(|compiler| compiler.collector).collect();
         (self.externs, self.api, self.jobs) = runtime
-            .blocking(0, move || {
-                public(&store, collector.as_ref(), (&linked, &producers), held)
-            })
+            .blocking(0, move || public(&store, &collectors, (&linked, &producers), held))
             .await;
         self.root = root.dir.to_path_buf();
         self.files.clear();
@@ -546,7 +553,8 @@ impl Facts {
             api: BTreeMap::new(),
             externs: Vec::new(),
             jobs: Vec::new(),
-            compiler: None,
+            compilers: Vec::new(),
+            own: 0,
             checked: false,
             editions: Vec::new(),
             key: None,
@@ -562,11 +570,13 @@ impl Facts {
     /// compile. A file that exceeds the buffers of the runtime stays out. Then the type engine reads the crate of `file`.
     pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>, file: &Path) {
         let jobs = std::mem::take(&mut self.jobs);
-        if let Some((toolchain, Some(collector))) = &self.compiler
-            && !jobs.is_empty()
-        {
-            let dirs: Vec<PathBuf> = jobs.iter().map(|job| job.dir().to_owned()).collect();
-            api::run(runtime, (&toolchain.rustc, collector, env), jobs).await;
+        if !jobs.is_empty() {
+            let dirs: Vec<PathBuf> = jobs.iter().map(|(_, job)| job.dir().to_owned()).collect();
+            let jobs = jobs.into_iter().filter_map(|(compiler, job)| {
+                let (toolchain, collector) = &self.compilers[compiler];
+                Some(((&*toolchain.rustc, collector.as_deref()?), job))
+            });
+            api::run(runtime, env, jobs).await;
             let read = move || {
                 let opened = (dirs.into_iter()).filter_map(|dir| Some((Arc::new(api::open(&dir)?), dir)));
                 opened.collect::<Vec<_>>()
@@ -583,9 +593,10 @@ impl Facts {
         self.thread(runtime, file).await;
     }
 
-    /// The toolchain of the checks, when they load no fact collector and [`super::collect`] can give it.
+    /// The toolchain of the package of the file, when its checks load no fact collector and [`super::collect`] can give
+    /// it.
     pub(crate) fn lacking(&self) -> Option<&Value<Toolchain>> {
-        let (toolchain, library) = self.compiler.as_ref()?;
+        let (toolchain, library) = self.compilers.get(self.own)?;
         (library.is_none() && collector::supports(&toolchain.release)).then_some(toolchain)
     }
 
@@ -846,8 +857,6 @@ impl Facts {
             return Err(if self.partial() && self.known.iter().any(blocked) {
                 declined("a crate that this file needs has errors, so no check covers this file")
                     .help("fix those errors, then save")
-            } else if self.waiting {
-                declined("no current check result holds this file").help("save the file, or run `sr check`")
             } else {
                 self.factless()
             });
@@ -889,16 +898,19 @@ impl Facts {
             .collect()
     }
 
-    /// Why the check of a file gave no facts.
+    /// Why no facts hold a file. No check of a compiler before Rust 1.100 gives them.
     fn factless(&self) -> Diagnostic {
-        match &self.compiler {
-            Some((toolchain, None)) if collector::supports(&toolchain.release) => {
-                declined("the store has no fact collector for this toolchain").help("save the file, and `sr` builds it")
-            }
-            Some((toolchain, None)) => declined(&format!(
-                "compiler facts need rustc 1.100 or later, and this project uses {}",
+        match self.compilers.get(self.own) {
+            Some((toolchain, _)) if !collector::supports(&toolchain.release) => declined(&format!(
+                "compiler facts need rustc 1.100 or later, and this package uses {}",
                 toolchain.release
             )),
+            _ if self.waiting => {
+                declined("no current check result holds this file").help("save the file, or run `sr check`")
+            }
+            Some((_, None)) => {
+                declined("the store has no fact collector for this toolchain").help("save the file, and `sr` builds it")
+            }
             _ => declined("the check of this file gave no compiler facts"),
         }
     }
@@ -1283,18 +1295,19 @@ type Externs = Vec<Vec<(String, Library)>>;
 /// The decoded public names of each file.
 type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 
-/// What the public names of a plan need: the extern name and the library unit of each library that each member links
-/// and the compiler of the project builds, the library units that each unit links, the crate name of each unit, and
-/// whether it is a member.
+/// What the public names of a plan need: the extern name and the library unit of each library that each member links,
+/// the library units that each unit links, the crate name of each unit, whether it is a member, and the index of its
+/// compiler.
 struct Linked {
     externs: Vec<Vec<(String, usize)>>,
     links: Vec<Vec<usize>>,
     crates: Vec<String>,
     members: Vec<bool>,
+    compilers: Vec<usize>,
 }
 
 impl Linked {
-    fn of(units: &plan::Units, names: &crate::model::Interner) -> Self {
+    fn of(units: &plan::Units, lowering: &Lowering, names: &crate::model::Interner) -> Self {
         fn linked(unit: &plan::Unit) -> impl Iterator<Item = (crate::model::Sym, usize)> + '_ {
             (unit.inputs.iter()).filter_map(|input| match *input {
                 plan::Input::Link { name, unit: library } => Some((name, library.index())),
@@ -1302,7 +1315,7 @@ impl Linked {
             })
         }
         let externs = (units.units.iter())
-            .map(|unit| match unit.member() && unit.compiler == 0 {
+            .map(|unit| match unit.member() {
                 true => (linked(unit))
                     .map(|(name, library)| (names.text(name).replace('-', "_"), library))
                     .collect(),
@@ -1312,6 +1325,7 @@ impl Linked {
         Self {
             externs,
             members: units.units.iter().map(plan::Unit::member).collect(),
+            compilers: units.units.iter().map(|unit| lowering.compiler_at(unit)).collect(),
             links: (units.units.iter())
                 .map(|unit| linked(unit).map(|(_, library)| library).collect())
                 .collect(),
@@ -1324,17 +1338,18 @@ impl Linked {
 }
 
 /// The crates that each unit can name, the public names in each directory that the store holds, and the compile of each
-/// one that it lacks. A library that is no member takes the directory of its `.rmeta` in the result of its producer of
-/// `producers`. `held` gives the names that an earlier read opened, because the store never changes them.
+/// one that it lacks, with the index of its compiler. A library that is no member takes the directory of its `.rmeta` in
+/// the result of its producer of `producers`. A unit whose compiler has no collector of `collectors` names none. `held`
+/// gives the names that an earlier read opened, because the store never changes them.
 fn public(
     store: &Store,
-    collector: Option<&crate::digest::B3>,
+    collectors: &[Option<crate::digest::B3>],
     (linked, producers): (&Linked, &[Option<crate::digest::B3>]),
     mut held: Decoded,
-) -> (Externs, Decoded, Vec<api::Job>) {
-    let Some(collector) = collector else {
+) -> (Externs, Decoded, Vec<(usize, api::Job)>) {
+    if collectors.iter().all(Option::is_none) {
         return (vec![Vec::new(); linked.externs.len()], BTreeMap::new(), Vec::new());
-    };
+    }
     // The output directory of the result of each unit, and its `.rmeta`. A proc macro has none.
     let results: Vec<_> = (producers.iter())
         .map(|producer| {
@@ -1342,13 +1357,19 @@ fn public(
             Some((store.path(&result.dir), api::rmeta(&result.artifacts).cloned()))
         })
         .collect();
-    let sysroot = store.toolchains(&collected::names(collector, None));
+    let place = |compiler: usize, rmeta| {
+        let collector = collectors[compiler].as_ref()?;
+        Some(store.toolchains(&collected::names(collector, rmeta)))
+    };
     let dir = |library: usize| {
         let (_, digest) = results.get(library)?.as_ref()?.1.as_ref()?;
-        Some(store.toolchains(&collected::names(collector, Some(digest))))
+        place(linked.compilers[library], Some(digest))
     };
-    let externs: Externs = (linked.externs.iter())
-        .map(|externs| {
+    let externs: Externs = (linked.externs.iter().zip(&linked.compilers))
+        .map(|(externs, &compiler)| {
+            let Some(sysroot) = place(compiler, None) else {
+                return Vec::new();
+            };
             let libraries = externs.iter().filter_map(|(name, library)| {
                 let member = linked.members[*library].then_some(Library::Member(*library));
                 Some((name.clone(), member.or_else(|| dir(*library).map(Library::Names))?))
@@ -1361,19 +1382,21 @@ fn public(
         .collect();
     let mut api = BTreeMap::new();
     let mut jobs = Vec::new();
+    let sysroots = (0..collectors.len()).map(|compiler| (compiler, None));
     let libraries = linked.externs.iter().flatten().map(|&(_, library)| library);
-    let libraries = libraries.filter(|&library| !linked.members[library]).map(Some);
-    for library in std::iter::once(None).chain(libraries) {
-        let Some(names) = library.map_or_else(|| Some(sysroot.clone()), dir) else {
+    let libraries = (libraries.filter(|&library| !linked.members[library]))
+        .map(|library| (linked.compilers[library], Some(library)));
+    for (compiler, library) in sysroots.chain(libraries) {
+        let Some(names) = library.map_or_else(|| place(compiler, None), dir) else {
             continue;
         };
-        if api.contains_key(&names) || jobs.iter().any(|job: &api::Job| job.dir() == names) {
+        if api.contains_key(&names) || jobs.iter().any(|(_, job): &(usize, api::Job)| job.dir() == names) {
             continue;
         }
         match held.remove(&names).or_else(|| api::open(&names).map(Arc::new)) {
             Some(opened) => drop(api.insert(names, opened)),
             None if api::failed(&names).exists() => {}
-            None => jobs.extend(match library {
+            None => jobs.extend(Some(compiler).zip(match library {
                 None => Some(api::Job::sysroot(names)),
                 Some(library) => results[library].as_ref().and_then(|(dir, rmeta)| {
                     let (name, _) = rmeta.as_ref()?;
@@ -1397,7 +1420,7 @@ fn public(
                         dirs,
                     ))
                 }),
-            }),
+            })),
         }
     }
     (externs, api, jobs)
@@ -1431,7 +1454,7 @@ fn name_start(bytes: &[u8], end: usize) -> usize {
 /// The tree in the store of each package of the store or of git of the plan `units` with its lowering, by the
 /// `<name>-<version>` that rustc gives its files. Two trees with one such name give `None`.
 fn packages(
-    (units, lowering): (&plan::Units, &crate::toolchain::Lowering),
+    (units, lowering): (&plan::Units, &Lowering),
     names: &crate::model::Interner,
     store: &Path,
 ) -> BTreeMap<String, Option<PathBuf>> {

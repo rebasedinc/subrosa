@@ -414,9 +414,9 @@ impl Exec<'_> {
             }
             policy.host?
         };
-        // The policy admits the compiler of the request alone.
+        // The policy admits the compiler of the request alone. A lock domain that names only a profile has the same one.
         let plain = !run
-            && u.compiler == 0
+            && self.lowering.compiler(u).identity == self.lowering.compilers[0].identity
             && names.text(u.triple) == self.compiler(unit).host
             && !u.harness
             && u.set.is_none()

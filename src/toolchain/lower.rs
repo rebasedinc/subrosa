@@ -2010,6 +2010,11 @@ impl Lowering {
         &self.compilers[self.compiler_at(unit)]
     }
 
+    /// Whether one compiler builds `a` and `b`. Two lock domains can name one compiler, or only a profile.
+    pub(crate) fn one_compiler(&self, a: &Unit, b: &Unit) -> bool {
+        self.compiler(a).identity == self.compiler(b).identity
+    }
+
     /// The facts of each target of the plan, for each compiler.
     pub(crate) fn targets(&self) -> impl Iterator<Item = &(Sym, Facts)> {
         self.compilers.iter().flat_map(|compiler| &compiler.facts)

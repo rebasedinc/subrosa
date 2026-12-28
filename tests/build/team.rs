@@ -523,21 +523,25 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     assert!(!outside.0.join("handoff/results").exists());
 }
 
-/// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent.
+/// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent. Their lock
+/// domain names only a profile, so the compiler of the project, which the policy admits, builds them.
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
     use super::sources::{registry_line, registry_tree, util_lock};
     let (url, _, _) = bucket();
     let checkout = |name| {
         let s = Scratch::new(name);
-        s.root(&["util"], "");
-        let checksum = "1".repeat(64);
-        s.write(
-            "subrosa.lock",
-            &util_lock(&format!(
-                "requires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"
-            )),
+        s.root(
+            &["util"],
+            "\n[domains.own]\nmembers = [\"util\"]\nprofile = \"release\"\n",
         );
+        let checksum = "1".repeat(64);
+        let lock = util_lock(&format!(
+            "requires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"
+        ));
+        for file in ["subrosa.lock", "subrosa.own.lock"] {
+            s.write(file, &lock);
+        }
         s.write("util/subrosa.toml", "[package]\nname=\"util\"\n[deps]\nleaf=\"1\"\n");
         s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
         s.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));

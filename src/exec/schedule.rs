@@ -345,6 +345,24 @@ fn no_std(exec: &Exec<'_>, index: usize, emitted: &Emitted) -> Option<String> {
     })
 }
 
+/// Why no link of a Rust program takes the static library of another compiler: each standard library defines
+/// `rust_eh_personality`, and no compiler mangles that name. The plan takes such a library, because a C program links it, and
+/// so does the linker of macOS. The note follows the name of the crate.
+fn two_standard_libraries(exec: &Exec<'_>, index: usize, emitted: &Emitted) -> Option<String> {
+    let twice = |error: &Reported| error.is_error() && error.rendered().contains("rust_eh_personality");
+    if !emitted.rendered.iter().any(twice) {
+        return None;
+    }
+    let own = &exec.units.units[exec.lowering.unit(index).0];
+    let library = (exec.units.units.iter())
+        .find(|unit| unit.kind == CrateKind::Staticlib && !exec.lowering.one_compiler(unit, own))?;
+    Some(format!(
+        "links the static library `{}`, which another compiler builds, so the program holds two standard libraries of \
+         Rust. Take `artifact = \"cdylib\"` or `artifact = \"bin\"`",
+        exec.names.read().text(library.krate)
+    ))
+}
+
 /// The longest remaining path from each action. A metadata edge takes only the time before the producer releases its metadata.
 /// Visit each consumer before its producers. A chain can cross any number of build-script runs.
 fn priorities(weights: &[u64], fronts: &[u64], dependents: &[Vec<(usize, bool)>]) -> Result<Vec<u64>, Vec<usize>> {
@@ -2325,7 +2343,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             Ok(result) => {
                 let error = emitted.rendered.iter().find(|given| given.is_error());
                 let error = error.map(|error| format!("failed: {}", error.message()));
-                let names = artifact_names(self.exec, index, &emitted).or_else(|| no_std(self.exec, index, &emitted));
+                let names = artifact_names(self.exec, index, &emitted)
+                    .or_else(|| no_std(self.exec, index, &emitted))
+                    .or_else(|| two_standard_libraries(self.exec, index, &emitted));
                 let unsaid: Vec<_> = super::exhausted(result.memory)
                     .or_else(|| emitted.unsaid(result.status))
                     .into_iter()

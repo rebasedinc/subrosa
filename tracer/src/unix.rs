@@ -302,6 +302,8 @@ unsafe extern "C" {
     fn _dyld_get_image_header(index: u32) -> *const c_void;
     #[cfg(target_os = "macos")]
     fn _dyld_get_image_name(index: u32) -> *const c_char;
+    #[cfg(target_os = "macos")]
+    fn _dyld_shared_cache_contains_path(path: *const c_char) -> bool;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn fileno(stream: *mut c_void) -> c_int;
     fn dirfd(dir: *mut c_void) -> c_int;
@@ -385,37 +387,158 @@ fn load(env: *const *const c_char) {
         // SAFETY: only this thread writes the state, and no thread reads it before the status changes.
         let traced = start(unsafe { &mut *STATE.0.get() }, env);
         STATUS.store(if traced { TRACING } else { OFF }, Release);
-        libraries();
-        #[cfg(target_os = "linux")]
-        searched(env);
+        libraries(env);
     }
 }
 
-/// Records each library that the loader mapped for the program, as [`loading`] records that of a `dlopen`. The loader
-/// opened these files before the image traced. The libraries of the system stay out, so an update of the system keeps
-/// each result.
-fn libraries() {
-    /// The directories of the system that hold its libraries.
+/// Whether `path` is below a directory of the system that holds its libraries.
+fn of_system(path: &[u8]) -> bool {
     const SYSTEM: &[&[u8]] = if cfg!(target_os = "macos") {
         &[b"/usr/lib/", b"/System/"]
     } else {
         &[b"/lib/", b"/lib64/", b"/usr/lib/", b"/usr/lib64/"]
     };
-    let each = |name| {
-        if library(name).is_some_and(|path| !SYSTEM.iter().any(|dir| path.starts_with(dir))) {
-            path_event(b'R', AT_FDCWD, name);
-        }
-    };
-    #[cfg(target_os = "linux")]
-    elf::libraries(each);
-    // The first image is the program.
-    #[cfg(target_os = "macos")]
-    // SAFETY: the two calls have no precondition, and no image unloads while the first initializers run.
-    (1..unsafe { _dyld_image_count() }).for_each(|index| each(unsafe { _dyld_get_image_name(index) }));
+    SYSTEM.iter().any(|dir| path.starts_with(dir))
 }
 
-/// The path of a library of the start, from the name that the loader gives it. The vDSO of Linux has a name with no
-/// directory, and gives none. The library of a tracer gives none either, because its link has a new name in each run.
+/// Records each library that the loader mapped for the program, as [`loading`] records that of a `dlopen`, then what it
+/// looks for first ([`searched`]). The loader opened these files before the image traced. A library of the system has
+/// its own tag (`i`), because only a test takes it as an input.
+#[cfg(target_os = "linux")]
+fn libraries(env: *const *const c_char) {
+    elf::libraries(|name| {
+        if let Some(path) = library(name) {
+            path_event(if of_system(path) { b'i' } else { b'R' }, AT_FDCWD, name);
+        }
+    });
+    searched(env);
+}
+
+/// Records each library that the loader mapped for the program, as [`loading`] records that of a `dlopen`, and each
+/// place where the loader looks for it first. The loader opened these files before the image traced. A file that comes
+/// to an earlier place takes the place of the library at the next start, and so does a new target of a link. One cache
+/// holds the libraries of the system, so the version of the system stands for them (`i`).
+#[cfg(target_os = "macos")]
+fn libraries(env: *const *const c_char) {
+    /// The load command of a directory of the run path: `LC_RPATH`.
+    const RUN_PATH: [u32; 1] = [0x8000_001c];
+    /// The most images outside the system. A program with more of them is a gap.
+    const IMAGES: usize = 1024;
+    fn parent(file: &[u8]) -> &[u8] {
+        &file[..file.iter().rposition(|&byte| byte == b'/').unwrap_or(0)]
+    }
+    /// The directory that the token at the start of `path` names in `image`, and the rest of `path`.
+    fn expanded<'p>(path: &'p [u8], image: &'p [u8], program: &'p [u8]) -> (&'p [u8], &'p [u8]) {
+        let below = |token: &[u8], image| path.strip_prefix(token).map(|rest| (parent(image), rest));
+        (below(b"@loader_path", image).or_else(|| below(b"@executable_path", program))).unwrap_or((b"", path))
+    }
+    push([b"i/System/Library/CoreServices/SystemVersion.plist\0"]);
+    let mut own = [(b"".as_slice(), ptr::null()); IMAGES];
+    let (mut len, mut program) = (0, b"".as_slice());
+    // SAFETY: `_dyld_image_count` has no precondition.
+    for index in 0..unsafe { _dyld_image_count() } {
+        // SAFETY: no image unloads while the first initializers run, so the loader keeps each header and each name, which
+        // ends with a NUL byte.
+        let (name, header) = unsafe { (_dyld_get_image_name(index), _dyld_get_image_header(index)) };
+        // SAFETY: as above.
+        let path = unsafe { CStr::from_ptr(name) }.to_bytes();
+        if of_system(path) {
+            continue;
+        }
+        let Some(image) = own.get_mut(len) else {
+            return gap();
+        };
+        *image = (path, header);
+        len += 1;
+        // The type of a Mach-O image is its fourth word. The program (`MH_EXECUTE`) comes after each inserted library.
+        // SAFETY: the loader gave the header of this image.
+        if unsafe { *header.cast::<u32>().add(3) } == 2 {
+            program = path;
+        }
+        path_event(b'R', AT_FDCWD, name);
+    }
+    let own = &own[..len];
+    // Records what is at the path of `parts`. Returns whether the loader took that file: it gives an image its real path,
+    // and passes over a file that is no image of the host.
+    let taken = |parts: [&[u8]; 4]| {
+        let mut path = Text::<PATH>::new();
+        if !parts.iter().all(|part| path.push(part)) {
+            gap();
+            return false;
+        }
+        if of_system(path.as_bytes()) {
+            // SAFETY: the path ends with a NUL byte.
+            return unsafe { _dyld_shared_cache_contains_path(path.as_ptr()) };
+        }
+        let mut real = Text::<PATH>::new();
+        // SAFETY: the path ends with a NUL byte, and this call alone owns the descriptor.
+        unsafe {
+            let file = real::open(path.as_ptr(), O_CLOEXEC, 0);
+            if file < 0 {
+                looked(AT_FDCWD, path.as_ptr(), false);
+                return false;
+            }
+            dir_of(file, &mut real);
+            real::close(file);
+        }
+        path_event(b'R', AT_FDCWD, path.as_ptr());
+        own.iter().any(|&(image, _)| image == real.as_bytes())
+    };
+    let first = [b"DYLD_LIBRARY_PATH".as_slice(), b"DYLD_FRAMEWORK_PATH"].map(|name| find(env, name));
+    let last = [
+        find(env, b"DYLD_FALLBACK_LIBRARY_PATH").unwrap_or(b"/usr/local/lib"),
+        find(env, b"DYLD_FALLBACK_FRAMEWORK_PATH").unwrap_or(b"/Library/Frameworks"),
+    ];
+    let search = |name: &[u8], image| {
+        let file = name.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+        // The loader looks for a framework with the path below its directory: `Name.framework/Versions/A/Name`.
+        let framework =
+            (name.windows(file.len() + 11)).position(|part| part.strip_prefix(file) == Some(b".framework/"));
+        let (kind, file) = framework.map_or((0, file), |at| (1, &name[at..]));
+        let listed = |dirs: &[u8]| {
+            (dirs.split(|&byte| byte == b':')).any(|dir| !dir.is_empty() && taken([dir, b"/", file, b""]))
+        };
+        if first[kind].is_some_and(listed) {
+            return;
+        }
+        let mut found = false;
+        if let Some(rest) = name.strip_prefix(b"@rpath/") {
+            // The loader takes the run paths of the images that led to the library. No image names them.
+            for &(image, header) in own {
+                let each = |dir: &[u8]| {
+                    let (base, dir) = expanded(dir, image, program);
+                    found |= taken([base, dir, b"/", rest]);
+                    false
+                };
+                // SAFETY: the loader gave the header of this image.
+                unsafe { names(header, &RUN_PATH, each) };
+            }
+        } else {
+            let (base, rest) = expanded(name, image, program);
+            found = taken([base, rest, b"", b""]);
+        }
+        if !found {
+            listed(last[kind]);
+        }
+    };
+    for &(image, header) in own {
+        let each = |name: &[u8]| {
+            // The loader looks for a library of the system only in the directories of these variables.
+            if first.iter().any(Option::is_some) || !of_system(name) {
+                search(name, image);
+            }
+            false
+        };
+        // SAFETY: the loader gave the header of this image.
+        if unsafe { names(header, &LIBRARIES, each) }.is_none() {
+            gap();
+        }
+    }
+}
+
+/// The path of a library of the start, from the name that the loader gives it. The vDSO has a name with no directory, and
+/// gives none. The library of a tracer gives none either, because its link has a new name in each run.
+#[cfg(target_os = "linux")]
 fn library(name: *const c_char) -> Option<&'static [u8]> {
     // SAFETY: the loader keeps the name of each object of the start, which ends with a NUL byte.
     let path = unsafe { CStr::from_ptr(name) }.to_bytes();
@@ -4443,13 +4566,34 @@ unsafe fn commands(header: *const c_void, mut each: impl FnMut(u32, &[u8]) -> bo
     Some(false)
 }
 
+/// The load commands of a library: `LC_LOAD_DYLIB`, `LC_LAZY_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, `LC_REEXPORT_DYLIB`, and
+/// `LC_LOAD_UPWARD_DYLIB`.
+#[cfg(target_os = "macos")]
+const LIBRARIES: [u32; 5] = [0xc, 0x20, 0x8000_0018, 0x8000_001f, 0x8000_0023];
+
+/// Gives `each` the path in each load command of the 64-bit Mach-O image at `header` whose kind is one of `kinds`, until
+/// `each` returns `true`. Returns whether it did, or `None` as [`commands`].
+///
+/// # Safety
+///
+/// `header` starts a mapped 64-bit Mach-O image.
+#[cfg(target_os = "macos")]
+unsafe fn names(header: *const c_void, kinds: &[u32], mut each: impl FnMut(&[u8]) -> bool) -> Option<bool> {
+    let read = |kind: u32, command: &[u8]| {
+        kinds.contains(&kind) && {
+            let at = (command.get(8..12).and_then(|at| at.try_into().ok())).map_or(0, u32::from_le_bytes);
+            let name = command.get(at as usize..).unwrap_or_default();
+            each(name.split(|&byte| byte == 0).next().unwrap_or_default())
+        }
+    };
+    // SAFETY: the caller gives the image.
+    unsafe { commands(header, read) }
+}
+
 /// Report later images that link a library outside the system. They can call the standard library of rustc
 /// with no mark at the call site. The reader knows which library is the compiler's own backend.
 #[cfg(target_os = "macos")]
 fn scan() {
-    /// The load commands of a library: `LC_LOAD_DYLIB`, `LC_LAZY_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`,
-    /// `LC_REEXPORT_DYLIB`, and `LC_LOAD_UPWARD_DYLIB`.
-    const LIBRARIES: [u32; 5] = [0xc, 0x20, 0x8000_0018, 0x8000_001f, 0x8000_0023];
     if !LOADS.load(Relaxed) {
         return;
     }
@@ -4462,20 +4606,7 @@ fn scan() {
             continue;
         }
         // SAFETY: dyld gives the header of a mapped 64-bit image.
-        let outside = unsafe {
-            commands(header, |kind, command| {
-                LIBRARIES.contains(&kind) && {
-                    let at = command
-                        .get(8..12)
-                        .and_then(|at| at.try_into().ok())
-                        .map_or(0, u32::from_le_bytes);
-                    let name = command.get(at as usize..).unwrap_or_default();
-                    let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
-                    !(name.starts_with(b"/usr/lib/") || name.starts_with(b"/System/"))
-                }
-            })
-        };
-        if outside != Some(false) {
+        if unsafe { names(header, &LIBRARIES, |name| !of_system(name)) } != Some(false) {
             // SAFETY: the loader gives the NUL-terminated path of this image while it is loaded.
             let name = unsafe { _dyld_get_image_name(index) };
             if name.is_null() {

@@ -380,6 +380,8 @@ struct State {
     /// The directory of Windows in the spelling of a record, or nothing. Each library below it is one of the system
     /// ([`system_image`]).
     windows: Text<PATH>,
+    /// The path of the program in the spelling of a record.
+    program: Text<PATH>,
 }
 
 static STATE: Shared<State> = Shared(UnsafeCell::new(State {
@@ -399,6 +401,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     entropy: Text::new(),
     stream: None,
     windows: Text::new(),
+    program: Text::new(),
 }));
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CHILD: AtomicU64 = AtomicU64::new(0);
@@ -875,9 +878,34 @@ fn observed(tag: u8, path: Option<&[u8]>) {
 }
 
 /// Records the read of the image at `path`, which the loader mapped, with the identity of its file ([`image`]), or as
-/// [`observed`] does when the file gives none.
+/// [`observed`] does when the file gives none. A library of the system has its own tag (`i`), because only a test takes
+/// it as an input. For each other library, records what is at each place where the loader looks before it searches
+/// `PATH`: the directory of the program, and the working directory. A file that comes there takes the place of the
+/// library at the next start. The reader keys the search of `PATH` itself.
 fn loaded_image(path: Option<&[u8]>) {
+    if path.is_some_and(system_image) {
+        return observed(b'i', path);
+    }
     path_observation(b'R', path, || path.and_then(image));
+    let Some(path) = path.filter(|path| !skipped(path)) else {
+        return;
+    };
+    let split = |path: &'_ [u8]| path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+    let (dir, name) = path.split_at(split(path));
+    let program = state().program.as_bytes();
+    let program = &program[..split(program)];
+    if case::strip_prefix(dir, program).is_some_and(<[u8]>::is_empty) {
+        return;
+    }
+    let mut places = [const { Text::<PATH>::new() }; 2];
+    let named = places[0].push(program) && current(&mut places[1]);
+    for place in &mut places {
+        let there = (named && place.push(name))
+            .then(|| object(place.as_bytes(), |object| examined(object, 0, |_| ())))
+            .flatten();
+        let tag = there.map_or(b'?', |found| found.map_or_else(looked, |()| b'S'));
+        observed(tag, Some(place.as_bytes()));
+    }
 }
 
 /// Samples the native file identity only after the trace accepts its path. An update (`u`) with no identity is a gap.
@@ -4452,8 +4480,8 @@ unsafe extern "system" fn procedure_caller<const LATER: bool>(
     result
 }
 
-/// Patches each new image before its initializer. No Win32 call, allocation, or module walk runs here. A library of
-/// the system ([`system_image`]) takes the hooks of the start.
+/// Patches each new image before its initializer. No allocation or module walk runs here, and the one Win32 call gives the
+/// working directory ([`loaded_image`]). A library of the system ([`system_image`]) takes the hooks of the start.
 unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Handle) {
     if reason != 1 {
         return;
@@ -4906,15 +4934,14 @@ unsafe fn initialize(
         // SAFETY: a null module names the main executable. The buffer holds PATH units.
         let len = unsafe { GetModuleFileNameW(ptr::null_mut(), units.as_mut_ptr(), u32::try_from(PATH).unwrap_or(0)) }
             as usize;
-        let mut program = Text::new();
-        if len == 0 || len >= PATH || !path(&mut program, &units[..len]) {
+        if len == 0 || len >= PATH || !path(&mut state.program, &units[..len]) {
             return None;
         }
         // rustc asks for variables of its own, and its question is none of the script.
-        if program.as_bytes().ends_with(b"/rustc.exe") {
+        if state.program.as_bytes().ends_with(b"/rustc.exe") {
             state.lacked.truncate(0);
         }
-        push([b"H", state.token.event(), program.event()]);
+        push([b"H", state.token.event(), state.program.event()]);
         ACTIVE.store(true, Release);
         let _guard = Guard::enter()?;
         let mut cookie = ptr::null_mut();

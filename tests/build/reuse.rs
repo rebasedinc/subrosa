@@ -15,7 +15,6 @@ use std::fs;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::process::Command;
 
 /// The cases of the fixture of [`a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case`]: each of the
@@ -2024,7 +2023,7 @@ fn a_case_runs_again_after_a_change_of_a_link_or_of_a_right() {
         .unwrap();
         link_dir(&b, &link);
         right(0o644);
-        assert_eq!(failed(&scratch), cases, "{supervised}");
+        assert_eq!(failed(&scratch, &[]), cases, "{supervised}");
     }
 }
 
@@ -2163,16 +2162,15 @@ fn a_case_runs_again_after_a_change_of_an_extended_attribute() {
         assert_eq!(reuses(&scratch, &[]), [run(false), run(true)], "{supervised}");
         tag(&data, c"user.tag", "two or more");
         tag(&data, c"user.new", "");
-        assert_eq!(failed(&scratch), cases[1..7], "{supervised}");
+        assert_eq!(failed(&scratch, &[]), cases[1..7], "{supervised}");
     }
 }
 
 /// Contract (the reuse of a test case): a shared library that the loader maps for the program of a case is an input of
-/// the case, and on Linux also its absence from each directory that the loader searches first. Catches a stale pass: the
-/// loader opens the library before the tracer runs, so the trace had no event of it, and a library that changed in its
-/// place, or came into an earlier directory, kept the pass. The link reads another copy, so no other input changes.
-/// Oracle: the case asserts the value that the library gives before the change, so it must fail after it.
-#[cfg(unix)]
+/// the case, and so is each place where the loader looks for it first. Catches a stale pass: the loader opens the library
+/// before the tracer runs, so the trace had no event of it. A library that changed in its place, came into an earlier
+/// directory, or moved with a link to its directory kept the pass. The link reads another copy, so no other input
+/// changes. Oracle: the case asserts the value that the library gives before the change, so it must fail after it.
 #[test]
 fn a_case_runs_again_after_a_change_of_a_library_that_its_loader_maps() {
     let case = r#"unsafe extern "C" {
@@ -2185,49 +2183,68 @@ fn seven() {
 }
 "#;
     let scratch = reuse_cases("test-reuse-loader", case);
-    let name = if cfg!(target_os = "macos") {
-        "-Wl,-install_name,@rpath/libvalue.so"
-    } else {
-        "-Wl,-soname,libvalue.so"
+    let (file, name) = match () {
+        () if cfg!(windows) => ("value.dll", None),
+        () if cfg!(target_os = "macos") => ("libvalue.so", Some("-Clink-arg=-Wl,-install_name,@rpath/libvalue.so")),
+        () => ("libvalue.so", Some("-Clink-arg=-Wl,-soname,libvalue.so")),
     };
     let library = |dir: &str, value: i32| {
-        scratch.write("value.c", &format!("int value(void) {{ return {value}; }}\n"));
-        let file = scratch.0.join(dir).join("libvalue.so");
+        let code = format!("#[unsafe(no_mangle)]\npub extern \"C\" fn value() -> i32 {{\n    {value}\n}}\n");
+        scratch.write("value.rs", &code);
+        let file = scratch.0.join(dir).join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let mut cc = Command::new("cc");
-        cc.args(["-shared", "-fPIC", name, "value.c", "-o"]).arg(&file);
-        let built = cc.current_dir(&scratch.0).output().unwrap();
+        let mut rustc = Command::new("rustc");
+        rustc.args(["--edition=2024", "--crate-type=cdylib", "value.rs", "-o"]);
+        let built = (rustc.arg(&file).args(name).current_dir(&scratch.0)).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        file
+        file.into_os_string().into_string().unwrap()
     };
-    let (linked, loaded) = (library("linked", 7), library("loaded", 7));
-    scratch.write(
-        "util/build.rs",
-        &format!(
-            "fn main() {{\n    println!(\"cargo::rustc-link-arg-tests={}\");\n    \
-             println!(\"cargo::rustc-link-arg-tests=-Wl,-rpath,{}\");\n    \
-             println!(\"cargo::rustc-link-arg-tests=-Wl,-rpath,{}\");\n}}\n",
-            linked.display(),
-            scratch.0.join("first").display(),
-            loaded.parent().unwrap().display()
-        ),
-    );
+    // The loader of Windows searches `PATH`, and each other one searches the run path of the program.
+    let dirs = ["first", "loaded"].map(|dir| scratch.0.join(dir));
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(&path))).unwrap();
+    let env = [("PATH", path.to_str().unwrap())];
+    let mut args = vec![library("linked", 7)];
+    if cfg!(windows) {
+        args[0].push_str(".lib");
+    } else {
+        args.extend(dirs.each_ref().map(|dir| format!("-Wl,-rpath,{}", dir.display())));
+    }
+    let print = "println!(\"cargo::rustc-link-arg-tests={arg}\")";
+    let script = format!("fn main() {{\n    for arg in {args:?} {{\n        {print};\n    }}\n}}\n");
+    scratch.write("util/build.rs", &script);
+    // A package manager keeps such a link to the directory of the version in use.
+    let install = |version: &str| {
+        let (to, link) = (scratch.0.join(version), &dirs[1]);
+        fs::create_dir(&to).unwrap();
+        (fs::remove_file(link).or_else(|_| fs::remove_dir(link))).unwrap_or_default();
+        link_dir(&to, link);
+    };
+    install("old");
+    library("loaded", 7);
     age(&scratch.0);
     let run = |reused| vec![("seven".to_owned(), reused)];
-    assert_eq!(reuses(&scratch, &[]), [run(false), run(true)]);
+    assert_eq!(reuses(&scratch, &env), [run(false), run(true)]);
     library("loaded", 9);
-    assert_eq!(failed(&scratch), ["seven"]);
-    if cfg!(target_os = "linux") {
-        library("loaded", 7);
-        assert!(failed(&scratch).is_empty());
-        library("first", 9);
-        assert_eq!(failed(&scratch), ["seven"]);
+    assert_eq!(failed(&scratch, &env), ["seven"]);
+    library("loaded", 7);
+    assert!(failed(&scratch, &env).is_empty());
+    // Windows searches the working directory of a case before `PATH`.
+    for earlier in ["first", "util"].into_iter().take(if cfg!(windows) { 2 } else { 1 }) {
+        let file = library(earlier, 9);
+        assert_eq!(failed(&scratch, &env), ["seven"], "{earlier}");
+        fs::remove_file(file).unwrap();
+        assert!(failed(&scratch, &env).is_empty(), "{earlier}");
     }
+    install("new");
+    library("loaded", 9);
+    assert_eq!(failed(&scratch, &env), ["seven"]);
 }
 
-/// The names of the cases that fail in the next run of `sr test`.
-fn failed(scratch: &Scratch) -> Vec<String> {
-    let ran = scratch.sr(&["--format", "json", "test", "-p", "util"]);
+/// The names of the cases that fail in the next run of `sr test` with the variables `env`.
+fn failed(scratch: &Scratch, env: &[(&str, &str)]) -> Vec<String> {
+    let mut command = scratch.command(&["--format", "json", "test", "-p", "util"]);
+    let ran = command.envs(env.iter().copied()).output().unwrap();
     let stdout = String::from_utf8(ran.stdout).unwrap();
     let mut failed: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))
         .filter(|case| case.get("outcome").text() == "failed")
@@ -2339,7 +2356,7 @@ fn a_case_runs_again_after_a_change_behind_a_link_of_its_run() {
         for file in ["measured", "read", "script"] {
             data(file, "two or more");
         }
-        assert_eq!(failed(&scratch), cases[..6], "{supervised}");
+        assert_eq!(failed(&scratch, &[]), cases[..6], "{supervised}");
         assert!(written.exists(), "{supervised}");
     }
 }
@@ -2433,7 +2450,7 @@ fn a_directory_that_a_case_makes_and_removes_is_private() {
     scratch.write("util/input", "two");
     let left = scratch.0.join("util/made/leaves");
     fs::remove_dir(&left).unwrap();
-    assert_eq!(failed(&scratch), ["climbs", "links", "moves"]);
+    assert_eq!(failed(&scratch, &[]), ["climbs", "links", "moves"]);
     assert!(left.exists());
 }
 
@@ -2583,7 +2600,7 @@ fn a_case_runs_again_after_a_change_of_what_its_write_found() {
         fs::set_permissions(&protected, free).unwrap();
         scratch.write("util/opened", "");
         scratch.write("util/lock", "two");
-        assert_eq!(failed(&scratch), cases[1..], "{supervised}");
+        assert_eq!(failed(&scratch, &[]), cases[1..], "{supervised}");
         assert_eq!(fs::read_to_string(util.join("count")).unwrap(), "3", "{supervised}");
     }
 }

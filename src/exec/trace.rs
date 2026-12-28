@@ -1035,6 +1035,13 @@ pub(super) fn read(
                         seen.path(path, Look::Content);
                     }
                 }
+                // Only a test runs again after an update of a library of the system. A compile or a script keeps its
+                // result, as with Cargo.
+                Event::Mapped(path) => {
+                    if matches!(scope, Scope::Test) && seen.first(b'R', path) {
+                        seen.path(path, Look::Content);
+                    }
+                }
                 Event::Listed(held, path) => {
                     seen.opened(path, held);
                     if !compile {
@@ -2140,8 +2147,13 @@ impl Seen {
                 continue;
             }
             let logical = name(place, &path);
-            if kind {
+            // The loader of Windows searches `PATH` for a library.
+            let library =
+                || look == Look::Content && path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("dll"));
+            if kind || cfg!(windows) && library() {
                 self.searched.extend(tracer.searched(&path));
+            }
+            if kind {
                 for (seen, kept) in self.found.iter().zip(&mut found) {
                     if seen.contains(&path) {
                         kept.insert(logical.clone());

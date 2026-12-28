@@ -201,6 +201,9 @@ pub struct Record<'a> {
 pub enum Event<'a> {
     /// `R`: the image opened the path to read. With `o`, the open gave the identity of its file.
     Read(Option<Held>, &'a [u8]),
+    /// `i`: the loader mapped a library of the system for the image. On macOS, the path of the version of the system
+    /// stands for them all.
+    Mapped(&'a [u8]),
     /// `L`: it listed the directory. With `l`, the open gave the identity of the directory.
     Listed(Option<Held>, &'a [u8]),
     /// `S`: it examined the path, which exists.
@@ -527,6 +530,7 @@ impl<'a> Fields<'a> {
     fn event(&mut self, tag: u8) -> Option<Event<'a>> {
         Some(match tag {
             b'R' => Event::Read(None, self.next()?),
+            b'i' => Event::Mapped(self.next()?),
             b'L' => Event::Listed(None, self.next()?),
             b'o' | b'l' | b'u' => {
                 let held = Held {

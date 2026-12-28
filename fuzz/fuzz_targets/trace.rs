@@ -69,6 +69,7 @@ fn write(record: &Record<'_>) -> Vec<u8> {
     for each in read {
         events.push(match each {
             Event::Read(None, path) => text(b'R', &[path]),
+            Event::Mapped(path) => text(b'i', &[path]),
             Event::Listed(None, path) => text(b'L', &[path]),
             Event::Read(Some(held), path) | Event::Listed(Some(held), path) | Event::Updated(held, path) => [
                 match each {

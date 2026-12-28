@@ -1947,6 +1947,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Written>(),
     Kind::of::<Rewritten>(),
     Kind::of::<PathKind>(),
+    Kind::of::<inputs::Modified>(),
     Kind::of::<Rights>(),
     Kind::of::<inputs::NativeMetadata>(),
     Kind::of::<inputs::Queried>(),

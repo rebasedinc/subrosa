@@ -394,7 +394,7 @@ pub(super) async fn toolchain(
             ];
             match &identity.basis {
                 Basis::Installed(archive) => rows.push(("archive", archive.to_string())),
-                Basis::Local { binary, manifest } => {
+                Basis::Local { binary, manifest, .. } => {
                     let manifest =
                         manifest.map_or_else(|| "none: the identity is local".to_owned(), |digest| digest.to_string());
                     rows.extend([("binary", binary.to_string()), ("manifest", manifest)]);

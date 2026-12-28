@@ -2,7 +2,8 @@
 
 A team store lets a fresh job reuse a verified Rust library. The signing job decides which builds other jobs can trust.
 
-The producer needs a locked compiler. Linux producers also need Landlock ABI 3 or later to restrict file access.
+The producer needs a locked compiler. A developer can keep rustup, because the same release from rustup takes the same records.
+Linux producers also need Landlock ABI 3 or later to restrict file access.
 
 1. Keep the seed in the signing job. Set `SUBROSA_REMOTE_SIGNING_KEY` there from a private secret.
    Run `sr store publish --verifier ci`. Give other jobs only the public verifier.

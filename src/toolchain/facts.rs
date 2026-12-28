@@ -2,17 +2,21 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use super::{Component, Find, Origin, Selection, Toolchain, files, install::published, portable};
 use crate::{
     diagnostic::Diagnostic,
-    digest::{B3, Domain, Encoder, Sink},
-    engine::{Cx, Failure, Query, inputs::Probe},
+    digest::{B3, Domain, Encoder, Hashing, Sink},
+    engine::{
+        Cx, Failure, Query,
+        inputs::{Modified, Probe},
+    },
     format::{
         cfg::{Class, Condition, class},
         state::{Decoder, Persist, Writer, persist},
+        toml,
     },
     model::hash::FastSet,
     project::CrateKind,
@@ -36,7 +40,8 @@ pub struct Facts {
 /// The standard library of one target in one toolchain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Library {
-    /// The digest of its files. rustc reads them, and no record of an action names them, so each key holds it.
+    /// The digest of its archive, or of its files for a sysroot of the user. rustc reads them, and no record of an action
+    /// names them, so each key holds it.
     pub digest: B3,
     /// Its `rust-std`, for a toolchain that subrosa installs, and for one of rustup that lacks it.
     pub component: Option<Component>,
@@ -217,8 +222,7 @@ pub(super) async fn library(cx: &mut Cx<'_>, selection: &Selection, target: &str
         None => published(cx, pin, &[("rust-std", target)]).await?.pop().flatten(),
     };
     Ok(component.map(|component| {
-        let mut e = Encoder::new(Domain::Toolchain);
-        e.bytes(component.archives.gzip.hash.as_bytes());
+        let mut e = archived(&component);
         // The pinned manifest also identifies the companion rust-mingw archive.
         if portable::mingw(target) {
             e.bytes(pin.manifest.as_bytes());
@@ -247,38 +251,103 @@ pub(super) async fn supplied(cx: &mut Cx<'_>, toolchain: &Toolchain, target: &st
 /// Whether the channel manifest in `sysroot` lists a standard library of `target`. `false` for a sysroot with no
 /// manifest.
 pub(super) async fn listed(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> Result<bool, Failure> {
+    Ok(named(cx, sysroot, ("rust-std", target)).await?.is_some())
+}
+
+/// The component `name` for `target` in the channel manifest that rustup left in `sysroot`.
+pub(super) async fn named(
+    cx: &mut Cx<'_>,
+    sysroot: &Path,
+    (name, target): (&str, &str),
+) -> Result<Option<Component>, Failure> {
     let manifest = cx.take(&sysroot.join("lib/rustlib").join(super::MANIFEST)).await?;
-    let library = |bytes| super::component(&crate::format::toml::parse(bytes).ok()?, "rust-std", target).ok()?;
-    Ok(manifest.as_deref().is_some_and(|bytes| library(bytes).is_some()))
+    let component = |bytes: &[u8]| super::component(&toml::parse(bytes).ok()?, name, target).ok()?;
+    Ok(manifest.as_deref().and_then(|bytes| component(bytes)))
+}
+
+/// The component `name` for `target` whose files `sysroot` still holds as rustup installed them, so its archive names them
+/// on each machine. rustup writes the list of a component after its files, and a later change of a file has a later time.
+pub(super) async fn released(
+    cx: &mut Cx<'_>,
+    sysroot: &Path,
+    (name, target): (&str, &str),
+) -> Result<Option<Component>, Failure> {
+    let files = installed(cx, sysroot, (name, target)).await?;
+    let Some(last) = *cx.get::<Modified>(&list(sysroot, (name, target))).await? else {
+        return Ok(None);
+    };
+    for file in files {
+        let time = *cx.get::<Modified>(&sysroot.join(file)).await?;
+        if time.is_none_or(|time| time > last) {
+            return Ok(None);
+        }
+    }
+    named(cx, sysroot, (name, target)).await
+}
+
+/// The digest of the library in the archive of `component`, before what else a target adds to it.
+fn archived(component: &Component) -> Encoder<Hashing> {
+    let mut e = Encoder::new(Domain::Toolchain);
+    e.bytes(component.archives.gzip.hash.as_bytes());
+    e
 }
 
 /// The digest of the standard library of `target` in `sysroot`, which subrosa did not install. `None` when it has none.
+/// The library that rustup installed has the digest of the same library from subrosa.
 pub(super) async fn borrowed(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> Result<Option<B3>, Failure> {
-    let rustlib = sysroot.join("lib").join("rustlib");
-    let dir = rustlib.join(target).join("lib");
-    // A bare-metal target has `core` and no `std`.
-    let core = |name: &str| name.starts_with("libcore-") && name.ends_with(".rlib");
-    if files(cx, dir.clone(), core).await?.is_none() {
-        return Ok(None);
+    let place = Path::new("lib/rustlib").join(target).join("lib");
+    let dir = sysroot.join(&place);
+    let mut others = beside(cx, sysroot, target).await?;
+    let library = ("rust-std", target);
+    let released = match portable::mingw(target) {
+        true => None,
+        false => released(cx, sysroot, library).await?,
+    };
+    let Some(component) = released else {
+        // A bare-metal target has `core` and no `std`.
+        let core = |name: &str| name.starts_with("libcore-") && name.ends_with(".rlib");
+        return match files(cx, dir.clone(), core).await? {
+            Some(_) => files(cx, dir, |name| !others.contains(name)).await,
+            None => Ok(None),
+        };
+    };
+    for file in installed(cx, sysroot, library).await? {
+        let entry = Path::new(&file)
+            .strip_prefix(&place)
+            .ok()
+            .and_then(|file| file.iter().next());
+        others.extend(entry.and_then(OsStr::to_str).map(str::to_owned));
     }
-    let others = beside(cx, sysroot, target).await?;
-    files(cx, dir, |name| !others.contains(name)).await
+    let mut e = archived(&component);
+    if let Some(added) = files(cx, dir, |name| !others.contains(name)).await? {
+        e.digest(&added);
+    }
+    Ok(Some(e.finish()))
+}
+
+/// The file in `sysroot` in which rustup lists what it installed for the component `name` of `target`.
+fn list(sysroot: &Path, (name, target): (&str, &str)) -> PathBuf {
+    sysroot.join(format!("lib/rustlib/manifest-{name}-{target}"))
+}
+
+/// The path in `sysroot` of each file that rustup installed for the component `name` of `target`.
+async fn installed(cx: &mut Cx<'_>, sysroot: &Path, component: (&str, &str)) -> Result<Vec<String>, Failure> {
+    let list = cx.take(&list(sysroot, component)).await?;
+    let list = String::from_utf8_lossy(list.as_deref().map_or(&[], |bytes| bytes));
+    Ok((list.lines())
+        .filter_map(|line| line.strip_prefix("file:"))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The names of the files that rustup puts beside the standard library of `target` in `sysroot` for other components: the
-/// crates of `rustc-dev`, and the LLVM of `llvm-tools`. The manifest in the identity names both.
+/// LLVM of `rustc` and of `llvm-tools`, and the crates of `rustc-dev`. The identity of the compiler stands for them.
 pub(crate) async fn beside(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> Result<FastSet<String>, Failure> {
     let mut names = FastSet::default();
-    for component in ["rustc-dev", "llvm-tools-preview"] {
-        let list = sysroot.join(format!("lib/rustlib/manifest-{component}-{target}"));
-        let listed = cx.take(&list).await?;
-        let listed = String::from_utf8_lossy(listed.as_deref().map_or(&[], |bytes| bytes)).into_owned();
-        names.extend(
-            listed
-                .lines()
-                .filter_map(|line| line.rsplit(['/', '\\']).next())
-                .map(str::to_owned),
-        );
+    for component in ["rustc", "rustc-dev", "llvm-tools-preview"] {
+        let files = installed(cx, sysroot, (component, target)).await?;
+        let name = |file: &String| file.rsplit(['/', '\\']).next().map(str::to_owned);
+        names.extend(files.iter().filter_map(name));
     }
     Ok(names)
 }

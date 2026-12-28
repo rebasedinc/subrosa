@@ -101,11 +101,12 @@ fn compiler(scratch: &Scratch) -> String {
     let components = ["rustc", "rust-std", "llvm-tools-preview"].map(|name| format!("{name}-aarch64-apple-darwin"));
     for name in &components {
         let list = rustlib.join(format!("manifest-{name}"));
-        copy(&list);
-        let manifest = fs::read_to_string(source.join(list)).unwrap();
+        let manifest = fs::read_to_string(source.join(&list)).unwrap();
         for file in manifest.lines().filter_map(|line| line.strip_prefix("file:")) {
             copy(Path::new(file));
         }
+        // As rustup, which writes the list of a component after its files.
+        copy(&list);
     }
     fs::write(root.join(rustlib).join("components"), components.join("\n")).unwrap();
     format!("toolchains.{}={}", super::pinned::channel(), root.display())
@@ -394,7 +395,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     #[cfg(target_os = "macos")]
     assert_eq!(
         a[1].split_once(' ').unwrap().1,
-        "b3:452acb35bfbce9cb443366d5b713a6eb9f88b618b5175da07e58d93e8845aae9"
+        "b3:ca02d595fdf2fca222d718e60610f714851cd26e30fcc0bface4fc192b166701"
     );
     output(&mut signer(&first, &setting), 0);
     let sample = project("team-sample");

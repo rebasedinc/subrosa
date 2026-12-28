@@ -954,7 +954,7 @@ pub(crate) fn toolchain(w: &mut Writer, toolchain: &Toolchain) {
     let (origin, name) = origin(toolchain);
     let identity = &toolchain.identity;
     let local = match &identity.basis {
-        Basis::Local { binary, manifest } => Some((binary, manifest)),
+        Basis::Local { binary, manifest, .. } => Some((binary, manifest)),
         Basis::Installed(_) => None,
     };
     w.key("type");

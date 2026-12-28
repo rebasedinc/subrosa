@@ -398,7 +398,7 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
     } else {
         &[]
     };
-    pinned_dist(&scratch.join("dist"), more);
+    let host = pinned_dist(&scratch.join("dist"), more);
     let project = scratch.join("probe");
     let write = |path: &str, text: &str| {
         fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
@@ -485,6 +485,7 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
         ),
         "{stdout}{stderr}"
     );
+    a_release_has_one_key(&scratch, &host);
     #[cfg(feature = "toolchain")]
     {
         let mut server = super::lsp::Server::of(installing(&scratch, &project, "lsp"));
@@ -494,6 +495,57 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
         server.close();
         one_save_gives_the_facts(&scratch, &project);
     }
+}
+
+/// Contract: a Rust release has one key from subrosa and from rustup. So a developer with rustup takes what a machine
+/// without it compiled, such as the records of CI in a team store. A file that the user put into the library or changed
+/// gives another key, also when rustup adds a component later. Catches a key for each installer, and a result of the
+/// release for a library that is not of it. Oracle: a view of subrosa has the files and the lists of rustup, so it is a
+/// toolchain of rustup in a home of rustup. The package is one unit, and each build compiles it or takes an earlier result.
+#[cfg(unix)]
+fn a_release_has_one_key(scratch: &Path, host: &str) {
+    let project = scratch.join("plain");
+    let pin = pinned::channel();
+    fs::create_dir_all(project.join("src")).unwrap();
+    let manifest = format!("[package]\nname = \"plain\"\n\n[toolchain]\nchannel = \"{pin}\"\n");
+    fs::write(project.join("subrosa.toml"), manifest).unwrap();
+    fs::write(project.join("src/lib.rs"), "pub fn one() -> u8 {\n    1\n}\n").unwrap();
+    let says = |words: &[&str], expected: &str| {
+        let ran = installing(scratch, &project, words[0])
+            .args(&words[1..])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
+        assert!(said.contains(expected), "{expected}: {said}");
+    };
+    let (compiled, reused) = ("\"compiled\":1,\"reused\":0", "\"compiled\":0,\"reused\":1");
+    says(&["build"], compiled);
+    let mut views = fs::read_dir(scratch.join("store/toolchains-v1/sysroots")).unwrap();
+    let view = views.find_map(|view| Some(view.unwrap().path()).filter(|view| view.join("bin/rustc").exists()));
+    let home = scratch.join("rustup");
+    fs::create_dir_all(home.join("toolchains")).unwrap();
+    let sysroot = home.join("toolchains").join(format!("{pin}-{host}"));
+    std::os::unix::fs::symlink(view.unwrap(), &sysroot).unwrap();
+    says(&["query", "toolchain"], "\"origin\":\"local\"");
+    says(&["build"], reused);
+    let library = sysroot.join("lib/rustlib").join(host).join("lib");
+    fs::write(library.join("libword.rlib"), "").unwrap();
+    says(&["build"], compiled);
+    fs::remove_file(library.join("libword.rlib")).unwrap();
+    says(&["build"], reused);
+    let mut files = fs::read_dir(&library).unwrap().map(|file| file.unwrap().path());
+    let unused = files
+        .find(|file| file.display().to_string().contains("libproc_macro-"))
+        .unwrap();
+    let released = scratch.join("released.rlib");
+    fs::rename(&unused, &released).unwrap();
+    fs::write(&unused, "").unwrap();
+    // As `rustup component add` after that change.
+    let manifest = sysroot.join("lib/rustlib/multirust-channel-manifest.toml");
+    fs::write(&manifest, fs::read(&manifest).unwrap()).unwrap();
+    says(&["build"], compiled);
+    fs::rename(released, unused).unwrap();
+    fs::remove_dir_all(home).unwrap();
 }
 
 /// Contract: a toolchain with no `rustc-dev` gives compiler facts after a save in an editor, with no manual step. The

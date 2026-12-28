@@ -1202,12 +1202,12 @@ fn a_second_worktree_takes_a_crate_whose_macro_has_the_static_c_runtime() {
 /// with paths and stats. Probe notes hold program, arguments, program stat, and output. Cold builds in other
 /// workspaces reuse stored digest or probe notes while stats match. Changed stats cause file reads or probe reruns.
 /// Catches no note, a note that no build takes, and a note that a build takes for another stat, of each kind. Oracle:
-/// toolchain distribution manifests are approximately 1 MiB per host. Builds read them for toolchain identity.
-/// A note holds the path, the stat tuple (44 bytes), the BLAKE3 of the file, then the BLAKE3 of the rest. A
-/// false digest in the note of the manifest changes the identity of the toolchain, so each action compiles again. A
-/// false digest under another stat changes nothing, so a second worktree reuses each result. `rustc -vV` output also
-/// contributes to identity. Its note holds program, NUL-delimited `-vV`, stat tuple, output, and BLAKE3
-/// of the remaining content.
+/// the program of each worktree includes one fixture of 2.7 MB, which is older than the test, so its stat is not racy. A
+/// note holds the path, the stat tuple (44 bytes), the BLAKE3 of the file, then the BLAKE3 of the rest. A false digest in
+/// the note of the file compiles that program again, and not its library. A false digest under another stat changes
+/// nothing, so a second worktree reuses each result. The commit in the output of `rustc -vV` is in the identity of the
+/// compiler, so another one compiles each unit again. Its note holds program, NUL-delimited `-vV`, stat tuple, output, and
+/// BLAKE3 of the remaining content.
 #[test]
 fn a_note_serves_each_workspace_of_the_store() {
     use subrosa::digest::B3;
@@ -1217,17 +1217,22 @@ fn a_note_serves_each_workspace_of_the_store() {
     // of its sources cannot show that they did not change while it ran (SR5012). So each worktree is older than the
     // first build.
     let others = ["notes-two", "notes-three", "notes-four", "notes-five"].map(Scratch::new);
+    let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/semver/reqs.jsonl");
+    let program = format!(
+        "const SHARED: &[u8] = include_bytes!({shared:?});\n\nfn main() {{\n    println!(\"{{}} {{}}\", util::greet(), SHARED.len());\n}}\n"
+    );
+    others
+        .iter()
+        .chain([&scratch])
+        .for_each(|worktree| worktree.write("app/src/main.rs", &program));
     assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 2 compiled, 0 reused\n");
-    let manifest = |bytes: &[u8]| {
+    let of_shared = |bytes: &[u8]| {
         let path = String::from_utf8_lossy(&bytes[..bytes.len().saturating_sub(108)]).into_owned();
-        Path::new(&path)
-            .file_name()
-            .is_some_and(|name| name == "multirust-channel-manifest.toml")
-            .then_some(path)
+        (Path::new(&path).file_name() == shared.file_name()).then_some(path)
     };
     let (note, bytes, path) = (fs::read_dir(scratch.0.join("store/digests-v1")).unwrap().flatten())
         .map(|entry| (entry.path(), fs::read(entry.path()).unwrap()))
-        .find_map(|(note, bytes)| Some((note, bytes.clone(), manifest(&bytes)?)))
+        .find_map(|(note, bytes)| Some((note, bytes.clone(), of_shared(&bytes)?)))
         .unwrap();
     let digest = &bytes[bytes.len() - 64..bytes.len() - 32];
     assert_eq!(digest, B3::of(&fs::read(&path).unwrap()).as_bytes());
@@ -1248,7 +1253,7 @@ fn a_note_serves_each_workspace_of_the_store() {
         summary(&command.current_dir(&other.0).output().unwrap())
     };
     forge(false);
-    assert_eq!(worktree(&others[0]), "profile=dev · 2 compiled, 0 reused\n");
+    assert_eq!(worktree(&others[0]), "profile=dev · 1 compiled, 1 reused\n");
     forge(true);
     assert_eq!(worktree(&others[1]), "profile=dev · 0 compiled, 2 reused\n");
 
@@ -1260,13 +1265,15 @@ fn a_note_serves_each_workspace_of_the_store() {
             Some((note, bytes, tuple))
         })
         .unwrap();
-    // A note with one more line of output under the stat of rustc, then another under another size.
+    // A note with another commit under the stat of rustc, then under another size.
+    let commit = b"\ncommit-hash: ";
+    let commit = bytes.windows(commit.len()).position(|window| window == commit).unwrap() + commit.len();
     let forge = |other_size: bool| {
         let mut body = bytes[..bytes.len() - 32].to_vec();
         if other_size {
             body[tuple + 16] ^= 1;
         }
-        body.extend_from_slice(b"false: line\n");
+        body[commit] = if body[commit] == b'0' { b'1' } else { b'0' };
         let check = B3::of(&body);
         body.extend_from_slice(check.as_bytes());
         fs::write(&note, body).unwrap();

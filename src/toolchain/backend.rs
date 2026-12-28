@@ -2,14 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Basis, MANIFEST, Toolchain};
+use super::{Basis, Toolchain};
 use crate::{
     digest::{B3, Domain, Encoder},
     engine::{
         Cx, Failure,
         inputs::{Digest, RealPath},
     },
-    format::{state::persist, toml},
+    format::state::persist,
     plan::Units,
     project,
 };
@@ -95,12 +95,7 @@ async fn library(cx: &mut Cx<'_>, tc: &Toolchain, root: &Path, name: &str) -> Re
         .cloned();
     let part = match part {
         None if matches!(tc.identity.basis, Basis::Local { manifest: Some(_), .. }) => {
-            let bytes = cx.take(&tc.sysroot.join("lib/rustlib").join(MANIFEST)).await?;
-            bytes.as_deref().and_then(|bytes| {
-                super::component(&toml::parse(bytes).ok()?, &component, &tc.host)
-                    .ok()
-                    .flatten()
-            })
+            super::facts::named(cx, &tc.sysroot, (&component, &tc.host)).await?
         }
         other => other,
     };

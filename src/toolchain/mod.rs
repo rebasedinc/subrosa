@@ -876,6 +876,8 @@ pub enum Basis {
         binary: B3,
         /// The digest of the distribution manifest.
         manifest: Option<B3>,
+        /// The SHA-256 of the gzip archive of its `rustc`, when the sysroot holds the files that rustup installed from it.
+        archive: Option<Sha256>,
     },
 }
 
@@ -886,18 +888,25 @@ impl Identity {
         field(&self.verbose, name)
     }
 
-    /// The digest of the identity, for a key: equal digests mean equal compilers. Installed toolchain keys use host,
-    /// commit, and `rustc` archive identity. They include no view paths or files.
+    /// The digest of the identity, for a key: equal digests mean equal compilers. The key of a Rust release uses its host,
+    /// its commit, and the archive of its `rustc`. So it is one key from subrosa and from rustup, and it includes no path.
     pub(crate) fn digest(&self) -> B3 {
         match &self.basis {
-            Basis::Installed(archive) => {
+            Basis::Installed(archive)
+            | Basis::Local {
+                archive: Some(archive), ..
+            } => {
                 let mut e = Encoder::new(Domain::Toolchain);
                 e.str(self.field("host").unwrap_or_default());
                 e.str(self.field("commit-hash").unwrap_or_default());
                 e.bytes(archive.as_bytes());
                 e.finish()
             }
-            Basis::Local { binary, manifest } => {
+            Basis::Local {
+                binary,
+                manifest,
+                archive: None,
+            } => {
                 let mut e = Encoder::new(Domain::Fingerprint);
                 e.str(&self.verbose);
                 e.digest(binary);
@@ -1087,7 +1096,16 @@ impl Query for Find {
                     });
                     binary = e.finish();
                 }
-                Basis::Local { binary, manifest }
+                let rustc = match manifest {
+                    Some(_) => facts::released(cx, &located.sysroot, ("rustc", &host)).await?,
+                    None => None,
+                };
+                let archive = rustc.map(|rustc| rustc.archives.gzip.hash);
+                Basis::Local {
+                    binary,
+                    manifest,
+                    archive,
+                }
             }
         };
         let plain = Version::new(release.major, release.minor, release.patch);
@@ -1176,10 +1194,15 @@ impl Persist for Toolchain {
                 e.tag(0);
                 archive.encode(e);
             }
-            Basis::Local { binary, manifest } => {
+            Basis::Local {
+                binary,
+                manifest,
+                archive,
+            } => {
                 e.tag(1);
                 binary.encode(e);
                 manifest.encode(e);
+                archive.encode(e);
             }
         }
         self.release.encode(e);
@@ -1201,6 +1224,7 @@ impl Persist for Toolchain {
                     1 => Basis::Local {
                         binary: B3::decode(d)?,
                         manifest: Persist::decode(d)?,
+                        archive: Persist::decode(d)?,
                     },
                     _ => return None,
                 },

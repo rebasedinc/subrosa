@@ -912,6 +912,27 @@ impl Query for PathKind {
     }
 }
 
+/// When the content of the file at a path changed last, in nanoseconds since the Unix epoch. `None` when no file is
+/// there.
+#[derive(Debug)]
+pub struct Modified;
+
+impl Query for Modified {
+    const NAME: &'static str = "Modified";
+    const INPUT: bool = true;
+    type Key = PathBuf;
+    type Value = Option<i64>;
+
+    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<i64>, Failure> {
+        let found = cx.stat(path).await?.filter(|found| found.kind == EntryKind::File);
+        Ok(found.map(|found| found.tuple.3))
+    }
+
+    fn watched(path: PathBuf) -> Option<PathBuf> {
+        Some(path)
+    }
+}
+
 /// The kind of `entry` of the directory at `dir`, after following links. The target of a link is an input of its own.
 pub(crate) async fn followed(r: &mut impl Reads, dir: &Path, entry: Entry<'_>) -> Result<EntryKind, Failure> {
     if entry.kind != EntryKind::Other {

@@ -108,14 +108,11 @@ pub(super) async fn policy(
         let mut identity = Encoder::new(Domain::Fingerprint);
         identity.digest(&os);
         identity.digest(&compiler.identity.digest());
-        if matches!(compiler.identity.basis, Basis::Installed(_)) {
-            for component in &compiler.installed {
-                identity.str(&component.id());
-            }
-        } else {
-            let target = (selection.clone(), compiler.host.clone(), None);
-            let library = &cx.get::<crate::toolchain::Target>(&target).await?.library;
-            identity.option(library.as_ref(), |e, library| e.digest(&library.digest));
+        let target = (selection.clone(), compiler.host.clone(), None);
+        let library = &cx.get::<crate::toolchain::Target>(&target).await?.library;
+        identity.option(library.as_ref(), |e, library| e.digest(&library.digest));
+        // The archive of a release names the libraries of its compiler.
+        if matches!(compiler.identity.basis, Basis::Local { archive: None, .. }) {
             let libraries = crate::toolchain::compiler_libraries(cx, &compiler.sysroot).await?;
             identity.option(libraries.as_ref(), |e, libraries| e.digest(libraries));
         }
@@ -141,7 +138,6 @@ pub(super) async fn policy(
                     complete = false;
                     break;
                 }
-                identity.bytes(&native::bytes(entry.name));
                 let file = dir.join(entry.name);
                 if !matches!(
                     file.extension().and_then(|s| s.to_str()),
@@ -150,6 +146,7 @@ pub(super) async fn policy(
                 {
                     continue;
                 }
+                identity.bytes(&native::bytes(entry.name));
                 tools.push(file);
             }
         }

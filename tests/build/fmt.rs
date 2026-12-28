@@ -3,7 +3,9 @@
 use super::RUSTFMT;
 use super::Scratch;
 use super::age;
+use super::json::Json;
 use super::pinned;
+use super::records;
 use super::support::unwaited;
 use std::fs;
 use std::path::Path;
@@ -1168,4 +1170,44 @@ fn sr_check_runs_clippy_where_the_lints_name_it() {
         stderr.contains("warning[SR1020]: `") && stderr.contains(above),
         "{stderr}"
     );
+}
+
+/// Contract: a lint of the group `cargo` asks `cargo metadata`, whose answer holds the path of the checkout. No message of
+/// the lint holds it, so a second worktree takes each check. Clippy puts a finding of the package into `clippy.toml`, and
+/// each worktree names its own file. Catches a check that runs again in each new worktree, and a saved message with the
+/// path of the first one. Oracle: the fixture, by hand: two crates, and Clippy reads the features of the workspace in each.
+#[test]
+fn a_lint_that_asks_cargo_serves_each_worktree() {
+    let [one, two] = ["clippy-asks", "clippy-asks-two"].map(Scratch::new);
+    let root = fs::read_to_string(one.0.join("subrosa.toml")).unwrap();
+    for (dir, compiled) in [(&one, 2), (&two, 0)] {
+        dir.write(
+            "subrosa.toml",
+            &format!("{root}\n[lints.clippy]\nnegative_feature_names = \"warn\"\n"),
+        );
+        dir.write(
+            "util/subrosa.toml",
+            "[package]\nname = \"util\"\n\n[features]\nno-std = []\n",
+        );
+        dir.write("clippy.toml", "disallowed-names = [\"bar\"]\n");
+        let mut command = one.command(&["check", "--format", "json"]);
+        let output = command.current_dir(&dir.0).output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let files: Vec<_> = (records(&text, "diagnostic").into_iter())
+            .map(|line| {
+                Json::parse(line).get("message").get("spans").items()[0]
+                    .get("file_name")
+                    .text()
+                    .to_owned()
+            })
+            .map(|file| Path::new(&file).canonicalize().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            vec![dir.0.join("clippy.toml").canonicalize().unwrap(); 2],
+            "{text}"
+        );
+        let build = Json::parse(records(&text, "build")[0]);
+        assert_eq!(build.get("compiled"), &Json::Number(compiled), "{text}");
+    }
 }

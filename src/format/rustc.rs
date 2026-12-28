@@ -269,6 +269,19 @@ impl Reported {
         }
     }
 
+    /// Names the file `from` by `to` in each span and in the text.
+    pub(crate) fn rename(&mut self, from: &str, to: &str) {
+        let [from, to] = [from, to].map(|name| {
+            let mut w = json::Writer::new();
+            w.string(name);
+            w.finish()
+        });
+        let text = self.json().replace(from.trim_matches('"'), to.trim_matches('"'));
+        if let Some(top) = top(text.as_bytes()) {
+            *self = Self::new(Arc::from(top.text), 0, &top);
+        }
+    }
+
     /// A native warning with structured notes and help. The CLI renders it when it reads the cached object.
     pub(crate) fn native_warning(diagnostic: &Diagnostic) -> Self {
         let text = Arc::<str>::from(warning_json(&diagnostic.message, "", Some(diagnostic)));

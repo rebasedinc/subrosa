@@ -594,6 +594,20 @@ impl Publication {
         })
     }
 
+    /// Names the configuration of Clippy below `root` in each message. Clippy names it by an absolute path, and each other
+    /// worktree that takes the result shows its own file.
+    fn locate(&mut self, root: &Path) {
+        for diagnostic in &mut self.diagnostics {
+            let Some(span) = diagnostic.primary() else { continue };
+            let file = crate::sys::fs::plain(PathBuf::from(&span.file));
+            if (file.ends_with("clippy.toml") || file.ends_with(".clippy.toml"))
+                && let Ok(name) = file.strip_prefix(root)
+            {
+                diagnostic.rename(&span.file, &crate::sys::fs::slashed(name));
+            }
+        }
+    }
+
     /// Removes the files of the output directory that no result holds. The dep-info file names the directory, so a
     /// library builds the same tree in each directory without it. A link that proves that it links keeps no binary.
     pub(super) fn strip(&self, store: &Store) -> std::io::Result<()> {
@@ -3656,6 +3670,11 @@ impl Exec<'_> {
         // serves this workspace alone: one whose proc macro learned where it runs or read a file ([`Exec::binds`]), one
         // that got the path from `$CARGO`, and one that read a file of the worktree by an absolute path. No record shows
         // whether the compile of another worktree reads the same file or its own.
+        // Clippy itself asks for the lints of `clippy::cargo`, whose messages hold no path of the answer. The trace marks a
+        // proc macro that asks.
+        let placed = placed
+            && !(self.lowering.runs_clippy(self.lowering.unit(index).0)
+                && trace.as_ref().is_some_and(|trace| !trace.asked.loaded));
         let purity = match placed || !fixed.is_empty() || self.binds(index, trace.as_ref(), undeclared) {
             true => purity.in_workspace(),
             false => purity,
@@ -3893,6 +3912,7 @@ impl Exec<'_> {
         token: Option<Token>,
         record: Option<&mut Unpublished>,
     ) -> impl Future<Output = std::io::Result<Stage>> + use<'r> {
+        publication.locate(&self.root);
         let (store, tokens, budget) = (self.store.clone(), runtime.tokens().clone(), runtime.buffers().clone());
         let records = record
             .map(|unpublished| unpublished.keep(&publication.miss.dir))

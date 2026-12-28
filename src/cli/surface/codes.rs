@@ -1125,8 +1125,7 @@ pub(super) const CODES: &[Code] = &[
                       line that Cargo refuses. A kernel memory kill reports the observed peak. \
                       The diagnostic holds each message and the head of the output of the \
                       script. When the kernel refused a write of the script, a note names each path and what the \
-                      script can write. A note names each shell variable the failed script read that the build environment \
-                      omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), \
+                      script can write. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), \
                       as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it. \
                       Fix the first error from the build script. For a denied write, direct the output to the permitted directory.",
     },
@@ -1762,17 +1761,16 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR5086",
-        summary: "withheld shell variable",
-        explanation: "Cargo gives each build script and each compile the whole environment of the shell. subrosa gives \
-                      them variables of the host such as `HOME` and `PATH`, each entry of the root `[env]`, and each \
-                      variable that a build script names with `cargo::rerun-if-env-changed`. So another shell cannot \
-                      change a result in silence. The code that the message names read a variable of your shell that \
-                      is none of these, so it found no value, and the build can differ from that of Cargo. Write the \
-                      variable in the root `[env]`, or `cargo::rerun-if-env-changed` in the build script. When the \
-                      value does not change the result, unset the variable. A variable of the session, such as `TERM` or \
-                      `USER`, gives no warning, and neither does one that only rustc read for itself. A build that \
-                      takes an earlier result runs no code, so it does not give this warning again. The message holds \
-                      no value, because a value can be a secret.",
+        summary: "a build got no credential of the shell",
+        explanation: "The code of a build gets each variable of the shell that it asks for by name. A name with a word \
+                      such as `TOKEN`, `SECRET` or `PASSWORD` is a credential. The code of a dependency gets none, so a \
+                      package that you did not write cannot take one. A procedural macro gets none in any package, \
+                      because no trace shows which macro asked. The build script and `env!` of a member get it. A macro \
+                      can read it too in a crate whose own `env!` names it. The message names the package and the \
+                      variable in each build, and never the value. When the build needs the value, pass \
+                      `--set 'env.NAME=\"<value>\"'` for one run. An entry of the root `[env]` gives it to each run, \
+                      but Git tracks that file, so write no secret there. No code of a build gets a token of a \
+                      registry.",
     },
     Code {
         code: "SR6001",

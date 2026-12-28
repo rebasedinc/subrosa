@@ -2,36 +2,43 @@
 
 Give a build the variable or the compiler flag that your shell gave to Cargo.
 
-Subrosa reads no Cargo variable, and a build gets no other variable of your shell in silence. So each machine builds the same project.
-Write what the build needs in the root `subrosa.toml`.
+The code of a build gets each variable of your shell that it asks for by name, as with Cargo.
+Subrosa itself reads no Cargo variable. Write such a setting in the root `subrosa.toml`.
 
 ## Code of the build reads a variable
 
-The warning `SR5086` names a shell variable that a build script or a compile read. Subrosa gave it no value.
-Session variables such as `TERM` and `USER` give no warning.
+A build script, a procedural macro, `env!` and `option_env!` get the value of your shell. When the value changes, only the code that asked builds again.
 
-1. Write the variable in the root `[env]`:
+To give each machine the same value, write the variable in the root `[env]`. This entry comes before your shell:
 
-   ```toml
-   [env]
-   APP_MODE = "fast"
-   APP_DATA = { path = "data" }
-   APP_COMMIT = { git = "revision" }
-   ```
+```toml
+[env]
+APP_MODE = "fast"
+APP_DATA = { path = "data" }
+APP_COMMIT = { git = "revision" }
+```
 
-   | Form | Value |
-   | --- | --- |
-   | Text | The same text on each machine |
-   | `path` | The absolute path of a file or directory below the root |
-   | `git = "revision"` | The commit of the checkout. Only a compile gets it, so read it with `env!` or `option_env!` |
+| Form | Value |
+| --- | --- |
+| Text | The same text on each machine |
+| `path` | The absolute path of a file or directory below the root |
+| `git = "revision"` | The commit of the checkout. Only a compile gets it, so read it with `env!` or `option_env!` |
 
-2. Build again. Expect no warning for the variable.
-
-If each machine needs its own value, name the variable in the build script of your package.
-The script then gets the value of your shell and runs again when it changes.
+A shell script or `make` takes its whole environment and asks for no name. Name its variable in the build script that starts it:
 
 ```rust
 println!("cargo::rerun-if-env-changed=APP_MODE");
+```
+
+## A dependency asks for a credential
+
+The warning `SR5086` names a package and a variable such as `API_TOKEN`. The code of a dependency and a procedural macro get no credential of your shell.
+The build script and `env!` of your own packages get it. A macro can read it too in a crate whose own `env!` names it.
+
+When the build needs the value, permit it in one run:
+
+```sh
+sr --set "env.API_TOKEN=\"$API_TOKEN\"" build
 ```
 
 Keep secrets out of `subrosa.toml`, because Git tracks the file.

@@ -2543,7 +2543,7 @@ fn the_env_of_cargo_imports_into_the_root_env() {
             (
                 "SR3004",
                 ".cargo/config.toml: `env.FORCED.force` is not imported as written".to_owned(),
-                vec!["each native entry always holds, because actions get no shell variable".to_owned()]
+                vec!["each native entry always holds, also when the shell sets the variable".to_owned()]
             ),
         ]
     );

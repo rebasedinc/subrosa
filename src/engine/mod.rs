@@ -1170,6 +1170,12 @@ impl Engine {
         self.lent.push(Box::new(report));
     }
 
+    /// The report of type `T` that [`Engine::lend`] lent.
+    #[must_use]
+    pub fn lent<T: Any>(&self) -> Option<&T> {
+        self.lent.iter().find_map(|lent| lent.downcast_ref())
+    }
+
     /// Takes back the report of type `T` that [`Engine::lend`] lent.
     pub fn reclaim<T: Any + Send>(&mut self) -> Option<T> {
         let at = self.lent.iter().position(|lent| lent.is::<T>())?;

@@ -685,13 +685,18 @@ impl Variables {
         env
     }
 
-    /// A copy with no token variables, for an engine: only the credentials read them, so no engine holds them.
+    /// A copy for an engine, with the name of each token variable and no token: only the credentials read one, so no engine
+    /// holds one.
     #[must_use]
     pub fn without_tokens(&self) -> Self {
         Self {
             vars: self.vars.clone(),
             unreadable: self.unreadable.clone(),
-            tokens: Vec::new(),
+            tokens: self
+                .tokens
+                .iter()
+                .map(|(name, _)| (name.clone(), String::new()))
+                .collect(),
         }
     }
 
@@ -727,10 +732,9 @@ impl From<FastMap<String, String>> for Variables {
 }
 
 impl Cx<'_> {
-    /// The exact value of the shell variable `name`, with no input. A caller that lets the value reach a result reads its
-    /// [`Shell`] too.
-    pub(crate) fn shell(&self, name: &str) -> Option<OsString> {
-        self.engine.env.exact(name)
+    /// The variables of the shell, with no input. A caller that lets a value reach a result reads its [`Shell`] too.
+    pub(crate) fn environment(&self) -> &Variables {
+        &self.engine.env
     }
 }
 
@@ -772,7 +776,7 @@ impl Query for EnvOs {
 }
 
 /// The digest of the exact value of a shell variable that the code of a build asks for by its name. The value can be a
-/// secret, so no saved state holds it: `Cx::shell` gives it to the process that asks.
+/// secret, so no saved state holds it: `Cx::environment` gives it to the process that asks.
 #[derive(Debug)]
 pub struct Shell;
 
@@ -783,7 +787,7 @@ impl Query for Shell {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, name: &String) -> Result<Option<B3>, Failure> {
-        Ok(cx.shell(name).as_deref().map(crate::store::variable))
+        Ok(cx.environment().exact(name).as_deref().map(crate::store::variable))
     }
 }
 

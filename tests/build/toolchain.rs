@@ -560,9 +560,8 @@ fn one_save_gives_the_facts(scratch: &Path, project: &Path) {
 /// source of the standard library from `RUSTUP_TOOLCHAIN` finds it, as the tests of rust-analyzer ask it. A build
 /// script whose rustc finds no standard library of a target that the view lacks (E0463), as a nested `cargo build
 /// --target` of wasmtime `test-programs-artifacts` does, fails with SR5009, whose help gives the line of `[toolchain]
-/// std` with the target added to those that it names. Catches a declared component that the view leaves out, and a
-/// failure whose incidental environment reads displace the E0463 remedy. Oracle: the help by hand from the rules, and a dist that the test writes from
-/// the files of the pinned toolchain.
+/// std` with the target added to those that it names. Catches a declared component that the view leaves out. Oracle: the
+/// help by hand from the rules, and a dist that the test writes from the files of the pinned toolchain.
 #[cfg(unix)]
 #[test]
 fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key() {
@@ -576,7 +575,7 @@ fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key()
     );
     fs::write(project.join("subrosa.toml"), manifest).unwrap();
     fs::write(project.join("src/lib.rs"), "").unwrap();
-    let script = "fn main() {\n    assert!(std::env::var_os(\"OPTIONAL_PARTS\").is_none());\n    let sysroot = std::path::PathBuf::from(std::env::var_os(\"RUSTUP_TOOLCHAIN\").unwrap());\n    \
+    let script = "fn main() {\n    let sysroot = std::path::PathBuf::from(std::env::var_os(\"RUSTUP_TOOLCHAIN\").unwrap());\n    \
                   assert!(sysroot.join(\"lib/rustlib/src/rust/library/core/src/lib.rs\").is_file());\n    \
                   let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
                   let status = std::process::Command::new(std::env::var(\"RUSTC\").unwrap())\n        \
@@ -585,27 +584,20 @@ fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key()
                   .stdin(std::process::Stdio::null())\n        .status()\n        .unwrap();\n    \
                   assert!(status.success());\n}\n";
     fs::write(project.join("build.rs"), script).unwrap();
-    let output = installing(&scratch, &project, "build")
-        .env("OPTIONAL_PARTS", "unused")
-        .output()
-        .unwrap();
+    let output = installing(&scratch, &project, "build").output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let diagnostics: Vec<Json> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
     // The note of the target comes after the head of each stream of the script.
     let said: Vec<_> = (diagnostics.iter())
         .filter(|diagnostic| diagnostic.get("code").text() == "SR5009")
-        .map(|failed| {
-            let notes = failed.get("notes").texts();
-            let omitted = notes.iter().any(|note| note.contains("`OPTIONAL_PARTS`"));
-            (omitted, notes.last().copied(), failed.get("help").texts())
-        })
+        .map(|failed| (failed.get("notes").texts().last().copied(), failed.get("help").texts()))
         .collect();
     let note = "rustc found no standard library of `wasm32-unknown-unknown`, and the toolchain of the build holds none";
     let help =
         format!("set `std = [\"{host}\", \"wasm32-unknown-unknown\"]` in `[toolchain]` of the root `subrosa.toml`");
     assert_eq!(
         (output.status.code(), said),
-        (Some(1), vec![(true, Some(note), vec![help.as_str()])]),
+        (Some(1), vec![(Some(note), vec![help.as_str()])]),
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );

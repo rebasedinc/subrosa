@@ -1,4 +1,4 @@
-use super::{Answer, Operation, hello, request, response};
+use super::{Answer, Operation, hello, named, request, response};
 
 /// Contract: Cargo credential protocol version 1 matches `cargo-credential` serialization. Uses serde's
 /// externally tagged `Result`, kebab-case keys, and ignored unknown keys. The request asks for a token to read, with
@@ -52,5 +52,36 @@ fn the_lines_of_a_provider_read_as_cargo_reads_them() {
         br#"{"Ok":{"kind":"get","token":1}}"#,
     ] {
         assert_eq!(response(refused), None, "{}", String::from_utf8_lossy(refused));
+    }
+}
+
+/// Contract: a variable holds a credential when a word of its name says so, by the words of Docker for a build argument.
+/// Catches a token of a real service that a dependency could read, and an ordinary name that only holds the letters of such
+/// a word. Oracle: names of real tools, each one read by hand.
+#[test]
+fn the_words_of_a_name_say_that_it_holds_a_credential() {
+    for name in [
+        "GITHUB_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "OPENAI_API_KEY",
+        "DATABASE_PASSWORD",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "SSH_AUTH_SOCK",
+        "APIKEY",
+        "npm_config__auth",
+    ] {
+        assert!(named(name), "{name}");
+    }
+    for name in [
+        "TOKENIZERS_PARALLELISM",
+        "KEYBOARD_LAYOUT",
+        "GIT_AUTHOR_NAME",
+        "MINISIGN_PUBLIC_KEY",
+        "DOCKER_TOKEN_FILE",
+        "SIGNING_KEY_VERSION",
+        "OPENSSL_DIR",
+        "",
+    ] {
+        assert!(!named(name), "{name}");
     }
 }

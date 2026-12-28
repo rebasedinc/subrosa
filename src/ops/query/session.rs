@@ -1842,9 +1842,12 @@ impl Session {
             State::Loaded(loaded) if *loaded != path => (self.storage.workspace(loaded)).map(|dir| (dir, loaded)),
             _ => None,
         };
+        // The state holds each key of `--set`, so a command that gives a credential in one saves none.
+        let settings = self.engine.lent::<project::config::Settings>();
+        let secret = settings.is_some_and(|settings| settings.0.iter().any(project::config::Setting::credential));
         // Only the writer prepares a new state. A stale session still maintains the workspace location for sweeps.
         let pending = match writer {
-            Ok(Some(writer)) => {
+            Ok(Some(writer)) if !secret => {
                 let superseded = crate::exec::superseded(&mut self.engine, runtime).await;
                 self.engine.forget(&superseded, false);
                 // No run of this root reads a build of the other one, so this state must not hold the outputs of it.
@@ -1857,7 +1860,7 @@ impl Session {
                     .ok()
                     .map(|bytes| (writer, bytes))
             }
-            Ok(None) => None,
+            Ok(_) => None,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
             Err(error) => return Some(unsaved(&path, &error, None)),
         };

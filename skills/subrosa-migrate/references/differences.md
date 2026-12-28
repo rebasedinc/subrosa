@@ -24,7 +24,7 @@ In a disposable checkout, let Cargo update the lockfile and save its diff.
 Run Cargo with `--locked` again. Use that lockfile for the trial, import, and export comparison.
 
 For a missing native library, inspect the dependency's build script. Compare its `rerun-if-env-changed` names and `rustc-link-search` directories with Cargo's output.
-Record the library and any host-specific settings. The root `[env]` table can supply a variable that the script reads without declaring.
+Record the library and any host-specific settings. The root `[env]` table can supply a variable that only a shell script or `make` reads.
 
 If a changed setting appears to have no effect, run the smallest affected build with a new empty store.
 Pass `--set store=<directory>` and keep the source, compiler, settings, and environment identical.
@@ -49,7 +49,7 @@ Keep `sr` for that package, or keep a nightly toolchain. Report the export as in
 
 Check SR5011 for a build script that runs a Cargo command, and SR4023 for an undeclared cfg.
 SR4037 stops a run when the shell asks for a check, such as `RUSTFLAGS="-D warnings"`. Use the native form of its help, and remove the variable.
-SR5086 names a shell variable that a build read and did not get. Write it in the root `[env]`.
+SR5086 names a credential of the shell that a dependency or a procedural macro asked for and did not get. Ask the user before you permit it with the `--set` of its help.
 SR5072 reports a test that failed alone and passed after another test. Check shared state and intermittent failures.
 Keep the failure in the comparison. `sr fix` leaves the test configuration unchanged.
 SR5078 reports missing host write protection. Record it separately from a build or test failure.

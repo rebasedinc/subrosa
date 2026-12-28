@@ -170,7 +170,7 @@ fn changed_input(was: &Observed, now: &Observed) -> Option<Why> {
             (Look::Answer, path) => Why::Answer(path),
             (Look::Sdk, name) => Why::Answer(format!("xcrun --sdk {name}")),
         }),
-        (None, Some((variable, _))) => Some(Why::Variable(variable.0.clone())),
+        (None, Some((variable, _))) => Some(Why::Variable(super::shell::name(&variable.0).to_owned())),
         (None, None) => None,
     }
 }

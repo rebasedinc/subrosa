@@ -647,9 +647,9 @@ pub(super) struct Trace {
     pub(super) linked: Vec<OsString>,
     /// Each variable that a process read.
     pub(super) variables: FastSet<String>,
-    /// Each one that code of the build read: code that an image loaded after its start, such as a proc macro, and in the
-    /// tree of a script each program but rustc. The other reads are those of a compiler for itself.
-    pub(super) asked_by_code: FastSet<String>,
+    /// Each one that the code of the build asked for ([`asks`]), with whether only code that the process loaded after its
+    /// start did, as a proc macro is.
+    pub(super) asked_by_code: FastMap<String, bool>,
     pub(super) purity: Purity,
     /// Whether a process wrote below the private copy of the package of the run.
     pub(super) source: bool,
@@ -950,7 +950,6 @@ pub(super) fn read(
         let program = (native::name(record.program).as_deref().map(Path::new))
             .and_then(|program| Some(program.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        let compiler = scope.compiles() || Path::new(&program).file_stem().is_some_and(|stem| stem == "rustc");
         // A later library can call through code of the start. Bind its environment and metadata reads
         // unless the compiler loaded its own backend. A direct read keeps its mark in either case.
         let compile = scope.compiles()
@@ -1173,8 +1172,13 @@ pub(super) fn read(
                         if !seen.variables.contains(name) {
                             seen.variables.insert(name.to_owned());
                         }
-                        if (late || !compiler) && !seen.asked_by_code.contains(name) {
-                            seen.asked_by_code.insert(name.to_owned());
+                        if asks(scope.compiles(), (token == b"0", &program), (name, late)) {
+                            match seen.asked_by_code.get_mut(name) {
+                                Some(only) => *only &= late,
+                                None => {
+                                    seen.asked_by_code.insert(name.to_owned(), late);
+                                }
+                            }
                         }
                     }
                 }
@@ -1349,25 +1353,52 @@ fn killed(prefix: &Path) -> FastSet<(u32, u64)> {
     (read.ok().and_then(|_| trace::processes(&bytes)).into_iter().flatten()).collect()
 }
 
+/// Whether the code of the build asks for the variable `name`, which `program` read: the first program of the run at
+/// the `root`, or one below it. Code that the program loaded after its start read a `late` name. The program of a script
+/// and what it starts ask for each name, other than a tool for the variables of the session, and rustc for its own. A
+/// `compile` asks through a proc macro, which rustc loads late, and dep-info names what `env!` and `option_env!` read.
+/// rustdoc writes no dep-info, so its own reads count too, other than those that it does at each start.
+fn asks(compile: bool, (root, program): (bool, &str), (name, late): (&str, bool)) -> bool {
+    let session = super::shell::session(name);
+    match (compile, Path::new(program).file_stem().and_then(OsStr::to_str)) {
+        (true, Some("rustdoc")) => root && (late || !session && name != "CI"),
+        (true, _) => root && late,
+        (false, Some("rustc")) => late && !session,
+        (false, _) => root || !session,
+    }
+}
+
 /// Each path that a process of the run with records at `prefix` wrote, and that the host refused (`V`), as the process
-/// named it, at most [`REFUSED`]. Calls `variable` for each variable read by name, with whether code that the image
-/// loaded after its start read it. Only a readable record explains a failure.
-pub(super) fn refused(prefix: &PathBuf, budget: &rt::Budget, mut variable: impl FnMut(&str, bool)) -> Vec<PathBuf> {
+/// named it, at most [`REFUSED`]. Calls `asked` for each variable that the code of the build asked for, with whether code
+/// that came later did ([`asks`]). Only a readable record explains a failure.
+pub(super) fn refused(
+    prefix: &PathBuf,
+    compile: bool,
+    budget: &rt::Budget,
+    mut asked: impl FnMut(&str, bool),
+) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for bytes in records(std::slice::from_ref(prefix), budget) {
-        let events = trace::parse(&bytes).map(|record| record.events).unwrap_or_default();
-        for event in events {
-            if let Event::Variable(name @ [_, ..], late) = event
-                && let Ok(name) = std::str::from_utf8(name)
-            {
-                variable(name, late);
-            }
-            if let Event::RefusedWrite(path) = event
-                && let Some(path) = native::name(path).map(|path| PathBuf::from(&*path))
-                && paths.len() < REFUSED
-                && !paths.contains(&path)
-            {
-                paths.push(path);
+    for (path, bytes) in records(std::slice::from_ref(prefix), budget) {
+        let Some(record) = trace::parse(&bytes) else { continue };
+        let root = after(
+            path.as_os_str().as_encoded_bytes(),
+            prefix.as_os_str().as_encoded_bytes(),
+        ) == Some(b"0");
+        let program = native::name(record.program).unwrap_or_default();
+        for event in record.events {
+            match event {
+                Event::Variable(name, late) => {
+                    if let Ok(name) = std::str::from_utf8(name)
+                        && asks(compile, (root, &program.to_string_lossy()), (name, late))
+                    {
+                        asked(name, late);
+                    }
+                }
+                Event::RefusedWrite(path) if paths.len() < REFUSED => {
+                    let path = native::name(path).map(|path| PathBuf::from(&*path));
+                    paths.extend(path.filter(|path| !paths.contains(path)));
+                }
+                _ => {}
             }
         }
     }
@@ -1378,7 +1409,7 @@ pub(super) fn refused(prefix: &PathBuf, budget: &rt::Budget, mut variable: impl 
 /// each write in its record before the call, and a record that misses an event can miss that write.
 fn wrote(prefixes: &[PathBuf], dir: &Path, budget: &rt::Budget) -> bool {
     let mut parents = FastSet::default();
-    for bytes in records(prefixes, budget) {
+    for (_, bytes) in records(prefixes, budget) {
         let Some(record) = trace::parse(&bytes).filter(|record| !record.missed) else {
             return true;
         };
@@ -1393,8 +1424,8 @@ fn wrote(prefixes: &[PathBuf], dir: &Path, budget: &rt::Budget) -> bool {
     fs::real(dir).is_ok_and(|dir| (parents.iter()).any(|parent| fs::real(parent).is_ok_and(|parent| parent == dir)))
 }
 
-/// Each readable record of the runs with records at `prefixes`, which one directory holds.
-fn records(prefixes: &[PathBuf], budget: &rt::Budget) -> impl Iterator<Item = rt::Bytes> {
+/// Each readable record of the runs with records at `prefixes`, which one directory holds, with its path.
+fn records(prefixes: &[PathBuf], budget: &rt::Budget) -> impl Iterator<Item = (PathBuf, rt::Bytes)> {
     let dir = prefixes.first().and_then(|prefix| prefix.parent());
     let entries = dir.map(std::fs::read_dir).into_iter().flatten().flatten().flatten();
     (entries.map(|entry| entry.path()))
@@ -1402,7 +1433,7 @@ fn records(prefixes: &[PathBuf], budget: &rt::Budget) -> impl Iterator<Item = rt
             let path = path.as_os_str().as_encoded_bytes();
             (prefixes.iter()).any(|prefix| path.starts_with(prefix.as_os_str().as_encoded_bytes()))
         })
-        .filter_map(|path| record(&path, budget).ok())
+        .filter_map(|path| record(&path, budget).ok().map(|bytes| (path, bytes)))
 }
 
 /// The most paths that [`refused`] gives.
@@ -1500,7 +1531,7 @@ struct Seen {
     /// Each path that a process linked: an input whose change time the run moved.
     linked: FastSet<PathBuf>,
     variables: FastSet<String>,
-    asked_by_code: FastSet<String>,
+    asked_by_code: FastMap<String, bool>,
     /// Each program that ran with no record: its directory, its path, and the bytes of its arguments.
     untraced: Vec<(PathBuf, PathBuf, Vec<Vec<u8>>)>,
     /// What the key of a build script holds in the place of their records.

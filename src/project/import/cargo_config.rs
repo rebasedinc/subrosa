@@ -177,7 +177,7 @@ fn env_value(
                     Some(Value::Boolean(_)) => lines.push(
                         "SR3004",
                         &["env", name, field],
-                        "each native entry always holds, because actions get no shell variable",
+                        "each native entry always holds, also when the shell sets the variable",
                     ),
                     Some(_) => {
                         lines.push(

@@ -6,11 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::action::{Exec, Failed, Miss, keyed};
+use super::action::{Exec, Failed, Miss, Seen};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Cx, Failure, inputs::Shell},
+    engine::{Cx, Failure},
     format::{
         directives::{self, Directive, Scope},
         json::Reader,
@@ -21,7 +21,7 @@ use crate::{
     store::{Look, Observed, Purity},
     sys::{
         fs::{self, At, EntryKind, normal},
-        process::{self, Capture, ProcessResult},
+        process::{Capture, ProcessResult},
     },
     toolchain::{Found, Part, Symbol},
     view::{
@@ -29,15 +29,6 @@ use crate::{
         read::{Package as ViewPackage, Target, View},
     },
 };
-
-/// Why the run of a build script goes again at once, in its emptied output directory, with its token, before its seal.
-#[derive(Debug)]
-pub(super) struct Again {
-    /// Each declared variable that the run lacks and that subrosa has, with its exact value (Declared variables).
-    pub(super) declared: Vec<(String, OsString)>,
-    /// Whether Cargo metadata needs a locked source absent from the first view.
-    pub(super) sources: bool,
-}
 
 /// What a run says on its standard output.
 #[derive(Debug, Default)]
@@ -47,8 +38,6 @@ pub(super) struct Said {
     pub(super) warnings: Vec<Reported>,
     /// Each path of `rerun-if-changed`, as the run wrote it.
     changed: Vec<String>,
-    /// Each name of `rerun-if-env-changed`.
-    declared: Vec<String>,
     /// Whether a diagnostic reads the resolved view. Its answer joins the observed inputs.
     facts: bool,
 }
@@ -137,7 +126,7 @@ impl Exec<'_> {
                 Directive::Warning(message) => said.warnings.push(self.warning(index, &message)),
                 Directive::Error(message) => errors.push(message),
                 Directive::Changed(path) => said.changed.push(path),
-                Directive::EnvChanged(name) => said.declared.push(name),
+                Directive::EnvChanged(_) => {}
             }
         }
         if !errors.is_empty() {
@@ -170,15 +159,15 @@ impl Exec<'_> {
             .collect()
     }
 
-    /// What the run of action `index` in `miss` said and observed, from `result`, what its process gave. Otherwise,
-    /// why the run goes again at once ([`Again`]).
+    /// What the run of action `index` in `miss` observed and said, from `result`, what its process gave, or `None` when it
+    /// must start again: it lacks a variable of the shell ([`Exec::lacks`]) or a source ([`Exec::lacks_sources`]).
     pub(super) async fn ran(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
         miss: &mut Miss,
         result: ProcessResult,
-    ) -> Result<Result<((Observed, Purity, (Option<PathBuf>, super::trace::Opens)), Said), Again>, Failed> {
+    ) -> Result<Option<(Seen, Said)>, Failed> {
         let directives = cx
             .runtime()
             .blocking(0, move || captured_directives(&result.stdout))
@@ -189,14 +178,17 @@ impl Exec<'_> {
                     .note(error.to_string()),
             ]
         })?;
+        if self.lacks_sources(index, miss) {
+            return Ok(None);
+        }
+        let declared = env_changed(&directives);
+        let trace = self.trace(cx, index, miss, &[]).await?;
+        // The run is a program of the project, so it keys each variable that it gets, read by name or not.
+        let read = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
+        let env = (self.variables(cx, (index, miss), &declared, trace.as_ref(), read)).await?;
+        let Some(env) = env else { return Ok(None) };
         let mut said = self.said(index, miss, directives)?;
         let mut commands = refused(miss, index);
-        let declared = self.undeclared(cx, index, miss, &said.declared).await?;
-        let sources = miss.metadata.is_none() && commands.iter().any(Refused::needs_sources);
-        if sources || !declared.is_empty() {
-            return Ok(Err(Again { declared, sources }));
-        }
-        let trace = self.trace(cx, index, miss, &[]).await?;
         let wrote = trace.as_ref().is_some_and(|trace| trace.source);
         // A nested build of the Cargo of `PATH` ran, and only the trace shows it. The user can change the script of a
         // member alone.
@@ -219,9 +211,10 @@ impl Exec<'_> {
                 said.warnings.push(self.warning(index, &warning));
             }
         }
-        let (observed, purity, drifted) = self.observe_run(cx, index, miss, &said, trace).await?;
+        let named = !declared.is_empty();
+        let seen = (self.observe_run(cx, index, miss, (&said, named, env), trace)).await?;
         said.found.private = self.kept_copy(cx, index, miss, wrote).await?;
-        Ok(Ok(((observed, purity, drifted), said)))
+        Ok(Some((seen, said)))
     }
 
     /// Whether the run of action `index` in `miss` keeps the private copy of its package, which it changed: its trace
@@ -244,90 +237,66 @@ impl Exec<'_> {
         kept.map_err(|error| vec![super::store_error(&error)])
     }
 
-    /// Retries a failed script when it needs sources or a declared environment variable.
-    /// Its final diagnostic names refused writes and omitted shell variables.
+    /// SR5009 for the failed run of action `index` in `miss`, with each path of `refused` that its write rule refused, or
+    /// `None` when it must start again, as in [`Exec::ran`]. `missing` holds each variable that its trace shows, with whether
+    /// only late code asked for it.
     pub(super) async fn failed_run(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
         miss: &Miss,
         result: ProcessResult,
-        observed: (&[PathBuf], Option<String>),
-    ) -> Result<Again, Failed> {
+        (refused, missing): (&[PathBuf], &[(String, bool)]),
+    ) -> Result<Option<Diagnostic>, Failure> {
         let (result, directives) = (cx.runtime())
             .blocking(0, move || {
                 let directives = captured_directives(&result.stdout);
                 (result, directives)
             })
             .await;
-        let directives = directives.ok().and_then(Result::ok);
-        let declared: Vec<String> = (directives.into_iter().flatten())
-            .filter_map(|directive| match directive {
-                Directive::EnvChanged(name) => Some(name),
-                _ => None,
-            })
-            .collect();
-        let declared = self.undeclared(cx, index, miss, &declared).await?;
-        let sources = miss.metadata.is_none() && refused(miss, index).iter().any(Refused::needs_sources);
-        if sources || !declared.is_empty() {
-            Ok(Again { declared, sources })
-        } else {
-            Err(vec![self.run_failed(cx, index, miss, &result, observed).await?])
+        let declared = directives
+            .map(|directives| env_changed(&directives))
+            .unwrap_or_default();
+        let asked = (declared.iter().map(|name| (name, false))).chain(missing.iter().map(|(name, late)| (name, *late)));
+        if self.lacks(cx, index, asked) || self.lacks_sources(index, miss) {
+            return Ok(None);
         }
+        self.run_failed(cx, index, miss, &result, refused).await.map(Some)
     }
 
-    /// Variables in `declared` that run `miss` lacks but subrosa has, with their exact values.
-    /// A value that is not UTF-8 reaches the run as the host has it, as Cargo gives it.
-    async fn undeclared(
-        &self,
-        cx: &mut Cx<'_>,
-        index: usize,
-        miss: &Miss,
-        declared: &[String],
-    ) -> Result<Vec<(String, OsString)>, Failure> {
-        let tools = self.xcode_vars(index);
-        let mut undeclared: Vec<(String, OsString)> = Vec::new();
-        for name in declared {
-            let got = sets(&miss.lines, name) || miss.declared.iter().any(|(known, _)| known == name);
-            if got || self.given(name).is_some() || undeclared.iter().any(|(known, _)| known == name) {
-                continue;
-            }
-            // A tool setting can already carry this value, including the selected developer directory.
-            cx.get::<Shell>(name).await?;
-            if let Some(value) = cx.shell(name)
-                && super::link::xcode_var(&tools, name).flatten().as_ref() != Some(&value)
-            {
-                undeclared.push((name.clone(), value));
-            }
-        }
-        Ok(undeclared)
+    /// Whether run `index` in `miss` must start again with the complete Cargo metadata: it asked `$CARGO` for a locked
+    /// source that its first view does not hold.
+    fn lacks_sources(&self, index: usize, miss: &Miss) -> bool {
+        miss.metadata.is_none()
+            && refused(miss, index).iter().any(Refused::needs_sources)
+            && self.complete.borrow_mut().insert(index)
     }
 
     /// The inputs that the run of action `index` in `miss` observed, its purity, a path that its trace shows
-    /// changed while it ran, and what the open of each read gave of its file. Each `rerun-if-changed` path is package-relative or absolute, with a file digest or
-    /// directory tree. Each `rerun-if-env-changed` variable includes its received value unless the invocation sets it.
-    /// With no trace or directive, the run keys its package tree.
+    /// changed while it ran, and what the open of each read gave of its file. `env` holds its variables, and `named` whether
+    /// a directive names one. Each `rerun-if-changed` path is package-relative or absolute, with a file digest or directory
+    /// tree. With no trace or directive, the run keys its package tree.
     pub(super) async fn observe_run(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
         miss: &Miss,
-        said: &Said,
+        (said, named, env): (&Said, bool, Vec<(String, Option<B3>)>),
         trace: Option<super::trace::Trace>,
-    ) -> Result<(Observed, Purity, (Option<PathBuf>, super::trace::Opens)), Failure> {
+    ) -> Result<Seen, Failure> {
         let package = self.run_dir(index);
-        let mut named: Vec<&Path> = said.changed.iter().map(Path::new).collect();
-        if trace.is_none() && named.is_empty() && said.declared.is_empty() {
-            named.push(Path::new("."));
+        let mut changed: Vec<&Path> = said.changed.iter().map(Path::new).collect();
+        if trace.is_none() && changed.is_empty() && !named {
+            changed.push(Path::new("."));
         }
         let store = self.store.path("");
-        let top = match named.is_empty() {
+        let top = match changed.is_empty() {
             true => None,
             false => self.checkout(cx).await,
         };
-        let mut paths: Vec<(OsString, Look, _)> = Vec::with_capacity(named.len());
+        let mut paths: Vec<(OsString, Look, _)> = Vec::with_capacity(changed.len());
         let mut seen = FastSet::default();
-        for path in named {
+        for path in changed {
             let absolute = package.join(path);
             if absolute.starts_with(&store) {
                 continue;
@@ -341,18 +310,6 @@ impl Exec<'_> {
             if seen.insert(name.clone()) {
                 let digest = self.digest(cx, &name, look).await?;
                 paths.push((name, look, digest));
-            }
-        }
-        // Declared variables retain the run's effective values in environment-layer order. Uses host values, then
-        // declared run values, then Xcode tools supplied by subrosa.
-        let tools = self.xcode_vars(index);
-        let mut env: Vec<(String, Option<B3>)> = Vec::new();
-        for name in &said.declared {
-            if !sets(&miss.lines, name) && env.iter().all(|(known, _)| known != name) {
-                let declared = (miss.declared.iter()).find_map(|(known, value)| (known == name).then(|| value.clone()));
-                let tool = || super::link::xcode_var(&tools, name).flatten();
-                let value = self.given(name).unwrap_or_else(|| declared.or_else(tool));
-                env.push((name.clone(), keyed(&value)));
             }
         }
         let (answers, placed) = self.answers(cx, index, miss).await?;
@@ -378,16 +335,6 @@ impl Exec<'_> {
             true => purity.in_workspace(),
             false => purity,
         };
-        // The run is a program of the project, so it keys each variable that it gets, read by name or not.
-        let supplied = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
-        env.extend(self.variables(index, &supplied, &env));
-        if let Some(trace) = &trace {
-            self.withhold(
-                cx,
-                index,
-                trace.asked_by_code.iter().filter(|name| !got(miss, &env, name)),
-            );
-        }
         let (purity, drifted) = match trace {
             None => (bound(Purity::Tracked), (None, super::trace::Opens::default())),
             Some(mut trace) => {
@@ -445,7 +392,7 @@ impl Exec<'_> {
         index: usize,
         miss: &Miss,
         result: &ProcessResult,
-        (refused_writes, missing): (&[PathBuf], Option<String>),
+        refused_writes: &[PathBuf],
     ) -> Result<Diagnostic, Failure> {
         if let Some(cause) = super::exhausted(result.memory) {
             return Ok(self.script_failed(index, &cause));
@@ -490,7 +437,6 @@ impl Exec<'_> {
                 failed = failed.note(format!("its standard {stream} begins:\n{head}"));
             }
         }
-        failed.notes.extend(missing);
         // A run that found no standard library of a target that the view lacks names the key that adds it.
         if let Ok(stderr) = result.stderr.reader() {
             let outline = cx.get::<crate::project::Load>(&self.project).await?;
@@ -596,22 +542,6 @@ fn part(mut text: String, places: &[(Option<&str>, Symbol)]) -> Part {
     Part { text, at }
 }
 
-/// Whether the process of `miss` got the variable `name`: its invocation sets it, or `env`, each variable that its record
-/// keys, holds a value of it.
-pub(super) fn got(miss: &Miss, env: &[(String, Option<B3>)], name: &str) -> bool {
-    let holds = |(known, value): &(String, Option<B3>)| value.is_some() && process::same_variable(known, name);
-    sets(&miss.lines, name) || env.iter().any(holds)
-}
-
-/// Whether the invocation, as the text `lines`, sets the variable `name`.
-fn sets(lines: &[String], name: &str) -> bool {
-    (lines.iter()).any(|line| {
-        line.strip_prefix('$')
-            .and_then(|line| line.split_once('='))
-            .is_some_and(|(set, _)| set == name)
-    })
-}
-
 /// The first 4 KiB of `capture` as text, without white space at its end, or `None` when it is empty.
 pub(super) fn head(capture: &Capture) -> Option<String> {
     let mut bytes = Vec::new();
@@ -625,6 +555,16 @@ pub(super) fn head(capture: &Capture) -> Option<String> {
 
 fn captured_directives(capture: &Capture) -> io::Result<Result<Vec<Directive>, directives::Invalid>> {
     directives::read(BufReader::new(capture.reader()?))
+}
+
+/// Each name of `rerun-if-env-changed`.
+fn env_changed(directives: &Result<Vec<Directive>, directives::Invalid>) -> Vec<String> {
+    (directives.iter().flatten())
+        .filter_map(|directive| match directive {
+            Directive::EnvChanged(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The command report for action `index` in `miss`, in the reports of the operation. subrosa as `$CARGO` writes one

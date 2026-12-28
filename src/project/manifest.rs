@@ -3983,11 +3983,16 @@ pub(crate) fn fixture(value: &str) -> Option<(&str, &str)> {
     (!reserved(name) && is_name(package) && read::is_crate_name(bin, false)).then_some((name, target))
 }
 
-/// Whether subrosa controls the variable `name` for an action or a program, or no host can hold it:
-/// each name of the build interface of Cargo, the `DEP_*` and `SUBROSA_*` namespaces, and the host variables
-/// that subrosa sets. Clippy gets no `CLIPPY_ARGS`, because its lints come from `[lints]` alone. Windows reads
-/// a name in any case, so the check does too.
+/// Whether subrosa controls the variable `name` for an action or a program ([`interface`]), also as a name of its own
+/// `SUBROSA_*` namespace, or no host can hold it. Windows reads a name in any case, so the check does too.
 fn reserved(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    !crate::sys::process::variable_name(name) || upper.starts_with("SUBROSA_") || interface(&upper)
+}
+
+/// Whether `name` is a name of the build interface of Cargo, of the `DEP_*` namespace, or a host variable that subrosa
+/// sets. Clippy gets no `CLIPPY_ARGS`, because its lints come from `[lints]` alone.
+pub(crate) fn interface(name: &str) -> bool {
     const SET: &[&str] = &[
         "CLIPPY_ARGS",
         "CLIPPY_CONF_DIR",
@@ -4014,12 +4019,9 @@ fn reserved(name: &str) -> bool {
         "TMP",
         "TMPDIR",
     ];
-    let upper = name.to_ascii_uppercase();
-    !crate::sys::process::variable_name(name)
-        || upper.starts_with("CARGO") && !matches!(upper.as_str(), "CARGO_WORKSPACE_DIR" | "CARGO_WORKSPACE_ROOT_DIR")
-        || upper.starts_with("DEP_")
-        || upper.starts_with("SUBROSA_")
-        || SET.contains(&upper.as_str())
+    name.starts_with("CARGO") && !matches!(name, "CARGO_WORKSPACE_DIR" | "CARGO_WORKSPACE_ROOT_DIR")
+        || name.starts_with("DEP_")
+        || SET.contains(&name)
 }
 
 /// Whether the path `text` names a file or a directory below the root: a name or more, with no `.`, `..`, or root.

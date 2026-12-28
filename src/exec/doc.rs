@@ -5,6 +5,7 @@
 //! prepare a private tree before all compiler inputs arrive. The last step publishes the tree and its state.
 
 use std::{
+    ffi::OsString,
     fmt::Write as _,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -297,6 +298,11 @@ impl Docs {
         &self.shared
     }
 
+    /// The result of each step that has one.
+    pub(super) fn results(&self) -> &[Option<Done>] {
+        &self.results
+    }
+
     /// The result of each step, when the doc request ended ([`finish`]).
     pub(super) fn ended(self) -> Option<Vec<Option<Done>>> {
         self.ended.then_some(self.results)
@@ -553,6 +559,8 @@ pub(super) enum Work {
 pub(super) enum Next {
     /// It ends. Its output directory goes once no other node holds it, unless a publication took the directory.
     End(End),
+    /// It starts again, because its run lacked a variable of the shell ([`Exec::lacks`]).
+    Again,
     /// Its process runs in the output directory of `miss`, which it holds while it runs when `holds`.
     Run {
         miss: Box<Miss>,
@@ -614,15 +622,16 @@ pub(super) async fn step(
 /// The shared step at `at`, which is ready after the key of its group. After a hit of the
 /// key, it ends with no run. After a miss, it runs into the directory of the group.
 async fn shared(exec: &mut Exec<'_>, cx: &mut Cx<'_>, at: usize) -> Result<Next, Failed> {
-    let (dir, why) = match &exec.docs().group {
-        Group::Miss(miss, why) => (miss.dir.clone(), why.clone()),
+    let (dir, sets, why) = match &exec.docs().group {
+        Group::Miss(miss, why) => (miss.dir.clone(), miss.sets.first().cloned(), why.clone()),
         Group::Sealed(_) => return Ok(no_run()),
         // A shared step needs the key, which keys the group.
         Group::Unkeyed | Group::Sealing(..) => return Err(out_of_order("a shared step out of its group")),
     };
     let index = exec.lowering.len() + at;
     let invocation = exec.invocation(index);
-    let miss = exec.run_in(cx, dir, invocation).await?;
+    let declared = exec.declared(cx, index, sets.iter().flat_map(|set| &set.env));
+    let miss = exec.run_in(cx, dir, invocation, declared).await?;
     Ok(Next::Run { miss, holds: true, why })
 }
 
@@ -655,7 +664,13 @@ async fn local(exec: &mut Exec<'_>, cx: &mut Cx<'_>, at: usize) -> Result<Next, 
         Ok(reused) => {
             // The directory is reusable, but rustdoc will report the diagnostics of this render.
             exec.deferred.borrow_mut().remove(&index);
-            let miss = exec.run_in(cx, reused.done.dir.clone(), reused.done.invocation).await?;
+            let (store, workspace) = (exec.store.clone(), exec.workspace.clone());
+            let (dir, run) = (reused.done.dir.clone(), (reused.done.invocation, reused.done.observed));
+            let recorded = move || super::recorded(&store, run, &workspace);
+            let recorded = cx.runtime().blocking(0, recorded).await;
+            let names = recorded.iter().flat_map(|recorded| &recorded.observed.env);
+            let declared = exec.declared(cx, index, names.map(|(name, _)| name));
+            let miss = exec.run_in(cx, dir, run.0, declared).await?;
             exec.docs_mut().keyed[at] = Some(Ok(reused));
             Ok(Next::Run {
                 miss,
@@ -667,7 +682,8 @@ async fn local(exec: &mut Exec<'_>, cx: &mut Cx<'_>, at: usize) -> Result<Next, 
             let why = exec.docs().why(exec.identity(index).0, keyed.invocation);
             let lines = exec.text(index);
             let consumed = exec.consumed(index).into_iter().map(|(_, digest)| digest).collect();
-            let miss = exec.miss(cx, keyed, (lines, consumed)).await?;
+            let declared = exec.declared(cx, index, keyed.sets.iter().take(1).flat_map(|set| &set.env));
+            let miss = exec.miss(cx, keyed, (lines, consumed, declared)).await?;
             Ok(Next::Run { miss, holds: true, why })
         }
     }
@@ -746,14 +762,15 @@ async fn new_group(
     claim: Option<InvocationClaim>,
     why: Option<Why>,
 ) -> Result<Next, Failed> {
-    let mut miss = exec.miss(cx, keyed, (Vec::new(), Vec::new())).await?;
+    let mut miss = exec.miss(cx, keyed, Default::default()).await?;
     miss.claim = claim;
     let dir = miss.dir.clone();
     exec.docs_mut().group = Group::Miss(miss, why);
     Ok(Next::Miss(dir))
 }
 
-/// The step at `at`, whose process ended. A shared step gives its run to the group. The last shared step then removes
+/// The step at `at`, whose process ended. It starts again when it lacked a variable of the shell. The next run can have
+/// other items, so the pages of its crate go first. A shared step gives its run to the group. The last shared step then removes
 /// `help.html` and `settings.html` from the tree of the group, which name the crate that ran last. The last
 /// cold step of a rebuild copies the base first. So a copy that fails fails a step that keeps no key and no record. A
 /// local step that ran on a hit keeps the key of its record when it saw the same inputs and held them. Each other local
@@ -771,6 +788,19 @@ async fn ended(
     let run = exec
         .observe_step(cx, index, &mut miss, *ran, (messages, duration))
         .await?;
+    let Some(run) = run else {
+        let dir = match exec.lowering.steps[at].shared {
+            true => exec.store.path(&miss.dir),
+            false => exec.doc_dir(),
+        };
+        let (name, to) = (exec.documents(at), dir.clone());
+        let removed = cx
+            .runtime()
+            .blocking(usize::MAX, move || remove_pages(&to, &name))
+            .await;
+        removed.map_err(|error| vec![doc_error(&dir, &error)])?;
+        return Ok(Next::Again);
+    };
     let ran = Next::End(End::Ran);
     if exec.lowering.steps[at].shared {
         let out = match &exec.docs().group {
@@ -971,8 +1001,7 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
             }
             let mut previous = compare.then(Vec::new);
             for name in &gone {
-                remove(&to.join(name))?;
-                remove(&to.join("src").join(name))?;
+                remove_pages(&to, name)?;
                 let part = to.join(PARTS).join(format!("{name}.json"));
                 if let Some(saved) = &mut previous {
                     match record_digest(&part) {
@@ -1119,6 +1148,12 @@ fn remove(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// Removes the pages of the crate `name` from the doc tree `dir`.
+fn remove_pages(dir: &Path, name: &str) -> std::io::Result<()> {
+    remove(&dir.join(name))?;
+    remove(&dir.join("src").join(name))
 }
 
 /// Counts the end of the step at `at` of a rebuild, when it is cold. After the last cold step, the base takes the
@@ -1646,26 +1681,34 @@ impl Exec<'_> {
     }
 
     /// The run of a step whose key has no record, in a new output directory named by its prediction. Its invocation
-    /// record takes the text `lines`, and its run record the digest of each output in `consumed`.
+    /// record takes the text `lines`, and its run record the digest of each output in `consumed`. It gets the variables
+    /// `declared` of the shell.
     async fn miss(
         &mut self,
         cx: &mut Cx<'_>,
         keyed: Keyed,
-        (lines, consumed): (Vec<String>, Vec<B3>),
+        (lines, consumed, declared): (Vec<String>, Vec<B3>, Vec<(String, OsString)>),
     ) -> Result<Box<Miss>, Failed> {
         // The operation comes first, so no directory stays that no node holds.
         self.begun(cx).await?;
         let (store, prediction) = (self.store.clone(), keyed.prediction);
         let dir = (cx.runtime().blocking(0, move || store.create_out(&prediction)).await)
             .map_err(|error| vec![store_error(&error)])?;
-        let mut miss = self.run_in(cx, dir, keyed.invocation).await?;
+        let mut miss = self.run_in(cx, dir, keyed.invocation, declared).await?;
         (miss.consumed, miss.lines, miss.sets) = (consumed, lines, keyed.sets);
         Ok(miss)
     }
 
     /// The run of a step of the invocation digest `invocation` in the output directory `dir`. That is the directory of the
-    /// group, that of the record of its key, or a new one. It has no claim, and no invocation record.
-    async fn run_in(&mut self, cx: &mut Cx<'_>, dir: String, invocation: B3) -> Result<Box<Miss>, Failed> {
+    /// group, that of the record of its key, or a new one. It gets the variables `declared` of the shell. It has no claim,
+    /// and no invocation record.
+    async fn run_in(
+        &mut self,
+        cx: &mut Cx<'_>,
+        dir: String,
+        invocation: B3,
+        declared: Vec<(String, OsString)>,
+    ) -> Result<Box<Miss>, Failed> {
         let operation = self.begun(cx).await?;
         Ok(Box::new(Miss {
             team: None,
@@ -1678,7 +1721,7 @@ impl Exec<'_> {
             runs: Vec::new(),
             operation,
             lines: Vec::new(),
-            declared: Vec::new(),
+            declared,
             metadata: None,
             copy: None,
             place: None,
@@ -1693,8 +1736,8 @@ impl Exec<'_> {
         }))
     }
 
-    /// What the run of step `index` in `miss` gave. The report takes its diagnostics. A step that fails names its crate
-    /// in the report, so the build fails with SR5003.
+    /// What the run of step `index` in `miss` gave, or `None` when it must start again ([`Exec::lacks`]). The report takes
+    /// its diagnostics. A step that fails names its crate in the report, so the build fails with SR5003.
     async fn observe_step(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1702,7 +1745,7 @@ impl Exec<'_> {
         miss: &mut Miss,
         ran: Ran,
         (messages, duration): (Vec<Message>, u64),
-    ) -> Result<Run, Failed> {
+    ) -> Result<Option<Run>, Failed> {
         let mut emitted = Emitted::default();
         for message in messages {
             match message {
@@ -1711,18 +1754,20 @@ impl Exec<'_> {
                 Message::Artifact(_) => {}
             }
         }
-        self.rendered(cx, index, &emitted.rendered, None);
         let status = match ran.ended {
             Ok(result) => result.status,
             Err(error) => return Err(vec![error]),
         };
         if status != Status::Exited(0) {
-            let name = self.documents(index - self.lowering.len());
             let mut missing = ran.missing;
-            missing.extend(emitted.rendered.iter().filter_map(super::schedule::undefined));
+            missing.extend(super::schedule::undefined(&emitted.rendered));
+            if self.lacks(cx, index, missing.iter().map(|(name, late)| (name, *late))) {
+                return Ok(None);
+            }
+            self.rendered(cx, index, &emitted.rendered, None);
+            let name = self.documents(index - self.lowering.len());
             let unsaid: Vec<String> = (emitted.unsaid(status).into_iter())
                 .chain(self.refusal(index, &ran.refused))
-                .chain(super::schedule::omitted(cx, false, &missing))
                 .map(|unsaid| format!("`{name}` {unsaid}"))
                 .collect();
             report(cx, |report| {
@@ -1731,20 +1776,24 @@ impl Exec<'_> {
             });
             return Err(Vec::new());
         }
-        let (observed, purity, (traced, opens)) = self.observe(cx, index, miss, (&[], false), None).await?;
+        let process = (None, &emitted.rendered[..], false);
+        let Some((observed, purity, (traced, opens))) = self.observe(cx, index, miss, process, None).await? else {
+            return Ok(None);
+        };
+        self.rendered(cx, index, &emitted.rendered, None);
         let drifted = match traced {
             Some(path) => Some((path, true)),
             None => self.drifted(cx, miss, &observed, &opens).await?,
         };
         let verified = drifted.is_none();
         self.drift.extend(drifted.map(|(path, moved)| (index, path, moved)));
-        Ok(Run {
+        Ok(Some(Run {
             observed,
             purity,
             diagnostics: emitted.rendered,
             duration,
             verified,
-        })
+        }))
     }
 
     /// Publishes the run in `miss` of the step `index`: it seals the output directory, and writes the records with the

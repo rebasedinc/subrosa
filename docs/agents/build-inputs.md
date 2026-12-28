@@ -33,14 +33,15 @@ A procedural macro can write into the `OUT_DIR` of its caller. That compile gets
 
 ### Shell variables
 
-Subrosa reads no variable of Cargo or rustup. A build script and a compile get host variables such as `HOME` and `PATH`, the root `[env]`, and each variable that a script names with `cargo::rerun-if-env-changed`.
+Subrosa reads no variable of Cargo or rustup. A build script and a compile get host variables such as `HOME` and `PATH`, the root `[env]`, and each shell variable that their code asks for by name.
+Such a name is an input, also when the shell does not set it. A shell script or `make` asks for no name, so its build script must name the variable with `cargo::rerun-if-env-changed`.
 An entry of `[env]` is a string, `{ path = "DIR" }` below the root, or `{ git = "revision" }`. The last one is the commit of `HEAD`, which only a compile gets.
 
 | Signal | Action |
 | --- | --- |
 | `SR4037` error | The shell asks for a check that the run does not make, such as `RUSTFLAGS="-D warnings"`. Use the option or the manifest text of its `help`. Unset the variable only when nobody needs the check. |
 | `SR4004` warning | The named variables add no check. Unset them. |
-| `SR5086` warning | A build script or a compile read a shell variable and got no value, so the result can differ from that of Cargo. Add the entry of its `help` to the root `[env]`, or name the variable in the script. A reused result gives no such warning, and neither does a session variable such as `TERM` or `USER`. |
+| `SR5086` warning | A dependency or a procedural macro asked for a credential of the shell, such as `API_TOKEN`, and got no value. Each build repeats the warning. Ask the user before you permit it with the `--set` of its `help`. Write no secret in `[env]`. |
 
 For a Windows GNU x64 or gnullvm x64 or ARM64 cross-link, managed Rust supplies `rust-mingw` and `rust-lld`.
 An explicit linker takes precedence for plain triples. A glibc suffix conflicts with a linker override (`SR4031`). MSVC cross-links need `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.

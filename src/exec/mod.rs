@@ -26,6 +26,7 @@ pub(crate) mod reuse;
 mod run;
 mod runner;
 mod schedule;
+mod shell;
 mod trace;
 mod verify;
 mod why;
@@ -206,6 +207,8 @@ pub(crate) struct Done {
     pub(crate) invocation: B3,
     /// The digest of the inputs that its run observed.
     pub(crate) observed: B3,
+    /// Each credential of the shell that its code asked for and did not get, with the package that asked (SR5086).
+    withheld: Vec<(String, String)>,
     /// The ID of its unit, and whether it runs the build script of the unit: what an edit leaves alone.
     pub(crate) unit: B3,
     pub(crate) run: bool,
@@ -276,8 +279,8 @@ pub struct Report {
     /// What the second run of each reused action shows, in plan order, and the time of those runs (`--verify-reuse`).
     pub verified: Option<(Vec<Verified>, std::time::Duration)>,
     /// The warnings of the run itself: SR5012 for each action whose input changed while it ran, SR5078 one time in
-    /// a command for the code of others that started with no write rule, and SR5086 for each variable of the shell that
-    /// an action read and did not get.
+    /// a command for the code of others that started with no write rule, and SR5086 for each credential of the shell that
+    /// a package asked for and did not get.
     pub warnings: Vec<Diagnostic>,
     /// The first of those inputs that another writer than the build moved, not one that only its times name.
     pub changed: Option<PathBuf>,
@@ -619,10 +622,11 @@ async fn execute(
             .help("use a Linux kernel with Landlock of ABI 2 or later (5.19), and a sandbox that permits it");
         report(cx, |report| report.warnings.push(warning));
     }
-    for (name, index) in exec.withheld.take() {
-        let warning = exec.withheld(&name, index);
-        report(cx, |report| report.warnings.push(warning));
-    }
+    let steps = exec.docs.iter().flat_map(doc::Docs::results);
+    let done = (exec.done.iter().chain(steps).flatten()).flat_map(|done| &done.withheld);
+    let withheld = exec.withheld.take();
+    let warnings = shell::warnings(withheld.iter().chain(done), cx.environment(), &exec.project);
+    report(cx, |report| report.warnings.extend(warnings));
     // An ordinary build can open the same directory later. It must validate its own source view.
     if exec.candidate.is_some() {
         cx.get::<Drift>(&exec.root).await?;
@@ -1046,7 +1050,9 @@ async fn scope<'p>(
         checkout: std::cell::OnceCell::new(),
         writable: std::cell::OnceCell::new(),
         unruled: std::cell::Cell::new(false),
+        wanted: Default::default(),
         withheld: Default::default(),
+        complete: Default::default(),
         tracer: trace::Tracing::Unneeded,
         impure: FastMap::default(),
         again: FastMap::default(),
@@ -1054,7 +1060,7 @@ async fn scope<'p>(
         own: Default::default(),
         identities: std::cell::RefCell::default(),
         bases: FastMap::default(),
-        rejected: FastMap::default(),
+        rejected: FastSet::default(),
         cases: FastMap::default(),
         docs: None,
     };
@@ -1142,79 +1148,6 @@ const HOST: &[&str] = &[
     "windir",
 ];
 
-/// Variables that the login, the shell or the terminal gives to each program, and those that change only its messages. The
-/// tools of the host read them at each start, so a read does not show that the code of a build needs one. A `*` at the end
-/// takes each name with that start.
-const SESSION: &[&str] = &[
-    "CLICOLOR*",
-    "COLORTERM",
-    "COLUMNS",
-    "FORCE_COLOR",
-    "HOSTNAME",
-    "LANG",
-    "LANGUAGE",
-    "LC_*",
-    "LINES",
-    "LOGNAME",
-    "NO_COLOR",
-    "OLDPWD",
-    "PWD",
-    "RUST_BACKTRACE",
-    "RUST_LIB_BACKTRACE",
-    "SHELL",
-    "SHLVL",
-    "TERM",
-    "TERM_*",
-    "TZ",
-    "USER",
-    "_",
-];
-
-/// The variables of [`SESSION`] that only this system gives.
-#[cfg(unix)]
-const SYSTEM: &[&str] = &[
-    "COMMAND_MODE",
-    "LaunchInstanceID",
-    "OSLogRateLimit",
-    "SECURITYSESSIONID",
-    "XPC_*",
-    "__CF*",
-];
-
-#[cfg(windows)]
-const SYSTEM: &[&str] = &[
-    "ALLUSERSPROFILE",
-    "APPDATA",
-    "COMPUTERNAME",
-    "ComSpec",
-    "CommonProgram*",
-    // The shell of Git gives it, and `git` reads it.
-    "HOME",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "LOGONSERVER",
-    "NUMBER_OF_PROCESSORS",
-    "OS",
-    "PATHEXT",
-    "PROCESSOR_*",
-    "PROMPT",
-    "PSModulePath",
-    "PUBLIC",
-    "ProgramW6432",
-    "SESSIONNAME",
-    "USERDOMAIN*",
-    "USERNAME",
-];
-
-/// Whether the variable `name` belongs to the session of a person and not to a build ([`SESSION`]).
-fn session(name: &str) -> bool {
-    let equal = |name: &str, known: &str| name == known || (cfg!(windows) && name.eq_ignore_ascii_case(known));
-    SESSION.iter().chain(SYSTEM).any(|known| match known.strip_suffix('*') {
-        Some(start) => name.get(..start.len()).is_some_and(|name| equal(name, start)),
-        None => equal(name, known),
-    })
-}
-
 /// The kernel's reason for a terminal action failure after memory admission tried the action alone.
 fn exhausted(memory: crate::sys::process::Memory) -> Option<String> {
     memory.oom.then(|| {
@@ -1244,6 +1177,10 @@ pub(crate) async fn replay(
     outcome: &Outcome,
     report: &mut Report,
 ) -> Result<(), Failure> {
+    let withheld = outcome.done().flat_map(|done| &done.withheld);
+    report
+        .warnings
+        .extend(shell::warnings(withheld, engine.environment(), root));
     // A step follows the actions.
     let runs: Vec<(usize, (B3, B3))> = (outcome.actions.iter().chain(&outcome.docs).enumerate())
         .filter_map(|(index, done)| Some((index, done.as_ref().filter(|done| done.diagnostics)?)))
@@ -1815,6 +1752,7 @@ impl Persist for Done {
         assert!(!self.rejected);
         e.digest(&self.invocation);
         e.digest(&self.observed);
+        self.withheld.encode(e);
         e.digest(&self.unit);
         e.bool(self.run);
         e.u64(self.place);
@@ -1835,6 +1773,7 @@ impl Persist for Done {
         Some(Self {
             invocation: d.digest()?,
             observed: d.digest()?,
+            withheld: Persist::decode(d)?,
             unit: d.digest()?,
             run: d.bool()?,
             place: d.u64()?,

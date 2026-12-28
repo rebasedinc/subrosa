@@ -102,7 +102,7 @@ Correct the code that the lint finds. Then name the lint in the sentence:
 - The exported Cargo files, while a person, a tool or a registry reads them.
 - `clippy.toml` and `rustfmt.toml`, because `sr` reads them.
 - A cache that also serves C, C++, CUDA or another repository.
-- `rerun-if-env-changed`, which gives a build script the value of your shell.
+- `rerun-if-env-changed` in a package that Cargo users build, and for a variable that only `make` or a shell script reads. `sr` sees each other variable that a build script asks for.
 - `rerun-if-changed` in a package that Cargo users build. Without it, Cargo runs the script after each edit of the package.
 - A rule that needs judgment.
 

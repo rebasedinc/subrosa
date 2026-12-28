@@ -22,6 +22,7 @@ use crate::{
     digest::Sink,
     engine::{Cx, Failure, Query, inputs::Env},
     format::{
+        credential,
         state::{Decoder, Persist, Writer, persist},
         toml::{self, TableKind, Value},
     },
@@ -62,6 +63,13 @@ impl Setting {
             Some(_) => format!("{:?}", self.value),
             None => self.value.clone(),
         }
+    }
+
+    /// Whether the setting gives a credential to the code of a build: an entry of `[env]` with the name of one.
+    #[must_use]
+    pub fn credential(&self) -> bool {
+        declared(&self.key, &self.value)
+            .is_ok_and(|(path, _)| matches!(&*path, [table, name] if table == "env" && credential::named(name)))
     }
 }
 

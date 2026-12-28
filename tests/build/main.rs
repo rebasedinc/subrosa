@@ -22,6 +22,7 @@ mod place;
 mod publish;
 mod reuse;
 mod run;
+mod shell;
 mod since;
 mod sources;
 mod store;

@@ -283,7 +283,8 @@ impl Publication {
         {
             if first.get(name) != second.get(name) {
                 differences.push(format!(
-                    "the variable `{name}` had another value, or one run did not read it"
+                    "the variable `{}` had another value, or one run did not read it",
+                    super::shell::name(name)
                 ));
             }
         }

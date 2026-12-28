@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::hash_map::Entry,
+    collections::{BTreeMap, BTreeSet, hash_map::Entry},
     ffi::{OsStr, OsString},
     future::{Future, poll_fn},
     path::{Path, PathBuf},
@@ -23,8 +23,7 @@ use crate::{
     engine::{
         Cx, Failure, Mark, Moment, Query,
         inputs::{
-            Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Shell, Tree, Writes,
-            kind_value,
+            Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes, kind_value,
         },
     },
     evidence::collected::Collected,
@@ -173,9 +172,12 @@ pub(super) struct Exec<'p> {
     pub(super) writable: std::cell::OnceCell<(Vec<PathBuf>, Vec<PathBuf>)>,
     /// Whether an action that takes a write rule started on a host whose kernel keeps none (SR5078).
     pub(super) unruled: Cell<bool>,
-    /// Each variable of the shell that the code of a passed action read and did not get, with the first such action
-    /// (SR5086).
-    pub(super) withheld: RefCell<std::collections::BTreeMap<String, usize>>,
+    /// The variables of the shell that each action gets at its start ([`Exec::declared`]).
+    pub(super) wanted: RefCell<FastMap<usize, BTreeSet<String>>>,
+    /// Each package whose code asked for a credential of the shell in this build, with that name (SR5086).
+    pub(super) withheld: RefCell<BTreeSet<(String, String)>>,
+    /// Each script that asked `$CARGO` for sources which only the complete metadata holds.
+    pub(super) complete: RefCell<FastSet<usize>>,
     pub(super) tracer: trace::Tracing,
     /// Why the earlier result of each unit was not tracked, by whether the action runs its build script.
     pub(super) impure: FastMap<(B3, bool), String>,
@@ -190,9 +192,8 @@ pub(super) struct Exec<'p> {
     pub(super) identities: RefCell<FastMap<usize, Arc<super::Named>>>,
     /// The sources of each running action for JSON records, from the digests that keying took from the newest path set.
     pub(super) bases: FastMap<usize, super::Sources>,
-    /// Draft compiles that reported source errors, with the names missing from the compiler environment.
-    /// The scheduler builds each caller's note when it accepts the failure.
-    pub(super) rejected: FastMap<usize, Vec<String>>,
+    /// The compiles whose record holds the errors of their source, and not an output.
+    pub(super) rejected: FastSet<usize>,
     /// The diagnostics of each compile of a compile-fail case that has a result in this build, which its run unit
     /// compares.
     pub(super) cases: FastMap<usize, Vec<Reported>>,
@@ -417,7 +418,7 @@ pub(super) struct Miss {
     pub(super) operation: Arc<Operation>,
     /// The invocation as text, for its invocation record.
     pub(super) lines: Vec<String>,
-    /// Each variable that the run of a build script declared and that subrosa has, with its exact value.
+    /// The variables of the shell that its process gets ([`Exec::declared`]), each with its exact value.
     pub(super) declared: Vec<(String, OsString)>,
     /// The declarations for Clippy or the complete graph for a script that requested sources.
     pub(super) metadata: Option<Arc<ScriptView>>,
@@ -466,9 +467,9 @@ pub(super) struct Ran {
     /// Each path outside the write rule whose write the kernel refused ([`refused`]), when the process failed under the
     /// rule, or when it can write into the `OUT_DIR` of its build script.
     pub(super) refused: Vec<PathBuf>,
-    /// Variable names that the failed script, or a proc macro of the failed compile, read and that its initial
-    /// environment lacked.
-    pub(super) missing: Vec<String>,
+    /// Each variable that the code of the failed action asked for and that its environment lacked, with whether only late
+    /// code asked ([`trace::Trace::asked_by_code`]).
+    pub(super) missing: Vec<(String, bool)>,
 }
 
 /// Each message of rustc that the running processes gave, with its action, in order.
@@ -509,6 +510,9 @@ impl Stop {
         })
     }
 }
+
+/// What a run observed: its inputs, its purity, a path that changed while it ran, and what the open of each read gave.
+pub(super) type Seen = (Observed, Purity, (Option<PathBuf>, trace::Opens));
 
 /// A run before its records. Holds its observations, reports, and
 /// output-directory seal when available.
@@ -699,15 +703,6 @@ impl Publication {
             state,
         ))
     }
-}
-
-/// The names that a compiler queried without a value. Each caller checks its own shell.
-pub(super) fn absent(observed: Observed) -> Vec<String> {
-    observed
-        .env
-        .into_iter()
-        .filter_map(|(name, value)| value.is_none().then_some(name))
-        .collect()
 }
 
 /// Every error must point to source bytes that the compiler read. A process failure cannot stand for a source error.
@@ -1319,16 +1314,32 @@ impl Exec<'_> {
         runs.sort_unstable();
         runs.dedup();
         let why = self.why(cx, index, invocation, &checked, (&lines, &consumed)).await;
-        // A compile starts on its own copy of `OUT_DIR` when the last one of its unit needed one.
-        if self.shares_out_dir(index)
+        // The action starts with the variables that its newest set names. A compile with a new invocation starts as the
+        // last one of its unit ended: with its variables, and on its own copy of `OUT_DIR` when it needed one. A script can
+        // list its environment, so with those of another invocation it would keep a name that it no longer asks for.
+        let run = self.lowering.unit(index).1;
+        let mut names: Vec<String> = (checked.first().into_iter().flat_map(|set| &set.env))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let (shares, new) = (self.shares_out_dir(index), checked.is_empty() && !run);
+        if (shares || new)
             && let Some(&last) = self.before.get(&self.identity(index))
         {
             let (store, workspace) = (self.store.clone(), self.workspace.clone());
-            let owned = move || super::recorded(&store, last, &workspace).is_some_and(|last| owns(&store, &last.dir));
-            if cx.runtime().blocking(0, owned).await {
-                self.own.insert(index);
+            let read = move || {
+                let last = super::recorded(&store, last, &workspace)?;
+                Some((shares && owns(&store, &last.dir), last.observed.env))
+            };
+            if let Some((own, env)) = cx.runtime().blocking(0, read).await {
+                if own {
+                    self.own.insert(index);
+                }
+                if new {
+                    names.extend(env.into_iter().map(|(name, _)| name));
+                }
             }
         }
+        let declared = self.declared(cx, index, &names);
         // The digests of the newest set are the base of each source that a diagnostic of the run names. A file that
         // changes while the run reads it has another digest, so an edit on that base is refused, never applied wrong.
         if cx.lent::<super::Report>().is_some_and(|report| report.needs_sources())
@@ -1337,7 +1348,9 @@ impl Exec<'_> {
             self.bases.insert(index, sources);
         }
         let operation = self.begun(cx).await?;
-        let metadata = if self.asks(index) {
+        let metadata = if self.complete.borrow().contains(&index) {
+            Some(self.complete_metadata(cx, &operation).await?)
+        } else if self.asks(index) {
             self.link_facts(cx, &operation, index).await?
         } else {
             None
@@ -1374,23 +1387,18 @@ impl Exec<'_> {
                 )
             })
         };
-        // A script gets the values that keyed its newest set. The host and project already supply their own.
-        let mut declared = Vec::new();
-        if let (true, Some(newest)) = (self.lowering.unit(index).1, checked.first()) {
-            let names = newest
-                .env
-                .iter()
-                .map(|(name, _)| name)
-                .filter(|name| self.given(name).is_none());
-            declared.extend(names.filter_map(|name| Some((name.clone(), cx.shell(name)?))));
-        }
         let store = self.store.clone();
         let dir = cx
             .runtime()
             .blocking(0, move || store.create_out(&prediction))
             .await
             .map_err(|error| vec![store_error(&error)])?;
-        let team = match self.team_build(cx, index, invocation, &operation, &dir).await {
+        // A result that holds a variable of the shell stays local.
+        let team = match declared.is_empty() {
+            true => self.team_build(cx, index, invocation, &operation, &dir).await,
+            false => Ok(None),
+        };
+        let team = match team {
             Ok(Some(Ok(done))) => return Ok(Ok(done)),
             Ok(Some(Err(build))) => Some(Box::new(build)),
             Ok(None) => None,
@@ -1806,10 +1814,9 @@ impl Exec<'_> {
     }
 
     /// Publishes a complete view under a new report directory. Concurrent scripts keep their original view.
-    pub(super) async fn complete_metadata(&mut self, cx: &mut Cx<'_>, miss: &mut Miss) -> Result<(), Failed> {
+    async fn complete_metadata(&mut self, cx: &mut Cx<'_>, operation: &Operation) -> Result<Arc<ScriptView>, Failed> {
         let facts = cx.get::<view::CargoMetadata>(&self.project).await?;
-        miss.metadata = Some(Arc::new(self.private_view(cx, &miss.operation, facts).await?));
-        Ok(())
+        Ok(Arc::new(self.private_view(cx, operation, facts).await?))
     }
 
     /// Link immutable facts in a separate directory. Running actions keep their original view.
@@ -1972,59 +1979,12 @@ impl Exec<'_> {
         self.lowering.unit(index).1 || self.needs_trace(index)
     }
 
-    /// The paths of `set`, which action `index` observed, with the digests that they have now, and its variables with
-    /// their values now ([`Exec::current`]). Each path becomes an input of the outcome.
+    /// The paths and the variables of `set`, which action `index` observed, with the digests that they have now. Each one
+    /// becomes an input of the outcome.
     pub(super) async fn now(&self, cx: &mut Cx<'_>, index: usize, set: &PathSet) -> Result<Observed, Failure> {
         let mut observed = observed_paths(cx, (&self.root, &self.project), set).await?;
         observed.env = self.env_now(cx, index, &set.env).await?;
         Ok(observed)
-    }
-
-    /// Each of the variables `names` that action `index` gets now, with its value now ([`Exec::current`]).
-    async fn env_now(
-        &self,
-        cx: &mut Cx<'_>,
-        index: usize,
-        names: &[String],
-    ) -> Result<Vec<(String, Option<B3>)>, Failure> {
-        let mut env = Vec::with_capacity(names.len());
-        let mut unkeyed = None;
-        for name in names {
-            if let Some(now) = self.current(cx, index, name, &mut unkeyed).await? {
-                env.push((name.clone(), now));
-            } else if self.draft_compile(index) {
-                // A failed draft also records absent variables. The invocation keys any explicit assignment.
-                env.push((name.clone(), None));
-            }
-        }
-        Ok(env)
-    }
-
-    /// The digest of the variable `name` that action `index` gets now, when subrosa gives it now. Host and Xcode tool
-    /// variables, and each build-script declaration, take their current values. Compile variables that name worktree
-    /// paths take their current values, so another worktree recompiles a crate that embeds one with
-    /// `env!("CARGO_MANIFEST_DIR")`. `CARGO_PRIMARY_PACKAGE`, which the invocation does not key, has its value for the
-    /// request, also unset, so a crate that reads it keys it. Other compile variables give `None`: the invocation sets
-    /// or omits them, and its digest keys that choice. `unkeyed` keeps the variables of the invocation whose values its
-    /// key does not hold.
-    async fn current(
-        &self,
-        cx: &mut Cx<'_>,
-        index: usize,
-        name: &String,
-        unkeyed: &mut Option<UnkeyedEnv>,
-    ) -> Result<Option<Option<B3>>, Failure> {
-        let tool = || super::link::xcode_var(&self.xcode_vars(index), name);
-        if let Some(given) = self.given(name).or_else(tool) {
-            return Ok(Some(keyed(&given)));
-        }
-        if self.lowering.unit(index).1 {
-            return Ok(Some(*cx.get::<Shell>(name).await?));
-        }
-        let unkeyed = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
-        let now =
-            (unkeyed.paths.iter().chain(&unkeyed.selected)).find(|(known, _)| process::same_variable(known, name));
-        Ok(now.map(|(_, now)| keyed(now)))
     }
 
     /// Whether the process of action `index` gets a path of the worktree: in a variable of its invocation, or in an
@@ -2125,7 +2085,7 @@ impl Exec<'_> {
     }
 
     /// The variables of the invocation of action `index` whose values its key does not hold, with their values now.
-    fn unkeyed_env(&self, index: usize) -> UnkeyedEnv {
+    pub(super) fn unkeyed_env(&self, index: usize) -> UnkeyedEnv {
         let names = self.names.read();
         let (unit, run) = self.lowering.unit(index);
         let mut unkeyed = Unkeyed {
@@ -2159,13 +2119,16 @@ impl Exec<'_> {
         observed_digest(cx, (&self.root, &self.project), name, look, None).await
     }
 
-    /// The variable `name` of the host or of the root `[env]` as an action receives it. An observed set keeps that
+    /// The variable `name` of the root `[env]`, or else of the host, as an action receives it. An observed set keeps that
     /// value, not the value that the tool read: rustc on Windows puts the library directory of its target first in
     /// `PATH`.
     pub(super) fn given(&self, name: &str) -> Option<Value> {
-        match (self.host.iter().chain(&self.entries)).find(|(known, _)| known.to_str() == Some(name)) {
+        let same = |known: &OsStr| known.to_str().is_some_and(|known| process::same_variable(known, name));
+        match (self.entries.iter().chain(&self.host)).find(|(known, _)| same(known)) {
             Some((_, value)) => Some(Some(value.clone())),
-            None => HOST.contains(&name).then_some(None),
+            None => (HOST.iter())
+                .any(|known| process::same_variable(known, name))
+                .then_some(None),
         }
     }
 
@@ -2358,7 +2321,7 @@ impl Exec<'_> {
                 return Ok(Some(Reused { done, key, tree }));
             }
             self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
-            self.rejected.insert(index, absent(recorded.observed));
+            self.rejected.insert(index);
             return Err(Vec::new());
         }
         if let Some(tree) = proof
@@ -2418,26 +2381,13 @@ impl Exec<'_> {
         runtime: &rt::Context,
         index: usize,
         miss: Miss,
-        mut observed: Observed,
+        observed: Observed,
         diagnostics: Vec<Reported>,
         duration: u64,
     ) -> Result<(), Failed> {
         if !source_errors(&diagnostics, &observed) {
             return Ok(());
         }
-        // Only names enter the record. The caller's shell can differ even when rustc got identical inputs.
-        let Some(missing) = self.rejected.get(&index) else {
-            return Ok(());
-        };
-        // A draft keys each absent variable ([`Exec::env_now`]). Another check keys none, so a read finds its record.
-        if self.draft_compile(index) {
-            for name in missing {
-                if !observed.env.iter().any(|(known, _)| known == name) {
-                    observed.env.push((name.clone(), None));
-                }
-            }
-        }
-        observed.env.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let store = self.store.clone();
         // The output goes after the record, so the facts of a check go into a blob that the record names.
         let out = self.keeps_facts(index).then(|| self.artifact(index, &miss.dir));
@@ -2484,12 +2434,14 @@ impl Exec<'_> {
         let ui = self.ui(index);
         let diagnostics = !ui && recorded.diagnostics.iter().any(Reported::renders);
         let rejected = diagnostics && recorded.diagnostics.iter().any(Reported::is_error);
+        let withheld = self.withheld(index, &recorded.observed.env);
         if ui {
             self.cases.insert(index, recorded.diagnostics);
         }
         Done {
             invocation,
             observed,
+            withheld,
             unit,
             run,
             place: self.place(index),
@@ -2946,12 +2898,10 @@ impl Exec<'_> {
             remap.push("=target");
             args.push(remap);
         }
-        if run {
-            if let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
-                *path = super::materialize::search(self.compiler(unit).tools(), path);
-            }
-            env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
+        if run && let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
+            *path = super::materialize::search(self.compiler(unit).tools(), path);
         }
+        env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
         self.loader(index, &mut env);
         if observe_loader {
             // Only rustc loads the backend. Rustc reports loader logs from the linker as warnings.
@@ -3310,6 +3260,7 @@ impl Exec<'_> {
             mut env,
             ..
         } = resolved;
+        env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
         self.loader(index, &mut env);
         let own = (self.own.contains(&index))
             .then(|| self.own_out_dir(&names, unit, &miss.operation.temporary().join(index.to_string())))
@@ -3378,28 +3329,24 @@ impl Exec<'_> {
     }
 
     /// Inputs observed by action `index` in `miss`, its purity, a path that changed while it ran, and what the open of
-    /// each read gave of its file ([`trace::Opens`]). A traced run
-    /// observed its trace, and each path of the dep-info file among `artifacts` must be in it. Elsewhere it observed
-    /// each path of that file. Each variable of the dep-info file that the invocation does not key counts, with its
-    /// value now ([`Exec::current`]). Each path has its digest now, once. Store and sysroot paths stay out, also by
-    /// their real paths, because keys already hold them. A compile that `failed` keeps its result only with a complete
-    /// trace: each process wrote its record, proc macros included, with no gap and no other effect. rustc writes no
-    /// dep-info when it stops before the expansion of the crate ends, as at a parse error, so the trace of a failed
-    /// compile holds each read. A step of a doc request writes no dep-info, so its trace alone gives what it observed.
+    /// each read gave of its file ([`trace::Opens`]), or `None` when it lacks a variable ([`Exec::variables`]). A traced
+    /// run observed its trace, and each path of its dep-info `info` must be in it. Elsewhere it observed each path of
+    /// `info`. Each variable of the dep-info counts, and each one that an error of `rendered` names. Each path has its
+    /// digest now, once. Store and sysroot paths stay out, also by their real paths, because keys already hold them. A
+    /// compile that `failed` keeps its result only with a complete trace: each process wrote its record, proc macros
+    /// included, with no gap and no other effect. rustc writes no dep-info when it stops before the expansion of the crate
+    /// ends, as at a parse error, so the trace of a failed compile holds each read. A step of a doc request writes no
+    /// dep-info, so its trace alone gives what it observed.
     pub(super) async fn observe(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
         miss: &mut Miss,
-        (artifacts, failed): (&[PathBuf], bool),
+        (info, rendered, failed): (Option<Result<depinfo::DepInfo, Failed>>, &[Reported], bool),
         result: Option<&ProcessResult>,
-    ) -> Result<(Observed, Purity, (Option<PathBuf>, trace::Opens)), Failure> {
-        let mut info = match (artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
-            Some(file) => {
-                let bytes = read(cx, file).await?;
-                let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(file, &error))?;
-                depinfo::parse(text).ok_or_else(|| unreadable(file, &"it is not dep-info"))?
-            }
+    ) -> Result<Option<Seen>, Failure> {
+        let mut info = match info {
+            Some(info) => info?,
             None if failed || matches!(self.runs(index), Runs::Doc(_)) => depinfo::DepInfo::default(),
             None => return Err(unreadable(Path::new("dep-info"), &"rustc wrote none")),
         };
@@ -3463,26 +3410,26 @@ impl Exec<'_> {
                 .blocking(0, move || needed.into_iter().map(led).collect())
                 .await;
         }
-        // A variable that the invocation keys stays out of the set.
-        let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
-        if !failed {
-            self.withhold(
-                cx,
-                index,
-                (info.env.iter())
-                    .filter(|(_, value)| value.is_none())
-                    .map(|(name, _)| name),
-            );
-        }
-        for (name, _) in info.env {
-            if let Some(value) = self.current(cx, index, &name, &mut unkeyed).await? {
-                env.push((name, value));
-            }
-        }
         // The tracer of an outer run traces each compile. The inputs of the build stay those of a build with no outer run.
         let mut trace = match enforced {
             true => None,
             false => (self.trace(cx, index, miss, &needed).await?).filter(|_| self.needs_trace(index)),
+        };
+        let named: Vec<String> = (info.env.into_iter().map(|(name, _)| name))
+            .chain(super::schedule::undefined(rendered).map(|(name, _)| name))
+            .collect();
+        let (mut read, taken) = (FastSet::default(), self.taken(index));
+        if let Some(trace) = &trace {
+            read = self.supplied(index, Some(&trace.variables));
+        }
+        // Only a complete trace proves that a compile left an artifact file alone: a linker or an assembler can read one
+        // that dep-info does not name.
+        let complete = (trace.as_ref()).is_some_and(|trace| trace.purity == Purity::Tracked);
+        if !complete && self.needs_trace(index) {
+            read.extend(taken.iter().map(|(name, _)| name.clone()));
+        }
+        let Some(env) = (self.variables(cx, (index, miss), &named, trace.as_ref(), read)).await? else {
+            return Ok(None);
         };
         let top = self.checkout(cx).await;
         // Each file of dep-info by its observed name, in the order of rustc: the root of the crate comes first. `rank`
@@ -3521,11 +3468,6 @@ impl Exec<'_> {
         let mut undeclared = false;
         let (mut names, purity) = match &mut trace {
             Some(trace) => {
-                env.extend(self.variables(index, &self.supplied(index, Some(&trace.variables)), &env));
-                if !failed {
-                    let read = trace.asked_by_code.iter();
-                    self.withhold(cx, index, read.filter(|name| !super::run::got(miss, &env, name)));
-                }
                 let mut names = std::mem::take(&mut trace.paths);
                 if inside {
                     names.extend(files.into_iter().map(|name| (name, Look::Content)));
@@ -3569,23 +3511,16 @@ impl Exec<'_> {
                 }
             }
         }
-        // Only a complete trace proves that a compile left an artifact file alone: a linker or an assembler can read one
-        // that dep-info does not name.
-        let taken = self.taken(index);
-        if trace.as_ref().is_none_or(|trace| trace.purity != Purity::Tracked) {
+        if !complete {
             for name in self.artifact_names(index, top.as_deref()) {
                 let input = (name, Look::Content);
                 if !names.contains(&input) {
                     names.push(input);
                 }
             }
-            if self.needs_trace(index) {
-                let names = taken.iter().map(|(name, _)| name.clone()).collect();
-                env.extend(self.variables(index, &names, &env));
-            }
         }
         // The output can hold the path of a file that its compile read, so the record names the directory of the file.
-        let read = |name: &str| env.iter().any(|(known, _)| process::same_variable(known, name));
+        let read = |name: &str| (env.iter()).any(|(known, _)| process::same_variable(super::shell::name(known), name));
         let dirs = (taken.iter().filter(|(name, _)| read(name))).filter_map(|&(_, producer)| self.dir(producer));
         miss.runs.extend(dirs.map(str::to_owned));
         miss.runs.sort_unstable();
@@ -3677,7 +3612,7 @@ impl Exec<'_> {
             false => purity,
         };
         self.trial_files(&mut paths);
-        Ok((Observed { paths, env }, purity, (drifted, opens)))
+        Ok(Some((Observed { paths, env }, purity, (drifted, opens))))
     }
 
     /// Queries that subrosa answers as `$CARGO` during action `index` in `miss`. Each answer has its current
@@ -3834,70 +3769,6 @@ impl Exec<'_> {
         let find = move || crate::sys::fs::checkout(&root).map(Path::to_path_buf).or(saved);
         let top = cx.runtime().blocking(0, find).await;
         self.checkout.get_or_init(|| top).clone()
-    }
-
-    /// Host and Xcode tool variables read by action `index` among `variables`, with their received digests, and each
-    /// variable that its invocation does not key at all, such as `CARGO_PRIMARY_PACKAGE` that a proc macro reads.
-    /// Excludes names in `env` and names the trace does not key.
-    pub(super) fn variables(
-        &self,
-        index: usize,
-        variables: &FastSet<String>,
-        env: &[(String, Option<B3>)],
-    ) -> Vec<(String, Option<B3>)> {
-        let (mut unkeyed, tools) = (None, self.xcode_vars(index));
-        let mut read: Vec<(String, Option<B3>)> = (variables.iter())
-            .filter(|name| trace::keyed(name) && env.iter().all(|(known, _)| known != *name))
-            .filter_map(|name| {
-                let tool = || super::link::xcode_var(&tools, name);
-                let selected = || {
-                    let unkeyed: &UnkeyedEnv = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
-                    Some(unkeyed.selected.iter().find(|(known, _)| known == name)?.1.clone())
-                };
-                Some((name.clone(), keyed(&self.given(name).or_else(tool).or_else(selected)?)))
-            })
-            .collect();
-        read.sort();
-        read
-    }
-
-    /// Keeps each name of `read` that is a variable of the shell and not of its session, for the warning of the build. The
-    /// passed action `index` read each one and did not get it.
-    pub(super) fn withhold<'n>(&self, cx: &Cx<'_>, index: usize, read: impl Iterator<Item = &'n String>) {
-        let mut withheld = self.withheld.borrow_mut();
-        for name in read.filter(|name| trace::keyed(name) && !super::session(name) && cx.shell(name).is_some()) {
-            withheld.entry(name.clone()).or_insert(index);
-        }
-    }
-
-    /// SR5086 for the variable `name` of the shell, which the action `index` read and did not get. It never holds the
-    /// value, which can be a secret.
-    pub(super) fn withheld(&self, name: &str, index: usize) -> Diagnostic {
-        let (unit, run) = self.lowering.unit(index);
-        let unit = &self.units.units[unit];
-        let names = self.names.read();
-        let reader = if run { "the build script" } else { "the compile" };
-        let message = format!(
-            "subrosa withholds the shell variable `{name}` that {reader} of `{}` read",
-            names.text(unit.package)
-        );
-        let file = if self.project.trial.is_some() {
-            ".cargo/config.toml"
-        } else {
-            crate::MANIFEST
-        };
-        let warning = Diagnostic::warning("SR5086", message)
-            .note("Cargo gives a build each variable of the shell, so this build can differ from that of Cargo")
-            .help(format!(
-                "in `{file}` of the root, write `{name} = \"<value>\"` in `[env]`"
-            ))
-            .help(format!("for one run, pass `--set 'env.{name}=\"<value>\"'`"));
-        match run && unit.member() {
-            true => warning.help(format!(
-                "or write `println!(\"cargo::rerun-if-env-changed={name}\");` in the build script"
-            )),
-            false => warning,
-        }
     }
 
     /// The first input of `observed` that changed while the run of `miss` ran, or that cannot show that it did not,
@@ -4232,17 +4103,19 @@ impl Exec<'_> {
     }
 }
 
-/// The variables of an invocation whose values its key does not hold, with their values now.
+/// The variables of an invocation, and the values that its key does not hold, as they are now.
 #[derive(Default)]
-struct UnkeyedEnv {
+pub(super) struct UnkeyedEnv {
+    /// The name of each variable that the invocation sets.
+    pub(super) set: Vec<String>,
     /// Each that names a path of the worktree: its root, its `target/tmp`, or a binary in its `target/`. A read that
     /// dep-info shows keys its value. A read that only a trace shows keys none: a tool of the toolchain reads such a
     /// variable to find a file, whose name follows the worktree. Code of the project that gets one serves its
     /// workspace alone ([`Exec::names_worktree`]).
-    paths: Vec<(String, Value)>,
+    pub(super) paths: Vec<(String, Value)>,
     /// Each that the invocation does not key at all, with its value for the request, also unset. Each read keys its
     /// value.
-    selected: Vec<(String, Value)>,
+    pub(super) selected: Vec<(String, Value)>,
 }
 
 /// A sink of the variables of an invocation whose values its key does not hold.
@@ -4259,6 +4132,7 @@ impl Sink for Unkeyed<'_> {
     fn arg(&mut self, _: Arg<'_>) {}
 
     fn var(&mut self, name: &str, value: Arg<'_>) {
+        self.env.set.push(name.to_owned());
         match value {
             Arg::At {
                 at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_) | Symbol::File(_),
@@ -4392,30 +4266,28 @@ struct Rule {
 }
 
 impl Rule {
-    /// Each path that the rule of a run refused it, when the run failed or `shares`, and each variable that a failed run
-    /// read and that its environment `env` lacks. A compile gives only the reads of its proc macros, because rustc and
-    /// the libraries of the host read variables at each start.
+    /// Each path that the rule of a run refused it, when the run failed or `shares`, and each variable that its code asked
+    /// for and that its environment `env` lacks ([`Ran::missing`]).
     async fn denied(
         runtime: &rt::Context,
         rule: Option<Self>,
         ended: &Result<ProcessResult, Diagnostic>,
         env: Vec<(OsString, OsString)>,
-    ) -> (Vec<PathBuf>, Vec<String>) {
+    ) -> (Vec<PathBuf>, Vec<(String, bool)>) {
         let failed = (ended.as_ref()).is_ok_and(|result| result.status != process::Status::Exited(0));
         let Some(rule) = rule.filter(|rule| failed || rule.shares && ended.is_ok()) else {
             return (Vec::new(), Vec::new());
         };
         let budget = runtime.buffers().clone();
         let read = move || {
-            // Bound the names read from failed user code. Never copy a variable value into a diagnostic.
-            let mut missing = std::collections::BTreeSet::new();
-            let paths = trace::refused(&rule.trace, &budget, |name, late| {
-                if (rule.script || late)
-                    && missing.len() < 256
-                    && !missing.contains(name)
-                    && !(env.iter()).any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
+            let mut missing: BTreeMap<String, bool> = BTreeMap::new();
+            let paths = trace::refused(&rule.trace, !rule.script, &budget, |name, late| {
+                if let Some(only) = missing.get_mut(name) {
+                    *only &= late;
+                } else if !(env.iter())
+                    .any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
                 {
-                    missing.insert(name.to_owned());
+                    missing.insert(name.to_owned(), late);
                 }
             });
             let paths = if rule.writes.is_empty() || !process::contains() {
@@ -4469,9 +4341,11 @@ pub(super) fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Failed 
     )]
 }
 
-pub(super) async fn read(cx: &mut Cx<'_>, path: &Path) -> Result<rt::Bytes, Failure> {
-    let (_, read) = cx.runtime().read(path.to_path_buf()).await;
-    (read.map_err(|error| unreadable(path, &error))?.1).ok_or_else(|| unreadable(path, &"not a file"))
+/// What the dep-info of rustc at `path` holds. The scheduler takes it outside its lane, where a wait for a slot of the
+/// runtime can last for ever. So this read of a small file, which rustc just wrote, takes no slot.
+pub(super) fn dep_info(path: &Path) -> Result<depinfo::DepInfo, Failed> {
+    let text = std::fs::read_to_string(path).map_err(|error| unreadable(path, &error))?;
+    depinfo::parse(&text).ok_or_else(|| unreadable(path, &"it is not dep-info"))
 }
 
 /// A sink that gives each symbol its path on this machine: the invocation that runs.

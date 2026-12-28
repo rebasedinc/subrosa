@@ -1,7 +1,7 @@
 //! The credential-provider protocol of Cargo, version 1: the request that subrosa writes to a provider, and the lines
 //! that it reads back. A request asks for the token of one operation: a read, a publish, a yank, or an unyank.
 //! A line that is no message of the protocol reads as `None`. A key that the protocol does not name is skipped,
-//! as serde skips it for Cargo. Also the names of the variables of Cargo that hold a token.
+//! as serde skips it for Cargo. Also the names of the variables that hold a token or another credential.
 
 use std::borrow::Cow;
 
@@ -185,6 +185,34 @@ pub fn secret(name: &str) -> bool {
         || name
             .strip_prefix("CARGO_REGISTRIES_")
             .is_some_and(|rest| rest.ends_with("_TOKEN"))
+}
+
+/// The words that name a credential, and the words of a name that holds none, such as a public key or the path of a file.
+/// Docker reads the name of a build argument by the same words.
+const WORDS: [&str; 11] = [
+    "apikey",
+    "auth",
+    "credential",
+    "credentials",
+    "key",
+    "passwd",
+    "password",
+    "psw",
+    "pword",
+    "secret",
+    "token",
+];
+const PLAIN: [&str; 3] = ["file", "public", "version"];
+
+/// Whether the name of the variable `name` says that it holds a credential: a [`secret`], or a word between its `_` is
+/// one of `WORDS`, and none is one of `PLAIN`. The case of a letter says nothing.
+#[must_use]
+pub fn named(name: &str) -> bool {
+    let has = |words: &[&str]| {
+        name.split('_')
+            .any(|word| words.iter().any(|known| word.eq_ignore_ascii_case(known)))
+    };
+    secret(name) || has(&WORDS) && !has(&PLAIN)
 }
 
 /// The next event, when it is `wanted`.

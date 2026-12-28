@@ -4,7 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
-    collections::{BTreeSet, BinaryHeap, VecDeque},
+    collections::{BinaryHeap, VecDeque},
     future::{Future, poll_fn},
     io,
     ops::ControlFlow,
@@ -18,11 +18,11 @@ use std::{
 
 use super::{
     Asked, Done, Feed, Header, Report, Weights,
-    action::{Exec, Failed, Heard, InvocationClaim, Miss, Publication, Ran, Released, Stage, Stop},
+    action::{Exec, Failed, Heard, InvocationClaim, Miss, Publication, Ran, Released, Stage, Stop, dep_info},
     doc, report, reuse,
     runner::{self, Class, Slots, Tested, Tests},
     store_error,
-    trace::{self, TRACED, Tracing},
+    trace::{TRACED, Tracing},
     verify::Verdict,
 };
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
     digest::B3,
     engine::Cx,
     format::{
+        depinfo::DepInfo,
         events::{Action, End, Event, Kind, Log, Wait, Why},
         rustc::{Message, Reported},
     },
@@ -70,7 +71,6 @@ enum Phase {
     /// A run unit that waits for a token.
     Due,
     /// Its process runs, since `started`. It holds the diagnostics and the artifacts that rustc reports.
-    /// A build script that declares a variable that it did not get runs again in this phase.
     Running {
         started: Option<Instant>,
         emitted: Emitted,
@@ -103,6 +103,8 @@ impl Phase {
 pub(super) struct Emitted {
     pub(super) rendered: Vec<Reported>,
     artifacts: Vec<PathBuf>,
+    /// The dep-info, its first artifact.
+    info: Option<Result<DepInfo, Failed>>,
     /// The metadata worker can use the previous output before the compile finishes.
     #[cfg(target_os = "macos")]
     slot: Option<Arc<store::Slot>>,
@@ -179,9 +181,9 @@ enum Step {
     /// Take the record that wins the published run's key, with the run's invocation and observed digests. Read its
     /// output directory for each consumer.
     Adopt(usize, (B3, B3), Box<Recorded>, Option<Box<Listing>>),
-    /// Read the failed build-script output. Retry with the run's token and each declared variable that subrosa has but the
-    /// run lacks. Else it fails, and names each path that its write rule refused ([`Ran::refused`]).
-    Failed(usize, Box<Miss>, (ProcessResult, Vec<PathBuf>, Option<String>), Token),
+    /// Read the output of a failed build script, each path that its write rule refused ([`Ran::refused`]), and each
+    /// variable that it asked for ([`Ran::missing`]). It starts again or fails.
+    Failed(usize, Box<Miss>, (ProcessResult, Vec<PathBuf>, Vec<(String, bool)>)),
     /// Take up a node of a doc request.
     Doc(usize, doc::Work),
     /// Give a run unit the tracer of its cases.
@@ -209,13 +211,12 @@ enum Stepped<'r> {
     /// The action has a result: an earlier one, or that of its run.
     Done(usize, Done, End),
     /// The action must run, for this reason.
-    Miss(usize, Miss, Why),
+    Miss(usize, Box<Miss>, Why),
     /// The publication of the run of the action, beside the lane.
     Publish(usize, Beside<'r>),
     Reject(usize, Box<Rejection>),
-    /// The run of a build script declared a variable that subrosa has and that it did not get. It runs again at once with
-    /// it, in its emptied output directory, with its token.
-    Again(usize, Miss, Token),
+    /// The action starts again ([`Turn::again`]).
+    Again(usize),
     Failed(usize, Failed),
     /// What a node of a doc request does next.
     Doc(usize, doc::Next),
@@ -284,32 +285,14 @@ struct PendingFailure {
     unsaid: Vec<String>,
 }
 
-/// Reports names that a build script, a proc macro, or `env!` read without receiving a value.
-pub(super) fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
-    let names: BTreeSet<_> = (missing.iter())
-        .filter(|name| cx.shell(name).is_some())
-        .map(|name| format!("`{}`", name.escape_debug()))
-        .collect();
-    let names: Vec<_> = names.into_iter().take(trace::REFUSED).collect();
-    (!names.is_empty()).then(|| {
-        let help = if run {
-            "Declare each required variable with `cargo::rerun-if-env-changed` before reading it."
-        } else {
-            "Set each required variable in the root `[env]` table."
-        };
-        format!(
-            "The build environment omitted shell variables that the process read ({}). {help}",
-            names.join(", ")
-        )
+/// Each variable of `env!` that an error of `rendered` names, in the form of [`Ran::missing`]. rustc reads it itself, so no
+/// trace tells it from a variable of rustc.
+pub(super) fn undefined(rendered: &[Reported]) -> impl Iterator<Item = (String, bool)> {
+    rendered.iter().filter_map(|error| {
+        let message = error.message();
+        let (name, rest) = (message.strip_prefix("environment variable `")?).split_once('`')?;
+        rest.starts_with(" not defined").then(|| (name.to_owned(), false))
     })
-}
-
-/// The variable of `env!` that `error` of rustc names. rustc reads it itself, so no trace tells it from a variable of
-/// rustc.
-pub(super) fn undefined(error: &Reported) -> Option<String> {
-    let message = error.message();
-    let (name, rest) = message.strip_prefix("environment variable `")?.split_once('`')?;
-    rest.starts_with(" not defined").then(|| name.to_owned())
 }
 
 /// The names of the artifact variables that the crate of compile `index` gets, after rustc found no variable with another
@@ -1799,7 +1782,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 let reason = self.schedule.logged[index].map(|place| (place, why));
                 self.schedule.log.reasons.extend(reason);
                 self.unpublished.dirs[index] = Some(miss.dir.clone());
-                self.schedule.nodes[index].phase = Phase::Queued(Box::new(miss));
+                self.schedule.nodes[index].phase = Phase::Queued(miss);
                 self.schedule.queue_action(self.exec, index);
             }
             Stepped::Reject(index, rejection) => {
@@ -1813,28 +1796,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.schedule.nodes[index].phase = if record { Phase::Publishing } else { Phase::Sealing };
                 self.beside.push(Some(index), work);
             }
-            Stepped::Again(index, mut miss, token) => {
-                // The action runs once, in two processes, and its duration holds both.
-                report(self.cx, |report| report.ran = report.ran.saturating_sub(1));
-                self.schedule.nodes[index].ran = false;
-                if let Some(serving) = &self.serving {
-                    let first = std::time::Duration::from_micros(self.schedule.nodes[index].duration);
-                    self.schedule.nodes[index].phase = Phase::running(Instant::now().checked_sub(first));
-                    let shared = self.shared;
-                    miss.started = self.cx.moment();
-                    let work = self.exec.start(
-                        (self.runtime, &shared.heard, &shared.stops[index]),
-                        index,
-                        &mut miss,
-                        token,
-                        serving.makeflags(),
-                    );
-                    self.beside.push(
-                        Some(index),
-                        Box::pin(async move { Finished::Ran(index, miss, work.await) }),
-                    );
-                }
-            }
+            Stepped::Again(index) => self.again(index),
             Stepped::Given => {}
             Stepped::Doc(index, next) => self.doc(index, next),
             Stepped::Failed(index, mut failure) => {
@@ -1847,14 +1809,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     shown.extend(error.notes.iter().cloned());
                     again.failed(&mut self.unpublished.dirs[index], shown);
                 }
-                let rejected = self.exec.rejected.remove(&index);
                 let failure = PendingFailure {
-                    process: rejected.is_some(),
+                    process: self.exec.rejected.remove(&index),
                     errors: failure,
-                    unsaid: rejected
-                        .and_then(|names| omitted(self.cx, false, &names))
-                        .into_iter()
-                        .collect(),
+                    unsaid: Vec::new(),
                 };
                 self.schedule.failure(index, failure, self.exec.provisional(index));
                 self.discard(index);
@@ -1870,6 +1828,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.release(index);
                 self.schedule.done(index, end);
             }
+            doc::Next::Again => self.again(index),
             // After a stop of `--fail-fast`, no doc node starts work, as no action does.
             doc::Next::Run { miss, holds, .. } if self.schedule.stopped => {
                 if holds {
@@ -1932,8 +1891,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     }
                     #[cfg(feature = "toolchain")]
                     self.exec.check_edits(self.cx, index, std::slice::from_ref(&text)).await;
-                    self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
                     if let Some((_, emitted)) = running {
+                        // Before its dep-info, a compile can start again ([`Turn::again`]), and then says the same again.
+                        if !emitted.artifacts.is_empty() {
+                            self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
+                        }
                         emitted.rendered.push(text);
                     }
                 }
@@ -1951,6 +1913,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     };
                     let metadata = path.extension().is_some_and(|extension| extension == "rmeta");
                     if let Some((started, emitted)) = running {
+                        // The dep-info comes before each check of the crate. It names each `env!` and `option_env!`.
+                        if emitted.artifacts.is_empty() {
+                            let info = dep_info(&path);
+                            let unset = (info.iter().flat_map(|info| &info.env)).filter(|(_, value)| value.is_none());
+                            if self.exec.lacks(self.cx, index, unset.map(|(name, _)| (name, false))) {
+                                self.again(index);
+                                continue;
+                            }
+                            emitted.info = Some(info);
+                            self.exec.rendered(self.cx, index, &emitted.rendered, None);
+                        }
                         // The front end of rustc ended. Its time weighs the edges that need only metadata.
                         if metadata {
                             node.front = started.map_or(0, rt::elapsed);
@@ -2225,10 +2198,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     fn owns(&mut self, index: usize, refused: &[PathBuf]) -> bool {
         let own = !refused.is_empty() && self.exec.writes_out_dir(index, refused) && self.exec.own.insert(index);
         if own {
-            let affected = self.schedule.descendants(index);
-            self.schedule.reset(affected.into_iter());
+            self.again(index);
         }
         own
+    }
+
+    /// Starts node `index` again from its key, with each node that waits for it.
+    fn again(&mut self, index: usize) {
+        let affected = self.schedule.descendants(index);
+        self.schedule.reset(affected.into_iter());
     }
 
     fn ran(&mut self, index: usize, miss: Miss, ran: Ran) {
@@ -2262,15 +2240,24 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             let estimate = token.memory_estimate().unwrap_or(512 * 1024 * 1024);
             self.schedule.nodes[index].memory = rt::capacity().unwrap_or_else(|| estimate.max(peak).saturating_mul(2));
             self.schedule.nodes[index].oom_retried = true;
-            let affected = self.schedule.descendants(index);
-            self.schedule.reset(affected.into_iter());
+            self.again(index);
             drop((miss, token, emitted));
             return;
         }
         if self.owns(index, &refused) {
             return;
         }
-        missing.extend(emitted.rendered.iter().filter_map(undefined));
+        // The directives of a script name more variables, so the lane decides for a script ([`Exec::failed_run`]).
+        let (unit, run) = self.exec.lowering.unit(index);
+        missing.extend(undefined(&emitted.rendered));
+        if !run
+            && self
+                .exec
+                .lacks(self.cx, index, missing.iter().map(|(name, late)| (name, *late)))
+        {
+            self.again(index);
+            return;
+        }
         // A successful compile without an unused dependency report cannot confirm the prediction.
         if self.exec.test_metadata.contains_key(&index)
             && let Ok(result) = &ended
@@ -2284,13 +2271,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.schedule.reset(std::iter::once(index));
             return;
         }
+        if emitted.artifacts.is_empty() {
+            self.exec.rendered(self.cx, index, &emitted.rendered, None);
+        }
         if !std::mem::replace(&mut self.schedule.nodes[index].ran, true) {
             report(self.cx, |report| report.ran += 1);
         }
         if let (Ok(result), Some(again)) = (&ended, self.exec.again.get_mut(&index)) {
             again.ended(result, &miss.dir);
         }
-        let (unit, run) = self.exec.lowering.unit(index);
         // A failed check can supply diagnostics only for the kind of check that ran.
         let rejected = |result: &ProcessResult| {
             if result.status != Status::Exited(1)
@@ -2312,13 +2301,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.exec.lowering.checks(unit)
                 && self.exec.lowering.runs_clippy(unit)
                 && self.exec.needs_trace(index)
-                && omitted(self.cx, false, &missing).is_none()
                 && emitted.lint_failure()
         };
         let failure = match ended {
             Ok(result) if self.exec.gives(index, result.status) || rejected(&result) => {
                 if result.status == Status::Exited(1) && self.exec.records_errors(index) && !emitted.lint_failure() {
-                    self.exec.rejected.insert(index, missing);
+                    self.exec.rejected.insert(index);
                 }
                 let heard = (emitted, timing);
                 let step = Step::Observe(index, Box::new(miss), heard, (result, token));
@@ -2326,12 +2314,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 return;
             }
             Ok(result) if run => {
-                let step = Step::Failed(
-                    index,
-                    Box::new(miss),
-                    (result, refused, omitted(self.cx, true, &missing)),
-                    token,
-                );
+                let step = Step::Failed(index, Box::new(miss), (result, refused, missing));
                 self.schedule.lane.push_back(step);
                 return;
             }
@@ -2351,7 +2334,6 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     .into_iter()
                     .chain(names)
                     .chain(self.exec.refusal(index, &refused))
-                    .chain(omitted(self.cx, false, &missing))
                     .collect();
                 if let Some(again) = self.exec.again.get_mut(&index) {
                     let shown = error
@@ -3228,13 +3210,13 @@ impl<'p> Exec<'p> {
             },
             Step::Prepare(index, claim) => match self.prepare(cx, index, claim).await {
                 Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
-                Ok(Err((miss, why))) => Stepped::Miss(index, miss, why),
+                Ok(Err((miss, why))) => Stepped::Miss(index, Box::new(miss), why),
                 Err(failure) => Stepped::Failed(index, failure),
             },
             Step::Observe(index, mut miss, (emitted, timing), (result, token)) => {
                 let rejected =
                     result.status == Status::Exited(1) && self.records_errors(index) && !emitted.lint_failure();
-                let (rendered, artifacts) = (emitted.rendered, emitted.artifacts);
+                let (rendered, artifacts, info) = (emitted.rendered, emitted.artifacts, emitted.info);
                 let unit = &self.units.units[self.lowering.unit(index).0];
                 if result.status == Status::Exited(0)
                     && self.lowering.final_link(self.units, index)
@@ -3244,19 +3226,21 @@ impl<'p> Exec<'p> {
                 }
                 let observed = match self.lowering.unit(index).1 {
                     true => match self.ran(cx, index, &mut miss, result).await {
-                        Ok(Ok((observed, said))) => {
+                        Ok(Some((observed, said))) => {
                             self.rendered(cx, index, &said.warnings, None);
                             Ok((observed, said.warnings, Some(said.found)))
                         }
-                        Ok(Err(again)) => return self.again(runtime, cx, index, (miss, token), again).await,
+                        Ok(None) => return Stepped::Again(index),
                         Err(failure) => Err(failure),
                     },
                     false => {
                         let failed = result.status != Status::Exited(0);
-                        (self
-                            .observe(cx, index, &mut miss, (&artifacts, failed), Some(&result))
-                            .await)
-                            .map(|observed| (observed, rendered, None))
+                        let process = (info, &rendered[..], failed);
+                        match self.observe(cx, index, &mut miss, process, Some(&result)).await {
+                            Ok(Some(observed)) => Ok((observed, rendered, None)),
+                            Ok(None) => return Stepped::Again(index),
+                            Err(failure) => Err(failure),
+                        }
                     }
                 };
                 let observed = match observed {
@@ -3339,9 +3323,10 @@ impl<'p> Exec<'p> {
                     .await;
                 Stepped::Failed(index, saved.err().unwrap_or_default())
             }
-            Step::Failed(index, miss, (result, refused, missing), token) => {
-                match self.failed_run(cx, index, &miss, result, (&refused, missing)).await {
-                    Ok(again) => self.again(runtime, cx, index, (miss, token), again).await,
+            Step::Failed(index, miss, (result, refused, missing)) => {
+                match self.failed_run(cx, index, &miss, result, (&refused, &missing)).await {
+                    Ok(None) => Stepped::Again(index),
+                    Ok(Some(failed)) => Stepped::Failed(index, vec![failed]),
                     Err(failure) => Stepped::Failed(index, failure),
                 }
             }
@@ -3351,11 +3336,11 @@ impl<'p> Exec<'p> {
                 Stepped::Given
             }
             Step::Adopt(index, (invocation, observed), winner, listing) => {
-                let mut winner = *winner;
+                let winner = *winner;
                 // A concurrent source rejection can never supply a consumer with compiler output.
                 if winner.dir.is_empty() {
                     self.rendered(cx, index, &winner.diagnostics, Some(&winner.observed));
-                    self.rejected.insert(index, super::action::absent(winner.observed));
+                    self.rejected.insert(index);
                     return Stepped::Failed(index, Vec::new());
                 }
                 let since = cx.mark();
@@ -3372,8 +3357,7 @@ impl<'p> Exec<'p> {
                 if let Err(failure) = self.kept(cx, &record, &winner, true).await {
                     return Stepped::Failed(index, failure);
                 }
-                // `Exec::done` keeps no observed path, so the set takes the names of the winner.
-                let set = std::mem::take(&mut winner.observed).into_path_set();
+                let set = winner.observed.path_set();
                 let done = self.done(index, (invocation, observed), winner);
                 match self
                     .remember_run(cx, index, (&done, key, tree), (&set, observed), since)
@@ -3406,43 +3390,6 @@ impl Exec<'_> {
             served: *look == Look::Served,
         });
         report(cx, |report| report.asked.extend(asked));
-    }
-
-    /// Retries the build script of `miss` immediately, for `again`. Keeps its token, empties its output
-    /// directory, and adds each declared variable. A run on a private copy of its package gets a new copy there.
-    async fn again<'r>(
-        &mut self,
-        runtime: &'r rt::Context,
-        cx: &mut Cx<'_>,
-        index: usize,
-        (mut miss, token): (Box<Miss>, Token),
-        again: super::run::Again,
-    ) -> Stepped<'r> {
-        if again.sources
-            && let Err(errors) = self.complete_metadata(cx, &mut miss).await
-        {
-            return Stepped::Failed(index, errors);
-        }
-        miss.declared.extend(again.declared);
-        let (store, dir) = (self.store.clone(), miss.dir.clone());
-        let copy = miss.copy.map(|_| self.copy(index, &self.store.path(&miss.dir)));
-        // A copy moves the bytes of a package, so it never runs on the root.
-        let bytes = if copy.is_some() { usize::MAX } else { 0 };
-        let emptied = move || {
-            store.clear_out(&dir)?;
-            let copied = copy.map(|(tree, package, copy)| {
-                crate::sys::fs::copy_stored(&tree, &package, &copy).at(&copy)?;
-                crate::sys::fs::stamp(&copy).at(&copy)
-            });
-            copied.transpose()
-        };
-        match runtime.blocking(bytes, emptied).await {
-            Ok(stamp) => {
-                miss.copy = stamp;
-                Stepped::Again(index, *miss, token)
-            }
-            Err(error) => Stepped::Failed(index, vec![store_error(&error)]),
-        }
     }
 }
 

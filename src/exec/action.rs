@@ -3128,18 +3128,20 @@ impl Exec<'_> {
             // A C file of a package of the store never changes, and it compiles in the time that its note costs. A draft
             // keeps no result, and a second run proves the first one.
             #[cfg(unix)]
-            if let Some((_, own)) = &made
-                && self.candidate.is_none()
-                && !self.again.contains_key(&index)
-            {
-                let package = self.package_at(&names, unit, None, &out);
-                let kept = super::programs::notes(&self.store.path(""), &package, &env);
-                let new = prefix.with_extension("programs");
-                let member = self.units.units[unit].member();
-                if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
-                    settings.push(("SUBROSA_TRACE_PROGRAMS".into(), value));
-                    miss.programs = Some([new, kept]);
+            if let Some((_, own)) = &made {
+                // An empty setting still identifies a script. Its linked tools cannot request session variables.
+                let mut programs = OsString::new();
+                if self.candidate.is_none() && !self.again.contains_key(&index) {
+                    let package = self.package_at(&names, unit, None, &out);
+                    let kept = super::programs::notes(&self.store.path(""), &package, &env);
+                    let new = prefix.with_extension("programs");
+                    let member = self.units.units[unit].member();
+                    if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
+                        programs = value;
+                        miss.programs = Some([new, kept]);
+                    }
                 }
+                settings.push(("SUBROSA_TRACE_PROGRAMS".into(), programs));
             }
             miss.trace = Some(prefix);
             Some(observation)

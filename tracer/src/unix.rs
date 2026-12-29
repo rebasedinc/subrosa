@@ -343,6 +343,7 @@ struct State {
     supervisor: Text<PATH>,
     #[cfg(target_os = "linux")]
     confined: Text<PATH>,
+    script: bool,
     programs: Text<PATH>,
     entropy: Text<96>,
     /// The stream of the entropy of the image, or none: the image serves no request.
@@ -368,6 +369,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     supervisor: Text::new(),
     #[cfg(target_os = "linux")]
     confined: Text::new(),
+    script: false,
     programs: Text::new(),
     entropy: Text::new(),
     stream: None,
@@ -772,7 +774,10 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
             SUPERVISOR => state.supervisor.push(value),
             #[cfg(target_os = "linux")]
             CONFINED => state.confined.push(value),
-            PROGRAMS => state.programs.push(value),
+            PROGRAMS => {
+                state.script = true;
+                state.programs.push(value)
+            }
             ENTROPY => state.entropy.push(value),
             LOADER => {
                 loader = state.token.as_bytes() == b"0";
@@ -4807,7 +4812,8 @@ fn read_variable(name: *const c_char, at: usize, present: bool) {
         // SAFETY: the name ends with a NUL byte.
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
         // A tool cannot request a missing session value on behalf of the script. Keep every value it received.
-        if !present
+        if state.script
+            && !present
             && state.token.as_bytes() == b"0"
             && core::str::from_utf8(name).is_ok_and(super::session::session)
             // SAFETY: the loader finishes the code table before the image traces.

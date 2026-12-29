@@ -124,13 +124,24 @@ fn script<'v>(
             text,
             r#"    let tool = build(&{args:?}, &env::var("HOST")?, &env::var("PROFILE")?, "bin", {name:?})?;
     let args: &[&str] = &{:?};
+    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?).canonicalize()?;
+    let files = {:?};
+    for name in files {{
+        let path = out.join(name);
+        if path.try_exists()? {{
+            if !path.canonicalize()?.starts_with(&out) {{
+                return Err(format!("{{name}} is outside OUT_DIR").into());
+            }}
+            std::fs::remove_file(path)?;
+        }}
+    }}
     if !Command::new(tool).args(args).status()?.success() {{
         return Err("the generator failed".into());
     }}
-    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
-    for file in {:?} {{
-        if !out.join(file).symlink_metadata()?.is_file() {{
-            return Err(format!("the generator did not write {{file}}").into());
+    for name in files {{
+        let path = out.join(name);
+        if !path.try_exists()? || !path.symlink_metadata()?.is_file() || !path.canonicalize()?.starts_with(&out) {{
+            return Err(format!("the generator did not write {{name}}").into());
         }}
     }}"#,
             &task.run[1..],

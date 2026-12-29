@@ -1941,7 +1941,11 @@ fn a_workspace_generator_protects_user_edits_and_keeps_rust_private() {
 fn main() -> io::Result<()> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if env::args().nth(1).unwrap() == "table" {
-        return fs::write(out.join("table.rs"), fs::read_to_string("value")?.trim());
+        let value = fs::read_to_string("value")?;
+        if !value.is_empty() {
+            fs::write(out.join("table.rs"), value.trim())?;
+        }
+        return Ok(());
     }
     fs::create_dir_all(out.join("target/idl"))?;
     fs::write(out.join("target/idl/app.json"), "{\"version\":1}")
@@ -1979,14 +1983,19 @@ fn main() -> io::Result<()> {
     let exported = scratch.sr(&["export", "--locked"]);
     assert_eq!(exported.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&exported.stderr).contains("cargo run --locked -p emit --bin emit"));
-    for value in ["41", "53"] {
+    for value in ["41", "53", ""] {
         scratch.write("app/value", value);
         let built = super::cargo::consumer(&scratch.0, &scratch.0.join("home"))
             .args(["run", "--offline", "--locked", "-p", "app", "--target-dir", "stock"])
             .output()
             .unwrap();
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        assert_eq!(built.stdout, value.as_bytes());
+        if value.is_empty() {
+            assert_eq!(built.status.code(), Some(101), "{built:?}");
+            assert!(String::from_utf8_lossy(&built.stderr).contains("the generator did not write table.rs"));
+        } else {
+            assert_eq!(built.status.code(), Some(0), "{built:?}");
+            assert_eq!(built.stdout, value.as_bytes());
+        }
         assert!(!scratch.0.join("app/table.rs").try_exists().unwrap());
     }
 }

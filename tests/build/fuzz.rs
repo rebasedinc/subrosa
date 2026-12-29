@@ -13,6 +13,7 @@ use super::reaped;
 use super::records;
 use std::fmt::Write as _;
 use std::fs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 use std::process::Command;
 use std::process::Output;

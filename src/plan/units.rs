@@ -775,11 +775,15 @@ impl Units {
         }
     }
 
-    /// Each source path for the target of the script's consumer. No host library is needed to read it.
-    pub(crate) fn files_of(&self, owner: Id<Unit>) -> impl Iterator<Item = (Id<Unit>, &DependencyFile)> {
+    /// Only the build script receives dependency files. A task can share its consumer.
+    pub(crate) fn files_of(
+        &self,
+        (program, owner): (Id<Unit>, Id<Unit>),
+    ) -> impl Iterator<Item = (Id<Unit>, &DependencyFile)> {
+        let script = self.units[program.index()].kind == CrateKind::Build;
         self.source_files
             .iter()
-            .filter_map(move |(consumer, source, file)| (*consumer == owner).then_some((*source, file)))
+            .filter_map(move |(consumer, source, file)| (script && *consumer == owner).then_some((*source, file)))
     }
 
     /// The set of the libraries in the input closure of `unit`.

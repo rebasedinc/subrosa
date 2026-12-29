@@ -1619,7 +1619,7 @@ impl Lowering {
         }
         self.package_env(units, names, (build.index(), copy), PackageEnv::Script, out);
         self.artifact_env(units, names, build.index(), out);
-        for (source, file) in units.files_of(consumer) {
+        for (source, file) in units.files_of((build, consumer)) {
             let (base, [prefix, dir]) = package_dir(names, &units.units[source.index()], None);
             variable(&mut name, "RUST_DEP_FILE_", &file.name);
             out.var_at(&name, base, &[prefix, dir, "/", &file.path]);

@@ -302,10 +302,14 @@ impl Exec<'_> {
         index: usize,
         paths: &mut Vec<(OsString, Look, Option<B3>)>,
     ) -> Result<(), Failure> {
-        let (_, owner) = self.lowering.runs[index - self.lowering.package.len()];
+        let run = self.lowering.runs[index - self.lowering.package.len()];
+        let mut files = self.units.files_of(run).peekable();
+        if files.peek().is_none() {
+            return Ok(());
+        }
         let mut remaining = crate::format::MAX_BYTES;
         let top = self.checkout(cx).await;
-        for (source, file) in self.units.files_of(owner) {
+        for (source, file) in files {
             let dir = self.package_at(&self.names.read(), source.index(), None, Path::new(""));
             let path = dir.join(&file.path);
             let refuse = |reason: &str| {

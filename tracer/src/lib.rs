@@ -103,6 +103,8 @@ mod macho;
 pub mod metadata;
 mod names;
 mod record;
+#[cfg(unix)]
+mod session;
 mod socket;
 #[cfg(unix)]
 mod unix;

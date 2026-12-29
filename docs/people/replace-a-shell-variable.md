@@ -8,6 +8,8 @@ Subrosa itself reads no Cargo variable. Write such a setting in the root `subros
 ## Code of the build reads a variable
 
 A build script, a procedural macro, `env!` and `option_env!` get the value of your shell. When the value changes, only the code that asked builds again.
+On Linux and macOS, a tool such as libclang can ask for `PWD` when the script links or loads it.
+That request alone does not make the script depend on your current directory.
 
 To give each machine the same value, write the variable in the root `[env]`. This entry comes before your shell:
 

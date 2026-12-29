@@ -3339,9 +3339,10 @@ mod elf {
         let (mut count, mut past) = (0, false);
         walk(|info| {
             count += 1;
+            let tool = count != 1 && super::tool_library(info.name);
             for header in info.headers() {
                 if word(header, 0) == PT_LOAD && word(header, 4) & PF_X != 0 {
-                    code.add(info.base.wrapping_add(size(header, 16)), size(header, 40));
+                    code.add(info.base.wrapping_add(size(header, 16)), size(header, 40), tool);
                 }
             }
             let object = info.object();
@@ -4792,18 +4793,29 @@ unsafe extern "C" fn getenv_at(name: *const c_char, at: usize) -> *mut c_char {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `getenv`, and the caller keeps its contract.
     let value = unsafe { call(&NEXT, c"getenv", ptr::null_mut(), |next: Getenv| next(name)) };
-    read_variable(name, at);
+    read_variable(name, at, !value.is_null());
     value
 }
 
 /// Records the read of the variable `name` in a call that returns to `at`. The run of a script that lacks the variable
 /// ends here ([`stop`]).
-fn read_variable(name: *const c_char, at: usize) {
-    if !name.is_null() {
+fn read_variable(name: *const c_char, at: usize, present: bool) {
+    if !name.is_null()
+        && let Some(state) = tracing()
+    {
         // SAFETY: the name ends with a NUL byte.
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+        // A tool cannot request a missing session value on behalf of the script. Keep every value it received.
+        if !present
+            && state.token.as_bytes() == b"0"
+            && core::str::from_utf8(name).is_ok_and(super::session::session)
+            // SAFETY: the loader finishes the code table before the image traces.
+            && unsafe { &*CODE.0.get() }.tool(at) == Some(true)
+        {
+            return;
+        }
         name_event(if late(at) { b'e' } else { b'E' }, name);
-        if tracing().is_some_and(|state| lacks(state, name)) {
+        if lacks(state, name) {
             stop();
         }
     }
@@ -4847,17 +4859,28 @@ static START: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// about 20 segments of code on Linux.
 const RANGES: usize = 1024;
 
+/// A dynamic Rust standard library asks for variables on behalf of the program itself.
+fn tool_library(name: *const c_char) -> bool {
+    if name.is_null() {
+        return false;
+    }
+    // SAFETY: the loader keeps the NUL-terminated name of each image during initialization.
+    let path = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let file = path.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+    !file.is_empty() && !file.starts_with(b"libstd-")
+}
+
 /// The code of the objects of the start: the address range of each segment of code, sorted by its start. A hook finds
 /// the code of its caller there with no walk of the objects and no call of the loader. Code past [`RANGES`] counts as
 /// code that came later, which marks more and keys more.
 struct Code {
-    ranges: [(usize, usize); RANGES],
+    ranges: [(usize, usize, bool); RANGES],
     len: usize,
 }
 
 /// The code of the start. Only [`load`] writes it, before the image traces.
 static CODE: Shared<Code> = Shared(UnsafeCell::new(Code {
-    ranges: [(0, 0); RANGES],
+    ranges: [(0, 0, false); RANGES],
     len: 0,
 }));
 
@@ -4875,7 +4898,9 @@ impl Code {
                 let header = unsafe { _dyld_get_image_header(index) };
                 // SAFETY: a header that dyld gives starts a mapped 64-bit image.
                 if let Some(len) = (!header.is_null()).then(|| unsafe { text(header) }).flatten() {
-                    self.add(header.addr(), len);
+                    // SAFETY: the index belongs to the loaded image whose header dyld gave above.
+                    let tool = !main_image(header) && tool_library(unsafe { _dyld_get_image_name(index) });
+                    self.add(header.addr(), len, tool);
                 }
             }
             count as usize
@@ -4885,17 +4910,19 @@ impl Code {
     }
 
     /// Adds the code of `len` bytes at `start`. Past [`RANGES`] it adds nothing.
-    fn add(&mut self, start: usize, len: usize) {
+    fn add(&mut self, start: usize, len: usize, tool: bool) {
         if let Some(range) = self.ranges.get_mut(self.len) {
-            *range = (start, start.saturating_add(len));
+            *range = (start, start.saturating_add(len), tool);
             self.len += 1;
         }
     }
 
-    fn holds(&self, at: usize) -> bool {
+    /// Whether a linked tool owns the call site, or `None` for code outside the initial image.
+    fn tool(&self, at: usize) -> Option<bool> {
         let ranges = &self.ranges[..self.len];
-        let next = ranges.partition_point(|&(start, _)| start <= at);
-        next.checked_sub(1).is_some_and(|index| at < ranges[index].1)
+        let next = ranges.partition_point(|&(start, ..)| start <= at);
+        let (_, end, tool) = ranges[next.checked_sub(1)?];
+        (at < end).then_some(tool)
     }
 }
 
@@ -4919,7 +4946,7 @@ fn asked(place: bool, at: usize) {
 /// that a proc macro gets through `fts` of the C library reads as a reply of the start. std calls each stat itself.
 fn late(at: usize) -> bool {
     // SAFETY: only `load` writes the code, and it does so before the image traces.
-    LOADS.load(Relaxed) && !unsafe { &*CODE.0.get() }.holds(at)
+    LOADS.load(Relaxed) && unsafe { &*CODE.0.get() }.tool(at).is_none()
 }
 
 /// Records what can reach an object that the image loaded after its start with no event of its own (`elf::unseen`). The
@@ -6898,7 +6925,7 @@ mod glibc {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // SAFETY: the type is that of `secure_getenv`, and the caller keeps its contract.
         let value = unsafe { call(&NEXT, c"secure_getenv", ptr::null_mut(), |next: Getenv| next(name)) };
-        super::read_variable(name, at);
+        super::read_variable(name, at, !value.is_null());
         value
     }
 

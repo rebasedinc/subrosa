@@ -372,9 +372,9 @@ impl Facts {
     /// Asks for the names of [`Self::complete`] while the host still checks its inputs, when the last draft of the type
     /// thread was one of the same file. A new plan or a new check makes this answer void.
     pub(crate) fn ahead(&mut self, open: &[Open<'_>], document: (&Path, &str), at: usize) {
-        let query = Query::new(document.1, at);
         let thread = self.thread.as_mut().filter(|thread| thread.drew(document.0));
         self.ahead = thread.and_then(|thread| {
+            let query = Query::new(document.1, at);
             let range = query.range();
             thread.ask(open, document, range, move |drafts, drawn| query.answer(drafts, drawn))
         });
@@ -394,7 +394,7 @@ impl Facts {
         at: usize,
         document: Option<&Document<'_>>,
     ) -> Result<Answer, Diagnostic> {
-        let (query, edition) = (Query::new(text, at), self.edition(file));
+        let edition = self.edition(file);
         let ahead = (self.ahead.take()).filter(|_| self.thread.as_ref().is_some_and(|thread| thread.drew(file)));
         let found = match ahead {
             Some(mut answer) => answer.next().await,
@@ -409,6 +409,7 @@ impl Facts {
             Some(found) => found,
             // Without a type, the list has only the keywords, and the client asks again.
             None => {
+                let query = Query::new(text, at);
                 let tree = parsed(document, text, edition);
                 if !self.files.contains_key(file) && spot(&tree, &query.range()) == Spot::Member {
                     let error = declined("no current check result holds this file");
@@ -418,9 +419,7 @@ impl Facts {
             }
         };
         let (lines, syntax) = (File::of(text), project::syntax(edition));
-        let bang = text
-            .get(query.range().end..)
-            .is_some_and(|after| after.starts_with('!'));
+        let bang = text.as_bytes().get(at) == Some(&b'!');
         let removed = self.removed(runtime, open, file).await;
         let names = names.into_iter().filter(|(offer, _)| !removed.contains(&offer.path));
         let names = names.map(|(offer, edits)| {

@@ -42,7 +42,7 @@ use crate::{
 
 /// The stack of the thread, as that of each other thread that reads source.
 const STACK: usize = 8 * 1024 * 1024;
-/// The thread makes its definitions again after this number of questions, because each question adds types to them.
+/// The thread rebuilds its definitions after at most this many questions.
 const QUESTIONS: usize = 4096;
 
 /// The number of times that each name follows a `.` or a `::`, and that of each `Type::name`, by the hash of the text.

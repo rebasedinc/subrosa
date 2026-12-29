@@ -2156,7 +2156,6 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::Recall>(),
     Kind::of::<crate::exec::Retained>(),
     Kind::of::<crate::exec::Materialized>(),
-    Kind::of::<crate::exec::Generated>(),
     Kind::of::<crate::exec::TestLayout>(),
     Kind::of::<crate::exec::Program>(),
     Kind::of::<crate::exec::Runs>(),

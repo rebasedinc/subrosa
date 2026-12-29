@@ -57,8 +57,8 @@ pub(crate) use fmt::{Configured, Formatted, holder, rewrite, text};
 pub use fmt::{Format, Formats};
 pub(crate) use layout::{CARGO_TESTS, Notice, TestLayout};
 pub(crate) use library::{Sourced, library};
-pub(crate) use materialize::{Generated, Packed, SLICES, UNIVERSAL, universal};
 pub use materialize::{Materialized, Placed, Program, Run, libraries};
+pub(crate) use materialize::{Packed, SLICES, UNIVERSAL, universal};
 pub(crate) use runner::CaseReport;
 pub use runner::{
     Alone, Blob, Campaign, Case, Class, Entropy, Fresh, Fuzz, Harness, History, Minimized, Panic, Skipped, Tested,

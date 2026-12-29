@@ -274,7 +274,9 @@ impl Query for Materialized {
                     products.push(Product {
                         path,
                         source: dir.join(file),
-                        owner: (package.map(|name| names.text(name).to_owned()), task.name.clone()),
+                        owner: B3::of(
+                            format!("{}\0{}", package.map_or("", |name| names.text(name)), task.name).as_bytes(),
+                        ),
                     });
                 }
             }
@@ -406,7 +408,12 @@ impl Query for Materialized {
             cx.wrote(&root.out())?;
             let out = root.out_of(&real);
             cx.wrote(&out)?;
-            publish(cx, out, products).await?;
+            let receipts = store
+                .root()
+                .join("state")
+                .join(crate::store::workspace(&real))
+                .join("products");
+            publish(cx, out, receipts, products).await?;
         }
         let placed = (crates.into_iter().zip(slots))
             .map(|((mut each, _), slots)| {
@@ -418,29 +425,51 @@ impl Query for Materialized {
     }
 }
 
-/// The last bytes that a named task placed at this path, shared by package and workspace requests.
-#[derive(Debug)]
-pub(crate) struct Generated;
-
-impl Query for Generated {
-    const NAME: &'static str = "Generated";
-    type Key = PathBuf;
-    type Value = ((Option<String>, String), B3);
-
-    async fn compute(_: &mut Cx<'_>, _: &PathBuf) -> Result<Self::Value, Failure> {
-        // Only a successful publication gives ownership.
-        Err(Vec::new())
-    }
-}
-
 struct Product {
     path: PathBuf,
     source: PathBuf,
-    owner: (Option<String>, String),
+    owner: B3,
 }
 
-/// The edit set checks all previous file contents at replacement. A failed edit restores the earlier ones.
-async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Result<(), Failure> {
+/// The receipt holds two 32-byte digests, first the package and task, then the published bytes.
+/// Only the same owner can replace a file. Even equal bytes without a receipt can belong to the user.
+fn receipt(product: &Product, dir: &Path, bytes: &[u8]) -> io::Result<(Option<B3>, sys::fs::Edit)> {
+    let key = B3::of(product.path.as_os_str().as_encoded_bytes());
+    let path = dir.join(key.hex().digits(64));
+    let invalid = || io::Error::new(io::ErrorKind::AlreadyExists, "invalid output receipt");
+    let previous = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            let raw = crate::store::read_document(&path, 64, invalid)?;
+            Some(<[u8; 64]>::try_from(raw).map_err(|_| invalid())?)
+        }
+        Ok(_) => return Err(invalid()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let base = match std::fs::symlink_metadata(&product.path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+        Ok(meta) if meta.is_file() => {
+            let raw = previous.as_ref().ok_or_else(invalid)?;
+            let content = raw.strip_prefix(product.owner.as_bytes()).ok_or_else(invalid)?;
+            Some(B3::from_bytes(content.try_into().map_err(|_| invalid())?))
+        }
+        Ok(_) => return Err(invalid()),
+    };
+    let mut record = product.owner.as_bytes().to_vec();
+    record.extend_from_slice(B3::of(bytes).as_bytes());
+    Ok((
+        base,
+        sys::fs::Edit {
+            path,
+            base: previous.as_ref().map(|raw| B3::of(raw)),
+            bytes: Some(record),
+        },
+    ))
+}
+
+/// A peer can finish before its graph reaches disk. Check the receipts and publish both files under one workspace lock.
+async fn publish(cx: &mut Cx<'_>, out: PathBuf, receipts: PathBuf, products: Vec<Product>) -> Result<(), Failure> {
     let refused = |path: &Path, error: &io::Error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
             return vec![
@@ -453,47 +482,33 @@ async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Resul
         }
         vec![unwritten(path, error)]
     };
-    let mut bases = Vec::with_capacity(products.len());
-    for product in &products {
-        let owned = cx
-            .recall::<Generated>(&product.path, |(owner, _)| owner == &product.owner)
-            .await?;
-        bases.push(owned.map(|saved| saved.1));
-    }
-    let results = cx
+    let paths = cx
         .runtime()
         .blocking(0, move || {
-            let mut changes = Vec::with_capacity(products.len());
-            let mut saved = Vec::with_capacity(products.len());
             let mut remaining = crate::format::MAX_BYTES;
-            for (Product { path, source, owner }, base) in products.into_iter().zip(bases) {
-                let prepare = || -> io::Result<_> {
-                    let parent = out.parent().unwrap_or(&out);
-                    sys::fs::confined(parent, parent, &path)?;
-                    let base = match std::fs::symlink_metadata(&path) {
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                        Err(e) => return Err(e),
-                        Ok(meta) if meta.is_file() && base.is_some() => base,
-                        Ok(_) => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::AlreadyExists,
-                                "the task does not own this file",
-                            ));
-                        }
-                    };
-                    let bytes = crate::store::read_document(&source, remaining, || {
-                        io::Error::other("invalid or oversized task output")
-                    })?;
-                    Ok((base, bytes))
-                };
-                let (base, bytes) = prepare().map_err(|error| refused(&path, &error))?;
+            let mut ready = Vec::with_capacity(products.len());
+            for product in products {
+                let bytes = crate::store::read_document(&product.source, remaining, || {
+                    io::Error::other("invalid or oversized task output")
+                })
+                .map_err(|error| refused(&product.path, &error))?;
                 remaining -= bytes.len();
-                saved.push((path.clone(), (owner, B3::of(&bytes))));
+                ready.push((product, bytes));
+            }
+            let _guard = sys::fs::workspace_lock(&receipts, sys::fs::wait_workspace)
+                .map_err(|error| vec![unwritten(&receipts, &error)])?;
+            let mut changes = Vec::with_capacity(2 * ready.len());
+            for (product, bytes) in ready {
+                let parent = out.parent().unwrap_or(&out);
+                sys::fs::confined(parent, parent, &product.path).map_err(|error| refused(&product.path, &error))?;
+                let (base, record) =
+                    receipt(&product, &receipts, &bytes).map_err(|error| refused(&product.path, &error))?;
                 changes.push(sys::fs::Edit {
-                    path,
+                    path: product.path,
                     base,
                     bytes: Some(bytes),
                 });
+                changes.push(record);
             }
             for change in &changes {
                 let parent = change.path.parent().unwrap_or(&out);
@@ -501,12 +516,10 @@ async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Resul
             }
             sys::fs::tag(&out).map_err(|error| vec![unwritten(&out, &error)])?;
             sys::fs::apply(&changes, None).map_err(|(at, error)| refused(&changes[at].path, &error))?;
-            Ok::<_, Failure>(saved)
+            Ok::<_, Failure>(changes.into_iter().map(|edit| edit.path).collect::<Vec<_>>())
         })
         .await?;
-    for (path, record) in results {
-        let since = cx.mark();
-        cx.remember::<Generated>(&path, record, since).await?;
+    for path in paths {
         cx.renew::<Written>(&path).await?;
     }
     Ok(())

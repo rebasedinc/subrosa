@@ -1386,12 +1386,13 @@ class Project:
         if timed and "edit" in row:
             checked = time.monotonic_ns()
             wall = cost["wall_ns"]
-            print(
+            timing = (
                 f"{self.p['project']} {phase} {arm} from last write to output check {checked - saved} ns"
                 f" (prepare {ready - saved}, command {wall},"
-                f" sampling and counters {checking - ready - wall}, check {checked - checking})",
-                flush=True,
+                f" sampling and counters {checking - ready - wall}, check {checked - checking})"
             )
+            (dest / "verification.log").write_text(timing + "\n", encoding="utf-8")
+            print(timing, flush=True)
         return output
 
     def phase(self, step, folder, group, nonce):

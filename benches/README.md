@@ -163,14 +163,15 @@ The control uses rustfmt on the same buffer. The formatter leaves the file uncha
 Read each timed tool’s `0.stderr` for nanoseconds since the first edit finished.
 The entries give the end of formatting, the check, the test, the second write and the build.
 The check time includes delivery of the diagnostic. It gives no timestamp for the first byte.
-One process tree includes the Python driver and all tool commands. The log gives the end of the output checks separately.
+One process tree includes the Python driver and all tool commands.
 
 Select `requests` for three independent starts. Each start uses a fresh store and eight compiler jobs in total.
 In `tree-1`, one client builds the edited source. In `tree-8-same`, eight clients build that source in private checkouts.
 In `tree-8`, the first client gets the same edit. The other seven get distinct edits.
 Each client must match its clean Cargo result.
 
-For a source edit, the log also gives nanoseconds from the last write through the last output check.
+For a source edit, read each timed tool’s `verification.log` for nanoseconds from the last write through the last output check.
+The reports measure client time. The last client can exit before the service and the output checks finish.
 The lab prepares the disk before the write for `developer` and `requests`.
 Other workflows include disk synchronization in preparation. The command ends when the last client exits.
 Sampling and counters include the disk scan. The output check reads each result in checkout order.

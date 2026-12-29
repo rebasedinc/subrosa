@@ -971,11 +971,11 @@ impl<'s> Client<'s> {
         }
         let new = new.and_then(string).ok_or(Fault::PARAMS)?;
         // An item needs the facts of each crate that can name it.
-        if let Some(definition) = target.definition.take()
+        if !target.local
             && let Some(held) = self.facts.take()
         {
             let plan = (buffer.path.as_path(), others.as_slice());
-            let wide = held.widened(self.runtime, &self.request, plan, &definition).await;
+            let wide = held.widened(self.runtime, &self.request, plan, &target).await;
             let facts = self.facts.insert(wide.map_err(|errors| failed(&errors))?);
             let wide = facts.renamable(self.runtime, &open, document).await;
             target = wide.map_err(|error| self.declined(error))?;

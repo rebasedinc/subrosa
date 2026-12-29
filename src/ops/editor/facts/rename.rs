@@ -43,8 +43,8 @@ use crate::{
 pub(crate) struct Renamable {
     /// The place of the name at the position.
     pub(crate) name: Located,
-    /// The file of its definition. A local or a generic parameter has none, because no other item can name it.
-    pub(crate) definition: Option<PathBuf>,
+    /// Whether only the item of the declaration can name it.
+    pub(crate) local: bool,
     /// The place of the name in its definition.
     pub(super) declared: Located,
     /// The kind of its definition, or `binding`.
@@ -175,7 +175,7 @@ impl Facts {
         });
         Ok(Renamable {
             name: self.located(collected, place),
-            definition: (kind != "binding" && !kind.ends_with("-parameter")).then(|| declared.file.clone()),
+            local: kind == "binding" || kind.ends_with("-parameter"),
             declared,
             kind,
             mixed,
@@ -239,7 +239,7 @@ impl Facts {
     }
 
     /// These facts for the plan of `file` and of the directories `others`, with each member that can name an item of
-    /// the package of the file `definition`. Runs the saved check of that plan one time when a unit of it has no result.
+    /// the package that declares `target`. Runs the saved check once when a unit has no result.
     ///
     /// # Errors
     ///
@@ -249,8 +249,9 @@ impl Facts {
         runtime: &rt::Context,
         request: &Request<'_>,
         (file, others): (&Path, &[PathBuf]),
-        definition: &Path,
+        target: &Renamable,
     ) -> Result<Self, Failure> {
+        let definition = &target.declared.file;
         // The members of an earlier request cannot name the item.
         self.wide.clear();
         self.widen(runtime, definition).await?;

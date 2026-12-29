@@ -99,9 +99,10 @@ impl Facts {
     ) -> Option<String> {
         let names = (bare(old), new);
         let project = |file: &&PathBuf| file.starts_with(&self.root) && !file.starts_with(&self.store);
-        let files: Vec<&PathBuf> = match target.definition {
-            Some(_) => self.files.keys().filter(project).collect(),
-            None => vec![&target.declared.file],
+        let files: Vec<&PathBuf> = if target.local {
+            vec![&target.declared.file]
+        } else {
+            self.files.keys().filter(project).collect()
         };
         for file in files {
             let shown = file.strip_prefix(&self.root).unwrap_or(file).display();
@@ -126,7 +127,9 @@ impl Facts {
         if hidden || matches!(target.kind, "macro" | "attribute" | "crate") {
             return Some(format!("the facts do not show each use of `{old}`"));
         }
-        if let Some(made) = target.definition.as_ref().and_then(|_| self.made(old)) {
+        if !target.local
+            && let Some(made) = self.made(old)
+        {
             return Some(format!("a macro can make the name `{made}` from `{old}`"));
         }
         let new = bare(new);
@@ -135,7 +138,7 @@ impl Facts {
         let member = |held: &Collected| {
             (held.definitions()).any(|definition| definition.name == new && Class::of(definition.kind) == class)
         };
-        let taken = match (class, &target.definition) {
+        let taken = match (class, target.local) {
             // A public field or method of a linked crate can come first on a receiver.
             (Class::Field | Class::Method, _) => {
                 // The facts of a member hold each of its names.
@@ -156,14 +159,14 @@ impl Facts {
                 self.collected().chain(self.api.values().map(|api| &**api)).any(member)
             }
             // The exports hold each name that a module binds, also through a glob import.
-            (Class::Scope, Some(_)) => {
+            (Class::Scope, false) => {
                 let bound = |held: &Collected| {
                     (held.exports()).any(|export| export.name == new && kind(held, export.parent) == "module")
                 };
                 self.collected().any(bound) || self.externs.iter().flatten().any(|(name, _)| name == new)
             }
             // The pattern of a binding takes a constant, a unit struct or a variant in scope as a path.
-            (Class::Scope, None) => {
+            (Class::Scope, true) => {
                 let constant = |held: &Collected| {
                     (held.exports()).any(|export| {
                         let kind = kind(held, export.target);
@@ -185,11 +188,11 @@ impl Facts {
             return None;
         }
         let edition = project::syntax(self.edition(file));
-        let scope = match target.definition {
-            Some(_) => 0..text.len(),
-            // No other item can name a local of the innermost item that declares it.
-            None => item(&rsc_syntax::parse(text.as_bytes(), edition), &target.declared.range)
-                .map_or(0..text.len(), |item| item.range()),
+        let scope = if target.local {
+            item(&rsc_syntax::parse(text.as_bytes(), edition), &target.declared.range)
+                .map_or(0..text.len(), |item| item.range())
+        } else {
+            0..text.len()
         };
         let tokens: Vec<(Kind, Range<usize>)> = (rsc_syntax::lex(text.as_bytes(), edition))
             .map(|token| (token.kind, token.range))
@@ -209,12 +212,7 @@ impl Facts {
             let (unknown, taken) = match kind {
                 Kind::Ident | Kind::RawIdent if bare(word) == old || bare(word) == new => {
                     let classes = self.classes(file, range);
-                    let other = other(
-                        class,
-                        target.definition.is_none(),
-                        sites[index],
-                        [-2, -1, 1, 2].map(near),
-                    );
+                    let other = other(class, target.local, sites[index], [-2, -1, 1, 2].map(near));
                     let unknown = classes.is_empty() && !other;
                     // A macro can take a field shorthand for a name alone.
                     let short =

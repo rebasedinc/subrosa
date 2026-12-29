@@ -3078,15 +3078,17 @@ impl Walk {
                 dep: dep.name,
                 by,
             };
-            // A crate of this package takes its package's features, also on another target. The features that a test
-            // dependency on it requests reach the tests, as a dependency of a Cargo package on itself gives them. They
-            // reach no file that a test takes: it is the one that a build with the features of the request makes.
+            // A file of this package inherits its features unless the entry turns off defaults. A test reads the
+            // file of the build request, without the extra features of its test dependencies.
             if own.is_some() {
-                let built = destinations[1] == Some(to) && self.nodes[node].root && self.nodes[node].dev;
-                for at in 0..self.nodes[node].features.len() {
-                    let (feature, cause) = self.nodes[node].features[at];
-                    if !built || cause == Cause::Request {
-                        self.enable(to, feature, cause);
+                let file = destinations[1] == Some(to);
+                if !file || spec.default_features {
+                    let built = file && self.nodes[node].root && self.nodes[node].dev;
+                    for at in 0..self.nodes[node].features.len() {
+                        let (feature, cause) = self.nodes[node].features[at];
+                        if !built || cause == Cause::Request {
+                            self.enable(to, feature, cause);
+                        }
                     }
                 }
                 for at in 0..self.nodes[node].cfg.len() {

@@ -150,6 +150,23 @@ If a package of `subrosa.lock` needs a newer Rust than the archive holds, `SR402
 On a host with no archive, a build of the program gives `SR2001` before it compiles a crate. Each other build works there.
 `sr check` runs no Clippy on a crate of this compiler.
 
+## Embed a second build of the same library
+
+A host library can embed its own WebAssembly module. For example, the host uses `std` and the module needs only `core`.
+Give the library both kinds in its `subrosa.toml`. Keep the dependency out of the WebAssembly build to prevent a cycle.
+
+```toml
+[crates.runtime]
+kind = ["lib", "cdylib"]
+
+[deps]
+module = { package = "runtime", artifact = "cdylib", target = "wasm32v1-none", default-features = false, when = 'cfg(not(target_family = "wasm"))' }
+```
+
+For a file of the same package, `default-features = false` stops the file from inheriting the host features.
+List any features that the module needs in the entry. In the host code, read `include_bytes!(env!("CARGO_CDYLIB_FILE_MODULE_runtime"))`.
+Check the exports and the memory settings of the module before you remove a builder.
+
 ## Test the file that you ship
 
 A plugin is a library that a host program loads. Its tests run on your machine, and they load the file for the target.

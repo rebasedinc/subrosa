@@ -2269,7 +2269,7 @@ fn a_rename_check_keeps_the_facts_of_a_project_that_holds_its_sr() {
     let real = fs::canonicalize(&root.0).unwrap();
     let own = Path::new(real.to_str().unwrap().trim_start_matches(r"\\?\")).join(r"target\debug\sr.exe");
     fs::create_dir_all(own.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_sr"), &own).unwrap();
+    fs::copy(std::env::var_os("CARGO_BIN_EXE_sr").unwrap(), &own).unwrap();
     let command = |args: &[&str]| {
         let sr = root.command(args);
         let mut command = Command::new(&own);

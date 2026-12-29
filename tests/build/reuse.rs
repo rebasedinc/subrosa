@@ -3317,6 +3317,7 @@ fn parent() {
     #[cfg(unix)]
     if detach {
         use std::os::unix::process::CommandExt;
+        std::fs::write("outside", "saved").unwrap();
         command.process_group(0);
     }
     let mut child = command.args(["--exact", "parent", "--nocapture"]).env("CHILD", "yes")
@@ -3339,8 +3340,8 @@ fn a_case_that_kills_and_waits_for_its_child_reuses_the_pass() {
     assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
 }
 
-/// An empty process group does not cover a live child in another group. Its unfinished trace must exclude reuse, and
-/// `sr why reuse` names the program. With only the reason, a user cannot find which program to wait for.
+/// A live child in another group leaves the trace incomplete. The pass cannot serve another run.
+/// Catch a missing program or external write in `sr why reuse`. Each prevents reuse independently.
 #[cfg(unix)]
 #[test]
 fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
@@ -3354,7 +3355,8 @@ fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
     );
     let why = explain(&scratch, "parent");
     assert_eq!(why.get("result").text(), "incomplete-trace");
-    let cause = format!("`{}` ended before its record", deps(&scratch.0)[0]);
+    let program = &deps(&scratch.0)[0];
+    let cause = format!("`{program}` ended before its record. `{program}` wrote `util/outside`");
     assert_eq!(why.get("cause").text(), cause);
     let human = scratch.sr(&["why", "reuse", "test:parent"]);
     let text = String::from_utf8(human.stdout).unwrap();

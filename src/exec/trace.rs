@@ -2579,6 +2579,9 @@ impl Seen {
         }
         let external_socket = self.local.is_none() && self.external_socket.is_some();
         let purity = match (self.impure, self.local.or(self.external_socket), bound) {
+            (Some(reason), Some(other), _) if matches!(scope, Scope::Test(_)) => {
+                Purity::Impure(format!("{reason}. {other}"))
+            }
             (Some(reason), ..) => Purity::Impure(reason),
             (None, Some(reason), _) => Purity::Local(reason),
             (None, None, true) => Purity::ToolBound,

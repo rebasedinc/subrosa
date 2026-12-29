@@ -239,6 +239,10 @@ impl Query for Materialized {
             let out = root.out_of(&real);
             let names = cx.names().read();
             for (run, (_, package, task)) in units.generators.iter().enumerate() {
+                // A dependency can supply private Rust without publishing its other products.
+                if package.is_some_and(|name| !units.roots.iter().any(|id| units.units[id.index()].package == name)) {
+                    continue;
+                }
                 let action = units.units.len() + run;
                 let Some(done) = &outcome.actions[action] else {
                     continue;
@@ -257,11 +261,10 @@ impl Query for Materialized {
                         let bytes = sys::fs::folded(other);
                         bytes == fold || path.starts_with(other) || other.starts_with(&path)
                     };
-                    if name.eq_ignore_ascii_case("CACHEDIR.TAG")
-                        || crates
-                            .iter()
-                            .flat_map(|(_, files)| files)
-                            .any(|(other, ..)| conflicts(other))
+                    if crates
+                        .iter()
+                        .flat_map(|(_, files)| files)
+                        .any(|(other, ..)| conflicts(other))
                     {
                         return Err(vec![Diagnostic::error(
                             "SR1003",

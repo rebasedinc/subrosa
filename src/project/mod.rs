@@ -1081,7 +1081,17 @@ impl Generator {
                     self.name
                 ));
             }
-            if path.starts_with("target/") && path.ends_with(".rs") {
+            let Some(file) = path.strip_prefix("target/") else {
+                continue;
+            };
+            let first = file.split('/').next().unwrap_or_default();
+            if first.eq_ignore_ascii_case(".subrosa") || first.eq_ignore_ascii_case("CACHEDIR.TAG") {
+                return Err(format!("task `{}` cannot write the reserved path `{path}`", self.name));
+            }
+            if file
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rs"))
+            {
                 return Err(format!(
                     "keep generated Rust file `{path}` in `OUT_DIR` without the `target/` prefix"
                 ));

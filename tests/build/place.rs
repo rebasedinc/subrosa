@@ -1899,6 +1899,24 @@ fn finds_greet(scratch: &Scratch) {
     );
 }
 
+/// A task cannot replace the cache tag, use the link directory, or publish Rust with another spelling.
+#[test]
+fn declared_products_leave_private_paths_to_the_build() {
+    let scratch = Scratch::new("reserved-products");
+    for output in [
+        "target/CACHEDIR.TAG/child",
+        "target/.Subrosa/links/x",
+        "target/idl/table.RS",
+    ] {
+        let task = format!("\n[tasks.emit]\nrun = [\"app\"]\noutputs = [\"{output}\"]\n");
+        scratch.root(&["app", "util"], &task);
+        let rejected = scratch.sr(&["build", "--workspace", "--plan"]);
+        let error = String::from_utf8(rejected.stderr).unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(error.contains("SR1003") && error.contains(output), "{error}");
+    }
+}
+
 /// An explicit package needs only its private table. A workspace build also publishes the interface.
 /// The next build must retain an edited interface, even when the generator result is still available.
 #[test]

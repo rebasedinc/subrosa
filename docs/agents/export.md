@@ -16,6 +16,9 @@ Regenerate Cargo files from the native project. Use `--check` first to detect dr
 Each `Cargo.toml` has the `include` and `exclude` that make `cargo package` take the files of [sr package](package.md).
 An `exclude` pattern with `!` beside `include` has no Cargo form (`SR3014`).
 
+For `files` on a library dependency, `SR3012` names each input. Cargo does not set `RUST_DEP_FILE_NAME`.
+Keep a build script that works in a fresh Cargo checkout. The export leaves the script unchanged.
+
 A dependency with `artifact` needs a nightly Cargo.
 
 | Toolchain of the project | Export of the dependency |

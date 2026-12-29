@@ -39,6 +39,22 @@ A build script can start `sr` directly. Subrosa handles its arguments.
 For a nested Cargo build, use `$CARGO`. The locked toolchain runs that build. An edit to a file it read runs the script again.
 `SR5011` warns for a nested build of a member. Its `help` gives the `artifact` entry that replaces it.
 
+### Files from a dependency
+
+In `[deps]`, add `files` to a library dependency. Each value names a file or directory below that package.
+
+```toml
+[deps]
+ui = { package = "util", files = { THEME = "theme", ICONS = "icons" } }
+```
+
+The build script gets `RUST_DEP_FILE_THEME` and `RUST_DEP_FILE_ICONS` for the selected target.
+Use a name that starts with an uppercase ASCII letter. The other characters can be uppercase ASCII letters, digits and underscores.
+Directory inputs include nested files and names that start with a dot.
+An invalid declaration gives `SR1003`. Two active dependencies that supply the same name give `SR4003`.
+If the file is missing or outside the package, `SR5009` identifies the input. Correct the name or the selected package.
+Cargo does not set these variables. Check the [export](export.md) before you depend on them.
+
 ### Shell variables
 
 Subrosa reads no variable of Cargo or rustup. A build script and a compile get host variables such as `HOME` and `PATH`, the root `[env]`, and each shell variable that their code asks for by name.

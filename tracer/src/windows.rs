@@ -3328,11 +3328,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
         let programs = &state().programs;
         let mut skip = state().skip.event();
         if record::OWN.load(Relaxed)
-            && program
-                .as_bytes()
-                .rsplit(|&b| b == b'/')
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case(b"cl.exe"))
+            && compiler_dir(program.as_bytes()).is_some()
             && let Some(at) = programs.as_bytes().windows(2).position(|pair| pair == b"\n\n")
         {
             skip = &programs.event()[at + 2..];
@@ -3379,6 +3375,13 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
     }
 }
 
+/// The directory of the Microsoft compiler, including its last slash. A bare program name has an empty directory.
+fn compiler_dir(program: &[u8]) -> Option<&[u8]> {
+    let at = program.iter().rposition(|&b| b == b'/').map_or(0, |at| at + 1);
+    let (dir, name) = program.split_at(at);
+    name.eq_ignore_ascii_case(b"cl.exe").then_some(dir)
+}
+
 /// Send a direct MSVC object compile to the running Subrosa executable. Keep the original command line intact.
 /// A missing application path, a long command or an unrecognized invocation keeps the ordinary launch.
 fn compile(app: &[u16], line: &[u16], command: &[u8]) -> Option<(Heap<u16>, Heap<u16>)> {
@@ -3389,9 +3392,11 @@ fn compile(app: &[u16], line: &[u16], command: &[u8]) -> Option<(Heap<u16>, Heap
     if !path(&mut program, app) || program.as_bytes().get(1..3) != Some(b":/") {
         return None;
     }
-    let name = program.as_bytes().rsplit(|&b| b == b'/').next()?;
-    let words = || command.split(u8::is_ascii_whitespace);
-    if !name.eq_ignore_ascii_case(b"cl.exe") || !words().any(|word| matches!(word, b"/c" | b"-c")) {
+    compiler_dir(program.as_bytes())?;
+    if !command
+        .split(u8::is_ascii_whitespace)
+        .any(|word| matches!(word, b"/c" | b"-c"))
+    {
         return None;
     }
     let sr = core::str::from_utf8(state().own.as_bytes()).ok()?;

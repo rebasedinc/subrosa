@@ -2174,22 +2174,21 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         fs::write(path, text).unwrap();
     }
     let ws = fs::canonicalize(dir.join("ws")).unwrap();
-    let run = |program: &str, args: &[&str], cwd: &str, report: bool| {
+    let sr = crate::support::executable();
+    let tagged = crate::support::as_cargo();
+    let run = |program: &str, args: &[&str], cwd: &str| {
         let mut command = Command::new(program);
-        // subrosa as `$CARGO` (a report) answers from the facts of the report, and parses only the arguments of Cargo.
-        if program == crate::support::executable() && !report {
+        if program == sr {
             for (key, value) in pinned::keys(pinned::channel(), pinned::sysroot()) {
                 command.args(["--set", &format!("{key}={value}")]);
             }
         }
         command.args(args).current_dir(ws.join(cwd));
         host(&mut command);
-        if report {
+        if program == tagged {
             command.env("SUBROSA_CARGO_REPORT", dir.join("op/0.cargo"));
-        }
-        // Cargo reads the configuration of the home of the host, and runs no wrapper of rustc that it names
-        // ([`cargo::selected`]).
-        if program != crate::support::executable() {
+        } else if program != sr {
+            // Ignore wrappers from the home of the host ([`cargo::selected`]).
             command.env("RUSTC_WRAPPER", "");
         }
         let output = command.output().unwrap();
@@ -2202,14 +2201,12 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         );
         text(output.stdout)
     };
-    let sr = crate::support::executable();
     let store = format!("store={}", dir.join("store").display());
-    run(sr, &["--set", &store, "import"], "", false);
+    run(sr, &["--set", &store, "import"], "");
     let facts = run(
         sr,
         &["--set", &store, "query", "--view", "resolved", "--format", "json"],
         "",
-        false,
     );
     fs::create_dir_all(dir.join("op")).unwrap();
     fs::write(dir.join("op/facts"), &facts).unwrap();
@@ -2260,10 +2257,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         ),
         (&["locate-project", "--workspace", "--message-format", "plain"], "util"),
     ] {
-        let (sr, cargo) = (
-            run(sr, args, cwd, true),
-            without(&run(&cargo::path(), args, cwd, false)),
-        );
+        let (sr, cargo) = (run(&tagged, args, cwd), without(&run(&cargo::path(), args, cwd)));
         let at = (sr.bytes().zip(cargo.bytes())).position(|(a, b)| a != b);
         let near = |text: &str| {
             text.get(at.unwrap_or(0).saturating_sub(100)..)
@@ -2280,9 +2274,9 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     }
     // A version query outside the project uses only the toolchain. An unreadable package record cannot change it.
     fs::write(dir.join("op/facts"), format!("{facts}unreadable package record\n")).unwrap();
-    let version = run(sr, &["--version"], "..", true);
+    let version = run(&tagged, &["--version"], "..");
     fs::write(dir.join("op/facts"), facts).unwrap();
-    let cargo = run(&cargo::path(), &["--version"], "", false);
+    let cargo = run(&cargo::path(), &["--version"], "");
     assert!(
         cargo.starts_with(&format!("{} (", version.trim_end())),
         "{version}{cargo}"
@@ -2308,7 +2302,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         ),
         (&["metadata", "--format-version=1", "--no-deps"], "fuzz/src"),
     ] {
-        let [ours, theirs] = [sr, &cargo::path()].map(|program| {
+        let [ours, theirs] = [&tagged, &cargo::path()].map(|program| {
             let mut command = Command::new(program);
             command.args(args).current_dir(ws.join(cwd));
             host(&mut command);
@@ -2338,7 +2332,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     );
 
     // Cargo lowers the files that subrosa serves to the same packages, and takes the lock that subrosa serves as it is.
-    run(sr, &["--set", &store, "build"], "", false);
+    run(sr, &["--set", &store, "build"], "");
     copy(&ws, &dir.join("ws-served"));
     // The manifest that subrosa serves to `app`: each crate is one target, with no discovery. A target writes `edition`,
     // `crate-type`, `test`, `doctest`, `doc`, and `harness` only where the default of Cargo differs, and each path is the
@@ -2368,10 +2362,10 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         &["metadata", "--format-version", "1", "--all-features", "--offline"],
     ] {
         // `--locked`: Cargo fails when the lock that subrosa served needs a change.
-        let ours = run(&cargo::path(), &[args, &["--locked"]].concat(), "../ws-served", false);
+        let ours = run(&cargo::path(), &[args, &["--locked"]].concat(), "../ws-served");
         assert_eq!(
             ours.replace("ws-served", "ws"),
-            run(&cargo::path(), args, "", false),
+            run(&cargo::path(), args, ""),
             "{args:?}"
         );
     }

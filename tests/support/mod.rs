@@ -100,6 +100,12 @@ pub(crate) fn executable() -> &'static str {
     &PROGRAM
 }
 
+/// The name that a build script gets in `CARGO`. Keep the two dot components in the command.
+pub(crate) fn as_cargo() -> String {
+    let (dir, name) = executable().rsplit_once(std::path::is_separator).unwrap();
+    format!("{dir}{sep}.{sep}.{sep}{name}", sep = std::path::MAIN_SEPARATOR)
+}
+
 /// `sr` in `dir`, with no variable but the admission root of the test ([`scratch::admission`]).
 pub(super) fn sr(dir: impl AsRef<std::path::Path>) -> std::process::Command {
     let mut command = std::process::Command::new(executable());

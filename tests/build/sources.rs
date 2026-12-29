@@ -1849,7 +1849,7 @@ fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
     fs::create_dir_all(scratch.0.join("op")).unwrap();
     fs::write(scratch.0.join("op/facts"), &facts).unwrap();
     let ask_in = |dir: &Path, args: &[&str]| {
-        let mut command = Command::new(crate::support::executable());
+        let mut command = Command::new(crate::support::as_cargo());
         command.args(args).current_dir(dir);
         let output = command
             .env("SUBROSA_CARGO_REPORT", scratch.0.join("op/0.cargo"))

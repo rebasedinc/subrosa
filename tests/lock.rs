@@ -5895,7 +5895,7 @@ fn the_resolved_view_gives_each_record_of_the_lock() {
     // subrosa as `$CARGO` answers from these records. A dependency of crates.io names the index of crates.io as its source,
     // and has no `path` key, as Cargo gives it.
     scratch.write("op/facts", &view);
-    let metadata = Command::new(crate::support::executable())
+    let metadata = Command::new(crate::support::as_cargo())
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .current_dir(root)
         .env("SUBROSA_CARGO_REPORT", scratch.0.join("op/0.cargo"))

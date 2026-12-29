@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use crate::support::{cargo, git, origin, pinned, reaped, scratch};
+use crate::support::{cargo, git, origin, pinned, reaped, scratch, unwaited};
 #[path = "support/refusing.rs"]
 mod refusing;
 use refusing::REFUSING;
@@ -6141,7 +6141,7 @@ fn a_checksum_log_proves_each_new_version_and_holds_back_a_weaker_publisher() {
          [[policy.allow.publisher]]\npackage = \"beta\"\nreason = \"the token publish is known\"\n",
     );
     // Offline, `beta 0.3.1` needs a proof that the store does not hold.
-    let unproven = text(&fresh(&["lock", "--offline"]).stderr);
+    let unproven = unwaited(&text(&fresh(&["lock", "--offline"]).stderr));
     let first = format!(
         "error[SR7007]: the store holds no proof from the checksum log `{url}/log` of each version below, and subrosa runs \
          offline\n  = note: `beta 0.3.1` enters the lock\n"
@@ -6195,7 +6195,7 @@ fn a_checksum_log_proves_each_new_version_and_holds_back_a_weaker_publisher() {
     }
     scratch.forget();
     let rewritten = scratch.sr(&url, &["--set", &set, "update", "beta"]);
-    let stderr = text(&rewritten.stderr);
+    let stderr = unwaited(&text(&rewritten.stderr));
     let forked = format!(
         "error[SR7006]: the checksum log at `{url}/log` forked: its tree of 6 entries does not hold its tree of 6 entries\n"
     );
@@ -6312,7 +6312,7 @@ fn a_checksum_log_refuses_an_unlogged_version_a_moved_repository_a_changed_check
     let locked = fs::read(scratch.0.join("project/subrosa.lock")).unwrap();
     origin::taken(&requests);
     let mirrored = run(&["fetch", "--set", &mirror, "--set", &log]);
-    let stderr = text(&mirrored.stderr);
+    let stderr = unwaited(&text(&mirrored.stderr));
     let refused = "error[SR6017]: the checksum of version 0.3.1 differs between the index and the checksum log";
     assert!(stderr.starts_with(refused), "{stderr}");
     assert!(stderr.contains(&format!("gives sha256 {altered}")), "{stderr}");
@@ -6385,7 +6385,7 @@ fn a_checksum_log_refuses_an_unlogged_version_a_moved_repository_a_changed_check
         }
         fs::remove_dir_all(scratch.0.join("store/state")).unwrap();
         let refused = scratch.sr(&url, &["--set", &set, "lock"]);
-        let stderr = text(&refused.stderr);
+        let stderr = unwaited(&text(&refused.stderr));
         assert_eq!(
             (refused.status.code(), stderr.lines().next()),
             (Some(1), Some(error.as_str())),

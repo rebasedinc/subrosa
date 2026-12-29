@@ -3337,7 +3337,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
         {
             skip = &programs.event()[at + 2..];
         }
-        let settings = [
+        let settings: [&[u8]; inject::FIELDS] = [
             state().prefix.event(),
             skip,
             state().source.event(),

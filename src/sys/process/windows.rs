@@ -885,8 +885,16 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         };
         value.ok_or_else(|| io::Error::other("the tracer settings are not UTF-8"))
     };
-    let mut settings = Vec::new();
-    for field in [
+    let encode = |fields: [&[u8]; inject::FIELDS]| {
+        let size = fields.iter().map(|field| field.len() + 1).sum();
+        let mut settings = Vec::with_capacity(size);
+        for field in fields {
+            settings.extend_from_slice(field);
+            settings.push(0);
+        }
+        settings
+    };
+    Ok(encode([
         text("SUBROSA_TRACE", true)?.as_bytes(),
         text("SUBROSA_TRACE_SKIP", true)?.as_bytes(),
         text("SUBROSA_TRACE_SOURCE", false)?.as_bytes(),
@@ -898,11 +906,7 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         text("SUBROSA_TRACE_LACKED", false)?.as_bytes(),
         text("SUBROSA_TRACE_VERSION", true)?.as_bytes(),
         text("SUBROSA_TRACE_PROGRAMS", false)?.as_bytes(),
-    ] {
-        settings.extend_from_slice(field);
-        settings.push(0);
-    }
-    Ok(settings)
+    ]))
 }
 
 /// Loads the tracer into this process when a traced process started subrosa. That process wrote the start of

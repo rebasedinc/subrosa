@@ -41,7 +41,7 @@ fn parses(input: &[u8]) -> bool {
 /// the vendored suite. Catches a grammar error and an incomplete vendored copy.
 #[test]
 fn json_test_suite() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/json/JSONTestSuite");
+    let dir = Path::new("tests/fixtures/json/JSONTestSuite");
     let mut failures = Vec::new();
     let mut counts = [0usize; 3];
     for entry in fs::read_dir(&dir).expect("the vendored suite exists") {

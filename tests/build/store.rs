@@ -2140,7 +2140,7 @@ fn a_renamed_sr_starts_itself_again() {
     let counted = scratch.sr(&["store", "gc", "--set", "store-size=1000TiB"]);
     assert_eq!(counted.status.code(), Some(0));
     let renamed = scratch.0.join(format!("sr-0.1.0{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_sr"), &renamed).unwrap();
+    fs::copy(crate::support::executable(), &renamed).unwrap();
     let trace = scratch.0.with_extension("trace.json");
     let sr = scratch.command(&["--trace", trace.to_str().unwrap(), "build", "--set", "store-size=0"]);
     let mut command = Command::new(&renamed);
@@ -2693,7 +2693,7 @@ fn cleanup_keeps_a_target_in_use_by_another_store() {
         "util/src/lib.rs",
         r#"#[test]
 fn running_executable_stays_present() {
-    let control = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let control = crate::support::scratch::root().parent().unwrap().parent().unwrap();
     let exe = std::env::current_exe().unwrap();
     std::fs::write(control.join("ready"), []).unwrap();
     let start = std::time::Instant::now();

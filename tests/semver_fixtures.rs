@@ -13,9 +13,7 @@ mod probes;
 use probes::{checksum, probes};
 
 fn fixture(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/semver")
-        .join(name);
+    let path = Path::new("tests/fixtures/semver").join(name);
     fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 

@@ -116,7 +116,7 @@ fn other_build(scratch: &Scratch, hours: u64) -> PathBuf {
     let other = scratch
         .0
         .with_file_name(format!("sr-other-{hours}{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_sr"), &other).unwrap();
+    fs::copy(crate::support::executable(), &other).unwrap();
     let older = std::time::SystemTime::now() - std::time::Duration::from_secs(3600 * hours);
     (fs::File::options().write(true).open(&other).unwrap())
         .set_modified(older)
@@ -891,7 +891,7 @@ fn main() {
     let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     // The output of a run with the token `token` and the argument `arg`, and the clock and entropy flags of its record.
     let run = |token: &str, arg: &str| {
-        let ran = Command::new(env!("CARGO_BIN_EXE_sr"))
+        let ran = Command::new(crate::support::executable())
             .arg("--sr-supervise")
             .arg(records.join(""))
             .arg(token)
@@ -1236,7 +1236,7 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
         "the test runs as a user that is not root"
     );
     let dir = fs::canonicalize(&calls).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_sr"))
+    let output = Command::new(crate::support::executable())
         .arg("--sr-supervise")
         .arg(dir.join("record."))
         .arg("calls")
@@ -1293,7 +1293,7 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     assert_eq!(flags, Some((false, true)));
     // Leftover processes retain syscall service after subrosa exits. Includes program-group kills and arriving signals.
     // Then no process of subrosa holds the output of the program.
-    let mut orphan = Command::new(env!("CARGO_BIN_EXE_sr"))
+    let mut orphan = Command::new(crate::support::executable())
         .arg("--sr-supervise")
         .arg(dir.join("record."))
         .arg("orphan")
@@ -1336,7 +1336,7 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     }
     assert_eq!(events("orphan"), ["Rdir/leaf", "m10=ok dir/leaf", "Z"]);
     // subrosa reaps the server when the record ends, so the CPU time of the program counts for the parent of subrosa.
-    let mut busy = Command::new(env!("CARGO_BIN_EXE_sr"))
+    let mut busy = Command::new(crate::support::executable())
         .arg("--sr-supervise")
         .arg(dir.join("record."))
         .arg("busy")
@@ -1363,7 +1363,7 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     assert!(ticks >= 25, "{ticks}");
     assert_eq!(busy.wait().unwrap().code(), Some(0));
     // A signal for subrosa reaches the program, and subrosa ends as the program ends, after the end of its record.
-    let mut waiting = Command::new(env!("CARGO_BIN_EXE_sr"))
+    let mut waiting = Command::new(crate::support::executable())
         .arg("--sr-supervise")
         .arg(dir.join("record."))
         .arg("wait")
@@ -1402,7 +1402,7 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     let ptrace = effective & 1 << 19 != 0;
     for call in ["open", "list"] {
         let id = format!("undumpable-{call}");
-        let output = Command::new(env!("CARGO_BIN_EXE_sr"))
+        let output = Command::new(crate::support::executable())
             .arg("--sr-supervise")
             .arg(dir.join("record."))
             .arg(&id)

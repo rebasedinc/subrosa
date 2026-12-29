@@ -831,7 +831,7 @@ fn a_copy_of_a_workspace_keeps_the_holes_of_a_sparse_file() {
 /// place.
 #[test]
 fn refreshing_a_private_copy_restores_a_timestamp_preserving_edit() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan/app/src");
+    let source = crate::scratch::root().join("tests/fixtures/plan/app/src");
     let copy = crate::scratch::Scratch::new("copy-source-bytes").unwrap();
     let file = copy.join("main.rs");
     fs::copy(source.join("main.rs"), &file).unwrap();

@@ -1,7 +1,7 @@
 //! End-to-end `sr build --plan`, `sr check --plan`, and `sr why feature` on a copy of `tests/fixtures/plan`. Machine
 //! values print as `<host>`, `<id>`, `<key>`, and `#package` for the hex of a unit ID.
 
-use std::{fs, path::Path, process::Output};
+use std::{fs, process::Output};
 
 use crate::support::{cargo, pinned, scratch, unwaited};
 
@@ -89,7 +89,7 @@ struct Scratch(scratch::Scratch);
 impl Scratch {
     fn new(name: &str) -> Self {
         let dir = scratch::Scratch::new(name).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan");
+        let fixture = crate::support::scratch::root().join("tests/fixtures/plan");
         for path in [
             "subrosa.toml",
             "app/subrosa.toml",

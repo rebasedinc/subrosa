@@ -171,12 +171,7 @@ const WITNESS: &str = "witness.example+749679f8+AYE5dw6ofRdfVqNUZsNMfszLjYqRtO43
 
 /// The file `path` of `tests/fixtures/log`.
 fn logged(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/log")
-            .join(path),
-    )
-    .unwrap()
+    fs::read(crate::scratch::root().join("tests/fixtures/log").join(path)).unwrap()
 }
 
 /// The leaf `leaf` of `tests/fixtures/log/<log>.entries`, with the line of its entry.

@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use super::Facts;
 use crate::format::{
@@ -14,7 +14,7 @@ use crate::format::{
 /// fixtures cfg` (`tests/fixtures/cfg/SOURCE.md`), and the identifier rule of the Rust reference.
 #[test]
 fn conditions_hold_where_cargo_applies_them() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cfg");
+    let dir = crate::scratch::root().join("tests/fixtures/cfg");
     let read = |name: &str| fs::read(dir.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
     let mut targets = Vec::new();
     for entry in fs::read_dir(&dir).unwrap() {

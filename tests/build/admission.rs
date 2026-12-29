@@ -1017,7 +1017,7 @@ fn hold(ready: &str, release: &str) {
         args.extend(["--set".to_owned(), format!("{key}={value}")]);
     }
     args.push("check".to_owned());
-    let sr = env!("CARGO_BIN_EXE_sr");
+    let sr = crate::support::executable();
     let pidfile = outer.0.join("store/nested-pid");
     let dir = &inner.0;
     outer.write(

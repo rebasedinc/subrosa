@@ -186,7 +186,7 @@ fn capabilities_follow_the_release_the_commit_date_and_the_components() {
 /// `rust-std` archive.
 #[test]
 fn the_archives_of_a_component_come_from_its_target_in_the_manifest() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/channel/channel-rust-1.99.1.toml");
+    let path = crate::scratch::root().join("tests/fixtures/channel/channel-rust-1.99.1.toml");
     let text = std::fs::read_to_string(path).unwrap();
     let document = toml::parse(text.as_bytes()).unwrap();
     let dist = "https://static.rust-lang.org/dist/2026-10-15";

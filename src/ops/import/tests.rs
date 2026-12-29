@@ -2032,7 +2032,7 @@ fn the_import_gives_each_item_its_disposition() {
         (lines, files["subrosa.toml"].clone())
     };
     let (plain, _) = import("", "");
-    let fixture = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cargo/table.txt")).unwrap();
+    let fixture = fs::read_to_string(crate::scratch::root().join("tests/fixtures/cargo/table.txt")).unwrap();
     let mut wrong = Vec::new();
     for line in fixture
         .lines()
@@ -2492,7 +2492,7 @@ fn a_patch_of_the_configuration_names_the_package_that_cargo_builds() {
         fs::create_dir_all(root.join(dir).join("src")).unwrap();
         fs::write(root.join(dir).join("src/lib.rs"), "").unwrap();
     }
-    let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/registry");
+    let index = crate::scratch::root().join("tests/fixtures/registry");
     let set =
         [("index", index.display().to_string()), ("dist", String::new())].map(|(key, value)| (key.to_owned(), value));
     let imported = Runtime::new()

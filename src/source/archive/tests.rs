@@ -224,8 +224,7 @@ fn a_view_from_the_last_view_holds_the_files_of_its_facts() {
 #[test]
 fn an_archive_unpacks_into_its_tree() {
     let store = store("unpack");
-    let archive =
-        fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
+    let archive = fs::read(crate::scratch::root().join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
     let tree = unpack(&store, ("cfg-if", "1.0.4"), checksum(CFG_IF), &archive, 1000).unwrap();
     let name = "cfg-if-1.0.4-9330f8b2ff13f34540b44e946ef35111";
     assert_eq!(tree, store.join("src-v1").join(name));
@@ -405,8 +404,7 @@ fn a_link_reads_as_its_target_and_the_digest_holds_the_link() {
 #[test]
 fn a_broken_archive_publishes_nothing() {
     let store = store("refuse");
-    let crate_file =
-        fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
+    let crate_file = fs::read(crate::scratch::root().join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
     let other = checksum(&"0".repeat(64));
     let cfg_if = ("cfg-if", "1.0.4");
     match unpack(&store, cfg_if, other, &crate_file, 4096) {
@@ -629,8 +627,7 @@ fn an_archive_downloads_once_for_each_store() {
         rt::Runtime,
     };
     let (first, second) = (store("acquire"), store("coalesce"));
-    let archive =
-        fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
+    let archive = fs::read(crate::scratch::root().join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
     let a: Vec<u8> = (0..520 * 1024).map(|at: u32| (at % 251) as u8).collect();
     let b = vec![b'b'; 5000];
     let large = gzip(&tar(&[("big-1.0.0/a", b'0', &a, ""), ("big-1.0.0/b", b'0', &b, "")]));

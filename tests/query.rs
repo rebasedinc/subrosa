@@ -12,7 +12,7 @@ use crate::support::scratch;
 use crate::support::{origin, reaped, terminal, unwaited};
 
 fn fixture() -> PathBuf {
-    std::path::absolute(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/query")).unwrap()
+    std::path::absolute(crate::support::scratch::root().join("tests/fixtures/query")).unwrap()
 }
 
 /// Contract: the contexts view gives exact policy requests without dependency resolution or a compiler.
@@ -612,7 +612,7 @@ fn an_empty_state_keeps_no_state() {
 fn each_build_of_sr_keeps_its_own_state() {
     let scratch = Scratch::new("builds");
     let other = scratch.0.join(format!("sr{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_sr"), &other).unwrap();
+    fs::copy(crate::support::executable(), &other).unwrap();
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     (fs::File::options().write(true).open(&other).unwrap())
         .set_modified(later)
@@ -636,12 +636,12 @@ fn each_build_of_sr_keeps_its_own_state() {
             .unwrap()
             .to_owned()
     };
-    run(Path::new(env!("CARGO_BIN_EXE_sr")));
+    run(Path::new(crate::support::executable()));
     let state = state_file(&store).display().to_string().replace('\\', "\\\\");
     let first = run(&other);
     assert!(first.starts_with(r#"{"type":"run","state":"fresh","#), "{first}");
     let loaded = format!(r#"{{"type":"run","state":"loaded {state}","recomputed":[],"#);
-    let again = run(Path::new(env!("CARGO_BIN_EXE_sr")));
+    let again = run(Path::new(crate::support::executable()));
     assert!(again.starts_with(&loaded), "{again}");
 }
 
@@ -792,7 +792,7 @@ fn a_trace_that_cannot_be_written_warns_and_keeps_the_answer() {
             .args([
                 "-c",
                 "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\"",
-                env!("CARGO_BIN_EXE_sr"),
+                crate::support::executable(),
                 "--trace",
             ])
             .args([trace.as_os_str(), "query".as_ref()])
@@ -850,7 +850,7 @@ fn a_variable_that_is_not_utf8_fails_only_when_sr_reads_it() {
 #[cfg(unix)]
 fn manifest(xz: bool) -> String {
     use std::fmt::Write as _;
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
     let archive = |file: &str, key: &str| {
         let bytes = fs::read(fixtures.join(file)).unwrap();
         let hash = subrosa::digest::Sha256::of(&bytes).hex();
@@ -926,7 +926,7 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     let dist = |manifest: String| {
         let digest = subrosa::digest::Sha256::of(manifest.as_bytes()).hex();
         let digest = format!("{}  channel-rust-1.99.1.toml\n", digest.digits(64));
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+        let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
         let hold = Arc::clone(&hold);
         origin::origin(move |asked| match asked.path.rsplit_once('/') {
             Some((_, "channel-rust-1.99.1.toml")) => (200, Vec::new(), manifest.clone().into_bytes()),
@@ -1209,7 +1209,7 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     assert!(rest.starts_with(fields), "{rest}");
     // The identity of an installed toolchain: the host and the commit that `rustc -vV` gives, and the `hash` of
     // `rustc`.
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
     let hash = subrosa::digest::Sha256::of(&fs::read(fixtures.join("rustc.tar.gz")).unwrap());
     let mut expected = subrosa::digest::Encoder::new(subrosa::digest::Domain::Toolchain);
     expected.str("x86_64-unknown-test");
@@ -1256,7 +1256,7 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
         "{stderr}"
     );
     // A dist whose `rust-std` of the host is another archive gives each unit another ID.
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
     let sha = |file: &str| subrosa::digest::Sha256::of(&fs::read(fixtures.join(file)).unwrap()).hex();
     let [a, b] = ["rust-std-a.tar.gz", "rust-std-b.tar.gz"].map(sha);
     let other = (manifest(false).replace("rust-std-a.tar.gz", "rust-std-b.tar.gz")).replace(a.digits(64), b.digits(64));
@@ -1390,7 +1390,7 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     let digest = subrosa::digest::Sha256::of(manifest.as_bytes()).hex();
     let digest = digest.digits(64).to_owned();
     let listing = format!("{digest}  channel-rust-1.99.1.toml\n");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
     // The dist also serves `stable`, which a later step moves to a newer release.
     let newer = (manifest.replace("1.99.1 (58cf8f9c3", "1.100.0 (012345678")).replace(
         "58cf8f9c35b355199727627d07ae34a4e2846d67",
@@ -1617,7 +1617,7 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
 #[test]
 fn a_sweep_removes_a_toolchain_that_no_lock_pins() {
     let scratch = Scratch::new("toolgc");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
     let sha = |file: &str| {
         let bytes = fs::read(fixtures.join(file)).unwrap();
         subrosa::digest::Sha256::of(&bytes).hex().digits(64).to_owned()
@@ -1798,7 +1798,7 @@ fn a_build_downloads_its_trees_while_its_toolchain_installs() {
     let manifest = manifest(true);
     let digest = subrosa::digest::Sha256::of(manifest.as_bytes()).hex();
     let digest = format!("{}  channel-rust-1.99.1.toml\n", digest.digits(64));
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/toolchain");
     let packages = [
         ("/pl/ai/plain", "plain", package(&scratch.0, "plain", &["deep"])),
         ("/de/ep/deep", "deep", package(&scratch.0, "deep", &[])),
@@ -1973,7 +1973,7 @@ fn an_extension_runs_in_place_of_sr() {
         .collect();
     assert_eq!(lines[..7], args);
     let path = |path: &str| fs::canonicalize(path).unwrap();
-    assert_eq!(path(lines[7]), path(env!("CARGO_BIN_EXE_sr")));
+    assert_eq!(path(lines[7]), path(crate::support::executable()));
     assert_eq!(lines[8..], [fixture().display().to_string()]);
     assert!(!trace.exists(), "subrosa read `--trace` after the name");
 
@@ -2016,7 +2016,7 @@ fn rust_installations_keep_the_project_lock_on_failure() {
     let store = scratch.0.join("store");
     fs::create_dir_all(&dated).unwrap();
     fs::create_dir_all(&root).unwrap();
-    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    let files = crate::support::scratch::root().join("tests/fixtures/toolchain");
     for name in ["rustc", "rust-std-a", "rust-src"] {
         let file = format!("{name}.tar.gz");
         fs::copy(files.join(&file), dated.join(file)).unwrap();

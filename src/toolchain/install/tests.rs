@@ -59,9 +59,7 @@ fn rustup(components: &[(&str, &str)]) -> Vec<(String, bool, String)> {
 }
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/toolchain")
-        .join(name)
+    crate::scratch::root().join("tests/fixtures/toolchain").join(name)
 }
 
 /// A scratch directory, removed on drop. A store holds read-only files, which Windows removes only once writable.

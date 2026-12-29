@@ -728,7 +728,7 @@ impl crate::engine::Query for Directory {
     type Value = Option<crate::sys::fs::Entries>;
 
     async fn compute(cx: &mut crate::engine::Cx<'_>, _: &u32) -> Result<Self::Value, crate::engine::Failure> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/semver");
+        let path = crate::scratch::root().join("tests/fixtures/semver");
         <crate::engine::inputs::DirEntries as crate::engine::Query>::compute(cx, &path).await
     }
 }

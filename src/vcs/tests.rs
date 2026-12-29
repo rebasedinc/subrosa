@@ -736,7 +736,7 @@ fn a_batch_gives_the_same_entries_in_any_cut() {
 /// --file <case> --null --list` of git 2.56.0 (`tests/fixtures/gitmodules/make.py`).
 #[test]
 fn gitmodules_read_as_git_reads_them() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gitmodules");
+    let dir = crate::scratch::root().join("tests/fixtures/gitmodules");
     let mut cases = 0;
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();

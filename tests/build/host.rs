@@ -45,7 +45,7 @@ fn the_msvc_entry_keeps_native_response_arguments() {
     let packed = out.join(".sr-link.rsp");
     let linker = Path::new(pinned::sysroot()).join("lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe");
     let invoke = |json: bool, path: &Path| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut command = Command::new(crate::support::executable());
         command
             .current_dir(&project)
             .env_clear()

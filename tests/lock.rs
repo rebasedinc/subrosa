@@ -24,7 +24,7 @@ impl Scratch {
             "project/subrosa.toml",
             &format!("[package]\nname = \"app\"\n\n[deps]\n{deps}"),
         );
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/registry");
+        let fixture = crate::support::scratch::root().join("tests/fixtures/registry");
         for file in ["config.json", "al/ph/alpha", "be/ta/beta", "ga/mm/gamma"] {
             scratch.write(
                 &format!("registry/{file}"),
@@ -2455,7 +2455,7 @@ fn an_update_moves_the_nightly_record_of_its_input() {
     let scratch = Scratch::new("nightly", "");
     let next = format!(
         "dist={}",
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        crate::support::scratch::root()
             .join("tests/fixtures/dist-next")
             .display()
     );
@@ -2522,9 +2522,7 @@ fn a_lock_records_the_build_toolchain_from_the_dist() {
     let scratch = Scratch::new("toolchain", "");
     let dist = format!(
         "dist={}",
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/dist")
-            .display()
+        crate::support::scratch::root().join("tests/fixtures/dist").display()
     );
     let stable = toolchain_locked(
         "channel = \"stable\"\nrelease = \"1.99.1\"\ndate = \"2026-10-15\"\n\
@@ -2546,7 +2544,7 @@ fn a_lock_records_the_build_toolchain_from_the_dist() {
     // A newer stable release: `sr lock` keeps the locked one, and `sr update` moves to it.
     let next = format!(
         "dist={}",
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        crate::support::scratch::root()
             .join("tests/fixtures/dist-next")
             .display()
     );
@@ -2706,7 +2704,7 @@ fn a_lock_records_the_build_toolchain_from_the_dist() {
 #[test]
 fn the_lock_of_a_domain_records_its_compiler() {
     let scratch = Scratch::new("domain-toolchain", "");
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist-next");
+    let dist = crate::support::scratch::root().join("tests/fixtures/dist-next");
     let sr = |args: &[&str]| {
         let output = scratch.sr(
             "registry",
@@ -2775,7 +2773,7 @@ fn the_lock_of_a_domain_records_its_compiler() {
 #[test]
 fn a_lock_records_the_build_toolchain_from_a_dist_at_a_url() {
     let scratch = Scratch::new("toolchain-url", "");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist");
+    let fixtures = crate::support::scratch::root().join("tests/fixtures/dist");
     let manifest = fs::read(fixtures.join("channel-rust-stable.toml")).unwrap();
     let served = scratch.0.join("served");
     fs::create_dir_all(served.join("dist")).unwrap();
@@ -5341,9 +5339,7 @@ fn the_msrv_solution_proves_rust_version_beside_default() {
     scratch.write("registry/al/ph/alpha", &(scratch.read("registry/al/ph/alpha") + &newer));
     let dist = format!(
         "dist={}",
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/dist")
-            .display()
+        crate::support::scratch::root().join("tests/fixtures/dist").display()
     );
     scratch.forget();
     fs::remove_file(scratch.0.join("project/subrosa.lock")).unwrap();
@@ -5358,7 +5354,7 @@ fn the_msrv_solution_proves_rust_version_beside_default() {
     // `sr update` moves the build toolchain to 1.100.0, and the new release bounds `default`: `alpha` moves to 1.2.0.
     let next = format!(
         "dist={}",
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        crate::support::scratch::root()
             .join("tests/fixtures/dist-next")
             .display()
     );
@@ -5899,7 +5895,7 @@ fn the_resolved_view_gives_each_record_of_the_lock() {
     // subrosa as `$CARGO` answers from these records. A dependency of crates.io names the index of crates.io as its source,
     // and has no `path` key, as Cargo gives it.
     scratch.write("op/facts", &view);
-    let metadata = Command::new(env!("CARGO_BIN_EXE_sr"))
+    let metadata = Command::new(crate::support::executable())
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .current_dir(root)
         .env("SUBROSA_CARGO_REPORT", scratch.0.join("op/0.cargo"))
@@ -6022,9 +6018,7 @@ fn a_new_lock_entry_requires_the_configured_witnesses() {
 /// Local sparse fixture-registry origin with `tests/fixtures/log` log at `<origin>/log`. Gives origin URL, machine
 /// `registries.crates-io.log` setting, and request log.
 fn logged(scratch: &Scratch, log: &str) -> (String, String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/log")
-        .join(log);
+    let fixture = crate::support::scratch::root().join("tests/fixtures/log").join(log);
     for file in ["checkpoint", "al/ph/alpha", "be/ta/beta", "ga/mm/gamma"] {
         scratch.write(
             &format!("registry/log/{file}"),
@@ -6189,7 +6183,7 @@ fn a_checksum_log_proves_each_new_version_and_holds_back_a_weaker_publisher() {
     // The log now gives `0.3.0` the publisher of another repository: another history of 6 entries, a fork. The trusted
     // publish of the lock bounds only higher versions, so `0.3.0` enters, and its proof finds the fork.
     let locked = scratch.read("project/subrosa.lock");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/log/repub");
+    let fixture = crate::support::scratch::root().join("tests/fixtures/log/repub");
     for file in [
         "checkpoint",
         "al/ph/alpha",

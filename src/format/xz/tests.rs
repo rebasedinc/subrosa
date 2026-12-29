@@ -1,4 +1,4 @@
-use std::{fs, ops::ControlFlow, path::PathBuf};
+use std::{fs, ops::ControlFlow};
 
 use rscodec::xz::ErrorKind;
 
@@ -6,9 +6,7 @@ use super::Reader;
 use crate::digest::{Crc32, Sha256};
 
 fn fixture(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/xz")
-        .join(name);
+    let path = crate::scratch::root().join("tests/fixtures/xz").join(name);
     fs::read(path).unwrap()
 }
 

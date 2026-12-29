@@ -152,7 +152,7 @@ fn same(ours: &Tree, expected: &Tree) -> bool {
 /// grammar or decoding error and an incomplete vendored copy.
 #[test]
 fn toml_test_suite() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toml/toml-test");
+    let root = Path::new("tests/fixtures/toml/toml-test");
     let list = fs::read_to_string(root.join("files-toml-1.1.0")).expect("the vendored file list");
     let mut failures = Vec::new();
     let (mut valid, mut invalid) = (0, 0);

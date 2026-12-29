@@ -101,7 +101,7 @@ fn a_short_revision_is_hex_digits_that_are_no_full_revision() {
 #[test]
 fn the_cargo_table_names_each_item_of_the_pinned_cargo() {
     use super::table::{CARGO, Disposition, Item};
-    let fixture = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cargo/table.txt")).unwrap();
+    let fixture = fs::read_to_string(crate::scratch::root().join("tests/fixtures/cargo/table.txt")).unwrap();
     // A flag names its command and itself, and each other item is one word.
     let mut expected: Vec<String> = (fixture.lines())
         .filter(|line| !line.starts_with('#'))

@@ -4,9 +4,7 @@ use super::{Error, Reader, Writer, compress};
 use crate::digest::{Sha256, Sink};
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
+    crate::scratch::root().join("tests/fixtures").join(name)
 }
 
 /// The bytes that `input` inflates to, read in pieces of `size`, and the outcome.

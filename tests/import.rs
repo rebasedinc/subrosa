@@ -1333,7 +1333,7 @@ fn an_import_check_builds_a_copy_of_an_absolute_path_dependency() {
 }
 
 fn check(root: &Path, store: &Path, [mode, format]: [&str; 2], keys: &[&str]) -> (Option<i32>, String, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = Command::new(crate::support::executable());
     command.args(["--set", &format!("store={}", store.display())]);
     for key in keys {
         command.args(["--set", key]);
@@ -1817,7 +1817,7 @@ fn a_binary_with_the_name_of_its_registry_dependency_builds_with_that_dependency
 /// Keep the relative paths of the approved external packages and the Cargo manifests they inherit from.
 fn export_checkout(dir: &Path) -> std::path::PathBuf {
     use subrosa::format::toml;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
+    let root = crate::support::scratch::root().canonicalize().unwrap();
     let bytes = fs::read(root.join("subrosa.toml")).unwrap();
     let manifest = toml::parse(&bytes).unwrap();
     let policy = manifest.table(manifest.root(), "policy").unwrap().unwrap();
@@ -1877,7 +1877,7 @@ fn the_export_of_this_repository_imports_again() {
     for file in &native {
         fs::remove_file(file).unwrap();
     }
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = Command::new(crate::support::executable());
     command
         .args(["--set", &format!("store={}", store.display())])
         .args(["--set", "index=", "--set", "dist=", "import"])
@@ -1966,7 +1966,7 @@ fn the_migration_skill_installs_before_import_and_preserves_edits() {
             .output()
             .unwrap()
     };
-    let expected = tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/subrosa-migrate"));
+    let expected = tree(&crate::support::scratch::root().join("skills/subrosa-migrate"));
     let line =
         "For Cargo migrations to Subrosa, follow `subrosa-migrate/SKILL.md` in `.agents/skills/` or `.claude/skills/`.";
     for (args, base) in [(&[][..], ".agents"), (&["--agent", "claude-code"][..], ".claude")] {
@@ -2177,7 +2177,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     let run = |program: &str, args: &[&str], cwd: &str, report: bool| {
         let mut command = Command::new(program);
         // subrosa as `$CARGO` (a report) answers from the facts of the report, and parses only the arguments of Cargo.
-        if program == env!("CARGO_BIN_EXE_sr") && !report {
+        if program == crate::support::executable() && !report {
             for (key, value) in pinned::keys(pinned::channel(), pinned::sysroot()) {
                 command.args(["--set", &format!("{key}={value}")]);
             }
@@ -2189,7 +2189,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         }
         // Cargo reads the configuration of the home of the host, and runs no wrapper of rustc that it names
         // ([`cargo::selected`]).
-        if program != env!("CARGO_BIN_EXE_sr") {
+        if program != crate::support::executable() {
             command.env("RUSTC_WRAPPER", "");
         }
         let output = command.output().unwrap();
@@ -2202,7 +2202,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         );
         text(output.stdout)
     };
-    let sr = env!("CARGO_BIN_EXE_sr");
+    let sr = crate::support::executable();
     let store = format!("store={}", dir.join("store").display());
     run(sr, &["--set", &store, "import"], "", false);
     let facts = run(
@@ -2427,7 +2427,7 @@ fn without(cargo: &str) -> String {
 
 /// Build a trial command with the pinned compiler and an isolated rustup home.
 fn trial_command(scratch: &Path, ws: &Path, index: Option<&Path>, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = Command::new(crate::support::executable());
     let index = index.unwrap_or_else(|| Path::new(""));
     command
         .args([
@@ -2455,7 +2455,7 @@ fn native(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 
 /// [`native`] in the directory `<dir>/<at>`.
 fn native_in(dir: &Path, at: &str, args: &[&str]) -> (Option<i32>, String, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = Command::new(crate::support::executable());
     for (key, at) in [("store", "store"), ("index", "registry")] {
         command.args(["--set", &format!("{key}={}", dir.join(at).display())]);
     }
@@ -2724,7 +2724,7 @@ fn cfg_if(dir: &Path, (index, archive): (&str, &str)) {
         r#""features":{"rustc-dep-of-std":["core"]},"yanked":false,"rust_version":"1.32","pubtime":"2025-10-15T08:12:46Z"}"#,
         "\n"
     );
-    let bytes = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
+    let bytes = fs::read(crate::support::scratch::root().join("tests/fixtures/gzip/cfg-if-1.0.4.crate")).unwrap();
     write_files(dir, &[(index, line.as_bytes()), (archive, &bytes[..])]);
 }
 
@@ -3227,7 +3227,7 @@ fn an_exported_toolchain_names_only_a_target_that_the_dist_has() {
 /// Runs `sr` in `<dir>/ws` with the machine keys `keys`, no dist, no index, and the store `<dir>/store`.
 fn bare(dir: &Path, keys: &[&str], args: &[&str]) -> (Option<i32>, String) {
     let store = format!("store={}", dir.join("store").display());
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = Command::new(crate::support::executable());
     for key in [&["dist=", "index=", &store][..], keys].concat() {
         command.args(["--set", key]);
     }
@@ -3238,7 +3238,7 @@ fn bare(dir: &Path, keys: &[&str], args: &[&str]) -> (Option<i32>, String) {
 }
 
 fn fixture_dist() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist")
+    crate::support::scratch::root().join("tests/fixtures/dist")
 }
 
 /// Contract: `sr export` writes no file that is a symbolic
@@ -4534,7 +4534,7 @@ fn an_import_writes_the_default_profile_of_nextest_into_test() {
         for test in tests {
             fs::write(ws.join("tests").join(format!("{test}.rs")), "").unwrap();
         }
-        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/nextest/{name}.toml"));
+        let config = crate::support::scratch::root().join(format!("tests/fixtures/nextest/{name}.toml"));
         fs::copy(config, ws.join(".config/nextest.toml")).unwrap();
         let (code, stdout, stderr) = native(&dir, &["import", "--format", "json"]);
         assert_eq!(code, Some(0), "{name}: {stdout}{stderr}");
@@ -4831,7 +4831,7 @@ fn an_export_resolves_the_new_versions_cargo_only_edge() {
     let oracle = dir.join("oracle");
     let local = dir.join("local");
     let home = dir.join("cargo-home");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cargo-round-trip");
+    let fixture = crate::support::scratch::root().join("tests/fixtures/cargo-round-trip");
     copy(&fixture, &dir.join("registry"));
     for prefix in ["pa", "ol", "ne"] {
         copy(&fixture.join(prefix), &local.join("index").join(prefix));
@@ -4927,7 +4927,7 @@ fn an_export_resolves_the_new_versions_cargo_only_edge() {
         format!("[toolchains]\n{} = '{}'\n", pinned::channel(), pinned::sysroot()),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = Command::new(crate::support::executable());
     host(&mut command);
     let output = command
         .current_dir(&fresh)
@@ -5050,7 +5050,7 @@ fn an_import_records_the_stable_release_that_rustup_selects() {
         }
         let store = format!("store={}", dir.join(format!("store-{name}")).display());
         let dist = format!("dist={}", dist.display());
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut command = Command::new(crate::support::executable());
         for key in ["index=", &store, &dist] {
             command.args(["--set", key]);
         }
@@ -5200,7 +5200,7 @@ fn an_import_builds_offline_with_the_sysroot_of_rustup() {
     fs::write(dist.join("channel-rust-1.99.1.toml.sha256"), listed).unwrap();
     let store = dir.join("store");
     let sr = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut command = Command::new(crate::support::executable());
         let keys = [
             "index=".to_owned(),
             format!("store={}", store.display()),
@@ -5245,7 +5245,7 @@ fn export_edges(
     extra: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
     let (ws, local, home) = (dir.join("ws"), dir.join("local"), dir.join("cargo-home"));
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/export-edges");
+    let fixture = crate::support::scratch::root().join("tests/fixtures/export-edges");
     copy(&fixture, &dir.join("registry"));
     for prefix in ["us", "mu", "wi", "ho", "br", "po"] {
         copy(&fixture.join(prefix), &local.join("index").join(prefix));
@@ -5956,7 +5956,7 @@ fn cargo_metadata_without_dependencies_keeps_workspaces_separate() {
     let pin = format!("[toolchains]\nstable = '{}'\n", pinned::sysroot());
     write_files(&config, &[("subrosa/config.toml", pin)]);
     let metadata = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut command = Command::new(crate::support::executable());
         host(&mut command);
         command
             .current_dir(&root)
@@ -6226,7 +6226,7 @@ fn a_trial_with_no_cargo_lock_keeps_its_first_solution() {
     let ws = scratch.join("app");
     let manifest =
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1\"\n";
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/registry");
+    let fixture = crate::support::scratch::root().join("tests/fixtures/registry");
     let index = scratch.join("registry");
     for (path, text) in [
         (ws.join("Cargo.toml"), manifest.to_owned()),
@@ -6244,7 +6244,7 @@ fn a_trial_with_no_cargo_lock_keeps_its_first_solution() {
         fs::write(path, text).unwrap();
     }
     let trial = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut command = Command::new(crate::support::executable());
         let keys = [
             format!("index={}", index.display()),
             "dist=".to_owned(),
@@ -6365,9 +6365,9 @@ fn a_trial_checks_native_owners_after_a_path_edit() {
 fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     let scratch = scratch::Scratch::new("trial-locked").unwrap();
     let ws = scratch.join("app");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/registry");
+    let fixture = crate::support::scratch::root().join("tests/fixtures/registry");
     let index = scratch.join("registry");
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist");
+    let dist = crate::support::scratch::root().join("tests/fixtures/dist");
     // The optional dependency is in each lock, and the check fetches nothing.
     let manifest = |head: &str, requirement: &str| {
         format!(
@@ -6398,7 +6398,7 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     }
     // The exit code of a trial `sr check --locked`, each error with its notes, and the lock of the trial.
     let trial = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut command = Command::new(crate::support::executable());
         // No local toolchain serves `stable`, so the lock takes the record of the dist. The toolchain of the tests
         // serves that record.
         let keys = [
@@ -6519,7 +6519,7 @@ fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
     let fixture = scratch.join("registry");
     fs::create_dir_all(&fixture).unwrap();
     copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/registry"),
+        &crate::support::scratch::root().join("tests/fixtures/registry"),
         &fixture,
     );
     let alpha = fixture.join("al/ph/alpha");
@@ -6730,7 +6730,7 @@ fn a_cargo_build_beside_a_trial_keeps_the_state_of_cargo() {
             fs::write(ws.join(path), text).unwrap();
         }
         let home = scratch.join("cargo-home");
-        let mut trial = Command::new(env!("CARGO_BIN_EXE_sr"));
+        let mut trial = Command::new(crate::support::executable());
         let keys = [
             "index=".to_owned(),
             "dist=".to_owned(),

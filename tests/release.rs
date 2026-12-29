@@ -40,7 +40,7 @@ fn sr(bin: &Path, program: &str, releases: &Path, words: &[&str]) -> Output {
 }
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/release")
+    crate::support::scratch::root().join("tests/fixtures/release")
 }
 
 /// Contract (install): the host installer checks the signed checksum, the version, and the
@@ -54,7 +54,7 @@ fn fixture() -> PathBuf {
 fn the_host_installer_accepts_only_the_signed_release_that_it_asks_for() {
     let scratch = scratch::Scratch::new("first-install").unwrap();
     let bin = scratch.join("bin");
-    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("installer");
+    let installer = crate::support::scratch::root().join("installer");
     #[cfg(windows)]
     let path = {
         let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
@@ -120,7 +120,7 @@ fn an_update_keeps_the_previous_version_and_a_rollback_restores_it() {
     let previous = program.replacen("sr", "sr-previous", 1);
     let bin = scratch.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_sr"), bin.join(program)).unwrap();
+    fs::copy(crate::support::executable(), bin.join(program)).unwrap();
     let running = fs::read(bin.join(program)).unwrap();
     let mirror = scratch.join("mirror");
     fs::create_dir_all(&mirror).unwrap();
@@ -219,7 +219,7 @@ fn a_verified_release_recovers_an_ambiguous_installation_once() {
         let damaged = program.with_added_extension("4100.1");
         let unreadable = program.with_added_extension("4100.2");
         let helper = format!("installer{}", std::env::consts::EXE_SUFFIX);
-        fs::copy(env!("CARGO_BIN_EXE_sr"), bin.join(&helper)).unwrap();
+        fs::copy(crate::support::executable(), bin.join(&helper)).unwrap();
         let run = |args: &[&str]| sr(&bin, &helper, &fixture(), args);
         let files: [(&Path, &[u8]); 4] = [
             (&program, b"active"),
@@ -326,7 +326,7 @@ fn an_update_asks_for_the_latest_release_or_for_the_tag_of_a_version() {
     let (archive, program) = RELEASE;
     let bin = scratch.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_sr"), bin.join(program)).unwrap();
+    fs::copy(crate::support::executable(), bin.join(program)).unwrap();
     // Each release of the origin holds the files of the fixture release, which states version 0.1.0.
     let (url, log) = origin::origin(|asked| {
         let name = asked.path.rsplit('/').next().unwrap_or_default();

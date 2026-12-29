@@ -20,9 +20,7 @@ const RECORDED: u64 = 1_792_627_200;
 
 /// The path of the TLS fixture `name`.
 pub(in crate::sys::net) fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls")
-        .join(name)
+    crate::scratch::root().join("tests/fixtures/tls").join(name)
 }
 
 /// Each certificate of the PEM fixture `name`, in order.

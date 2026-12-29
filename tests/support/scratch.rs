@@ -9,6 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Read the package directory at run time so each checkout uses its own fixtures and admission root.
+pub(crate) fn root() -> &'static Path {
+    static ROOT: std::sync::LazyLock<PathBuf> =
+        std::sync::LazyLock::new(|| std::env::var_os("CARGO_MANIFEST_DIR").unwrap().into());
+    &ROOT
+}
+
 thread_local! {
     /// The admission root of the test of this thread, when the test has a machine of its own ([`admission`]).
     static OWN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
@@ -22,9 +29,7 @@ thread_local! {
 pub(crate) fn admission() -> io::Result<(&'static str, PathBuf)> {
     let root = match OWN.with_borrow(Clone::clone) {
         Some(root) => root,
-        None => {
-            subrosa::sys::rt::process_namespace()?.with_file_name(format!("{:08x}", hash(env!("CARGO_MANIFEST_DIR"))))
-        }
+        None => subrosa::sys::rt::process_namespace()?.with_file_name(format!("{:08x}", hash(root()))),
     };
     Ok(("SUBROSA_ADMISSION", root))
 }
@@ -252,7 +257,7 @@ fn ended(lock: &Path, limit: std::time::Duration) -> io::Result<()> {
 }
 
 /// The 32 low bits of the hash of `value`: a short name for a path.
-fn hash(value: &str) -> u64 {
+fn hash(value: &(impl Hash + ?Sized)) -> u64 {
     let mut hash = DefaultHasher::new();
     value.hash(&mut hash);
     hash.finish() & u64::from(u32::MAX)
@@ -333,7 +338,7 @@ impl Scratch {
         let temporary = std::env::temp_dir();
         let base = temporary
             .join("sr-tests")
-            .join(format!("{:08x}", hash(env!("CARGO_MANIFEST_DIR"))))
+            .join(format!("{:08x}", hash(root())))
             .join(format!("{:08x}", hash(&name)));
         fs::create_dir_all(&base)?;
         fs::write(base.join("name"), &name)?;

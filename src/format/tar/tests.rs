@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use super::{Error, Event, Reader, Writer};
 use crate::digest::Sha256;
@@ -299,7 +299,7 @@ fn a_written_tar_reads_back_entry_for_entry() {
     expected.push("end".to_owned());
     let archive = writer.finish();
     assert!(copied.end().unwrap() == archive, "the copied archive differs");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tar/sr.tar");
+    let fixture = crate::scratch::root().join("tests/fixtures/tar/sr.tar");
     if std::env::var_os("SUBROSA_BLESS").is_some() {
         fs::write(&fixture, &archive).unwrap();
     }

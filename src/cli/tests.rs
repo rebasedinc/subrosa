@@ -2,7 +2,7 @@
 //! Run with `SUBROSA_BLESS=1` to rewrite snapshots after an intended change, then
 //! review the diff.
 
-use std::{ffi::OsString, fs, path::PathBuf, process::Command as Process};
+use std::{ffi::OsString, fs, process::Command as Process};
 
 use super::{
     surface::{Group, Opt},
@@ -65,7 +65,7 @@ fn snapshot(name: &str, actual: &str) {
         true => &actual.replace("},", "},\n"),
         false => actual,
     };
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = crate::scratch::root()
         .join("src/cli/snapshots")
         .join(format!("{name}.txt"));
     if std::env::var_os("SUBROSA_BLESS").is_some() {
@@ -533,7 +533,7 @@ fn the_manifest_schema_holds_each_key_of_the_parse() {
 /// codes, so this test fails loudly and never passes silently.
 #[test]
 fn diagnostic_codes_are_documented_and_used() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = crate::scratch::root().join("src");
     let surface = root.join("cli").join("surface");
     let mut used = std::collections::BTreeSet::new();
     let mut stack = vec![root];

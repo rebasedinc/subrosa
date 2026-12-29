@@ -912,7 +912,7 @@ fn a_case_runs_sr_while_its_body_holds_each_thread() {
         "#[test]\nfn nested() {{\n    let checked = std::process::Command::new({:?})\n        .args({args:?})\n        \
          .current_dir({:?})\n        .env_remove(\"SUBROSA_JOBSERVER\").env_remove(\"CARGO_MAKEFLAGS\").env_remove(\"MAKEFLAGS\")\n        .output()\n        .unwrap();\n    \
          assert!(checked.status.success(), \"{{}}\", String::from_utf8_lossy(&checked.stderr));\n}}\n",
-        env!("CARGO_BIN_EXE_sr"),
+        crate::support::executable(),
         inner.0.display().to_string(),
     );
     let threads = std::thread::available_parallelism().unwrap().get();
@@ -963,7 +963,7 @@ fn own_machine_a_nested_sr_without_its_variable_uses_the_reservation_of_its_call
          std::thread::sleep(Duration::from_millis(50));\n    }}\n    let checked = nested.wait().unwrap();\n    \
          assert!(checked.success(), \"{{}}\", std::fs::read_to_string(&log).unwrap());\n}}\n",
         inner.0.display().to_string(),
-        env!("CARGO_BIN_EXE_sr"),
+        crate::support::executable(),
         inner.0.display().to_string(),
     );
     scratch.write("util/nested.rs", &bench);

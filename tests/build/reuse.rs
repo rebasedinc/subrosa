@@ -425,7 +425,7 @@ fn a_traced_case_that_runs_subrosa_gives_its_build_the_trace_of_that_subrosa() {
         args.extend(["--set".to_owned(), format!("{key}={value}")]);
     }
     let manifest = format!("[package]\nname = \"inner\"\n\n[toolchain]\nchannel = \"{pin}\"\n");
-    let sr = env!("CARGO_BIN_EXE_sr");
+    let sr = crate::support::executable();
     scratch.write(
         "util/cases.rs",
         &format!(
@@ -489,7 +489,7 @@ fn a_case_that_runs_a_nested_build_stands_for_its_run() {
         args.extend(["--set".to_owned(), format!("{key}={value}")]);
     }
     let manifest = format!("[package]\nname = \"inner\"\n\n[toolchain]\nchannel = \"{pin}\"\n");
-    let sr = env!("CARGO_BIN_EXE_sr");
+    let sr = crate::support::executable();
     let cases = format!(
         "const SR: &str = {sr:?};\nconst ARGS: &[&str] = &{args:?};\nconst MANIFEST: &str = {manifest:?};\n{NESTED_BUILD_CASE}"
     );

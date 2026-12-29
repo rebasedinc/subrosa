@@ -93,9 +93,16 @@ pub(super) fn linked(dir: &std::path::Path, sysroot: &str, guests: &[&str]) -> S
     host
 }
 
+/// The test runner supplies the executable of this checkout, including when another checkout built the test.
+pub(crate) fn executable() -> &'static str {
+    static PROGRAM: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| std::env::var("CARGO_BIN_EXE_sr").unwrap());
+    &PROGRAM
+}
+
 /// `sr` in `dir`, with no variable but the admission root of the test ([`scratch::admission`]).
 pub(super) fn sr(dir: impl AsRef<std::path::Path>) -> std::process::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sr"));
+    let mut command = std::process::Command::new(executable());
     command
         .current_dir(dir)
         .env_clear()

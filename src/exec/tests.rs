@@ -245,7 +245,7 @@ fn outputs(dir: &Path) -> Vec<PathBuf> {
 pub(super) fn program() -> PathBuf {
     let test = std::env::current_exe().unwrap();
     let name = format!("sr{}", std::env::consts::EXE_SUFFIX);
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug").join(&name);
+    let built = crate::scratch::root().join("target/debug").join(&name);
     (test.ancestors().map(|parent| parent.join(&name)))
         .chain([built])
         .filter(|program| program.is_file())

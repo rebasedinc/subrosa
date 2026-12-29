@@ -93,7 +93,7 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     let fake = scratch.0.join("fake");
     let tool = |name: &str| fake.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     fs::create_dir_all(&fake).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_sr"), tool("rustc")).unwrap();
+    fs::copy(crate::support::executable(), tool("rustc")).unwrap();
     let mut path = vec![fake.clone()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     age(&scratch.0);

@@ -290,7 +290,7 @@ fn the_nightly_role_records_once() {
     let scratch = Scratch::new("nightly-role");
     scratch.write("subrosa.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n");
     scratch.write("src/lib.rs", "");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist/2026-10-15");
+    let fixture = crate::support::scratch::root().join("tests/fixtures/dist/2026-10-15");
     for name in ["channel-rust-nightly.toml", "channel-rust-nightly.toml.sha256"] {
         scratch.write(
             &format!("dist/{name}"),

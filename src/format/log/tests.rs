@@ -18,9 +18,7 @@ const SIGNED: &str = "example.com/log\n3\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 const GO: &str = "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8";
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/log")
-        .join(name)
+    crate::scratch::root().join("tests/fixtures/log").join(name)
 }
 
 /// Contract (C2SP signed-note): a key opens a note that it signs and gives its text, whatever other signatures the note

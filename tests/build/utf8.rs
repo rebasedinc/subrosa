@@ -421,7 +421,7 @@ fn a_program_whose_path_is_not_utf8_links_each_binary() {
     let scratch = Scratch::new("program-bytes");
     let program = scratch.0.with_extension("bin").join(not_utf8_name()).join("sr.exe");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_sr"), &program).unwrap();
+    fs::copy(crate::support::executable(), &program).unwrap();
     let sr = scratch.command(&["run", "-p", "app"]);
     let mut command = Command::new(&program);
     command.args(sr.get_args()).current_dir(&scratch.0).env_clear();

@@ -1,15 +1,10 @@
-use std::{fs, path::PathBuf};
+use std::fs;
 
 use super::{Error, file, write};
 use crate::digest::Sha256;
 
 fn fixture(name: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/zip")
-            .join(name),
-    )
-    .unwrap()
+    fs::read(crate::scratch::root().join("tests/fixtures/zip").join(name)).unwrap()
 }
 
 /// Conformance (APPNOTE 6.3.10): the archives of Python `zipfile`, Info-ZIP `zip`, and libarchive `bsdtar` give each

@@ -627,7 +627,7 @@ fn a_child_excludes_a_new_socket() {
     let dir = std::env::temp_dir().join(format!("sr-socket-{}-{time}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let library = dir.join("hold.so");
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/socket_hold.rs");
+    let source = crate::scratch::root().join("tests/fixtures/socket_hold.rs");
     let built = Command::new("rustc")
         .args(["--edition", "2024", "--crate-type", "cdylib", "-o"])
         .args([&library, &source])
@@ -1317,7 +1317,7 @@ fn a_refused_staged_upload_rewinds_after_its_last_window() {
         bundle: Some(fixture("ca.pem")),
         ..Config::default()
     });
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip/process-wrap-9.1.0.crate");
+    let path = crate::scratch::root().join("tests/fixtures/gzip/process-wrap-9.1.0.crate");
     let file = std::fs::File::open(&path).unwrap();
     let archive = std::fs::read(path).unwrap();
     let prefix = b"registry header";

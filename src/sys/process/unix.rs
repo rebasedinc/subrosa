@@ -161,17 +161,22 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    /// Starts `command` of `spec` in a new process group. The child registers its group before exec closes its guardian
+    /// Starts `spec` in a new process group. The child registers its group before exec closes its guardian
     /// writer. With no terminal, the child also leads a new session with no controlling terminal. The program takes the
     /// default action of each signal of an interrupt (`sys::rt::default_interrupts`), from the hook below or the start
     /// helper.
     pub(super) fn spawn(
-        mut command: tokio::process::Command,
-        (spec, helper): (&super::ProcessSpec, bool),
+        spec: &super::ProcessSpec,
+        env: &[(OsString, OsString)],
+        starter: Option<&Path>,
         inherit: Option<impl FnMut() -> io::Result<()> + Send + Sync + 'static>,
         workload: Option<&super::Workload>,
-        #[cfg(target_os = "linux")] direct_env: Option<&[(OsString, OsString)]>,
+        #[cfg(target_os = "linux")] use_direct: bool,
+        #[cfg(target_os = "macos")] helper_case: bool,
+        #[cfg(target_os = "macos")] jobserver: Option<&Path>,
     ) -> io::Result<super::Started> {
+        #[cfg(target_os = "macos")]
+        let (mut command, helper) = command(spec, env, starter, helper_case, jobserver);
         let mut guardian = GUARDIAN.lock();
         let mut kept = started(&mut guardian)?.writer.try_clone()?;
         // Each writer owns a descriptor. Each process group occupies one atomic pipe write.
@@ -181,16 +186,11 @@ impl Tree {
         let mut memory = Observed::prepare(workload)?;
         #[cfg(target_os = "linux")]
         let (mut memory, membership) = Observed::prepare(workload)?;
-        #[cfg(target_os = "linux")]
-        if let Some(membership) = membership {
-            membership.join(&mut command, helper);
-        }
 
         #[cfg(target_os = "linux")]
         let mut inherit = inherit;
         #[cfg(target_os = "linux")]
-        if let Some(env) = direct_env
-            && let Some(started) = super::case::spawn(spec, env, memory.path(), &mut kept, inherit.as_mut())?
+        if use_direct && let Some(started) = super::case::spawn(spec, env, memory.path(), &mut kept, inherit.as_mut())?
         {
             let group = started.id;
             if workload.is_none() {
@@ -210,6 +210,13 @@ impl Tree {
                 input: None,
                 pipes: started.pipes,
             });
+        }
+        #[cfg(target_os = "linux")]
+        let (mut command, helper) = command(spec, env, starter, false);
+        super::configure(&mut command, spec)?;
+        #[cfg(target_os = "linux")]
+        if let Some(membership) = membership {
+            membership.join(&mut command, helper);
         }
         if let Some(inherit) = inherit {
             // SAFETY: the parent prepares the descriptors and scope. The child uses only async-signal-safe operations.
@@ -529,7 +536,7 @@ pub(crate) fn direct(
     }
 }
 
-pub(super) fn command(
+fn command(
     spec: &super::ProcessSpec,
     env: &[(OsString, OsString)],
     helper: Option<&Path>,

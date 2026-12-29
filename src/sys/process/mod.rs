@@ -1571,23 +1571,6 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     if launch.read_policy.is_some() && starter.is_none() {
         return Err(io::Error::other("cannot start the team compiler under its read policy"));
     }
-    #[cfg(target_os = "macos")]
-    let helper_case = case_start == CaseStart::Helper;
-    #[cfg(target_os = "linux")]
-    let helper_case = false;
-    #[cfg(unix)]
-    let (mut command, helper) = unix::command(
-        launch,
-        &environment,
-        starter,
-        helper_case,
-        #[cfg(target_os = "macos")]
-        launch
-            .read_policy
-            .as_ref()
-            .and_then(|_| token.jobserver_fifo())
-            .as_deref(),
-    );
     #[cfg(windows)]
     let mut command = tokio::process::Command::new(&spec.program);
     #[cfg(windows)]
@@ -1595,24 +1578,44 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         .args(&spec.args)
         .env_clear()
         .envs(environment.iter().map(|(name, value)| (name, value)));
+    #[cfg(windows)]
     configure(&mut command, spec)?;
     let started = context.trace().map(|trace| trace.now());
     let local = |started: Started| started.hold(context.clone(), token.retained(), output);
     #[cfg(target_os = "macos")]
-    let spawned = Tree::spawn(command, (launch, helper), token.inherit(), workload).map(local);
+    let spawned = Tree::spawn(
+        launch,
+        &environment,
+        starter,
+        token.inherit(),
+        workload,
+        case_start == CaseStart::Helper,
+        launch
+            .read_policy
+            .as_ref()
+            .and_then(|_| token.jobserver_fifo())
+            .as_deref(),
+    )
+    .map(local);
     #[cfg(target_os = "linux")]
     let direct = launch.stdin.is_none() && !unix::ruled(launch);
     #[cfg(target_os = "linux")]
     let spawned = if _case && direct {
-        let environment = environment.into_owned();
-        let spec = routed.unwrap_or_else(|| spec.clone());
+        let environment = match environment {
+            std::borrow::Cow::Borrowed(_) => None,
+            std::borrow::Cow::Owned(values) => Some(values),
+        };
+        let mut spec = routed.unwrap_or_else(|| spec.clone());
+        if let Some(values) = environment {
+            spec.env = values;
+        }
         let runtime = context.clone();
         // Keep the CPU grant if the caller leaves during launch. The worker returns the grant after the child handle.
         token.cleaning();
         let paid = std::mem::DropGuard::new(token.retained(), |token| token.cleaned());
         let (result, _paid) = context
             .launch(move || {
-                let result = Tree::spawn(command, (&spec, helper), paid.inherit(), None, Some(&environment))
+                let result = Tree::spawn(&spec, &spec.env, starter, paid.inherit(), None, true)
                     .map(|started| started.hold(runtime, paid.retained(), None));
                 (result, paid)
             })
@@ -1621,9 +1624,8 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     } else {
         // A library caller has no start helper. Avoid a fork and its allocator locks.
         // A measured group joins through the command hook that owns its clients directory.
-        let env =
-            (direct && !helper && workload.is_none_or(|scope| scope.group.is_none())).then_some(environment.as_ref());
-        Tree::spawn(command, (launch, helper), token.inherit(), workload, env).map(local)
+        let direct = direct && starter.is_none() && workload.is_none_or(|scope| scope.group.is_none());
+        Tree::spawn(launch, &environment, starter, token.inherit(), workload, direct).map(local)
     };
     #[cfg(windows)]
     let spawned = Tree::spawn(command, spec, &environment, context, token, workload)

@@ -255,8 +255,13 @@ impl Compile<'_> {
 
     /// Puts the outputs of the result of `key` in place, when each input is as it was. Gives what the compiler said.
     fn saved(&self, key: &str) -> Option<[Vec<u8>; 2]> {
-        let note = crate::sys::fs::read_fetched(self.kept, key, BOUND).ok()?;
-        let mut saved = Saved::decode(&mut Decoder::new(&note))?;
+        let note = crate::sys::fs::fetched(self.kept, key, BOUND)?;
+        self.restore(key, &note, self.store)
+    }
+
+    /// Checks the inputs and each output of `note` below `store` before it restores a file.
+    fn restore(&self, key: &str, note: &[u8], store: &Path) -> Option<[Vec<u8>; 2]> {
+        let mut saved = Saved::decode(&mut Decoder::new(note))?;
         let last = std::mem::replace(&mut saved.names, self.names.clone());
         let [old, new] = [&last, &self.names].map(|names| names.each_ref().map(String::as_str));
         let place_of = |names, name: &OsStr| OsString::from_vec(exchanged(name.as_bytes(), TOKENS, names).into_owned());
@@ -274,7 +279,7 @@ impl Compile<'_> {
                 continue;
             };
             // A file of the last run that is damaged or gone gives no result.
-            let bytes = fs::read(self.store.join(old[0]).join(place_of(old, name))).ok()?;
+            let bytes = fs::read(store.join(old[0]).join(place_of(old, name))).ok()?;
             let bytes = Some(bytes).filter(|bytes| B3::of(bytes) == *digest)?;
             let given = exchanged(&bytes, old, new).into_owned();
             // Each place of an object is a count of bytes, so a name of another length would move the rest.

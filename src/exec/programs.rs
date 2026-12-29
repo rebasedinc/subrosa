@@ -131,19 +131,18 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
     let [role, settings, library, link, program, name, rest @ ..] = args else {
         return None;
     };
-    #[cfg(target_os = "macos")]
-    let selected = (role == "--sr-launch-program").then(|| super::link::launch(program, rest));
-    #[cfg(not(target_os = "macos"))]
-    let selected: Option<Command> = None;
-    if role != ROLE && selected.is_none() {
-        return None;
-    }
-    let command = || {
-        let mut command = Command::new(program);
-        command.arg0(name).args(rest);
-        command
+    let command = || match role.to_str()? {
+        ROLE => {
+            let mut command = Command::new(program);
+            command.arg0(name).args(rest);
+            Some(command)
+        }
+        #[cfg(target_os = "macos")]
+        "--sr-launch-program" => Some(super::link::launch(program, rest)),
+        _ => None,
     };
-    let tool = selected.as_ref().map(|command| command.get_program().to_owned());
+    let mut selected = command()?;
+    let tool = selected.get_program().to_owned();
     let compile = (|| {
         let (settings, outside) = settings.to_str()?.split_once("\n\n")?;
         let mut settings = settings.lines().skip(1);
@@ -165,23 +164,24 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
             outside,
             library: Path::new(library),
             link,
-            program: Path::new(tool.as_deref().unwrap_or(program)),
+            program: Path::new(&tool),
             words: &args[5..],
         })
     })();
     if let Some(compile) = compile
-        && let Some(key) = compile.key(selected.as_ref())
+        && let Some(key) = compile.key(&selected)
     {
         if let Some(said) = compile.saved(&key) {
             say(&said);
             return Some(ExitCode::SUCCESS);
         }
         // An error comes before the start of the compiler, so the compiler still starts one time.
-        if let Ok(code) = compile.run(selected.unwrap_or_else(command), &key) {
+        if let Ok(code) = compile.run(selected, &key) {
             return Some(code);
         }
+        selected = command()?;
     }
-    let error = crate::sys::process::replace(command());
+    let error = crate::sys::process::replace(selected);
     writeln!(io::stderr(), "error: cannot start `{}`: {error}", program.display()).unwrap_or_default();
     Some(ExitCode::from(127))
 }
@@ -231,7 +231,7 @@ impl Compile<'_> {
     /// The key of the command, or `None` when it has no saved result. A script reads its environment with no call that
     /// the trace shows. An argument can name the standard input, or a file of more arguments. The directory for temporary
     /// files has another name in each run.
-    fn key(&self, selected: Option<&Command>) -> Option<String> {
+    fn key(&self, command: &Command) -> Option<String> {
         let (cwd, temporary) = (env::current_dir().ok()?, env::temp_dir());
         let names = [
             b"/dev/stdin",
@@ -260,10 +260,8 @@ impl Compile<'_> {
             .collect();
         unseen.sort();
         // The Mac launcher selects the SDK and can add header and library search paths.
-        if let Some(command) = selected {
-            for (name, value) in command.get_envs() {
-                unseen.push((name.to_owned(), value?.to_owned()));
-            }
+        for (name, value) in command.get_envs() {
+            unseen.push((name.to_owned(), value?.to_owned()));
         }
         for (name, value) in unseen {
             text.extend_from_slice(name.as_encoded_bytes());

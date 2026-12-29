@@ -62,7 +62,8 @@ Cargo does not set these variables. Check the [export](export.md) before you dep
 
 Subrosa reads no variable of Cargo or rustup. A build script and a compile get host variables such as `HOME` and `PATH`, the root `[env]`, and each shell variable that their code asks for by name.
 Such a name is an input, also when the shell does not set it. A shell script or `make` asks for no name, so its build script must name the variable with `cargo::rerun-if-env-changed`.
-On macOS the loader gets `DYLD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` at startup. A directly linked library must load before a script can run.
+The loader gets `LD_LIBRARY_PATH` on Linux and both `DYLD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` on macOS at startup.
+A directly linked library must load before a script can run.
 On Linux and macOS, a linked or loaded tool cannot request a missing session variable such as `PWD` for the script.
 If the script itself reads `PWD`, a change to its value runs the script again.
 An entry of `[env]` is a string, `{ path = "DIR" }` below the root, or `{ git = "revision" }`. The last one is the commit of `HEAD`, which only a compile gets.

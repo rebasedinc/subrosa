@@ -1143,7 +1143,9 @@ const HOST: &[&str] = &[
     "HOME",
     "PATH",
     "TMPDIR",
-    // dyld must find linked libraries before a build script can ask for a variable.
+    // The loader must find linked libraries before a build script can ask for a variable.
+    #[cfg(target_os = "linux")]
+    "LD_LIBRARY_PATH",
     #[cfg(target_os = "macos")]
     "DYLD_LIBRARY_PATH",
     #[cfg(target_os = "macos")]

@@ -55,6 +55,25 @@ An invalid declaration gives `SR1003`. Two active dependencies that supply the s
 If the file is missing or outside the package, `SR5009` identifies the input. Correct the name or the selected package.
 Cargo does not set these variables. Check the [export](export.md) before you depend on them.
 
+### Generated files
+
+Declare a generator in `subrosa.toml`. The first item in `run` names one workspace binary. The other items are its arguments.
+
+```toml
+[tasks.idl]
+run = ["emit", "public"]
+outputs = ["target/idl/counter.json"]
+```
+
+The binary runs on the host. Write each declared file below `OUT_DIR`, including the `target/` part of the path.
+A workspace build publishes its `target/` files. An explicit package build selects that package and its required inputs.
+Use a package task for private files. Omit `target/` from their names. Read them from `OUT_DIR` with `include!` or `include_bytes!`.
+Keep generated Rust private. Use one task for the private files of a package that has no build script.
+
+Give each path one owner. `SR1003` can indicate a path conflict. `SR4003` can indicate an absent or ambiguous program.
+A missing output gives `SR5003`. A failed generator gives `SR5009`.
+If `SR5013` names a file that you changed, preserve your changes before you move the file or select another path.
+
 ### Shell variables
 
 Subrosa reads no variable of Cargo or rustup. A build script and a compile get host variables such as `HOME` and `PATH`, the root `[env]`, and each shell variable that their code asks for by name.

@@ -56,7 +56,7 @@ dependencies = [
 [[package]]
 name = "rsasync"
 version = "0.1.1"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#b8eba6c0b26a8f84622e49546f8ae609a559c732"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
 dependencies = [
  "rssocket",
  "rstypes",
@@ -141,12 +141,12 @@ dependencies = [
 [[package]]
 name = "rssocket"
 version = "0.1.0"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#b8eba6c0b26a8f84622e49546f8ae609a559c732"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
 
 [[package]]
 name = "rstypes"
 version = "0.1.1"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#b8eba6c0b26a8f84622e49546f8ae609a559c732"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
 
 [[package]]
 name = "rustls"

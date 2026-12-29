@@ -1543,14 +1543,7 @@ impl Session {
                 Some(crate::resolve::Precise::Advisory(issue)) => Some(issue),
                 _ => None,
             };
-            let holds = |lock: &crate::format::lock::Lock, name: &str| {
-                if update.tool {
-                    lock.tools.iter().any(|tool| tool.name == name)
-                } else {
-                    crate::resolve::holds(lock, name)
-                }
-            };
-            let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| holds(lock, name));
+            let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| update.holds(lock, name));
             for name in update.names.iter().filter(|name| !held(name)) {
                 let error = Diagnostic::error("SR6012", format!("no lock holds a record of `{name}`"));
                 errors.push(error.help("name a package of a lock, or run `sr update` with no name"));
@@ -1568,7 +1561,7 @@ impl Session {
             for (domain, (_, lock)) in locks.iter_mut().enumerate() {
                 let touched = match advisory {
                     Some(issue) => lock.records().any(|p| issue.matches_record(p)),
-                    None => update.names.is_empty() || update.names.iter().any(|name| holds(lock, name)),
+                    None => update.touches(lock),
                 };
                 if !known || !touched {
                     continue;

@@ -214,6 +214,22 @@ pub struct Update {
     pub precise: Option<Precise>,
 }
 
+impl Update {
+    /// A tool selection matches only the tool declaration.
+    pub(crate) fn holds(&self, lock: &Lock, name: &str) -> bool {
+        if self.tool {
+            lock.tools.iter().any(|tool| tool.name == name)
+        } else {
+            holds(lock, name)
+        }
+    }
+
+    /// An update with no names applies to every domain.
+    pub(crate) fn touches(&self, lock: &Lock) -> bool {
+        self.names.is_empty() || self.names.iter().any(|name| self.holds(lock, name))
+    }
+}
+
 /// What `sr update --precise` pins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Precise {

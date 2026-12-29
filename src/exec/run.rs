@@ -396,7 +396,7 @@ impl Exec<'_> {
     ) -> Result<Seen, Failure> {
         let package = self.run_dir(index);
         let mut changed: Vec<&Path> = said.changed.iter().map(Path::new).collect();
-        if self.units.generator(index).is_some() || trace.is_none() && changed.is_empty() && !named {
+        if trace.is_none() && changed.is_empty() && !named {
             changed.push(Path::new("."));
         }
         let store = self.store.path("");

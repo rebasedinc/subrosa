@@ -901,7 +901,8 @@ fn own_machine_two_builds_share_one_generated_product() {
     gate.open();
     let (output, records) = peer.end();
     assert_eq!(output.status.code(), Some(0), "{output:?}\n{}", records.join("\n"));
-    assert_eq!(outcome(&action_ends(&records.join("\n")), "emit"), ["reused", "reused"]);
+    // The host and target binaries precede the generator.
+    assert_eq!(outcome(&action_ends(&records.join("\n")), "emit"), ["reused"; 3]);
     assert_eq!(super::exit_of(owner.0.take().unwrap(), "generator").code(), Some(0));
     assert_eq!(fs::read(product).unwrap(), b"[41]");
 }

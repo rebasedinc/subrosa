@@ -25,6 +25,7 @@ const SESSION: &[&str] = &[
 ];
 const LOCAL: &[(&str, &[&str])] = &[
     ("session", SESSION),
+    ("requests", &["tree-1", "tree-8-same", "tree-8"]),
     (
         "agents",
         &[
@@ -224,7 +225,11 @@ fn plan(projects: &str, phases: &str, hosts: &str, against: Option<&str>) -> Res
                 } else {
                     1
                 };
-                let peak = if phases.contains("tree-8") { 9 } else { 0 };
+                let peak = if phases.contains("tree-8") || phases.contains("tree-8-same") {
+                    9
+                } else {
+                    0
+                };
                 s.gib * peak.max(copies * (tools.len() as u64 + 2) + 1)
             };
             disk = disk.max(space);
@@ -234,7 +239,7 @@ fn plan(projects: &str, phases: &str, hosts: &str, against: Option<&str>) -> Res
             w.array_start();
             for (turn, &(group, phase)) in order.iter().enumerate().filter(|(_, (_, p))| steps.contains(p)) {
                 let minutes = match phase {
-                    "tree-5" | "tree-8" => s.minutes * 12,
+                    "tree-5" | "tree-8" | "tree-8-same" => s.minutes * 12,
                     "release" | "team-release" => s.minutes * 4,
                     "locked" | "lock" | "update" | "add-dep" | "remove-dep" => 2,
                     "workspace-test" => s.minutes * 4,
@@ -444,10 +449,15 @@ mod tests {
         Ok(())
     }
     /// Each tool must make both edits in checkout two before the next checkout starts.
-    /// A repeated first build would also give Subrosa a warm store.
+    /// A repeated first build would also give Subrosa a warm store. Each cold request needs a separate store.
     #[test]
     fn local_tools_share_one_build_and_the_same_edits() -> Result<(), String> {
-        let text = plan("ripgrep", "session,agents", "macos-arm64", Some("kache,sccache,kache"))?;
+        let text = plan(
+            "ripgrep",
+            "session,agents,requests",
+            "macos-arm64",
+            Some("kache,sccache,kache"),
+        )?;
         let plan = Json::parse(&text)?;
         let steps = plan.get("hosts").items()[0].get("projects").items()[0]
             .get("steps")
@@ -469,9 +479,14 @@ mod tests {
                 "tree-edit-again",
                 "tree-next",
                 "tree-5",
-                "tree-8"
+                "tree-8",
+                "tree-1",
+                "tree-8-same",
             ]
         );
+        for request in &steps[steps.len() - 3..] {
+            assert!(request.get("prerequisites").items().is_empty());
+        }
         for step in steps {
             let mut tools: Vec<_> = step.get("order").items().iter().map(Json::text).collect();
             assert_eq!(tools[0], step.get("first").text());

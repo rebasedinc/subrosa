@@ -87,7 +87,8 @@ def bind(path, receipt):
 
 
 # The checkouts that build at the same time. Eight share the CPUs as one job each. Each of the five takes all jobs.
-CHECKOUTS = {"tree-5": 5, "tree-8": 8}
+CHECKOUTS = {"tree-5": 5, "tree-8": 8, "tree-8-same": 8}
+REQUESTS = ("tree-1", "tree-8", "tree-8-same")
 
 
 class Refusal(RuntimeError):
@@ -1033,7 +1034,7 @@ class Project:
             "edit-check",
             "edit-test",
             "tree-5",
-            "tree-8",
+            *REQUESTS,
             "tree-edit",
             "tree-next",
             "edit-clippy",
@@ -1124,7 +1125,7 @@ class Project:
         phase = step["comparison"]
         resolution = step["group"] in ("resolve", "deps")
         count = CHECKOUTS.get(phase, 1)
-        jobs = 1 if count == 8 else self.jobs
+        jobs = self.host.jobs // count if phase in REQUESTS else self.jobs
         sr = arm == "sr"
         clean = arm == "clean"
         private = group / arm
@@ -1173,9 +1174,10 @@ class Project:
         paths = [home, *(private / str(i) / "target" for i in range(start + count))]
         if timed:
             initial = self.host.footprint([path for path in paths if path.exists()])
+        variants = [0] * count if phase == "tree-8-same" else range(count)
         edits = [
             self.edit(tree, phase, f"v{row['nonce']}_{i}", sr, row)
-            for i, tree in enumerate(trees)
+            for i, tree in zip(variants, trees, strict=True)
         ]
         args = (
             resolve_args(self.p, phase, sr)
@@ -1363,7 +1365,7 @@ class Project:
                     raise
                 self.failed[arm, name] = failure(exc)
             finally:
-                if name == "tree-8":
+                if CHECKOUTS.get(name) == 8:
                     self.close_services()
                     if (group / arm).exists():
                         discard(group / arm)
@@ -1461,7 +1463,9 @@ class Project:
         path = self.out / "edits.json"
         if not path.exists():
             seed = time.time_ns()
-            save(path, {s["comparison"]: seed + i for i, s in enumerate(steps)})
+            # The first checkout of each cold request must see the same source bytes.
+            names = (s["comparison"] for s in steps)
+            save(path, {name: seed if name in REQUESTS else seed + i for i, name in enumerate(names)})
         nonces = read(path)
         for selected in roots.values():
             with (

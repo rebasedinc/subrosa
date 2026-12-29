@@ -38,7 +38,7 @@ The plan lists the exact compiler, product, features, source paths, test selecti
 The `cold` and `trees` groups share `build`. The plan marks prerequisites with `"score": false` when you omit them.
 For `deep` alone, the runner prepares the initial build and the leaf edit. Only the dependency edit contributes a pair.
 With a table `[lints.clippy]` in the imported `subrosa.toml`, `sr check` runs Clippy. The checks then compare it with `cargo clippy`.
-Each of the eight concurrent checkouts gets a distinct edit and one compiler job. Each of the five in `tree-5` gets a distinct edit and all jobs.
+In `tree-8`, each checkout gets a distinct edit and one compiler job. In `tree-5`, each gets a distinct edit and all jobs.
 The report records each exit and the last exit.
 
 The runner copies the prepared store for each starting state. Before the timer, Subrosa creates an empty package with each copy.
@@ -110,6 +110,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
 | --- | --- |
 | `session` | Build, edit the leaf, edit a dependency, edit the leaf again, undo, redo, switch away and switch back. |
 | `agents` | Build in checkout two and edit it twice. Build a different edit in checkout three. Build five more checkouts concurrently from the same store. Then build eight cold checkouts concurrently. |
+| `requests` | Compare one cold build with eight identical builds and eight distinct builds. |
 | `feedback` | Check a compiler error, check its correction, run Clippy, then run Clippy after an edit. |
 | `workspace` | Run all workspace tests. Repeat with the same inputs. |
 | `deps` | Resolve after adding a direct dependency on the locked version of `unicode-ident`. Resolve again after removal. |
@@ -151,6 +152,12 @@ Before the timer, the runner ends all pending disk writes and reads the store an
 Thus the clean reference build of an earlier comparison delays no tool, and each tool starts with its files in memory.
 `tree-edit` and `tree-edit-again` change the same source in checkout two. Each change has a new value and an independent clean check.
 `tree-next` starts checkout three.
+
+Select `requests` for three independent starts. Each start uses a fresh store and eight compiler jobs in total.
+In `tree-1`, one client builds the edited source. In `tree-8-same`, eight clients build that source in private checkouts.
+In `tree-8`, the first client gets the same edit. The other seven get distinct edits.
+Each client must match its clean Cargo result.
+
 The session total sums the seven build commands after the first build. It excludes verification and preparation.
 The error check records the first matching error line on standard error and the full command time.
 The test inventory includes each package, harness, case and outcome.

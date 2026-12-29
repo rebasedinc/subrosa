@@ -41,7 +41,7 @@ requires.deps = [
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
  { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
  { key = "deps.libc", version = "=0.2.192", when = "cfg(unix)" },
- { key = "deps.signal-hook-registry", version = "=1.4.8", when = "cfg(unix)" },
+ { key = "deps.signal-hook-registry", version = "=1.4.9", when = "cfg(unix)" },
  { key = "deps.windows-sys", version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" },
 ]
 
@@ -196,8 +196,8 @@ deps = [
 ]
 
 [package."signal-hook-registry 1"]
-version = "1.4.8"
-sha256 = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+version = "1.4.9"
+sha256 = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
 deps = [
  "errno",
  "libc",

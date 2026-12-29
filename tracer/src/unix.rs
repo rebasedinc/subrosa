@@ -433,6 +433,13 @@ fn libraries(env: *const *const c_char) {
     searched(env);
 }
 
+/// The fourth word of a Mach-O header identifies the program (`MH_EXECUTE`). Inserted libraries can precede it.
+#[cfg(target_os = "macos")]
+fn main_image(header: *const c_void) -> bool {
+    // SAFETY: dyld gave the header of a loaded image.
+    unsafe { *header.cast::<u32>().add(3) == 2 }
+}
+
 /// Records each library that the loader mapped for the program, as [`loading`] records that of a `dlopen`, and each
 /// place where the loader looks for it first. The loader opened these files before the image traced. A file that comes
 /// to an earlier place takes the place of the library at the next start, and so does a new target of a link. One cache
@@ -469,9 +476,7 @@ fn libraries(env: *const *const c_char) {
         };
         *image = (path, header);
         len += 1;
-        // The type of a Mach-O image is its fourth word. The program (`MH_EXECUTE`) comes after each inserted library.
-        // SAFETY: the loader gave the header of this image.
-        if unsafe { *header.cast::<u32>().add(3) } == 2 {
+        if main_image(header) {
             program = path;
         }
         path_event(b'R', AT_FDCWD, name);

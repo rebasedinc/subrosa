@@ -380,20 +380,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let started = if missing.is_empty() {
         None
     } else {
-        let mut start = gh();
-        start.args(["workflow", "run", "pre-release.yml", "--ref", "main"]);
-        let signatures = base64::encode(&signatures);
-        for (name, value) in [
-            ("commit", &commit),
+        let fields = [
+            ("commit", &*commit),
             ("run", &ci),
-            ("signatures", &signatures),
+            ("signatures", &base64::encode(&signatures)),
             ("checks", &matrix(&missing)),
-        ] {
-            start.args(["--raw-field", &format!("{name}={value}")]);
-        }
-        let address = output(&mut start)?;
-        let (_, id) = (address.rsplit_once('/')).ok_or_else(|| format!("gh names no run: {address}"))?;
-        Some(id.to_owned())
+        ];
+        Some(start("pre-release.yml", &fields)?)
     };
     // The gate of a later commit can pass while CI tests this one.
     let passed = || {
@@ -744,6 +737,18 @@ fn free(tag: &str, commit: &str) -> Result<(), String> {
         return Err(format!("{tag} is another commit. Raise the version in `subrosa.toml`"));
     }
     Ok(())
+}
+
+/// Starts `workflow` with `fields` on the newest `main`, and gives the run.
+fn start(workflow: &str, fields: &[(&str, &str)]) -> Result<String, String> {
+    let mut start = gh();
+    start.args(["workflow", "run", workflow, "--ref", "main"]);
+    for (name, value) in fields {
+        start.args(["--raw-field", &format!("{name}={value}")]);
+    }
+    let address = output(&mut start)?;
+    let (_, id) = (address.rsplit_once('/')).ok_or_else(|| format!("gh names no run: {address}"))?;
+    Ok(id.to_owned())
 }
 
 /// The newest run of `workflow` that `query` takes, or an empty text.

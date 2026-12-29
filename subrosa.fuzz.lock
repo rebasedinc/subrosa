@@ -36,8 +36,8 @@ deps = [
 ]
 
 [package."cc 1"]
-version = "1.11.1"
-sha256 = "4ff2a8126fff0f8c839080d619675a585e61720bb12d2baceae45769fd66f155"
+version = "1.15.0"
+sha256 = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 deps = [
  "find-msvc-tools",
  "jobserver",
@@ -58,12 +58,12 @@ deps = [
 ]
 
 [package."find-msvc-tools 0.1"]
-version = "0.1.15"
-sha256 = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+version = "0.1.18"
+sha256 = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [package."getrandom 0.4"]
-version = "0.4.3"
-sha256 = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+version = "0.4.4"
+sha256 = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 deps = [
  "cfg-if",
  "libc",
@@ -71,8 +71,8 @@ deps = [
 ]
 
 [package."jobserver 0.1"]
-version = "0.1.35"
-sha256 = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+version = "0.1.36"
+sha256 = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 deps = [
  "getrandom",
  "libc",
@@ -120,9 +120,9 @@ deps = [
  "proc-macro2",
 ]
 
-[package."r-efi 6"]
-version = "6.0.0"
-sha256 = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+[package."r-efi 7"]
+version = "7.2.0"
+sha256 = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.1"
@@ -244,22 +244,22 @@ version = "1.0.28"
 sha256 = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [package."serde 1"]
-version = "1.0.228"
-sha256 = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
+version = "1.0.230"
+sha256 = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 deps = [
  "serde_core",
 ]
 
 [package."serde_core 1"]
-version = "1.0.228"
-sha256 = "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad"
+version = "1.0.230"
+sha256 = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 deps = [
  "serde_derive",
 ]
 
 [package."serde_derive 1"]
-version = "1.0.228"
-sha256 = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
+version = "1.0.230"
+sha256 = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 deps = [
  "proc-macro2",
  "quote",
@@ -319,9 +319,9 @@ deps = [
 version = "2.6.1"
 sha256 = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
-[package."syn 2"]
-version = "2.0.119"
-sha256 = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+[package."syn 3"]
+version = "3.0.10"
+sha256 = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 deps = [
  "proc-macro2",
  "quote",

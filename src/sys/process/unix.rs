@@ -170,7 +170,7 @@ impl Tree {
         (spec, helper): (&super::ProcessSpec, bool),
         inherit: Option<impl FnMut() -> io::Result<()> + Send + Sync + 'static>,
         workload: Option<&super::Workload>,
-        #[cfg(target_os = "linux")] case: Option<&[(OsString, OsString)]>,
+        #[cfg(target_os = "linux")] direct_env: Option<&[(OsString, OsString)]>,
     ) -> io::Result<super::Started> {
         let mut guardian = GUARDIAN.lock();
         let mut kept = started(&mut guardian)?.writer.try_clone()?;
@@ -182,11 +182,13 @@ impl Tree {
         #[cfg(target_os = "linux")]
         let mut inherit = inherit;
         #[cfg(target_os = "linux")]
-        if let Some(env) = case
+        if let Some(env) = direct_env
             && let Some(started) = super::case::spawn(spec, env, memory.path(), &mut kept, inherit.as_mut())?
         {
             let group = started.id;
-            memory.attach(group);
+            if workload.is_none() {
+                memory.attach(group);
+            }
             let tree = Self {
                 group,
                 gone: false,
@@ -196,6 +198,7 @@ impl Tree {
             return Ok(super::Started {
                 tree,
                 child: super::Running::Case(started.process),
+                setup: started.setup,
                 id: Some(group.cast_unsigned()),
                 input: None,
                 pipes: started.pipes,
@@ -380,6 +383,11 @@ const HELD: &str = "SUBROSA_START_";
 /// The variable that makes the start helper lead a new session, for a child with no terminal.
 const SESSION: &str = "SUBROSA_SESSION";
 
+/// File access rules require the start helper.
+pub(super) fn ruled(spec: &super::ProcessSpec) -> bool {
+    !spec.writes.is_empty() || !spec.keeps.is_empty() || spec.read_policy.is_some()
+}
+
 /// A case with one implicit slot can register its scope and group before exec.
 /// Keep the helper for file access rules. Other children can use it to avoid a fork.
 pub(super) fn starter(
@@ -388,7 +396,7 @@ pub(super) fn starter(
     case: bool,
 ) -> (Option<&'static Path>, crate::sys::rt::CaseStart) {
     use crate::sys::rt::CaseStart;
-    let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty() || spec.read_policy.is_some();
+    let ruled = ruled(spec);
     if case && use_helper && !ruled && spec.stdin.is_none() {
         return (None, CaseStart::Direct);
     }

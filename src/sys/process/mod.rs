@@ -1241,6 +1241,8 @@ pub struct Child<'c, S, L> {
 /// A new process and the streams its supervisor must drain.
 struct Started {
     tree: Tree,
+    #[cfg(target_os = "linux")]
+    setup: io::Result<()>,
     child: Running,
     id: Option<u32>,
     input: Option<Input>,
@@ -1298,6 +1300,8 @@ impl From<(Tree, tokio::process::Child)> for Started {
             pipes: output_pipes(&mut child),
             #[cfg(target_os = "linux")]
             child: Running::Command(child),
+            #[cfg(target_os = "linux")]
+            setup: Ok(()),
             #[cfg(not(target_os = "linux"))]
             child,
         }
@@ -1317,6 +1321,8 @@ impl Started {
     fn hold(self, context: Context, token: Token, output: Option<Box<dyn Send>>) -> Launched {
         // The scope must know which file to remove even if the caller drops the start before handoff.
         let id = self.id.map(|id| token.started(id).map(|()| id)).transpose();
+        #[cfg(target_os = "linux")]
+        let id = id.and_then(|id| self.setup.map(|()| id));
         let held = HeldTree {
             context,
             token,
@@ -1504,6 +1510,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     if !spec.keeps.is_empty() && !protects_saved_files() && !(cfg!(windows) && spec.observation.is_some()) {
         return Err(io::Error::other("this host keeps no directory read-only to a child"));
     }
+    #[cfg(not(target_os = "linux"))]
     use crate::sys::rt::CaseStart;
     #[cfg(windows)]
     let case_start = CaseStart::Ordinary;
@@ -1589,8 +1596,9 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     #[cfg(target_os = "macos")]
     let spawned = Tree::spawn(command, (launch, helper), token.inherit(), workload).map(local);
     #[cfg(target_os = "linux")]
-    let spawned = if _case && launch.terminal && (case_start == CaseStart::Direct || helper && launch.writes.is_empty())
-    {
+    let direct = launch.stdin.is_none() && !unix::ruled(launch);
+    #[cfg(target_os = "linux")]
+    let spawned = if _case && direct {
         let environment = environment.into_owned();
         let spec = routed.unwrap_or_else(|| spec.clone());
         let runtime = context.clone();
@@ -1606,7 +1614,11 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
             .await;
         result
     } else {
-        Tree::spawn(command, (launch, helper), token.inherit(), workload, None).map(local)
+        // A library caller has no start helper. Avoid a fork and its allocator locks.
+        // A measured group joins through the command hook that owns its clients directory.
+        let env =
+            (direct && !helper && workload.is_none_or(|scope| scope.group.is_none())).then_some(environment.as_ref());
+        Tree::spawn(command, (launch, helper), token.inherit(), workload, env).map(local)
     };
     #[cfg(windows)]
     let spawned = Tree::spawn(command, spec, &environment, context, token, workload)

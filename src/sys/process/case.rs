@@ -1,4 +1,4 @@
-//! A Linux test case starts in its memory group, when it has one. The supervisor reaps it through its PID descriptor.
+//! A Linux child starts in its memory group, when it has one. The supervisor reaps it through its PID descriptor.
 
 use std::{
     collections::BTreeMap,
@@ -46,9 +46,7 @@ impl Running {
 /// The kernel supplies one descriptor at creation. The PID cannot name another child before this one is reaped.
 pub(super) struct Process {
     ready: OwnedFd,
-    error: std::io::PipeReader,
     status: Option<ExitStatus>,
-    setup_error: Option<io::Error>,
 }
 
 impl Process {
@@ -80,18 +78,6 @@ impl Process {
                 _ => return Err(io::Error::other("waitid returned a child that has not exited")),
             };
             self.status = Some(ExitStatus::from_raw(status));
-        }
-        if let Some(error) = self.setup_error.take() {
-            return Err(error);
-        }
-        // The child writes one errno before a failed exec. A successful exec closes its writer.
-        let mut errno = [0; size_of::<i32>()];
-        match self.error.read(&mut errno) {
-            Ok(0) => {}
-            Ok(n) if n == errno.len() => return Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno))),
-            Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
         }
         Ok(self.status)
     }
@@ -195,10 +181,11 @@ impl Exits {
 pub(super) struct Started {
     pub(super) id: libc::pid_t,
     pub(super) process: Process,
+    pub(super) setup: io::Result<()>,
     pub(super) pipes: [Option<Pipe>; 2],
 }
 
-/// Start a test in its memory group. The caller resumes after exec or exit.
+/// Start a child in its memory group. The caller resumes after exec or exit.
 /// A kernel or policy that refuses this start leaves the ordinary helper available.
 pub(super) fn spawn(
     spec: &ProcessSpec,
@@ -271,7 +258,12 @@ pub(super) fn spawn(
         #[expect(unsafe_code, reason = "establish the group, guardian and streams before exec")]
         unsafe {
             let mut setup = || -> io::Result<()> {
-                if libc::setpgid(0, 0) < 0 || libc::chdir(dir.as_ptr()) < 0 {
+                let group = if spec.terminal {
+                    libc::setpgid(0, 0)
+                } else {
+                    libc::setsid()
+                };
+                if group < 0 || libc::chdir(dir.as_ptr()) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 crate::sys::rt::default_interrupts();
@@ -312,12 +304,12 @@ pub(super) fn spawn(
         }
         return Ok(None);
     }
+    drop(report);
     let pid = child;
     // SAFETY: clone3 wrote one descriptor. The child established its group before the parent resumed.
     #[expect(unsafe_code, reason = "own the new PID descriptor")]
     let ready = unsafe { OwnedFd::from_raw_fd(pidfd) };
-    let setup_error = restored.err();
-    if setup_error.is_some() {
+    if restored.is_err() {
         // SAFETY: this child is still ours. An exited child already needs only reaping.
         #[expect(unsafe_code, reason = "stop the child if the parent cannot restore its signal mask")]
         unsafe {
@@ -326,14 +318,23 @@ pub(super) fn spawn(
     }
     Ok(Some(Started {
         id: pid,
-        process: Process {
-            ready,
-            error: failed,
-            status: None,
-            setup_error,
-        },
+        process: Process { ready, status: None },
+        setup: restored.and_then(|_| setup_result(failed)),
         pipes: [output, Some(Box::pin(stderr))],
     }))
+}
+
+/// `CLONE_VFORK` releases the parent after exec or exit. A failed child has already written one errno.
+/// Another child can still hold a writer. An empty pipe then gives `WouldBlock` instead of EOF.
+fn setup_result(mut failed: std::io::PipeReader) -> io::Result<()> {
+    let mut errno = [0; size_of::<i32>()];
+    match failed.read(&mut errno) {
+        Ok(0) => Ok(()),
+        Ok(n) if n == errno.len() => Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno))),
+        Ok(_) => Err(io::ErrorKind::UnexpectedEof.into()),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Set all 64 signals of the Linux kernel, including the two that the C library reserves for threads.

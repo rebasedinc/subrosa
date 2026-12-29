@@ -1,7 +1,7 @@
 //! JSONTestSuite conformance (vendored in `tests/fixtures/json/JSONTestSuite`,
 //! from github.com/nst/JSONTestSuite at 1ef36fa, MIT).
 
-use std::{fs, path::Path};
+use std::fs;
 
 use subrosa::format::json::Reader;
 
@@ -41,10 +41,9 @@ fn parses(input: &[u8]) -> bool {
 /// the vendored suite. Catches a grammar error and an incomplete vendored copy.
 #[test]
 fn json_test_suite() {
-    let dir = Path::new("tests/fixtures/json/JSONTestSuite");
     let mut failures = Vec::new();
     let mut counts = [0usize; 3];
-    for entry in fs::read_dir(&dir).expect("the vendored suite exists") {
+    for entry in fs::read_dir("tests/fixtures/json/JSONTestSuite").expect("the vendored suite exists") {
         let path = entry.expect("readable directory").path();
         let name = path
             .file_name()

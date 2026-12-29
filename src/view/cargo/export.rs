@@ -701,7 +701,9 @@ fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Resu
         );
         return Err(no_cargo_form(message).help("write each pattern of the files in `include`"));
     };
-    let mut text = manifest(&kept, (&include, &exclude), |dep| entry(members, package, dep));
+    let mut text = manifest(&kept, super::build_script(&kept), (&include, &exclude), |dep| {
+        entry(members, package, dep)
+    });
     text.push_str(&member_lints(package, &settings.lints));
     Ok(text)
 }

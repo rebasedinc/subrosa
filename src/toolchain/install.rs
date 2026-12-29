@@ -818,7 +818,12 @@ async fn unpack<T: Send + 'static>(
     type State<T> = (Sha256, Reading, Extract, fn(Extract) -> Result<T, Refused>);
     let named = (component.id(), component.whole);
     let extract = Extract::new(runtime.buffers().clone(), store, (&named.0, named.1), body.length());
-    let state: State<T> = (archive.hash, Reading::new(xz), extract, end);
+    let reading = if component.whole {
+        Reading::custom()
+    } else {
+        Reading::new(xz)
+    };
+    let state: State<T> = (archive.hash, reading, extract, end);
     let feed = |(_, reading, extract, _): &mut State<T>, batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| extract.write(event)))
     };

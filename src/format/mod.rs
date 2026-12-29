@@ -10,6 +10,7 @@ pub mod archive;
 pub mod auditable;
 pub mod base64;
 pub mod bundle;
+pub mod bzip2;
 pub mod cfg;
 pub mod ci;
 pub mod claim;

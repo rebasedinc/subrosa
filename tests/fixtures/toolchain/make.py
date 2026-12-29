@@ -1,7 +1,7 @@
 # Writes the toolchain fixtures of subrosa: archives of components in the layout of the Rust dist, as gzip (the zlib
 # of Python) and as xz (`xz -6 -C none`, as the dist writes them), the archive of a custom toolchain, and `cases.txt`:
 # each file that a sysroot takes from an archive, with its mode and the SHA-256 of its bytes.
-import hashlib, io, os, subprocess, sys, tarfile, zlib
+import bz2, hashlib, io, os, subprocess, sys, tarfile, zlib
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 VERBOSE = (
@@ -114,7 +114,9 @@ files = archives["rustc"][2] + archives["rust-std-a"][2][:1] + [("bin/rustc.exe"
 links = [(f"lib/rustlib/fixture/lib/{LLVM}", f"lib/{LLVM}")]
 open(os.path.join(out, "custom.tar.gz"), "wb").write(gzip(sysroot(files, links)))
 # The same sysroot beside another tool of the vendor.
-open(os.path.join(out, "nested.tar.gz"), "wb").write(gzip(sysroot(files, links, "rust/")))
+nested = sysroot(files, links, "rust/")
+open(os.path.join(out, "nested.tar.gz"), "wb").write(gzip(nested))
+open(os.path.join(out, "nested.tar.bz2"), "wb").write(bz2.compress(nested))
 texts = {path: (mode, text) for path, mode, text in files}
 for path, (mode, text) in list(texts.items()) + [(path, texts[target]) for path, target in links]:
     kind = "x" if mode & 0o111 else "f"

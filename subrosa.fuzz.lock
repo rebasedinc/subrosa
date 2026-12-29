@@ -172,9 +172,9 @@ version = "0.1.0"
 revision = "sha1:7ad0a6264112b8241eb9da8e303489a138fc0368"
 dir = "crates/rsc-syntax"
 
-[package."rscodec 0.4 (git https://github.com/loadingalias/rscodec branch main)"]
+[package."rscodec 0.4"]
 version = "0.4.0"
-revision = "sha1:bc57508fe59aa42326b73abb3611b91a68e8d836"
+sha256 = "5721e9d9944079f29a1d197db895188b952d089776112d916398ee9943811322"
 deps = [
  "rscrypto",
 ]
@@ -197,7 +197,7 @@ deps = [
 
 [package."rsnetwork 0.1 (git https://github.com/loadingalias/rsnetwork branch main)"]
 version = "0.1.0-alpha.2"
-revision = "sha1:68ed91d498f8cbd4a341da0bc5d8e95c301228c8"
+revision = "sha1:ae37d5ad62f67eb6e2a65f2bef217a6940dcbec5"
 deps = [
  "rscodec",
  "rscrypto",
@@ -288,7 +288,7 @@ requires = [
  { key = "deps.rsc-fmt", git = "https://github.com/rebasedinc/rsc", branch = "main" },
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main" },
- { key = "deps.rscodec", git = "https://github.com/loadingalias/rscodec", branch = "main", features = ["std", "base64", "gzip", "hex", "json", "xz", "zlib"], default-features = false },
+ { key = "deps.rscodec", version = "=0.4.0", features = ["std", "base64", "bzip2", "gzip", "hex", "json", "xz", "zlib"], default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "ed25519", "hmac", "siphash"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
  { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },

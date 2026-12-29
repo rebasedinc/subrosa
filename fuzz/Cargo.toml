@@ -44,6 +44,12 @@ unused_result_ok = "allow"
 unwrap_used = "allow"
 
 [[bin]]
+name = "bzip2"
+path = "fuzz_targets/bzip2.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "cfg"
 path = "fuzz_targets/cfg.rs"
 test = false

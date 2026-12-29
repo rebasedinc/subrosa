@@ -192,7 +192,8 @@ source = "git+https://github.com/rebasedinc/rsc?branch=main#7ad0a6264112b8241eb9
 [[package]]
 name = "rscodec"
 version = "0.4.0"
-source = "git+https://github.com/loadingalias/rscodec?branch=main#bc57508fe59aa42326b73abb3611b91a68e8d836"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5721e9d9944079f29a1d197db895188b952d089776112d916398ee9943811322"
 dependencies = [
  "rscrypto",
 ]
@@ -217,7 +218,7 @@ dependencies = [
 [[package]]
 name = "rsnetwork"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsnetwork?branch=main#68ed91d498f8cbd4a341da0bc5d8e95c301228c8"
+source = "git+https://github.com/loadingalias/rsnetwork?branch=main#ae37d5ad62f67eb6e2a65f2bef217a6940dcbec5"
 dependencies = [
  "rscodec",
  "rscrypto",

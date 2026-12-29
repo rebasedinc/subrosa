@@ -29,6 +29,10 @@ toolchain = ["subrosa/toolchain"]
 kind = "example"
 requires = ["semver-oracle"]
 
+[crates.bzip2]
+kind = "fuzz"
+path = "fuzz_targets/bzip2.rs"
+
 [crates.cfg]
 kind = "fuzz"
 path = "fuzz_targets/cfg.rs"

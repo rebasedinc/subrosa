@@ -1050,7 +1050,7 @@ const CUSTOM: &[ManifestKey] = &[
 const ARCHIVE: &[ManifestKey] = &[
     key(
         "url",
-        "The URL of the archive: a `.tar.gz` file of at most 1 GiB, with `bin/rustc` of the sysroot at its top or in one directory.",
+        "The URL of a `.tar.gz` or `.tar.bz2` archive of at most 1 GiB. It must contain `bin/rustc` at the top or in one directory.",
     ),
     key(
         "sha256",

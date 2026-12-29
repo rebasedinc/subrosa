@@ -541,20 +541,18 @@ fn an_archive_that_does_not_verify_or_unpack_writes_no_record() {
     assert_eq!(names, locks);
 }
 
-/// Contract: the archive of a custom toolchain holds a whole sysroot at its top, as `tar -C <sysroot> .` writes it, or
-/// in one directory beside other tools, as that of Solana does. Its view holds each file of that sysroot and no other
-/// one. The install needs no dist. An archive with no `bin/rustc` there, such as one in the form of the Rust dist, is
-/// SR2004, and the store gets no record and no file of it. Catches a path that keeps its `./` or its directory, a tool
-/// of the vendor in the sysroot, a lost hard link, a list of rustup that names no component, a refusal for want of the
-/// key `dist`, and a view with no compiler. Oracle: `cases.txt` of `make.py`, and the log of the origin.
+/// A custom toolchain can contain a sysroot at the top or beside the vendor's other tools.
+/// Accept gzip and bzip2 without a dist. Keep only the sysroot, including its hard links.
+/// A gzip-only reader refuses the original Solana format. A missing compiler must leave no record or file.
+/// The fixture list and the origin log give the expected files and requests.
 #[test]
 fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
     let scratch = Scratch::new("custom");
     let store = scratch.0.join("store");
     let (url, log) = served(std::time::Duration::ZERO);
     let view = |archive: &str| {
-        let url = format!("{url}/dist/{DATE}/{archive}.tar.gz");
-        let hash = Sha256::of(&fs::read(fixture(&format!("{archive}.tar.gz"))).unwrap());
+        let url = format!("{url}/dist/{DATE}/{archive}");
+        let hash = Sha256::of(&fs::read(fixture(archive)).unwrap());
         let custom = Component {
             name: "vendor".to_owned(),
             target: "x86_64-unknown-test".to_owned(),
@@ -570,11 +568,11 @@ fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
             view.map(|view| (*view).clone())
         })
     };
-    for archive in ["custom", "nested"] {
+    for archive in ["custom.tar.gz", "nested.tar.gz", "nested.tar.bz2"] {
         assert_eq!(listed(&view(archive).unwrap()), hosted(cases("custom")), "{archive}");
     }
     let kept = ["files", "components"].map(|dir| listed(&store.join("toolchains-v1").join(dir)));
-    let [refusal] = &view("rustc").unwrap_err()[..] else {
+    let [refusal] = &view("rustc.tar.gz").unwrap_err()[..] else {
         panic!("one refusal");
     };
     let rustc = super::discover::RUSTC;
@@ -588,8 +586,65 @@ fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
         names.filter(|path| !path.ends_with(".lock")).collect::<Vec<_>>()
     };
     assert_eq!(records(&found[1]), records(&kept[1]));
-    let asked = ["custom", "nested", "rustc"].map(|archive| format!("/dist/{DATE}/{archive}.tar.gz 200"));
+    let asked = ["custom.tar.gz", "nested.tar.gz", "nested.tar.bz2", "rustc.tar.gz"]
+        .map(|archive| format!("/dist/{DATE}/{archive} 200"));
     assert_eq!(origin::taken(&log), asked);
+}
+
+/// A complete tar can precede the last byte of a bzip2 checksum. Reject that cut even with a matching digest.
+/// A complete stream with the wrong digest must also leave no files or record. Only custom toolchains accept bzip2.
+#[test]
+fn a_custom_toolchain_checks_the_bzip2_footer_and_the_download_digest_before_publication() {
+    let bytes = fs::read(fixture("nested.tar.bz2")).unwrap();
+    let short = &bytes[..bytes.len() - 1];
+    let actual = Sha256::of(&bytes);
+    let cut = Sha256::of(short);
+    let checksum = format!("the archive has the checksum {actual}, not {cut}");
+    for (body, expected, whole, rule) in [
+        (
+            short,
+            cut,
+            true,
+            "the archive is not a valid bzip2 file: incomplete input",
+        ),
+        (&bytes[..], cut, true, &checksum),
+        (
+            &bytes[..],
+            actual,
+            false,
+            "the archive is not a valid gzip member: the input is not gzip",
+        ),
+    ] {
+        let scratch = Scratch::new("bzip2");
+        let store = scratch.0.join("store");
+        let body = body.to_vec();
+        let (url, _log) = origin::origin(move |_| (200, Vec::new(), body.clone()));
+        let archive = Archive {
+            url: format!("{url}/toolchain"),
+            hash: expected,
+        };
+        let vendor = Component {
+            name: "vendor".to_owned(),
+            target: "host".to_owned(),
+            archives: Archives {
+                gzip: archive,
+                xz: None,
+            },
+            whole,
+        };
+        let id = vendor.id();
+        let errors = installed(&store, &url, vendor).join().unwrap().unwrap_err();
+        let [error] = &errors[..] else { panic!("one refusal") };
+        let message = format!("the archive of `vendor` for `host` is refused: {rule}");
+        assert_eq!((error.code, &*error.message), ("SR2004", &*message));
+        let entries = listed(&store.join("toolchains-v1/components"));
+        assert_eq!(
+            entries.into_iter().map(|(path, ..)| path).collect::<Vec<_>>(),
+            [format!("{id}.lock")]
+        );
+        let files = store.join("toolchains-v1/files");
+        assert!(!files.try_exists().unwrap() || fs::read_dir(files).unwrap().next().is_none());
+    }
 }
 
 /// Contract: xz and gzip installs produce equal records under the gzip-named ID. Includes

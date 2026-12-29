@@ -446,15 +446,12 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR2004",
         summary: "toolchain archive refused",
-        explanation: "subrosa installs each component of a toolchain from its archive in the dist. The archive does \
-                      not verify or does not unpack: its SHA-256 differs from the channel manifest that \
-                      `subrosa.lock` pins, its gzip, xz, or tar is broken, or an entry leaves its directory. subrosa \
-                      refuses a channel manifest too when its SHA-256 differs from `subrosa.lock` or from its \
-                      `.sha256` file. A checksum that differs means that the dist or a mirror serves other bytes than \
-                      the manifest names. subrosa writes no record of the component. Check the `dist` key or the mirror, and run the \
-                      command again. The archive of a custom toolchain has the SHA-256 that `subrosa.toml` names. \
-                      At its top or in one directory it has `bin/rustc` of the `release` that `[toolchains.<name>]` \
-                      names.",
+        explanation: "subrosa refused a channel manifest or a toolchain archive. Check the SHA-256 of the manifest \
+                      against `subrosa.lock` and its `.sha256` file. Check each component archive against the manifest. \
+                      A custom toolchain takes a `.tar.gz` or `.tar.bz2` archive with the SHA-256 in `subrosa.toml`. \
+                      Its top level or one directory must contain `bin/rustc` of the specified `release`. Check for \
+                      a broken gzip, bzip2, xz or tar stream, or an entry outside its directory. subrosa writes no \
+                      record of a refused component. Check the source URL, the `dist` key or the mirror and try again.",
     },
     Code {
         code: "SR2005",

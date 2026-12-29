@@ -42,7 +42,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::{B3, B3Stream, Sha256, Sha256Stream},
     format::{
-        gzip,
+        bzip2, gzip,
         semver::Version,
         tar::{self, Event, Folded, Kind, differs},
         xz,
@@ -76,6 +76,8 @@ pub enum Refused {
         /// The checksum of the bytes.
         actual: Sha256,
     },
+    /// The custom toolchain has a broken bzip2 stream.
+    Bzip2(bzip2::ErrorKind),
     /// The gzip member breaks a rule.
     Gzip(gzip::Error),
     /// The xz stream breaks a rule.
@@ -104,6 +106,7 @@ impl fmt::Display for Refused {
             Self::Checksum { expected, actual } => {
                 write!(f, "the archive has the checksum {actual}, not {expected}")
             }
+            Self::Bzip2(error) => write!(f, "the archive is not a valid bzip2 file: {error}"),
             Self::Gzip(error) => write!(f, "the archive is not a valid gzip member: {}", error.rule),
             Self::Xz(error) => write!(f, "the archive is not a valid xz stream: {error}"),
             Self::Tar(error) => write!(f, "the archive is not a valid tar archive: {}", error.rule),
@@ -132,16 +135,18 @@ pub struct Unpack {
 #[derive(Debug)]
 pub(crate) struct Reading {
     hash: Sha256Stream,
-    decompress: Decompress,
+    /// A custom toolchain waits for the first byte to select its reader.
+    decompress: Option<Decompress>,
     tar: tar::Reader,
     /// Whether the tar archive ended with its zero blocks.
     ended: bool,
     failed: bool,
 }
 
-/// The decompression of an archive: gzip, or xz for an archive of a toolchain.
+/// Only the Rust distribution uses xz. Only custom toolchains accept bzip2.
 #[derive(Debug)]
 enum Decompress {
+    Bzip2(bzip2::Reader),
     Gzip(gzip::Reader),
     Xz(xz::Reader),
 }
@@ -150,11 +155,19 @@ impl Reading {
     /// Reads an xz stream when `xz` holds, or a gzip member.
     pub(crate) fn new(xz: bool) -> Self {
         Self {
-            hash: Sha256Stream::default(),
-            decompress: match xz {
+            decompress: Some(match xz {
                 true => Decompress::Xz(xz::Reader::default()),
                 false => Decompress::Gzip(gzip::Reader::default()),
-            },
+            }),
+            ..Self::custom()
+        }
+    }
+
+    /// A custom archive can have a URL without a file extension.
+    pub(crate) fn custom() -> Self {
+        Self {
+            hash: Sha256Stream::default(),
+            decompress: None,
             tar: tar::Reader::default(),
             ended: false,
             failed: false,
@@ -174,6 +187,7 @@ impl Reading {
         if self.failed {
             return Err(Refused::Io(io::Error::other("the unpack failed")));
         }
+        let Some(&first) = bytes.first() else { return Ok(()) };
         self.hash.update(bytes);
         let Self {
             decompress, tar, ended, ..
@@ -195,7 +209,13 @@ impl Reading {
                 None => ControlFlow::Continue(()),
             }
         };
-        let read = match decompress {
+        // The decoder checks the rest of the header, even across download boundaries.
+        let reader = decompress.get_or_insert_with(|| match first {
+            b'B' => Decompress::Bzip2(bzip2::Reader::new(DOWNLOAD, bound(Some(DOWNLOAD)))),
+            _ => Decompress::Gzip(gzip::Reader::default()),
+        });
+        let read = match reader {
+            Decompress::Bzip2(reader) => reader.read(bytes, &mut sink).map_err(Refused::Bzip2),
             Decompress::Gzip(reader) => reader.read(bytes, &mut sink).map_err(Refused::Gzip),
             Decompress::Xz(reader) => reader.read(bytes, &mut sink).map_err(Refused::Xz),
         };
@@ -227,7 +247,11 @@ impl Reading {
             return Err(Refused::Io(io::Error::other("the unpack failed")));
         }
         // A cut download names its cut first. Then the checksum decides.
-        match &self.decompress {
+        let reader = self.decompress.as_ref().ok_or(Refused::Tar(tar::Error {
+            rule: "the archive is empty",
+        }))?;
+        match reader {
+            Decompress::Bzip2(reader) => reader.finish().map_err(Refused::Bzip2)?,
             Decompress::Gzip(reader) => reader.finish().map_err(Refused::Gzip)?,
             Decompress::Xz(reader) => reader.finish().map_err(Refused::Xz)?,
         }

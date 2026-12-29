@@ -21,10 +21,10 @@ pub struct Archive {
     pub hash: Sha256,
 }
 
-/// The archives of a component for one target: the gzip archive, and the xz archive where the manifest gives one.
+/// A distribution supplies gzip and optionally xz. A custom toolchain supplies gzip or bzip2.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Archives {
-    /// The archive at `url`, with `hash`.
+    /// The archive at `url`, with `hash`. A custom toolchain can use bzip2 here.
     pub gzip: Archive,
     /// The archive at `xz_url`, with `xz_hash`.
     pub xz: Option<Archive>,
@@ -45,9 +45,8 @@ pub struct Component {
 }
 
 impl Component {
-    /// Record ID: `<name>-<target>-<the first 32 hex digits of the SHA-256 of its gzip archive>`. Omits target for
-    /// target-free components. The gzip archive names it also where subrosa takes the xz archive, so the choice of format
-    /// changes no ID.
+    /// The record ID uses the name, the target unless absent, and the first 32 hex digits of the archive hash.
+    /// For a distribution, the gzip hash identifies both formats.
     #[must_use]
     pub fn id(&self) -> String {
         let hash = self.archives.gzip.hash.hex();

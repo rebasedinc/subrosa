@@ -87,7 +87,7 @@ fn unseen(name: &OsStr) -> bool {
         "DYLD_FALLBACK_LIBRARY_PATH",
         "PATH",
     ]
-    .iter()
+    .into_iter()
     .any(|variable| name == variable)
 }
 

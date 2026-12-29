@@ -101,6 +101,14 @@ pub(crate) struct Records {
     standard: Option<B3>,
 }
 
+/// The path below the package base, or the absolute path in the store for a file from a build script.
+fn source(store: &Path, dir: &Path, out: Option<&str>, path: &str) -> Option<PathBuf> {
+    Some(match path.strip_prefix(OUT_DIR) {
+        Some(file) => store.join(normal(Path::new(&format!("{}{file}", out?)))),
+        None => normal(&dir.join(path)),
+    })
+}
+
 impl Code {
     /// What rustc compiles for the unit `index`, which links `records`. `script` gives the result of a run of a build
     /// script. `None` for a unit whose target has no facts.
@@ -220,10 +228,7 @@ impl Code {
             if self.path.as_os_str().is_empty() {
                 return Some(&[][..]);
             }
-            let place = match path.strip_prefix(OUT_DIR) {
-                Some(file) => store.join(normal(Path::new(&format!("{}{file}", self.out.as_ref()?)))),
-                None => self.place(path),
-            };
+            let place = source(store, &self.dir, self.out.as_deref(), path)?;
             let index = loads.len();
             let (count, bytes) = loads.entry(place).or_insert_with_key(|path| {
                 let bytes = files.set(index, load(path)).ok().and_then(Option::as_deref);

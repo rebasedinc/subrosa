@@ -572,9 +572,29 @@ impl Persist for FeaturePolicy {
     }
 }
 
+impl Persist for super::Generator {
+    fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        assert!(self.check().is_ok());
+        self.name.encode(e);
+        self.run.encode(e);
+        self.outputs.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        let task = Self {
+            name: String::decode(d)?,
+            run: Vec::decode(d)?,
+            outputs: Vec::decode(d)?,
+        };
+        task.check().ok()?;
+        Some(task)
+    }
+}
+
 persist!(Package {
     name,
     dir,
+    generators,
     links,
     default_run,
     version,
@@ -677,6 +697,7 @@ persist!(Patch {
 
 impl Persist for Settings {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        self.generators.encode(e);
         self.default_members.encode(e);
         self.default_target.encode(e);
         self.profiles.encode(e);
@@ -700,6 +721,7 @@ impl Persist for Settings {
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
         Some(Self {
+            generators: Persist::decode(d)?,
             default_members: Persist::decode(d)?,
             default_target: Persist::decode(d)?,
             profiles: Persist::decode(d)?,

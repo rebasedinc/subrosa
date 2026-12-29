@@ -1573,8 +1573,25 @@ impl Lowering {
             out.program(Symbol::Output(build.raw()), file)
         });
         let copy = private.then_some(Symbol::Out);
-        let (place, below) = package_dir(names, b, copy);
-        out.dir(place, &below);
+        let package = match units.generators.get(run) {
+            Some((_, owner, task)) => {
+                for word in &task.run[1..] {
+                    out.arg(&[word]);
+                }
+                if owner.is_none() {
+                    out.dir(Symbol::Root, &[]);
+                } else {
+                    let (place, below) = package_dir(names, u, copy);
+                    out.dir(place, &below);
+                }
+                consumer
+            }
+            None => {
+                let (place, below) = package_dir(names, b, copy);
+                out.dir(place, &below);
+                build
+            }
+        };
         // The environment, by name. The facts of the target come first, then each cfg of the unit that needs the run and
         // each legacy `--cfg` of `[target]`, as `rustc --print cfg` gives them with `--cfg`.
         let cfg: Vec<(&str, Option<&str>)> = (facts.cfg.iter())
@@ -1617,7 +1634,7 @@ impl Lowering {
             variable(&mut name, "CARGO_FEATURE_", feature);
             out.var(&name, &["1"]);
         }
-        self.package_env(units, names, (build.index(), copy), PackageEnv::Script, out);
+        self.package_env(units, names, (package.index(), copy), PackageEnv::Script, out);
         self.artifact_env(units, names, build.index(), out);
         for (source, file) in units.files_of((build, consumer)) {
             let (base, [prefix, dir]) = package_dir(names, &units.units[source.index()], None);

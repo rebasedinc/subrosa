@@ -260,6 +260,8 @@ pub struct Package {
     pub name: Sym,
     /// Its directory, relative to the root.
     pub dir: PathBuf,
+    /// The generators of this package.
+    pub(crate) generators: Vec<Generator>,
     /// `links`: the native library that its build script links. One package of a domain at most.
     pub links: Option<Sym>,
     /// `default-run`: the binary that `sr run` runs when the request names none.
@@ -1046,9 +1048,54 @@ pub enum FeaturePolicy {
     List(Vec<Vec<String>>),
 }
 
-/// What only the root manifest declares.
+/// One generator from the manifest. Every output is relative to the private result directory.
+/// Only an output under `target/` goes to the workspace after a successful build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Generator {
+    pub(crate) name: String,
+    pub(crate) run: Vec<String>,
+    pub(crate) outputs: Vec<String>,
+}
+
+impl Generator {
+    /// Whether a compile of the owner consumes a file from this task.
+    pub(crate) fn private(&self) -> bool {
+        self.outputs.iter().any(|path| !path.starts_with("target/"))
+    }
+
+    /// Check the declaration before using it from a manifest or a saved plan.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if !read::is_name(&self.name) {
+            return Err(format!("invalid task name `{}`", self.name));
+        }
+        if self.run.first().is_none_or(String::is_empty) || self.run.iter().any(|arg| arg.contains('\0')) {
+            return Err(format!("`tasks.{}.run` needs a program and valid arguments", self.name));
+        }
+        if self.outputs.is_empty() {
+            return Err(format!("`tasks.{}.outputs` needs at least one file", self.name));
+        }
+        for path in &self.outputs {
+            if !manifest::relative(path, false) || path.contains([':', '\0']) || path == "target" {
+                return Err(format!(
+                    "`{path}` is not a relative output file of task `{}`",
+                    self.name
+                ));
+            }
+            if path.starts_with("target/") && path.ends_with(".rs") {
+                return Err(format!(
+                    "keep generated Rust file `{path}` in `OUT_DIR` without the `target/` prefix"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The settings of the workspace root.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// The generators of a virtual workspace. Package generators move to [`Package`] during resolution.
+    pub(crate) generators: Vec<Generator>,
     /// Package names selected by plain build, check, and test commands. An absent list selects every member.
     pub default_members: Option<Vec<String>>,
     /// The built-in target for commands that omit `--target`.
@@ -2099,6 +2146,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::Recall>(),
     Kind::of::<crate::exec::Retained>(),
     Kind::of::<crate::exec::Materialized>(),
+    Kind::of::<crate::exec::Generated>(),
     Kind::of::<crate::exec::TestLayout>(),
     Kind::of::<crate::exec::Program>(),
     Kind::of::<crate::exec::Runs>(),
@@ -2858,6 +2906,9 @@ impl Query for Load {
             });
         }
         let mut settings = draft.settings.clone();
+        if draft.package.is_some() {
+            settings.generators.clear();
+        }
         #[cfg(feature = "toolchain")]
         settings.lints.retain(|lint| !lint.native());
         for patch in &mut settings.patches {
@@ -3678,6 +3729,7 @@ impl Resolver<'_, '_> {
         Ok(Package {
             name: self.cx.intern(&package.name)?,
             dir: self.dir.to_path_buf(),
+            generators: draft.settings.generators.clone(),
             links: package.links,
             default_run: package.default_run.map(|(name, _)| name),
             version: fields.version.map(Box::new),

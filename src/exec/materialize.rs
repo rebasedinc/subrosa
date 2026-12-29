@@ -229,6 +229,53 @@ impl Query for Materialized {
                 crates.push((placed, files));
             }
         }
+        let mut products = Vec::new();
+        if units
+            .generators
+            .iter()
+            .any(|(_, _, task)| task.outputs.iter().any(|file| file.starts_with("target/")))
+        {
+            let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
+            let out = root.out_of(&real);
+            let names = cx.names().read();
+            for (run, (_, package, task)) in units.generators.iter().enumerate() {
+                let action = units.units.len() + run;
+                let Some(done) = &outcome.actions[action] else {
+                    continue;
+                };
+                let mut dir = store.path(&done.dir);
+                lowering.out_dir(&units, &names, u32::try_from(action).unwrap_or(u32::MAX), |parts| {
+                    dir.push(parts.concat().trim_start_matches('/'));
+                });
+                for file in &task.outputs {
+                    let Some(name) = file.strip_prefix("target/") else {
+                        continue;
+                    };
+                    let path = out.join(name);
+                    let fold = sys::fs::folded(&path);
+                    let conflicts = |other: &Path| {
+                        let bytes = sys::fs::folded(other);
+                        bytes == fold || path.starts_with(other) || other.starts_with(&path)
+                    };
+                    if name.eq_ignore_ascii_case("CACHEDIR.TAG")
+                        || crates
+                            .iter()
+                            .flat_map(|(_, files)| files)
+                            .any(|(other, ..)| conflicts(other))
+                    {
+                        return Err(vec![Diagnostic::error(
+                            "SR1003",
+                            format!("task `{}` conflicts with a build output at `{file}`", task.name),
+                        )]);
+                    }
+                    products.push(Product {
+                        path,
+                        source: dir.join(file),
+                        owner: (package.map(|name| names.text(name).to_owned()), task.name.clone()),
+                    });
+                }
+            }
+        }
         if let Some(scratch) = scratch {
             let made = scratch.clone();
             (cx.runtime().blocking(0, move || std::fs::create_dir_all(made)).await)
@@ -352,6 +399,12 @@ impl Query for Materialized {
             }
             pending = later;
         }
+        if !products.is_empty() {
+            cx.wrote(&root.out())?;
+            let out = root.out_of(&real);
+            cx.wrote(&out)?;
+            publish(cx, out, products).await?;
+        }
         let placed = (crates.into_iter().zip(slots))
             .map(|((mut each, _), slots)| {
                 each.files = slots.into_iter().flatten().collect();
@@ -360,6 +413,88 @@ impl Query for Materialized {
             .collect();
         Ok(placed)
     }
+}
+
+/// The last bytes that a named task placed at this path, shared by package and workspace requests.
+#[derive(Debug)]
+pub(crate) struct Generated;
+
+impl Query for Generated {
+    const NAME: &'static str = "Generated";
+    type Key = PathBuf;
+    type Value = ((Option<String>, String), B3);
+
+    async fn compute(_: &mut Cx<'_>, _: &PathBuf) -> Result<Self::Value, Failure> {
+        // Only a successful publication gives ownership.
+        Err(Vec::new())
+    }
+}
+
+struct Product {
+    path: PathBuf,
+    source: PathBuf,
+    owner: (Option<String>, String),
+}
+
+/// The edit set checks all previous file contents at replacement. A failed edit restores the earlier ones.
+async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Result<(), Failure> {
+    let mut bases = Vec::with_capacity(products.len());
+    for product in &products {
+        let owned = cx
+            .recall::<Generated>(&product.path, |(owner, _)| owner == &product.owner)
+            .await?;
+        bases.push(owned.map(|saved| saved.1));
+    }
+    let results = cx
+        .runtime()
+        .blocking(0, move || {
+            let mut changes = Vec::with_capacity(products.len());
+            let mut saved = Vec::with_capacity(products.len());
+            let mut remaining = crate::format::MAX_BYTES;
+            for (Product { path, source, owner }, base) in products.into_iter().zip(bases) {
+                let prepare = || -> io::Result<_> {
+                    let parent = out.parent().unwrap_or(&out);
+                    sys::fs::confined(parent, parent, &path)?;
+                    let base = match std::fs::symlink_metadata(&path) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                        Err(e) => return Err(e),
+                        Ok(meta) if meta.is_file() && base.is_some() => base,
+                        Ok(_) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::AlreadyExists,
+                                "the task does not own this file",
+                            ));
+                        }
+                    };
+                    let bytes = crate::store::read_document(&source, remaining, || {
+                        io::Error::other("invalid or oversized task output")
+                    })?;
+                    Ok((base, bytes))
+                };
+                let (base, bytes) = prepare().map_err(|error| vec![unwritten(&path, &error)])?;
+                remaining -= bytes.len();
+                saved.push((path.clone(), (owner, B3::of(&bytes))));
+                changes.push(sys::fs::Edit {
+                    path,
+                    base,
+                    bytes: Some(bytes),
+                });
+            }
+            for change in &changes {
+                let parent = change.path.parent().unwrap_or(&out);
+                std::fs::create_dir_all(parent).map_err(|error| vec![unwritten(parent, &error)])?;
+            }
+            sys::fs::tag(&out).map_err(|error| vec![unwritten(&out, &error)])?;
+            sys::fs::apply(&changes, None).map_err(|(at, error)| vec![unwritten(&changes[at].path, &error)])?;
+            Ok::<_, Failure>(saved)
+        })
+        .await?;
+    for (path, record) in results {
+        let since = cx.mark();
+        cx.remember::<Generated>(&path, record, since).await?;
+        cx.renew::<Written>(&path).await?;
+    }
+    Ok(())
 }
 
 /// Checks the stored bytes before repair or execution. A missing file can be acquired again.

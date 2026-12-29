@@ -273,6 +273,7 @@ impl Persist for Units {
         self.codegen.encode(e);
         self.units.encode(e);
         self.source_files.encode(e);
+        self.generators.encode(e);
         self.roots.encode(e);
         self.doctests.encode(e);
         self.waiting.encode(e);
@@ -286,6 +287,7 @@ impl Persist for Units {
             codegen: Persist::decode(d)?,
             units: Persist::decode(d)?,
             source_files: Persist::decode(d)?,
+            generators: Persist::decode(d)?,
             roots: Persist::decode(d)?,
             doctests: Persist::decode(d)?,
             waiting: Persist::decode(d)?,
@@ -295,6 +297,11 @@ impl Persist for Units {
         let count = units.units.len();
         if units.units.iter().enumerate().any(|(at, unit)| {
             unit.codegen.index() >= units.codegen.len() || unit.inputs.iter().any(|input| input.unit().index() >= at)
+        }) || units.generators.iter().any(|(index, _, _)| {
+            units
+                .units
+                .get(index.index())
+                .is_none_or(|unit| unit.kind != crate::project::CrateKind::Bin || unit.harness)
         }) || units.roots.iter().any(|root| root.index() >= count)
             || units
                 .doctests

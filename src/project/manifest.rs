@@ -347,6 +347,10 @@ pub(crate) const TOP: &[ManifestKey] = &[
     key("profile", "Each profile, by name: the codegen settings of a build."),
     key("tools", "The host executables that the project locks independently."),
     key(
+        "tasks",
+        "The programs that generate files for this package or workspace.",
+    ),
+    key(
         "target",
         "The rustc flags and the test runner of each platform, by a condition such as `cfg(windows)`.",
     ),
@@ -526,6 +530,16 @@ const PATCH: &[ManifestKey] = &[
     key("from", "The registry to patch. The default is all registries."),
 ];
 const VERSION_FROM: ManifestKey = key("version-from", "The locked library whose exact version the tool takes.");
+const TASK: &[ManifestKey] = &[
+    key(
+        "run",
+        "The program and its arguments, in order. Subrosa runs the program directly.",
+    ),
+    key(
+        "outputs",
+        "The files in `OUT_DIR`. A workspace build also places each file under `target/` in the workspace.",
+    ),
+];
 const TOOL_REQUIREMENT: &[ManifestKey] = &[
     VERSION,
     REGISTRY_NAME,
@@ -1102,6 +1116,7 @@ pub(crate) const TABLES: &[(&str, &[ManifestKey])] = &[
     ),
     ("`[target.\"<platform>\"]`", TARGET),
     ("An entry of `[tools]`", TOOL_REQUIREMENT),
+    ("An entry of `[tasks]`", TASK),
     ("`[toolchain]`", TOOLCHAIN),
     ("`[toolchains.<name>]`", CUSTOM),
     ("`[toolchains.<name>.archives.<host>]`", ARCHIVE),
@@ -1335,6 +1350,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 "test" => draft.test = self.test(node),
                 "format" => draft.rustfmt = self.format(node),
                 "tools" => draft.tools = self.tools(node),
+                "tasks" => draft.settings.generators = self.generators(node),
                 _ => self.policy(node, &mut draft.settings, &mut parts),
             }
         }
@@ -1702,6 +1718,37 @@ impl<'d, 'a> Cx<'d, 'a> {
             }
         }
         requirements
+    }
+
+    fn generators(&mut self, node: &'d Node<'a>) -> Vec<super::Generator> {
+        let Some(table) = self.read.table(node, "tasks") else {
+            return Vec::new();
+        };
+        let mut tasks = Vec::new();
+        for (name, node) in self.read.document.entries(table) {
+            let Some(fields) = self.read.table(node, "task") else {
+                continue;
+            };
+            let mut task = super::Generator {
+                name: name.name.to_string(),
+                run: Vec::new(),
+                outputs: Vec::new(),
+            };
+            for (field, value) in self.entries(fields, TASK, "an entry of `[tasks]`") {
+                let list = texts(self.read.strings(value, &field.name).unwrap_or_default());
+                match &*field.name {
+                    "run" => task.run = list,
+                    _ => task.outputs = list,
+                }
+            }
+            match task.check() {
+                Ok(()) => tasks.push(task),
+                Err(message) => self
+                    .read
+                    .push(self.read.error("SR1003", node.span, message, "invalid generator")),
+            }
+        }
+        tasks
     }
 
     /// Reads the source of each project tool. A registry tool can take its version from a locked library.

@@ -26,7 +26,7 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DependencyFile, Edition, Entry, Load, NamedCompiler,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DependencyFile, Edition, Entry, Generator, Load, NamedCompiler,
         Outline, Package, Profile, ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY,
         Target as DepTarget, ambiguous, config::Settings, display, inside, registry, undeclared, unreplaced,
     },
@@ -598,6 +598,8 @@ pub struct Units {
     pub units: Vec<Unit>,
     /// A script input names its consumer, the selected library and a path below that library's package.
     pub(crate) source_files: Vec<(Id<Unit>, Id<Unit>, DependencyFile)>,
+    /// Each generator, its executable and the package that owns the files. A virtual workspace has no package.
+    pub(crate) generators: Vec<(Id<Unit>, Option<Sym>, Generator)>,
     /// The units that the request names.
     pub roots: Vec<Id<Unit>>,
     /// The doctests of each root library: the library, and the inputs of its test harness, which they link
@@ -664,6 +666,13 @@ impl Unit {
 }
 
 impl Units {
+    /// The selected generators occupy the first run actions, in declaration order.
+    pub(crate) fn generator(&self, index: usize) -> Option<&Generator> {
+        self.generators
+            .get(index.checked_sub(self.units.len())?)
+            .map(|(_, _, task)| task)
+    }
+
     /// Each consumer precedes its libraries in this walk. A doctest links with ordinary object code.
     /// Returns `None` for a missing profile or a reference outside the preceding units.
     pub(super) fn with_lto(mut self) -> Option<Self> {
@@ -768,6 +777,7 @@ impl Units {
             units: Vec::new(),
             source_files: Vec::new(),
             roots: Vec::new(),
+            generators: Vec::new(),
             doctests: Vec::new(),
             waiting: Vec::new(),
             ignored: Vec::new(),
@@ -957,6 +967,11 @@ impl Units {
             units,
             source_files: self.moved_files(&at),
             roots: roots.into_iter().map(moved).collect(),
+            generators: self
+                .generators
+                .iter()
+                .filter_map(|(unit, owner, task)| Some((at[unit.index()]?, *owner, task.clone())))
+                .collect(),
             doctests,
             waiting: self.waiting.clone(),
             ignored: self.ignored.clone(),
@@ -1197,6 +1212,11 @@ impl Query for Plan {
                 )
                 .await?;
                 continue;
+            }
+            if request.tool.is_none() && !request.fixtures {
+                let products = *mode == Mode::Build && !request.tests;
+                walk.generators(cx, &outline, (products, request.packages.is_empty()), trees.as_mut())
+                    .await?;
             }
             let errors = match walk.finish() {
                 Ok(()) => {
@@ -1655,6 +1675,8 @@ struct Walk {
     rustix: Option<(Sym, Sym)>,
     pkgs: Vec<Pkg>,
     members: FastMap<Sym, usize>,
+    /// The executable of each selected task before the slots have unit IDs.
+    generators: Vec<(Slot, Option<Sym>, Generator)>,
     /// The first map serves shared domains. Independent workspaces have their own member paths.
     paths: Vec<Option<FastMap<String, usize>>>,
     /// The linked package by its stored directory and source. Identical bytes can come from different origins.
@@ -1784,6 +1806,7 @@ impl Walk {
                 .map(|(of, domain)| (of == 0 || domain.root.is_some()).then(FastMap::default))
                 .collect(),
             trees: FastMap::default(),
+            generators: Vec::new(),
             fetches: Vec::new(),
             registries: outline.settings.registries.clone(),
             fuzzing: false,
@@ -2132,6 +2155,75 @@ impl Walk {
             self.start((package, requested), &crates, &default);
         }
         Ok(())
+    }
+
+    /// Select each host program in the same graph as its consumers. A program can have inputs of its own.
+    async fn generators<'e>(
+        &mut self,
+        cx: &mut Cx<'e>,
+        outline: &Outline,
+        (products, workspace): (bool, bool),
+        mut trees: Option<&mut Trees<'e>>,
+    ) -> Result<(), Failure> {
+        let root = &outline.settings.generators;
+        if root.is_empty() && self.pkgs.iter().all(|p| p.package.generators.is_empty()) {
+            return Ok(());
+        }
+        if let Some(task) = root.iter().find(|task| task.private()) {
+            return Err(vec![Diagnostic::error(
+                "SR1003",
+                format!("task `{}` needs a package for its private outputs", task.name),
+            )]);
+        }
+        let mut pending: Vec<_> = root
+            .iter()
+            .filter(|_| products && workspace)
+            .map(|task| (None, task.clone()))
+            .collect();
+        let mut selected = FastSet::default();
+        // Each pass visits at least one new member or finishes.
+        let mut first = 0;
+        loop {
+            for node in &self.nodes[first..] {
+                let package = &self.pkgs[node.package];
+                if package.domain.is_none() || !selected.insert(node.package) {
+                    continue;
+                }
+                for task in &package.package.generators {
+                    if task.private() || products && package.selected {
+                        pending.push((Some(package.package.name), task.clone()));
+                    }
+                }
+            }
+            if pending.is_empty() {
+                return Ok(());
+            }
+            first = self.nodes.len();
+            for (owner, task) in pending.drain(..) {
+                let program = &task.run[0];
+                let bin = cx.names().read().get(program.as_bytes());
+                let mut matches = self
+                    .pkgs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, pkg)| pkg.domain.is_some())
+                    .flat_map(|(p, pkg)| {
+                        pkg.package.crates.iter().enumerate().filter_map(move |(k, krate)| {
+                            (krate.kind == CrateKind::Bin && Some(krate.name) == bin).then_some((p, k))
+                        })
+                    });
+                let (Some((p, k)), None) = (matches.next(), matches.next()) else {
+                    return Err(vec![Diagnostic::error(
+                        "SR4003",
+                        format!("task `{}` needs one workspace binary named `{program}`", task.name),
+                    )]);
+                };
+                let features = [(self.default, Cause::Request)];
+                let (node, _) = self.root((p, self.requested.host()), (k, false), (false, &features));
+                self.generators.push(((node, k, false), owner, task));
+            }
+            self.fetch(cx, trees.as_deref_mut()).await?;
+        }
     }
 
     /// The roots of `request`, which names the features `named`: the units that it names, as a node and a crate. Then,
@@ -3714,6 +3806,42 @@ impl Walk {
             .into_iter()
             .map(|(package, set, ignore, _)| (package, set, ignore))
             .collect();
+        let mut outputs = FastMap::default();
+        let mut parents = FastMap::default();
+        let mut producers = Vec::with_capacity(self.generators.len());
+        for (exe, owner, task) in &self.generators {
+            let Some(&index) = slot.get(exe) else {
+                return Err(vec![Diagnostic::error(
+                    "SR4003",
+                    format!("the features of `{}` exclude its generator", task.name),
+                )]);
+            };
+            for path in &task.outputs {
+                let scope = if path.starts_with("target/") { None } else { *owner };
+                let key = path.to_lowercase();
+                let conflict = |old: &str| {
+                    vec![Diagnostic::error(
+                        "SR1003",
+                        format!("outputs of tasks `{old}` and `{}` conflict at `{path}`", task.name),
+                    )]
+                };
+                for (end, _) in key.match_indices('/') {
+                    let parent = (scope, key[..end].to_owned());
+                    if let Some(&old) = outputs.get(&parent) {
+                        return Err(conflict(old));
+                    }
+                    parents.insert(parent, task.name.as_str());
+                }
+                let file = (scope, key);
+                if let Some(&old) = parents.get(&file) {
+                    return Err(conflict(old));
+                }
+                if let Some(old) = outputs.insert(file, task.name.as_str()) {
+                    return Err(conflict(old));
+                }
+            }
+            producers.push((index, *owner, task));
+        }
         let mut files = Vec::new();
         let edges: Vec<Vec<(Edge, usize)>> = (slots.iter())
             .map(|&(node, krate, harness)| self.inputs(node, krate, harness, &slot, &mut files))
@@ -3733,12 +3861,13 @@ impl Walk {
             let doctested = harnesses.iter().any(|&(lib, _)| lib == index);
             harness || doctested || matches!(kind, CrateKind::Test | CrateKind::Bench | CrateKind::Ui)
         };
-        let below = |unwind: bool, edge: Edge| unwind && !matches!(edge, Edge::Exe | Edge::File(_));
+        let below = |unwind: bool, edge: Edge| unwind && !matches!(edge, Edge::Exe | Edge::File(_) | Edge::Generate);
         let mut needed = vec![[false; 2]; slots.len()];
         let mut queue: Vec<(usize, bool)> = (roots.iter())
             .filter_map(|&(node, krate)| slot.get(&(node, krate.0, krate.1)))
             .map(|&index| (index, unwinds(index)))
             .collect();
+        queue.extend(producers.iter().map(|&(index, ..)| (index, false)));
         for &(_, harness) in &harnesses {
             queue.extend((edges[harness].iter()).map(|&(edge, input)| (input, below(true, edge))));
         }
@@ -3924,6 +4053,10 @@ impl Walk {
             units,
             source_files,
             roots: named,
+            generators: producers
+                .into_iter()
+                .map(|(index, owner, task)| (id(position[variant[index][0]]), owner, task.clone()))
+                .collect(),
             doctests,
             waiting,
             ignored,
@@ -4018,6 +4151,13 @@ impl Walk {
         }
         if let Some(build) = pkg.build.filter(|&build| build != krate) {
             inputs.push((Edge::Run, slot[&(node, build, false)]));
+        }
+        if kind != CrateKind::Build && pkg.domain.is_some() {
+            for (exe, owner, task) in &self.generators {
+                if *owner == Some(pkg.package.name) && task.private() {
+                    inputs.push((Edge::Generate, slot[exe]));
+                }
+            }
         }
         if matches!(kind, CrateKind::Test | CrateKind::Bench) {
             for (bin, krate) in pkg.package.crates.iter().enumerate() {
@@ -4320,7 +4460,7 @@ fn ordered(edges: &[(Edge, usize)], position: &[usize], (units, names): (&[Unit]
             let unit = id(position[input]);
             match edge {
                 Edge::Link(name) => Input::Link { name, unit },
-                Edge::Run => Input::Run(unit),
+                Edge::Run | Edge::Generate => Input::Run(unit),
                 Edge::Exe => Input::Exe(unit),
                 Edge::File(name) => Input::File { name, unit },
             }
@@ -4351,6 +4491,8 @@ enum Edge {
     Link(Sym),
     /// The run of the build script of its package.
     Run,
+    /// A host program that produces a private file.
+    Generate,
     /// A binary of its package.
     Exe,
     /// A complete file, with its dependency name.

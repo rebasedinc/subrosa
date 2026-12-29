@@ -187,6 +187,29 @@ impl Exec<'_> {
         if self.lacks_sources(index, miss) {
             return Ok(None);
         }
+        if let Some(task) = self.units.generator(index) {
+            let dir = self.out_dir(&self.names.read(), index, &self.store.path(&miss.dir));
+            let paths = task.outputs.clone();
+            cx.runtime()
+                .blocking(0, move || {
+                    for path in paths {
+                        let file = Path::new(&path);
+                        let valid = crate::sys::fs::confined(&dir, &dir, file)
+                            .and_then(|name| std::fs::symlink_metadata(dir.join(name)));
+                        if !valid.is_ok_and(|metadata| metadata.is_file()) {
+                            return Err(path);
+                        }
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|path| {
+                    vec![Diagnostic::error(
+                        "SR5003",
+                        format!("task `{}` did not produce a regular file at `{path}`", task.name),
+                    )]
+                })?;
+        }
         let declared = env_changed(&directives);
         let mut trace = self.trace(cx, index, miss, &[]).await?;
         let refused_writes = (trace.as_mut()).map_or_else(Vec::new, |trace| std::mem::take(&mut trace.refused));
@@ -373,7 +396,7 @@ impl Exec<'_> {
     ) -> Result<Seen, Failure> {
         let package = self.run_dir(index);
         let mut changed: Vec<&Path> = said.changed.iter().map(Path::new).collect();
-        if trace.is_none() && changed.is_empty() && !named {
+        if self.units.generator(index).is_some() || trace.is_none() && changed.is_empty() && !named {
             changed.push(Path::new("."));
         }
         let store = self.store.path("");
@@ -581,7 +604,16 @@ impl Exec<'_> {
 
     /// The directory of the package of action `index`.
     fn run_dir(&self, index: usize) -> PathBuf {
-        self.package_dir(self.lowering.unit(index).0, &self.names.read())
+        let unit = if self.units.generator(index).is_some() {
+            let run = index - self.units.units.len();
+            if self.units.generators[run].1.is_none() {
+                return self.root.clone();
+            }
+            self.lowering.runs[run].1.index()
+        } else {
+            self.lowering.unit(index).0
+        };
+        self.package_dir(unit, &self.names.read())
     }
 }
 

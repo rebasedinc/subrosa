@@ -586,7 +586,7 @@ fn the_view_of_a_custom_toolchain_holds_its_archive_alone() {
         names.filter(|path| !path.ends_with(".lock")).collect::<Vec<_>>()
     };
     assert_eq!(records(&found[1]), records(&kept[1]));
-    let asked = ["custom.tar.gz", "nested.tar.gz", "nested.tar.bz2", "rustc.tar.gz"]
+    let asked = ["custom.tar.gz", "nested.tar.bz2", "nested.tar.gz", "rustc.tar.gz"]
         .map(|archive| format!("/dist/{DATE}/{archive} 200"));
     assert_eq!(origin::taken(&log), asked);
 }

@@ -194,7 +194,8 @@ pub(super) fn spawn(
     guardian: &mut File,
     mut inherit: Option<&mut impl FnMut() -> io::Result<()>>,
 ) -> io::Result<Option<Started>> {
-    static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+    // Only the two stack-switching entry points below use the 64-bit kernel signal mask.
+    static UNAVAILABLE: AtomicBool = AtomicBool::new(!cfg!(any(target_arch = "x86_64", target_arch = "aarch64")));
     if UNAVAILABLE.load(Ordering::Relaxed) {
         return Ok(None);
     }

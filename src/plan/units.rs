@@ -26,9 +26,9 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, Edition, Entry, Load, NamedCompiler, Outline, Package,
-        Profile, ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY, Target as DepTarget,
-        ambiguous, config::Settings, display, inside, registry, undeclared, unreplaced,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DependencyFile, Edition, Entry, Load, NamedCompiler,
+        Outline, Package, Profile, ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY,
+        Target as DepTarget, ambiguous, config::Settings, display, inside, registry, undeclared, unreplaced,
     },
     resolve::{self, Bound, Owner, Solved},
     source::{Acquired, CargoHome, Origins, Tree, Trees},
@@ -596,6 +596,8 @@ pub struct Units {
     pub codegen: Vec<Codegen>,
     /// The units.
     pub units: Vec<Unit>,
+    /// A script input names its consumer, the selected library and a path below that library's package.
+    pub(crate) source_files: Vec<(Id<Unit>, Id<Unit>, DependencyFile)>,
     /// The units that the request names.
     pub roots: Vec<Id<Unit>>,
     /// The doctests of each root library: the library, and the inputs of its test harness, which they link
@@ -744,6 +746,11 @@ impl Units {
         Self {
             codegen: self.codegen.clone(),
             units,
+            source_files: self
+                .source_files
+                .iter()
+                .filter_map(|(owner, source, file)| Some((at[owner.index()]?, at[source.index()]?, file.clone())))
+                .collect(),
             ..Self::none(self.profile)
         }
     }
@@ -755,12 +762,20 @@ impl Units {
             profile,
             codegen: Vec::new(),
             units: Vec::new(),
+            source_files: Vec::new(),
             roots: Vec::new(),
             doctests: Vec::new(),
             waiting: Vec::new(),
             ignored: Vec::new(),
             replaced: Vec::new(),
         }
+    }
+
+    /// Each source path for the target of the script's consumer. No host library is needed to read it.
+    pub(crate) fn files_of(&self, owner: Id<Unit>) -> impl Iterator<Item = (Id<Unit>, &DependencyFile)> {
+        self.source_files
+            .iter()
+            .filter_map(move |(consumer, source, file)| (*consumer == owner).then_some((*source, file)))
     }
 
     /// The set of the libraries in the input closure of `unit`.
@@ -3690,8 +3705,9 @@ impl Walk {
             .into_iter()
             .map(|(package, set, ignore, _)| (package, set, ignore))
             .collect();
+        let mut files = Vec::new();
         let edges: Vec<Vec<(Edge, usize)>> = (slots.iter())
-            .map(|&(node, krate, harness)| self.inputs(node, krate, harness, &slot))
+            .map(|&(node, krate, harness)| self.inputs(node, krate, harness, &slot, &mut files))
             .collect::<Result<_, _>>()
             .map_err(|error| vec![error])?;
         // The doctests of a library link the inputs of its test harness, also when no root needs the harness.
@@ -3848,6 +3864,15 @@ impl Walk {
                 units.push(unit);
             }
         }
+        let mut source_files = initial.map(|plan| plan.source_files.clone()).unwrap_or_default();
+        for (owner, source, file) in files {
+            for (at, &needed) in needed[owner].iter().enumerate() {
+                if needed {
+                    let unit = |slot: usize| id(position[variant[slot][at]]);
+                    source_files.push((unit(owner), unit(source), file.clone()));
+                }
+            }
+        }
         let mut named = initial.map(|plan| plan.roots.clone()).unwrap_or_default();
         let mut rooted = vec![false; units.len()];
         for &(node, krate) in roots {
@@ -3888,6 +3913,7 @@ impl Walk {
             profile,
             codegen,
             units,
+            source_files,
             roots: named,
             doctests,
             waiting,
@@ -3961,12 +3987,13 @@ impl Walk {
     /// The inputs of one slot: each edge and its input slot. SR4029 when two entries that apply give the crate two
     /// packages under one name, which rustc refuses with E0464 only after both compile. Its note names the target and
     /// the requirement and the condition of each entry.
-    fn inputs(
-        &self,
+    fn inputs<'a>(
+        &'a self,
         node: usize,
         krate: usize,
         harness: bool,
         slot: &FastMap<Slot, usize>,
+        files: &mut Vec<(usize, usize, &'a DependencyFile)>,
     ) -> Result<Vec<(Edge, usize)>, Diagnostic> {
         let state = &self.nodes[node];
         let pkg = &self.pkgs[state.package];
@@ -4068,6 +4095,27 @@ impl Walk {
             let Some(&input) = self.library(package, own, target, state, slot) else {
                 continue;
             };
+            for file in &dep.spec().files {
+                let owner = slot[&(node, krate, harness)];
+                if self.pkgs[state.package].build.is_none() {
+                    return Err(Diagnostic::error(
+                        "SR4003",
+                        format!("dependency file `{}` needs a build script", file.name),
+                    ));
+                }
+                if files
+                    .iter()
+                    .rev()
+                    .take_while(|(at, ..)| *at == owner)
+                    .any(|(_, _, f)| f.name == file.name)
+                {
+                    return Err(Diagnostic::error(
+                        "SR4003",
+                        format!("two dependencies supply file `{}`", file.name),
+                    ));
+                }
+                files.push((owner, input, file));
+            }
             if !inputs.contains(&(Edge::Link(name), input)) {
                 inputs.push((Edge::Link(name), input));
             }

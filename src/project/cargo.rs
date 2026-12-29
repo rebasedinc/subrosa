@@ -1838,6 +1838,7 @@ fn deps(
                 })
             }),
             cfg: Vec::new(),
+            files: Vec::new(),
             artifact,
         };
         deps.push(Dep {

@@ -10,7 +10,10 @@ use super::action::{self, Exec, Failed, Miss, Seen};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Cx, Failure},
+    engine::{
+        Cx, Failure,
+        inputs::{DirEntries, RealPath},
+    },
     format::{
         directives::{self, Directive, Scope},
         json::Reader,
@@ -291,6 +294,67 @@ impl Exec<'_> {
         miss.metadata.is_none() && !reported(miss, index, '-').is_empty() && self.complete.borrow_mut().insert(index)
     }
 
+    /// Capture the named inputs of the active target. A source directory includes dot files and nested packages.
+    /// The normal source tree omits both. Keep each listing, so an addition invalidates a saved result.
+    pub(super) async fn dependency_files(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        paths: &mut Vec<(OsString, Look, Option<B3>)>,
+    ) -> Result<(), Failure> {
+        let (_, owner) = self.lowering.runs[index - self.lowering.package.len()];
+        let mut remaining = crate::format::MAX_BYTES;
+        let top = self.checkout(cx).await;
+        for (source, file) in self.units.files_of(owner) {
+            let dir = self.package_at(&self.names.read(), source.index(), None, Path::new(""));
+            let path = dir.join(&file.path);
+            let refuse = |reason: &str| {
+                let message = format!("dependency input `{}` at `{}` {reason}", file.name, path.display());
+                vec![self.script_failed(index, &message)]
+            };
+            let root = cx.get::<RealPath>(&dir).await?;
+            let found = cx.get::<RealPath>(&path).await?;
+            let Some(real) = found.as_ref() else {
+                return Err(refuse("is missing"));
+            };
+            if !root.as_deref().is_some_and(|base| real.starts_with(base)) {
+                return Err(refuse("leaves its package"));
+            }
+            let (_, metadata) = cx.runtime().metadata(path.clone()).await;
+            let kind = metadata.map_err(|e| refuse(&e.to_string()))?.kind;
+            let mut pending = |entry: PathBuf, kind| {
+                let name = super::trace::name((&self.root, top.as_deref()), &entry);
+                remaining = remaining
+                    .checked_sub(name.len() + 32)
+                    .ok_or_else(|| refuse("exceeds the record size"))?;
+                Ok::<_, Failure>((entry, kind, name))
+            };
+            let mut stack = vec![pending(path.clone(), kind)?];
+            while let Some((entry, kind, name)) = stack.pop() {
+                let look = match kind {
+                    EntryKind::File => Look::Content,
+                    EntryKind::Dir => {
+                        let children = cx.get::<DirEntries>(&entry).await?;
+                        let Some(children) = children.as_ref() else {
+                            return Err(refuse("changed while reading"));
+                        };
+                        for child in children {
+                            stack.push(pending(entry.join(child.name), child.kind)?);
+                        }
+                        Look::Entries
+                    }
+                    EntryKind::Other => return Err(refuse("contains an entry that is not a file or directory")),
+                };
+                let digest = self
+                    .digest(cx, &name, look)
+                    .await?
+                    .ok_or_else(|| refuse("changed while reading"))?;
+                paths.push((name, look, Some(digest)));
+            }
+        }
+        Ok(())
+    }
+
     /// The inputs that the run of action `index` in `miss` observed, its purity, a path that its trace shows
     /// changed while it ran, and what the open of each read gave of its file. `env` holds its variables, and `named` whether
     /// a directive names one. Each `rerun-if-changed` path is package-relative or absolute, with a file digest or directory
@@ -299,7 +363,7 @@ impl Exec<'_> {
         &self,
         cx: &mut Cx<'_>,
         index: usize,
-        miss: &Miss,
+        miss: &mut Miss,
         (said, named, env): (&Said, bool, Vec<(String, Option<B3>)>),
         trace: Option<super::trace::Trace>,
     ) -> Result<Seen, Failure> {
@@ -313,8 +377,9 @@ impl Exec<'_> {
             true => None,
             false => self.checkout(cx).await,
         };
-        let mut paths: Vec<(OsString, Look, _)> = Vec::with_capacity(changed.len());
-        let mut seen = FastSet::default();
+        let mut paths = std::mem::take(&mut miss.source_files);
+        paths.reserve(changed.len());
+        let mut seen: FastSet<_> = paths.iter().map(|(name, ..)| name.clone()).collect();
         for path in changed {
             let absolute = package.join(path);
             if absolute.starts_with(&store) {

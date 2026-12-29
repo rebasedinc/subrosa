@@ -1725,6 +1725,7 @@ impl Exec<'_> {
             operation,
             lines: Vec::new(),
             declared,
+            source_files: Vec::new(),
             lacked: Vec::new(),
             metadata: None,
             copy: None,

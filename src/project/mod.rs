@@ -700,6 +700,7 @@ static DEFAULT_SPEC: DepSpec = DepSpec {
     public: false,
     when: None,
     cfg: Vec::new(),
+    files: Vec::new(),
     artifact: None,
 };
 
@@ -763,8 +764,29 @@ pub struct DepSpec {
     pub when: Option<Box<DependencyTarget>>,
     /// Each `--cfg` passed to the dependency.
     pub cfg: Vec<Sym>,
+    /// Named source files and directories that the build script reads from this dependency.
+    pub(crate) files: Vec<DependencyFile>,
     /// Built files that this dependency supplies.
     pub artifact: Option<Box<Artifacts>>,
+}
+
+/// One input of a build script, relative to the package that the selected edge names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DependencyFile {
+    pub(crate) name: String,
+    pub(crate) path: String,
+}
+
+impl DependencyFile {
+    pub(crate) fn new(name: String, path: String) -> Option<Self> {
+        let valid = name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && manifest::relative(&path, false)
+            && !path.contains([':', '\0']);
+        valid.then_some(Self { name, path })
+    }
 }
 
 /// The built files of a dependency entry.

@@ -1619,6 +1619,11 @@ impl Lowering {
         }
         self.package_env(units, names, (build.index(), copy), PackageEnv::Script, out);
         self.artifact_env(units, names, build.index(), out);
+        for (source, file) in units.files_of(consumer) {
+            let (base, [prefix, dir]) = package_dir(names, &units.units[source.index()], None);
+            variable(&mut name, "RUST_DEP_FILE_", &file.name);
+            out.var_at(&name, base, &[prefix, dir, "/", &file.path]);
+        }
         // The `cc` crate (1.4.3 and later) gives each C and C++ compile the remaps of Cargo `trim-paths` from these
         // variables. So a native library of a build script names each file of the store from the store, as rustc does. The
         // launch adds the output directory of each run, which no key holds.

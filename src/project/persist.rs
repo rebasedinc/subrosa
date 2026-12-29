@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use super::{
-    Allowance, Artifacts, CaseSet, Cfg, Cores, Crate, CrateKind, Dep, DepClass, DepSpec, Domain, Edition, EnvValue,
-    Feature, FeaturePolicy, GitRef, Index, Lint, Offers, Outline, Package, Patch, Process, Profile, ProfileSettings,
-    Replaced, Requirement, Root, Scope, Selector, Settings, Source, Target, TargetFlags, TestGroup, TestSettings,
-    Toolchain,
+    Allowance, Artifacts, CaseSet, Cfg, Cores, Crate, CrateKind, Dep, DepClass, DepSpec, DependencyFile, Domain,
+    Edition, EnvValue, Feature, FeaturePolicy, GitRef, Index, Lint, Offers, Outline, Package, Patch, Process, Profile,
+    ProfileSettings, Replaced, Requirement, Root, Scope, Selector, Settings, Source, Target, TargetFlags, TestGroup,
+    TestSettings, Toolchain,
     manifest::{
         ALLOW, CrateDecl, DEBUG, DUPLICATES, DomainDraft, Draft, FEATURE_MODES, Fields, LEVELS, LTO, OPT_LEVEL, PANIC,
         PackageDraft, REQUIRED, Ref, Role, TOOLS, Use, WorkspaceDraft,
@@ -454,6 +454,17 @@ impl Persist for Target {
     }
 }
 
+impl Persist for DependencyFile {
+    fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        self.name.encode(e);
+        self.path.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        Self::new(Persist::decode(d)?, Persist::decode(d)?)
+    }
+}
+
 impl Persist for DepSpec {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
         self.member_version.encode(e);
@@ -463,6 +474,7 @@ impl Persist for DepSpec {
         e.bool(self.public);
         self.when.encode(e);
         self.cfg.encode(e);
+        self.files.encode(e);
         self.artifact.encode(e);
     }
 
@@ -475,6 +487,7 @@ impl Persist for DepSpec {
             public: d.bool()?,
             when: Persist::decode(d)?,
             cfg: Persist::decode(d)?,
+            files: Persist::decode(d)?,
             artifact: Persist::decode(d)?,
         })
     }
@@ -493,13 +506,16 @@ impl Persist for Dep {
     }
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
-        let (name, class, krate, target) = (
+        let (name, class, krate, target): (_, _, Option<u32>, _) = (
             Persist::decode(d)?,
             Persist::decode(d)?,
             Persist::decode(d)?,
             Persist::decode(d)?,
         );
         let spec: DepSpec = Persist::decode(d)?;
+        if !spec.files.is_empty() && (class != DepClass::Normal || krate.is_some() || !spec.links()) {
+            return None;
+        }
         Some(Self {
             name,
             class,

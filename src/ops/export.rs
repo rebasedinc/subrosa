@@ -145,13 +145,32 @@ pub(super) async fn rendered(
     }
     crate::resolve::unmatched(&outline.settings, locks.iter().map(|lock| &**lock))?;
     let mut manifests = Vec::new();
+    let mut inputs = Vec::new();
     for dir in outline.packages.iter() {
         let file = form::manifest_of(&slashed(dir));
+        let package = engine
+            .get::<project::Resolve>(runtime, &(root.clone(), dir.to_path_buf()))
+            .await?;
+        for dep in &package.deps {
+            for input in &dep.spec().files {
+                let item = format!(
+                    "file `{}` of dependency `{}`",
+                    input.name,
+                    engine.names().read().text(dep.name)
+                );
+                let cargo = format!(
+                    "Cargo does not set `RUST_DEP_FILE_{}` for the build script.",
+                    input.name
+                );
+                inputs.push(form::left_out(&file, &item, &cargo));
+            }
+        }
         let text = engine.read(runtime, &root.dir.join(&file)).await?;
         manifests.extend(text.map(|text| (file, String::from_utf8_lossy(&text).into_owned())));
     }
     let render = |view: &view::read::View, inputs: &form::Inputs<'_>| form::export(view, inputs, &manifests);
     let mut export = view::exported(&mut At { runtime, engine }, root, render).await??;
+    export.lines.extend(inputs);
     export.files.extend(policies);
     export.files.sort();
     Ok(export)

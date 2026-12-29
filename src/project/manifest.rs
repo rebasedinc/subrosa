@@ -589,6 +589,10 @@ const DEP: &[ManifestKey] = &[
          its `[cfg]`. With `artifact`, they reach each crate of the program.",
     ),
     key(
+        "files",
+        "Each name and relative file or directory that the build script reads from the selected dependency.",
+    ),
+    key(
         "artifact",
         "The kinds of built files that the dependency supplies, such as `bin` or `cdylib:<crate>`, in place of its \
          library.",
@@ -1995,6 +1999,31 @@ impl<'d, 'a> Cx<'d, 'a> {
                     });
                     if let Some(Condition::Cfg(predicate)) = dep.spec.condition() {
                         self.whens.push((predicate.clone(), node.span));
+                    }
+                }
+                "files" => {
+                    if dep.class != DepClass::Normal || dep.krate.is_some() || !dep.spec.links() {
+                        let message = "`files` needs a package dependency in `[deps]`".to_owned();
+                        self.read
+                            .push(self.read.error("SR1003", node.span, message, "wrong dependency"));
+                        continue;
+                    }
+                    let Some(files) = self.read.table(node, "files") else {
+                        continue;
+                    };
+                    for (name, entry) in self.read.document.entries(files) {
+                        let Some(path) = self.read.string(entry, "dependency file") else {
+                            continue;
+                        };
+                        if let Some(file) = super::DependencyFile::new(name.name.to_string(), path.to_owned()) {
+                            dep.spec.files.push(file);
+                        } else {
+                            let message = format!("give `{}` an uppercase name and a package-relative path", name.name);
+                            self.read.push(
+                                self.read
+                                    .error("SR1003", entry.span, message, "invalid dependency file"),
+                            );
+                        }
                     }
                 }
                 "cfg" => {

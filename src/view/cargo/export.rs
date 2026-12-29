@@ -1190,7 +1190,7 @@ fn profile_tables(view: &View, inputs: &Inputs<'_>) -> String {
 }
 
 /// SR3012 for the item `item` of the native file `file` that the export leaves out, with what Cargo does.
-fn left_out(file: &str, item: &str, cargo: &str) -> Diagnostic {
+pub(crate) fn left_out(file: &str, item: &str, cargo: &str) -> Diagnostic {
     Diagnostic::warning("SR3012", format!("`{file}`: the export leaves out {item}")).note(cargo.to_owned())
 }
 

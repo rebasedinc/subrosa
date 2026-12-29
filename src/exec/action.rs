@@ -428,6 +428,8 @@ pub(super) struct Miss {
     pub(super) lines: Vec<String>,
     /// The variables of the shell that its process gets ([`Exec::declared`]), each with its exact value.
     pub(super) declared: Vec<(String, OsString)>,
+    /// Declared dependency inputs before the script started. Observation adds the script's other reads.
+    pub(super) source_files: Vec<(OsString, Look, Option<B3>)>,
     /// The variables of the shell and of the root `[env]` that the run of a build script does not get ([`Exec::lacked`]).
     pub(super) lacked: Vec<String>,
     /// The declarations for Clippy or the complete graph for a script that requested sources.
@@ -1311,6 +1313,10 @@ impl Exec<'_> {
         claim: Option<InvocationClaim>,
     ) -> Result<Result<Done, (Miss, Why)>, Failed> {
         self.case_project(cx, index).await;
+        let mut source_files = Vec::new();
+        if !self.units.source_files.is_empty() && self.lowering.unit(index).1 {
+            self.dependency_files(cx, index, &mut source_files).await?;
+        }
         let earlier = self.lookup(cx, (index, self.invocation(index)), Access::Build).await?;
         let Keyed {
             invocation,
@@ -1468,6 +1474,7 @@ impl Exec<'_> {
                 operation,
                 lines,
                 declared,
+                source_files,
                 lacked: self.lacked(cx, index),
                 metadata,
                 copy: None,
@@ -2657,7 +2664,7 @@ impl Exec<'_> {
 
     /// The directory of the package of the unit `unit`, or with `copy` its private copy in the output directory that
     /// `copy` names.
-    fn package_at(&self, names: &Interner, unit: usize, copy: Option<Symbol>, out: &Path) -> PathBuf {
+    pub(super) fn package_at(&self, names: &Interner, unit: usize, copy: Option<Symbol>, out: &Path) -> PathBuf {
         let (place, below) = crate::toolchain::lower::package_dir(names, &self.units.units[unit], copy);
         PathBuf::from(self.path((names, unit), place, out, None, &below.concat()))
     }

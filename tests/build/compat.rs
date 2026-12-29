@@ -1802,3 +1802,75 @@ fn a_generator_reuses_the_fixed_windows_file_information_reply() {
         assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 3 reused\n");
     }
 }
+
+/// A build script reads a file and a directory of the selected dependency.
+/// An inactive alias must not replace them. A cached build must detect a missing file and a new directory entry.
+#[test]
+fn a_build_script_reads_only_the_selected_dependency_files() {
+    let scratch = Scratch::new("dependency-files");
+    scratch.root(&["app", "util", "other"], "");
+    scratch.write("other/subrosa.toml", "[package]\nname = \"other\"\n");
+    scratch.write("other/src/lib.rs", "");
+    let manifest = r#"[package]
+name = "app"
+
+[deps]
+ui = { package = "util", files = { THEME = "theme", ICONS = "icons" } }
+alternate = { package = "other", when = 'cfg(target_os = "none")', files = { THEME = "missing" } }
+"#;
+    scratch.write("app/subrosa.toml", manifest);
+    scratch.write("util/theme", "blue");
+    scratch.write("util/icons/a", "");
+    scratch.write(
+        "app/build.rs",
+        r#"use std::{env, fs};
+fn main() {
+    let color = fs::read_to_string(env::var_os("RUST_DEP_FILE_THEME").unwrap()).unwrap();
+    let icons = fs::read_dir(env::var_os("RUST_DEP_FILE_ICONS").unwrap()).unwrap().count();
+    println!("cargo::rustc-env=RESULT={color} {icons}");
+}
+"#,
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    assert!(option_env!(\"RUST_DEP_FILE_THEME\").is_none());\n    print!(\"{}\", env!(\"RESULT\"));\n}\n",
+    );
+    let run = || scratch.sr(&["run", "-p", "app"]);
+    let check = |value: &str| {
+        let got = run();
+        assert_eq!((got.status.code(), got.stdout.as_slice()), (Some(0), value.as_bytes()));
+    };
+    check("blue 1");
+    scratch.write("util/icons/.new", "");
+    check("blue 2");
+    scratch.write("util/theme", "green");
+    check("green 2");
+    fs::remove_file(scratch.0.join("util/theme")).unwrap();
+    let missing = run();
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        error.contains("SR5009") && error.contains("THEME") && error.contains("theme"),
+        "{error}"
+    );
+    scratch.write("util/theme", "blue");
+    fs::remove_file(scratch.0.join("util/icons/.new")).unwrap();
+    check("blue 1");
+    let script = scratch.0.join("app/build.rs");
+    let original = fs::read(&script).unwrap();
+    let export = scratch.sr(&["export"]);
+    let warnings = String::from_utf8(export.stderr).unwrap();
+    assert_eq!(export.status.code(), Some(0), "{warnings}");
+    for key in ["RUST_DEP_FILE_THEME", "RUST_DEP_FILE_ICONS"] {
+        assert!(warnings.contains("SR3012") && warnings.contains(key), "{warnings}");
+    }
+    assert_eq!(fs::read(script).unwrap(), original);
+    scratch.write(
+        "app/subrosa.toml",
+        &manifest.replace("target_os = \"none\"", "not(target_os = \"none\")"),
+    );
+    let conflict = run();
+    let error = String::from_utf8(conflict.stderr).unwrap();
+    assert_eq!(conflict.status.code(), Some(1));
+    assert!(error.contains("SR4003") && error.contains("THEME"), "{error}");
+}

@@ -35,7 +35,8 @@ It includes each file of a directory that the script created or moved there.
 On Linux, a build script that runs again compiles only what changed. Each other compile of C++ or CUDA that it starts with `-c`, or with `nvcc --ptx`, takes its result from the last run, also below `make`, CMake or `$CARGO`.
 In the script of a member, this includes C. The compile must have equal arguments, input files and variables. `--verify-reuse` starts each compiler.
 A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
-A build script can build with `$CARGO`. The Cargo of the locked toolchain runs the nested build, and an edit of a file that it read runs the script again.
+A build script can start `sr` directly. Subrosa handles its arguments.
+For a nested Cargo build, use `$CARGO`. The locked toolchain runs that build. An edit to a file it read runs the script again.
 `SR5011` warns for a nested build of a member. Its `help` gives the `artifact` entry that replaces it.
 
 ### Shell variables

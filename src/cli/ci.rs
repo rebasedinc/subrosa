@@ -129,15 +129,24 @@ type Ended = (Option<End>, Vec<B3>, u64);
 impl Ci {
     /// The units of the items of the shard of `obligation` in `context`: the roots that its command checks. `None` with
     /// no shard, or for an item of the whole obligation, so that the command checks each root.
-    pub(super) fn selected(&self, obligation: &str, context: Option<&crate::plan::Context>) -> Option<Vec<B3>> {
+    pub(super) fn assigned<'a>(
+        &'a self,
+        obligation: &'a str,
+        context: Option<&crate::plan::Context>,
+    ) -> Option<impl Iterator<Item = &'a plans::Unit>> {
         let shard = self.shard.as_ref()?;
-        let mine = shard.items().filter(|(_, item)| item.obligation == obligation);
+        let mine = shard.items().filter(move |(_, item)| item.obligation == obligation);
         if mine.clone().any(|(_, item)| item.unit.is_none()) {
             return None;
         }
         let context = context.map(ci::context);
-        let units = mine.filter(|(_, item)| item.context == context);
-        Some(units.filter_map(|(_, item)| Some(item.unit.as_ref()?.id)).collect())
+        let units = mine.filter(move |(_, item)| item.context == context);
+        Some(units.filter_map(|(_, item)| item.unit.as_ref()))
+    }
+
+    pub(super) fn selected(&self, obligation: &str, context: Option<&crate::plan::Context>) -> Option<Vec<B3>> {
+        self.assigned(obligation, context)
+            .map(|units| units.map(|unit| unit.id).collect())
     }
 
     /// Keeps how the work of each root of `run`, a build of the command of `obligation` in `context`, ended, for the

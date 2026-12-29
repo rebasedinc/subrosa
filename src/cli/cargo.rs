@@ -63,7 +63,7 @@ pub(super) fn selected(args: &[OsString]) -> Option<(&[OsString], &[OsString])> 
     ) {
         return None;
     }
-    let path = PathBuf::from(std::env::var_os("CARGO")?);
+    let path = PathBuf::from(std::env::var_os("CARGO").filter(|name| !cargo::tagged(name))?);
     let path = if path.components().count() == 1 {
         crate::sys::process::found(path)?
     } else {

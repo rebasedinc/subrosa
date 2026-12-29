@@ -1,7 +1,8 @@
 # sr cargo
 
 Use `sr cargo COMMAND` when a tool expects Cargo output from a trusted native project.
-A child whose `CARGO` resolves to `sr` can invoke these commands directly. Keep that setting local to the child.
+Set `CARGO` to the path of `sr` for a child that uses these commands directly. Keep that setting local to the child.
+In a build script, use `$CARGO` for Cargo commands. An explicit `sr` invocation keeps its own command line.
 
 - [metadata](cargo-metadata.md), [locate-project](cargo-locate-project.md) and [version](cargo-version.md) answer project queries.
 - [build](cargo-build.md) and [rustc](cargo-rustc.md) can run project code.

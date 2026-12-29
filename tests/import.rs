@@ -2095,6 +2095,7 @@ fn tree(dir: &Path) -> Vec<(String, Option<String>)> {
 /// `dep` given to Cargo as written, where it turns `dep` on, in place of `dep?/fast`, and a publication key
 /// or the `[package.metadata]` of a member that the answer drops or names apart from Cargo. Oracle: pinned
 /// Cargo on the same workspace and the served manifest and report formats of the Cargo view. Answers use `+<query>`.
+/// Catches an explicit `sr --version` that selects Cargo because it inherits the `CARGO` of a build.
 #[test]
 fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     let dir = scratch::Scratch::new("cargo").unwrap();
@@ -2176,6 +2177,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     let ws = fs::canonicalize(dir.join("ws")).unwrap();
     let sr = crate::support::executable();
     let tagged = crate::support::as_cargo();
+    let report = dir.join("op/0.cargo");
     let run = |program: &str, args: &[&str], cwd: &str| {
         let mut command = Command::new(program);
         if program == sr {
@@ -2186,7 +2188,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         command.args(args).current_dir(ws.join(cwd));
         host(&mut command);
         if program == tagged {
-            command.env("SUBROSA_CARGO_REPORT", dir.join("op/0.cargo"));
+            command.env("SUBROSA_CARGO_REPORT", &report);
         } else if program != sr {
             // Ignore wrappers from the home of the host ([`cargo::selected`]).
             command.env("RUSTC_WRAPPER", "");
@@ -2275,6 +2277,11 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     // A version query outside the project uses only the toolchain. An unreadable package record cannot change it.
     fs::write(dir.join("op/facts"), format!("{facts}unreadable package record\n")).unwrap();
     let version = run(&tagged, &["--version"], "..");
+    let mut child = crate::support::sr(ws.parent().unwrap());
+    let direct = child.arg("--version").output().unwrap();
+    assert!(direct.status.success());
+    child.env("CARGO", &tagged).env("SUBROSA_CARGO_REPORT", &report);
+    assert_eq!(child.output().unwrap(), direct);
     fs::write(dir.join("op/facts"), facts).unwrap();
     let cargo = run(&cargo::path(), &["--version"], "");
     assert!(
@@ -2306,9 +2313,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
             let mut command = Command::new(program);
             command.args(args).current_dir(ws.join(cwd));
             host(&mut command);
-            let command = command
-                .env("SUBROSA_CARGO_REPORT", dir.join("op/0.cargo"))
-                .env("RUSTC_WRAPPER", "");
+            let command = command.env("SUBROSA_CARGO_REPORT", &report).env("RUSTC_WRAPPER", "");
             let output = command.env("SUBROSA_TOOLCHAIN_CARGO", cargo::path()).output().unwrap();
             let [stdout, stderr] = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap());
             (output.status.code(), stdout, stderr)
@@ -2317,7 +2322,7 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
     }
     // The report names each answered question, and no command that Cargo took.
     assert_eq!(
-        fs::read_to_string(dir.join("op/0.cargo")).unwrap(),
+        fs::read_to_string(&report).unwrap(),
         "+cargo metadata --format-version 1 --no-deps in .\n\
          +cargo metadata --format-version 1 --all-features in app/mac\n\
          +cargo metadata --format-version 1 in .\n\

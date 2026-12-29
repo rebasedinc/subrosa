@@ -72,7 +72,10 @@ Keep stderr and exit status. Parse every stdout JSON line by `type`. Reject malf
   See [concurrent worktrees](parallel-work.md) for waits and cancellation.
 - `diagnostic` with `reason="compiler-message"` uses `message.level`, `message.message` and nullable `message.code`.
   Subrosa diagnostics use `severity`, `code` and `message`. Errors can follow summaries.
-- For an ordinary build phase, require `build.failed=[]`. Report `profile`, `compiled` and `reused`. Unit counts describe compiler work.
+- For a successful build, require `build.failed=[]`. On failure, report the crate names in `failed` and the diagnostics.
+  The list includes failed build scripts. It excludes skipped actions and test cases.
+- Report `profile`, `compiled` and `reused`. These counts describe build units. A unit can start more than one process.
+  `compiled` includes work during compiler installation. The events describe the full plan that follows installation.
 - Require exit 0, no errors and the requested outputs. Exit 1 can indicate failure and 2 incorrect usage. Programs can return their own codes.
 - On `SR5004`, report the worker or process error. On `SR6008`, check the lock. On `SR5003`, report a build failure. Neither establishes test coverage.
 

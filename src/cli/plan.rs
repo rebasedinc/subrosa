@@ -1513,6 +1513,8 @@ fn finished(
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
+    use std::borrow::Cow;
+
     let (report, page, trial) = (&run.report, &run.page, &run.trial);
     let root = report.feed.as_deref().and_then(Feed::root);
     // A trial shows each line of its import report for a Cargo behavior that it does not keep, and with `--format
@@ -1551,12 +1553,30 @@ fn finished(
         }
     }
     let ran = report.ran;
-    // A failed build has no outcome. Its terminal events count each action that took an earlier result.
+    // SR5003 lists compiler errors and denied lints. A script or a worker can fail without either.
+    let mut failed = Cow::Borrowed(report.failed.as_slice());
     let reused = match &run.outcome {
         Ok(outcome) => outcome.done().count().saturating_sub(ran),
         Err(_) => {
-            let reused = (report.log.events.iter()).filter(|event| matches!(event.kind, Kind::End(End::Reused, _)));
-            (report.reused_failures + reused.count()).saturating_sub(run.ahead)
+            let mut reused = report.reused_failures;
+            let log = &report.log;
+            for event in &log.events {
+                match event.kind {
+                    Kind::End(End::Reused, _) => reused += 1,
+                    Kind::End(End::Failed, _) if format == Format::Json && (event.action as usize) < log.planned() => {
+                        let name = log.name(event.action);
+                        let known = report.failed.binary_search_by(|krate| krate.as_str().cmp(name));
+                        if known.is_err() {
+                            failed.to_mut().push(name.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Cow::Owned(names) = &mut failed {
+                names.sort_unstable();
+            }
+            reused.saturating_sub(run.ahead)
         }
     };
     match format {
@@ -1576,7 +1596,7 @@ fn finished(
             for asked in &report.asked {
                 super::emit(stdout, records::asked(asked).as_bytes());
             }
-            let record = records::build(profile, ran, reused, &report.failed);
+            let record = records::build(profile, ran, reused, &failed);
             super::emit(stdout, record.as_bytes());
         }
     }

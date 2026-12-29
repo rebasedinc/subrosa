@@ -272,7 +272,7 @@ pub struct Report {
     pub(crate) severity: Vec<(u32, Lints)>,
     /// The number of warnings in `rendered` that the lint severity denies.
     pub denied: usize,
-    /// The crate of each action that failed.
+    /// Crates with compiler errors or denied lints for SR5003. A script reports its own failure.
     pub failed: Vec<String>,
     /// For each failed compile of a dependency package, where the package is in the build.
     pub dependencies: Vec<String>,

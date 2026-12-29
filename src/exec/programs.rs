@@ -1,4 +1,4 @@
-//! The saved result of each compiler that a build script starts, on Linux.
+//! The saved results of compilers that a build script starts on Linux and macOS.
 //!
 //! A script starts with an empty output directory, so one edit would run each of its compilers again. The tracer starts
 //! subrosa in the place of each one (`compiles` in `tracer/src/unix.rs`). This process looks for the result of the same
@@ -32,10 +32,7 @@ use std::{
 use super::trace::{self, Trace, Tracer};
 use crate::{
     digest::B3,
-    format::{
-        log::elf,
-        state::{Decoder, Persist, Writer},
-    },
+    format::state::{Decoder, Persist, Writer},
     store::{Look, Observed, Purity},
     sys::{fs::changes_from, tracer::PRELOAD},
 };
@@ -53,13 +50,18 @@ const LEAST: Duration = Duration::from_millis(20);
 /// What stands for each name of a run ([`Compile::names`]) in a note, a key and a digest.
 const TOKENS: [&str; 3] = ["\x01", "\x02", "\x03"];
 /// What the C library and the loader read with no call that the trace shows. Each one is a part of the key.
-const UNSEEN: [&str; 7] = [
+const UNSEEN: &[&str] = &[
     "LANG",
     "LANGUAGE",
     "LC_ALL",
     "LC_CTYPE",
     "LC_MESSAGES",
+    #[cfg(target_os = "linux")]
     "LD_LIBRARY_PATH",
+    #[cfg(target_os = "macos")]
+    "DYLD_LIBRARY_PATH",
+    #[cfg(target_os = "macos")]
+    "DYLD_FALLBACK_LIBRARY_PATH",
     "PATH",
 ];
 
@@ -104,7 +106,11 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
     let [role, settings, library, link, program, name, rest @ ..] = args else {
         return None;
     };
-    if role != ROLE {
+    #[cfg(target_os = "macos")]
+    let selected = (role == "--sr-launch-program").then(|| super::link::launch(program, rest));
+    #[cfg(not(target_os = "macos"))]
+    let selected: Option<Command> = None;
+    if role != ROLE && selected.is_none() {
         return None;
     }
     let command = || {
@@ -112,6 +118,7 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
         command.arg0(name).args(rest);
         command
     };
+    let tool = selected.as_ref().map(|command| command.get_program().to_owned());
     let compile = (|| {
         let (settings, outside) = settings.to_str()?.split_once("\n\n")?;
         let mut settings = settings.lines().skip(1);
@@ -133,19 +140,19 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
             outside,
             library: Path::new(library),
             link,
-            program: Path::new(program),
+            program: Path::new(tool.as_deref().unwrap_or(program)),
             words: &args[5..],
         })
     })();
     if let Some(compile) = compile
-        && let Some(key) = compile.key()
+        && let Some(key) = compile.key(selected.as_ref())
     {
         if let Some(said) = compile.saved(&key) {
             say(&said);
             return Some(ExitCode::SUCCESS);
         }
         // An error comes before the start of the compiler, so the compiler still starts one time.
-        if let Ok(code) = compile.run(command(), &key) {
+        if let Ok(code) = compile.run(selected.unwrap_or_else(command), &key) {
             return Some(code);
         }
     }
@@ -199,7 +206,7 @@ impl Compile<'_> {
     /// The key of the command, or `None` when it has no saved result. A script reads its environment with no call that
     /// the trace shows. An argument can name the standard input, or a file of more arguments. The directory for temporary
     /// files has another name in each run.
-    fn key(&self) -> Option<String> {
+    fn key(&self, selected: Option<&Command>) -> Option<String> {
         let (cwd, temporary) = (env::current_dir().ok()?, env::temp_dir());
         let names = [
             b"/dev/stdin",
@@ -227,6 +234,12 @@ impl Compile<'_> {
             .filter(|(name, _)| UNSEEN.iter().any(|unseen| name == unseen))
             .collect();
         unseen.sort();
+        // The Mac launcher selects the SDK and can add header and library search paths.
+        if let Some(command) = selected {
+            for (name, value) in command.get_envs() {
+                unseen.push((name.to_owned(), value?.to_owned()));
+            }
+        }
         for (name, value) in unseen {
             text.extend_from_slice(name.as_encoded_bytes());
             text.push(b'=');
@@ -522,10 +535,19 @@ fn find(text: &[u8], name: &[u8]) -> Option<usize> {
 /// Whether each name of a run in `bytes` shows ([`exchanged`]): a text, or an object with no part that a
 /// compiler compressed. A precompiled header is neither. It holds the times of its inputs, so no copy of it serves.
 fn plain(bytes: &[u8]) -> bool {
-    match elf::compressed(&mut io::Cursor::new(bytes)) {
-        Ok(compressed) => !compressed && find(bytes, b".gnu.lto_").is_none(),
-        Err(_) => !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok(),
+    #[cfg(target_os = "linux")]
+    if let Ok(compressed) = crate::format::log::elf::compressed(&mut io::Cursor::new(bytes)) {
+        return !compressed && find(bytes, b".gnu.lto_").is_none();
     }
+    // A 64-bit little-endian Mach-O object (MH_OBJECT) can hold compressed debug information or embedded bitcode.
+    #[cfg(target_os = "macos")]
+    if matches!(
+        bytes,
+        [0xcf, 0xfa, 0xed, 0xfe, 7 | 12, 0, 0, 1, _, _, _, _, 1, 0, 0, 0, ..]
+    ) {
+        return find(bytes, b"__zdebug_").is_none() && find(bytes, b"__LLVM").is_none();
+    }
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 
 /// Makes the file `path` with its mode and its bytes, or a directory with none.

@@ -32,8 +32,11 @@ fn main() -> ExitCode {
         return exit;
     }
     #[cfg(target_os = "linux")]
-    if let Some(exit) = subrosa::sys::process::supervise::enter(&args).or_else(|| subrosa::exec::programs::serve(&args))
-    {
+    if let Some(exit) = subrosa::sys::process::supervise::enter(&args) {
+        return exit;
+    }
+    #[cfg(unix)]
+    if let Some(exit) = subrosa::exec::programs::serve(&args) {
         return exit;
     }
     if let Some(code) = subrosa::view::cargo::serve(&args) {

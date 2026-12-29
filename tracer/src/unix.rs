@@ -251,7 +251,6 @@ const LACKED: &[u8] = b"SUBROSA_TRACE_LACKED";
 /// The variable of the key of the entropy of a test run (`entropy.rs`).
 const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
 /// The variable of the settings with which subrosa starts in the place of a compiler ([`compiles`]).
-#[cfg(target_os = "linux")]
 const PROGRAMS: &[u8] = b"SUBROSA_TRACE_PROGRAMS";
 
 // The calls that this library makes and does not take the place of.
@@ -344,7 +343,6 @@ struct State {
     supervisor: Text<PATH>,
     #[cfg(target_os = "linux")]
     confined: Text<PATH>,
-    #[cfg(target_os = "linux")]
     programs: Text<PATH>,
     entropy: Text<96>,
     /// The stream of the entropy of the image, or none: the image serves no request.
@@ -370,7 +368,6 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     supervisor: Text::new(),
     #[cfg(target_os = "linux")]
     confined: Text::new(),
-    #[cfg(target_os = "linux")]
     programs: Text::new(),
     entropy: Text::new(),
     stream: None,
@@ -775,7 +772,6 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
             SUPERVISOR => state.supervisor.push(value),
             #[cfg(target_os = "linux")]
             CONFINED => state.confined.push(value),
-            #[cfg(target_os = "linux")]
             PROGRAMS => state.programs.push(value),
             ENTROPY => state.entropy.push(value),
             LOADER => {
@@ -2751,12 +2747,11 @@ impl Start {
                     scratch,
                 });
             }
+            #[cfg(target_os = "linux")]
+            let launch = false;
             #[cfg(target_os = "macos")]
-            let route = match foreign(&program) {
-                true if launcher(state, &program) => {
-                    let head = [c"--sr-launch".as_ptr(), scratch.text(&[program.as_bytes()])?];
-                    Some(routed(state, &head, argv, &mut scratch)?)
-                }
+            let launch = match foreign(&program) {
+                true if launcher(state, &program) => true,
                 true => {
                     unseen(state, program.as_bytes());
                     return Some(Self {
@@ -2769,7 +2764,7 @@ impl Start {
                         scratch,
                     });
                 }
-                false => None,
+                false => false,
             };
             let list = scratch.pointers(given + 2)?;
             if given != 0 {
@@ -2807,20 +2802,27 @@ impl Start {
             unsafe { *list.add(at) = entry };
             // SAFETY: the last slot terminates the array.
             unsafe { *list.add(end) = ptr::null() };
-            #[cfg(target_os = "linux")]
             let route = if found
                 && !state.supervisor.as_bytes().is_empty()
                 && preload.is_none_or(|(_, value)| value.is_empty())
                 && !record::OWN.load(Relaxed)
                 && compiles(state.programs.as_bytes(), program.as_bytes(), argv)
             {
+                let role = if launch {
+                    c"--sr-launch-program"
+                } else {
+                    c"--sr-program"
+                };
                 let head = [
-                    c"--sr-program".as_ptr(),
+                    role.as_ptr(),
                     state.programs.as_ptr(),
                     state.preload.as_ptr(),
                     link,
                     scratch.text(&[program.as_bytes()])?,
                 ];
+                Some(routed(state, &head, argv, &mut scratch)?)
+            } else if launch {
+                let head = [c"--sr-launch".as_ptr(), scratch.text(&[program.as_bytes()])?];
                 Some(routed(state, &head, argv, &mut scratch)?)
             } else {
                 None
@@ -3037,7 +3039,6 @@ fn supervisor(
 /// Whether `program` with `argv` compiles a source whose saved result subrosa can put in place (`src/exec/programs.rs`).
 /// Its name can hold a target and a version, as `x86_64-linux-gnu-g++-13` does. A C compiler counts when the first line
 /// of `settings` says so. The output directory, which is the second line, then holds only the C files that test it.
-#[cfg(target_os = "linux")]
 fn compiles(settings: &[u8], program: &[u8], argv: *const *const c_char) -> bool {
     let mut settings = settings.split(|&byte| byte == b'\n');
     let (Some(kind), Some(own)) = (settings.next(), settings.next()) else {

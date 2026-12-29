@@ -32,8 +32,11 @@ As with Cargo, Subrosa shows no `cargo::warning` of such a script.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.
-On Linux, a build script that runs again compiles only what changed. Each other compile of C++ or CUDA that it starts with `-c`, or with `nvcc --ptx`, takes its result from the last run, also below `make`, CMake or `$CARGO`.
-In the script of a member, this includes C. The compile must have equal arguments, input files and variables. `--verify-reuse` starts each compiler.
+On Linux and macOS, a script can reuse a C++ compile with `-c` from its last run.
+This also applies to C in a workspace member and to CUDA with `-c` or `nvcc --ptx` on Linux.
+The arguments, input files and variables must match. Subrosa needs a complete trace and the original output files.
+On macOS, a protected program such as `/bin/sh` can hide a compiler that it starts.
+`--verify-reuse` starts each compiler.
 A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
 A build script can start `sr` directly. Subrosa handles its arguments.
 For a nested Cargo build, use `$CARGO`. The locked toolchain runs that build. An edit to a file it read runs the script again.

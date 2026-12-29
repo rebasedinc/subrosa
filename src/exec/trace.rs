@@ -126,7 +126,7 @@ impl Tracer {
 
     /// The lines of the store and of the sysroots, and the other prefixes. The trace of a compiler that a build script
     /// starts leaves out only the others (`programs.rs`).
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub(super) fn parts(&self) -> (&str, &str) {
         let own = |line: &String| line.strip_suffix(RUSTLIB).unwrap_or(line).len() + 1;
         self.prefixes.split_at(self.embedded.iter().map(own).sum())
@@ -134,7 +134,7 @@ impl Tracer {
 
     /// The tracer of a compiler that a build script starts, with the library and the prefixes `outside` of the tracer of
     /// the script. The records at `prefix`, and the other files beside them, are no input.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub(super) fn nested(library: &Path, outside: &str, prefix: &Path) -> Self {
         Self {
             library: library.to_owned(),
@@ -896,7 +896,7 @@ pub(super) enum Scope<'a> {
     Test(bool),
     /// A compiler that a build script starts (`programs.rs`). It keys as a compile does. Each path that it wrote is a
     /// part of its result, so no write keeps the result in the workspace.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     Program,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
@@ -948,9 +948,9 @@ impl Scope<'_> {
 
     /// Whether the run is one of a compiler that a build script starts.
     fn program(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         return matches!(self, Self::Program);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         false
     }
 }
@@ -1036,7 +1036,7 @@ pub(super) fn read(
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
                     Scope::Action(_) | Scope::Test(_) => None,
-                    #[cfg(target_os = "linux")]
+                    #[cfg(unix)]
                     Scope::Program => None,
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)

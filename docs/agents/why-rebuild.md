@@ -6,6 +6,11 @@ Read one `rebuild` record per matching action. Keep `crate`, `action`, `end` and
 `end="reused"` means the action reused a result. `end="ran"` with `reason="file"` names the changed input.
 A null `end` gives no final outcome.
 
+On the first build in a checkout, `reason="variable"` can identify a path that an earlier compile read in another checkout.
+Check `input` for a name such as `CARGO_MANIFEST_DIR` or `CARGO_BIN_EXE_app`.
+A test that embeds this path with `env!` needs a new compile for each checkout.
+Read it at run time if the runner supplies it and the test needs the current checkout.
+
 For scripts, query `build-script-build`. A reused compile can coexist with `end=ran` and `reason=impure` for execution.
 On macOS, `input` can identify missing process records, the protected program and its interpreter. Preserve the reason.
 

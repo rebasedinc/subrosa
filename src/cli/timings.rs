@@ -244,6 +244,14 @@ fn rebuilt(end: Option<End>, why: Option<&Why>) -> String {
         None => return verb.to_owned(),
         Some(Why::New) => "it has no earlier result".to_owned(),
         Some(Why::File(path)) => format!("the file `{path}` changed"),
+        Some(Why::Variable(name))
+            if matches!(
+                name.as_str(),
+                "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "CARGO_TARGET_TMPDIR"
+            ) || name.starts_with("CARGO_BIN_EXE_") =>
+        {
+            format!("its input `{name}` names a path in this checkout")
+        }
         Some(Why::Variable(name)) => format!("the variable `{name}` changed"),
         Some(Why::Feature(name)) => format!("the feature `{name}` changed"),
         Some(Why::Flag(flag)) => format!("the flag `{flag}` changed"),

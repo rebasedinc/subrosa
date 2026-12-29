@@ -6165,7 +6165,8 @@ fn the_linux_tracer_needs_no_glibc_above_2_17() {
 /// build script gave it with such a path, and that script runs again there: the script of a member gets the path of
 /// its worktree. A crate that reads only a variable whose value is no path is reused there.
 /// Catches variable checks using recorded values, which can reuse another worktree's embedded path. Also catches run
-/// variables retaining their old worktree paths. Catches recompiling every crate that reads any variable. Oracle:
+/// variables retaining their old worktree paths. The reason must identify a checkout path even in a new checkout.
+/// Catches recompiling every crate that reads any variable. Oracle:
 /// `here` embeds `CARGO_MANIFEST_DIR` in a constant. `given` embeds the same path through build-script
 /// `cargo::rustc-env`. Each crate's metadata therefore names its worktree directory.
 #[test]
@@ -6196,7 +6197,9 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
     assert_eq!(processes.len(), 5);
     let two = scratch.write("path-two", &files);
     scratch.plan(&two);
-    let (copy, mut processes) = scratch.build(&two);
+    let (build, mut processes) = scratch.run(&two, Mode::Build);
+    assert!(reasons(&build).contains(&("here", events::Why::Variable("CARGO_MANIFEST_DIR".to_owned()))));
+    let copy = build.outcome.unwrap();
     processes.sort();
     let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);
     let script = format!("build_script_build{}", std::env::consts::EXE_SUFFIX);

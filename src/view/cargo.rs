@@ -250,39 +250,30 @@ impl Ask {
     }
 }
 
-/// The name of `sr` as `$CARGO`: its path with `./.` before the file. Each system takes it as the same file, and no
-/// person writes it. So [`as_cargo`] knows a program that starts `env!("CARGO")`.
+/// Two dot components identify `$CARGO` without a second executable.
 pub(crate) fn name(sr: &Path) -> PathBuf {
     sr.with_file_name("./.").join(sr.file_name().unwrap_or_default())
 }
 
-/// A test or a program that starts `env!("CARGO")` after its build gets the Cargo of its `CARGO`, as `cargo test` and
-/// `cargo run` give it, or that of `PATH`. Returns the exit code when it does not start.
-#[must_use]
-pub fn as_cargo(args: &[OsString]) -> Option<u8> {
-    let program = std::env::args_os().next()?;
-    let text = program.to_string_lossy();
-    let named = text.rsplit(std::path::is_separator).skip(1).take(2).eq([".", "."]);
-    if !named || std::env::var_os(crate::exec::CARGO_REPORT).is_some() {
-        return None;
-    }
-    let cargo = std::env::var_os("CARGO").filter(|cargo| *cargo != program);
-    let mut command = std::process::Command::new(cargo.unwrap_or_else(|| "cargo".into()));
-    command.args(args);
-    let cargo = command.get_program().display().to_string();
-    let error = crate::sys::process::replace(command);
-    writeln!(io::stderr(), "error: cannot start `{cargo}`: {error}").unwrap_or_default();
-    Some(1)
-}
-
-/// subrosa as `$CARGO`, when `SUBROSA_CARGO_REPORT` names the report of an action. It answers `args` from the facts beside
-/// the report, and appends `+<query>` to the report. The Cargo of the toolchain takes each other command in the place of
-/// this process (`SUBROSA_TOOLCHAIN_CARGO`), so a library that builds through `$CARGO` works as under Cargo. A query of a
-/// view that lacks a source of the lock appends `-`. The build then starts its action again with each source, so this run
-/// gets the cause and exit code 1. Returns the exit code.
+/// Handles only the name that a build gives to `$CARGO`. An explicit `sr` can inherit the same report.
+/// During a build, answer queries from the action facts. Record each answer with `+` and each missing source with `-`.
+/// The toolchain Cargo takes other commands. After the build, `env!("CARGO")` uses the caller's Cargo or the one on `PATH`.
 #[must_use]
 pub fn serve(args: &[OsString]) -> Option<u8> {
-    let report = PathBuf::from(std::env::var_os(crate::exec::CARGO_REPORT)?);
+    let program = std::env::args_os().next()?;
+    let text = program.to_string_lossy();
+    if !text.rsplit(std::path::is_separator).skip(1).take(2).eq([".", "."]) {
+        return None;
+    }
+    let Some(report) = std::env::var_os(crate::exec::CARGO_REPORT).map(PathBuf::from) else {
+        let cargo = std::env::var_os("CARGO").filter(|cargo| *cargo != program);
+        let mut command = std::process::Command::new(cargo.unwrap_or_else(|| "cargo".into()));
+        command.args(args);
+        let cargo = command.get_program().display().to_string();
+        let error = crate::sys::process::replace(command);
+        writeln!(io::stderr(), "error: cannot start `{cargo}`: {error}").unwrap_or_default();
+        return Some(1);
+    };
     let answered = answered(args, &report);
     let line = match &answered {
         Ok(ask) => format!("+{}\n", ask.text()),

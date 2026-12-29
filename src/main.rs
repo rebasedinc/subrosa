@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     {
         return exit;
     }
-    if let Some(code) = subrosa::view::cargo::as_cargo(&args).or_else(|| subrosa::view::cargo::serve(&args)) {
+    if let Some(code) = subrosa::view::cargo::serve(&args) {
         return ExitCode::from(code);
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

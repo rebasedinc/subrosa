@@ -1771,8 +1771,9 @@ fn each_package_names_its_readme_as_cargo_resolves_it() {
 /// treats tree manifests as independent packages. On Windows it gives the same answer in a working directory that names
 /// the project in another case. Also catches missing view trees, unbound registry edges, and registry identities
 /// formatted as path packages. Catches `[package.metadata]` JSON differing from Cargo. Catches `$CARGO` treating
-/// working directories as external when root text differs from the real path. Oracle: fixture, source tree layout, and
-/// hand-counted summaries. Cold builds compile and run `leaf`'s build script, then compile `leaf`, `mid`, and `app`.
+/// working directories as external when root text differs from the real path. An inherited report must not send an
+/// explicit `sr query` to Cargo. The fixture, tree layout and hand counts give the expected results.
+/// A cold build compiles and runs `leaf`'s script, then compiles `leaf`, `mid`, and `app`.
 #[test]
 fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
     let scratch = Scratch::new("tree");
@@ -1838,21 +1839,30 @@ fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
     // Resolved views include every tree. subrosa `$CARGO metadata` returns each solution package and treats tree manifests
     // as standalone packages, including `[package.metadata]`.
     let index = format!("index={}", scratch.0.join("registry").display());
-    let query = scratch.command(&["query", "--view", "resolved", "--format", "json", "--set", &index]);
-    let facts = { query }.current_dir(scratch.0.join("one")).output().unwrap().stdout;
-    let view = String::from_utf8_lossy(&facts)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned();
+    let report = scratch.0.join("op/0.cargo");
+    let query = scratch
+        .command(&["query", "--view", "resolved", "--format", "json", "--set", &index])
+        .current_dir(scratch.0.join("one"))
+        .env("SUBROSA_CARGO_REPORT", &report)
+        .env("SUBROSA_TOOLCHAIN_CARGO", cargo::path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        query.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let facts = String::from_utf8(query.stdout).unwrap();
+    let view = facts.lines().next().unwrap();
     assert!(view.contains("\"missing\":[\"compiler-facts\"]"), "{view}");
     fs::create_dir_all(scratch.0.join("op")).unwrap();
-    fs::write(scratch.0.join("op/facts"), &facts).unwrap();
+    fs::write(scratch.0.join("op/facts"), facts).unwrap();
     let ask_in = |dir: &Path, args: &[&str]| {
-        let mut command = Command::new(crate::support::as_cargo());
-        command.args(args).current_dir(dir);
-        let output = command
-            .env("SUBROSA_CARGO_REPORT", scratch.0.join("op/0.cargo"))
+        let output = Command::new(crate::support::as_cargo())
+            .args(args)
+            .current_dir(dir)
+            .env("SUBROSA_CARGO_REPORT", &report)
             .output()
             .unwrap();
         assert_eq!(

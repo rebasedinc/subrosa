@@ -1486,6 +1486,19 @@ pub async fn start<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     .await
 }
 
+fn configure(command: &mut tokio::process::Command, spec: &ProcessSpec) -> io::Result<()> {
+    command
+        .current_dir(&spec.dir)
+        .stdin(match &spec.stdin {
+            Some(_) => Stdio::piped(),
+            None => null()?,
+        })
+        .stdout(if spec.stdout { Stdio::piped() } else { null()? })
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    Ok(())
+}
+
 async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     context: &'c Context,
     spec: &'c ProcessSpec,
@@ -1582,15 +1595,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         .args(&spec.args)
         .env_clear()
         .envs(environment.iter().map(|(name, value)| (name, value)));
-    command
-        .current_dir(&spec.dir)
-        .stdin(match &spec.stdin {
-            Some(_) => Stdio::piped(),
-            None => null()?,
-        })
-        .stdout(if spec.stdout { Stdio::piped() } else { null()? })
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    configure(&mut command, spec)?;
     let started = context.trace().map(|trace| trace.now());
     let local = |started: Started| started.hold(context.clone(), token.retained(), output);
     #[cfg(target_os = "macos")]

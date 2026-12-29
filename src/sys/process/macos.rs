@@ -72,11 +72,7 @@ pub(super) fn usage(pid: libc::pid_t) -> Option<libc::rusage_info_v4> {
 
 impl Observed {
     #[expect(unsafe_code, reason = "opens a close-on-exec native exit-detail queue")]
-    pub(super) fn prepare(
-        _: &mut tokio::process::Command,
-        _: bool,
-        workload: Option<&super::Workload>,
-    ) -> io::Result<Self> {
+    pub(super) fn prepare(workload: Option<&super::Workload>) -> io::Result<Self> {
         if workload.is_some() {
             return Ok(Self {
                 queue: None,

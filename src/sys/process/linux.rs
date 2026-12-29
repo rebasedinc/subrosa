@@ -302,18 +302,20 @@ struct Group {
     oom: u64,
 }
 
-impl Group {
-    /// The group of a new child, in the group of the actions of this process ([`actions`]). The start helper joins it
-    /// before it executes the program, when `helper` holds. Else the child joins it between fork and exec.
-    fn prepare(command: &mut tokio::process::Command, helper: bool) -> Option<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = actions()?.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
-        let (group, procs) = Self::open(path).ok()?;
-        Self::join(command, helper, group.path.join("cgroup.procs"), procs);
-        Some(group)
+/// The start helper uses the path. A forked child writes the descriptor.
+pub(super) struct Membership {
+    path: PathBuf,
+    procs: File,
+}
+
+impl Membership {
+    fn open(path: PathBuf) -> io::Result<Self> {
+        let procs = File::options().write(true).open(&path)?;
+        Ok(Self { path, procs })
     }
 
-    fn join(command: &mut tokio::process::Command, helper: bool, path: PathBuf, procs: File) {
+    pub(super) fn join(self, command: &mut tokio::process::Command, helper: bool) {
+        let Self { path, procs } = self;
         // A hook between fork and exec forces a fork of subrosa, so the start helper joins the group itself.
         if helper {
             drop(procs);
@@ -332,8 +334,17 @@ impl Group {
             });
         }
     }
+}
 
-    fn open(path: PathBuf) -> io::Result<(Self, File)> {
+impl Group {
+    /// One group for each child under the actions of this process.
+    fn prepare() -> Option<(Self, Membership)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = actions()?.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
+        Self::open(path).ok()
+    }
+
+    fn open(path: PathBuf) -> io::Result<(Self, Membership)> {
         fs::create_dir(&path)?;
         let oom = oom(path.parent().unwrap_or(&path));
         let group = Self {
@@ -342,7 +353,7 @@ impl Group {
             alone: RUNNING.fetch_add(1, Ordering::SeqCst) == 0,
             oom,
         };
-        let procs = File::options().write(true).open(group.path.join("cgroup.procs"))?;
+        let membership = Membership::open(group.path.join("cgroup.procs"))?;
         // A delegated controller supplies a whole-tree charge and a whole-tree OOM counter.
         fs::write(group.path.join("memory.oom.group"), b"1")?;
         if !group.path.join("memory.peak").exists() {
@@ -351,7 +362,7 @@ impl Group {
                 "the controller has no memory peak",
             ));
         }
-        Ok((group, procs))
+        Ok((group, membership))
     }
 
     fn memory(&self, status: Status) -> Option<Memory> {
@@ -460,26 +471,25 @@ impl Observed {
         self.group.as_ref().map(|group| group.path.as_path())
     }
 
-    pub(super) fn prepare(
-        command: &mut tokio::process::Command,
-        helper: bool,
-        workload: Option<&super::Workload>,
-    ) -> io::Result<Self> {
-        let group = match workload {
+    pub(super) fn prepare(workload: Option<&super::Workload>) -> io::Result<(Self, Option<Membership>)> {
+        let (group, membership) = match workload {
             Some(workload) => {
-                if let Some(trial) = &workload.group {
-                    let path = trial.path.join("clients/cgroup.procs");
-                    let procs = File::options().write(true).open(&path)?;
-                    Group::join(command, helper, path, procs);
-                }
-                None
+                let membership = workload
+                    .group
+                    .as_ref()
+                    .map(|trial| Membership::open(trial.path.join("clients/cgroup.procs")))
+                    .transpose()?;
+                (None, membership)
             }
-            None => Group::prepare(command, helper),
+            None => Group::prepare().unzip(),
         };
-        Ok(Self {
-            group,
-            peak: Arc::default(),
-        })
+        Ok((
+            Self {
+                group,
+                peak: Arc::default(),
+            },
+            membership,
+        ))
     }
 
     /// Adds the tree of process group `group` to the samples of [`scan`], when it has no delegated group.

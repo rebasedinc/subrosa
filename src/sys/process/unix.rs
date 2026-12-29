@@ -177,7 +177,14 @@ impl Tree {
         // Each writer owns a descriptor. Each process group occupies one atomic pipe write.
         #[cfg(target_os = "linux")]
         drop(guardian);
-        let mut memory = Observed::prepare(&mut command, helper, workload)?;
+        #[cfg(target_os = "macos")]
+        let mut memory = Observed::prepare(workload)?;
+        #[cfg(target_os = "linux")]
+        let (mut memory, membership) = Observed::prepare(workload)?;
+        #[cfg(target_os = "linux")]
+        if let Some(membership) = membership {
+            membership.join(&mut command, helper);
+        }
 
         #[cfg(target_os = "linux")]
         let mut inherit = inherit;

@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 
-# A newer commit replaces the run of the commit before it.
+# A newer run replaces the one before it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -18,7 +18,7 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  # `cargo xtask release` signs and publishes these archives. GitHub runs 20 jobs at once, and a run of `main` starts 19.
+  # `cargo xtask release` signs and publishes these archives. GitHub runs 20 jobs at once, and a run of `main` starts 18 there.
   archive:
     name: archive ${{ matrix.target }}
     if: github.ref == 'refs/heads/main'
@@ -31,12 +31,11 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
           - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
-          - { target: aarch64-apple-darwin, runner: macos-latest }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       TARGET: ${{ matrix.target }}
-    steps:
+    steps: &archive
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -50,21 +49,31 @@ jobs:
           cargo xtask dist build "$TARGET"
 
       - name: List the dependencies, which are the same for each archive
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: env.TARGET == 'x86_64-unknown-linux-gnu'
         run: >
           "target/$TARGET/dist/sr" query inventory spdx --lock subrosa.lock --locked
           > target/dist/release/dependencies.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: archive-${{ matrix.target }}
+          name: archive-${{ env.TARGET }}
           path: target/dist/release/
           if-no-files-found: error
           overwrite: true
 
+  # WarpBuild bills each minute of a Mac, so a push starts none. `cargo xtask release` starts the manual run of a candidate.
+  archive-macos:
+    name: archive aarch64-apple-darwin
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: warp-macos-26-arm64-6x
+    timeout-minutes: 45
+    env:
+      TARGET: aarch64-apple-darwin
+    steps: *archive
+
   # A job that runs code of a dependency cannot attest a file.
   attest:
-    needs: archive
+    needs: [archive, archive-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

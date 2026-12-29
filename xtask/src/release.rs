@@ -1,9 +1,8 @@
 //! `cargo xtask release` publishes one commit of `main`. This Mac controls each step, and GitHub holds no key.
 //!
-//! 1. No crate has an advisory, and the CI run of the commit must pass. It also builds and attests the six archives.
+//! 1. No crate has an advisory, and a manual CI run of the commit must pass. It also builds and attests the six archives.
 //! 2. This Mac checks the provenance of each archive and signs its checksum.
-//! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet, and again each job that got no machine. This Mac runs
-//!    the full gate.
+//! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet. This Mac runs the full gate.
 //! 4. The last agent run of the migration skill must cover the skill, and the files that an import and an export write.
 //! 5. This Mac writes `report.json` from the results, and prints its counts beside those of the last release.
 //! 6. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
@@ -40,9 +39,6 @@ const LIMIT: Duration = Duration::from_hours(3);
 /// The pause between two questions to GitHub.
 const PAUSE: Duration = Duration::from_secs(20);
 
-/// The most attempts of a run whose jobs get no machine. Five jobs need a Mac, and GitHub can have one Mac for all of them.
-const ATTEMPTS: u32 = 5;
-
 /// One check of a candidate. Each of its jobs must pass before the publication.
 struct Check {
     name: &'static str,
@@ -64,6 +60,9 @@ enum Inputs {
     /// The [`product`], and these files, which define the check. The pass counts for each commit with the same ones.
     Product(&'static [&'static str]),
 }
+
+/// The Mac of each check. WarpBuild starts it with the image of `macos-26` of GitHub, and bills each minute.
+const MAC: &str = "warp-macos-26-arm64-6x";
 
 /// The Linux machine of the `builds` check. 16 projects build at one time on it.
 const BUILDS: &str = "family=c8a/cpu=32/ram=64/volume=200gb/spot=false/env=rebased-ci";
@@ -87,7 +86,7 @@ const CHECKS: &[Check] = &[
             ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm", 1),
             ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm", 1),
             ("x86_64-pc-windows-msvc", "windows-2025", 1),
-            ("aarch64-apple-darwin", "macos-latest", 1),
+            ("aarch64-apple-darwin", MAC, 1),
         ],
         inputs: Inputs::Archives,
         command: r#"sh .github/check-install archives "$COMMIT" "$TARGET""#,
@@ -110,7 +109,7 @@ const CHECKS: &[Check] = &[
         jobs: &[
             ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm", 5),
             ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm", 4),
-            ("aarch64-apple-darwin", "macos-latest", 1),
+            ("aarch64-apple-darwin", MAC, 1),
         ],
         inputs: Inputs::Product(&["xtask/src/lab.rs", "xtask/src/soak.rs"]),
         command: r#"case "$TARGET" in *darwin) size=128MiB ;; *) size=1GiB ;; esac
@@ -127,7 +126,7 @@ export SUBROSA_STORE_SIZE=$size XDG_STATE_HOME="$PWD/results"
         jobs: &[
             ("x86_64-unknown-linux-gnu", "ubuntu-24.04", 3),
             ("x86_64-pc-windows-msvc", "windows-2025", 3),
-            ("aarch64-apple-darwin", "macos-latest", 3),
+            ("aarch64-apple-darwin", MAC, 3),
         ],
         inputs: Inputs::Product(&["benches", "xtask/src/bench.rs", "xtask/src/compat.rs"]),
         command: r#"case "$TARGET $PART" in *darwin\ 1)
@@ -345,11 +344,16 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     )?;
     let checked = compat::now()?;
 
-    let ci = newest("ci.yml", &format!("branch=main&head_sha={commit}"))?;
+    // Only a manual run builds the archive of macOS.
+    let query = format!("branch=main&event=workflow_dispatch&head_sha={commit}");
+    let mut ci = newest("ci.yml", &query)?;
     if ci.is_empty() {
-        return Err(format!(
-            "CI has no run for {commit}. It tests the last commit of each push. `gh workflow run ci.yml` tests the newest one"
-        ));
+        if user_git(&["rev-parse", "origin/main"])? != commit {
+            return Err(format!(
+                "CI has no manual run for {commit}, and one can start only for the newest commit of `main`"
+            ));
+        }
+        ci = start("ci.yml", &[])?;
     }
     if early {
         finished(&ci, Some("attest"))?;
@@ -399,7 +403,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(id) = started {
-        complete(&id)?;
+        finished(&id, None)?;
     }
     if early {
         finished(&ci, None)?;
@@ -759,28 +763,7 @@ fn newest(workflow: &str, query: &str) -> Result<String, String> {
     )
 }
 
-/// Waits for the end of the run `id` of `pre-release.yml`, which must pass. GitHub cancels a job that gets no machine in 15
-/// minutes. That says nothing about the candidate, so such a job runs again. A job that had a machine must pass.
-fn complete(id: &str) -> Result<(), String> {
-    // GitHub can give the result of the last attempt for the run after the next one starts. So each question names its attempt.
-    for attempt in 1..ATTEMPTS {
-        let result = finished(&format!("{id}/attempts/{attempt}"), None);
-        let jobs = format!("/actions/runs/{id}/attempts/{attempt}/jobs?per_page=100");
-        let waited =
-            r#"[.jobs[] | select(.conclusion != "success") | .conclusion == "cancelled" and .runner_name == ""] | all"#;
-        if result.is_ok() || api(&jobs, waited)? != "true" {
-            return result;
-        }
-        step(
-            "repeat each job that got no machine",
-            gh().args(["run", "rerun", id, "--failed"]),
-        )?;
-    }
-    finished(&format!("{id}/attempts/{ATTEMPTS}"), None)
-}
-
-/// Waits for the end of the run or the attempt `id`, or of its job `job` alone. It must pass. The error names each job that did
-/// not.
+/// Waits for the end of the run `id`, or of its job `job` alone. It must pass. The error names each job that did not.
 fn finished(id: &str, job: Option<&str>) -> Result<(), String> {
     let conclusion = ended(id, job)?;
     if conclusion == "success" {
@@ -791,9 +774,8 @@ fn finished(id: &str, job: Option<&str>) -> Result<(), String> {
         &format!("/actions/runs/{id}/jobs?per_page=100"),
         r#".jobs[] | select(.conclusion | IN("success", "skipped", null) | not) | "\(.name): \(.html_url)""#,
     )?;
-    let run = id.split('/').next().unwrap_or_default();
     Err(format!(
-        "{address} ended with `{conclusion}`\n{failed}\nAfter a fault of a runner, use `gh run rerun {run} --failed`"
+        "{address} ended with `{conclusion}`\n{failed}\nAfter a fault of a runner, use `gh run rerun {id} --failed`"
     ))
 }
 

@@ -97,6 +97,9 @@ Do this setup once:
   `gh auth refresh --scopes workflow` adds the scope to an earlier login.
   Without this scope, GitHub refuses the release when a later commit on `main` changed a workflow file.
 - Turn on immutable releases in the settings of the repository.
+- Install the [WarpBuild](https://www.warpbuild.com/docs/ci/quick-start) app in the organization, and give it this repository.
+  Let public repositories use the runner group `Default` of the organization.
+  The macOS jobs of a release run on machines of WarpBuild, and each minute costs money.
 
 Then do these steps for each release:
 
@@ -117,11 +120,11 @@ Then do these steps for each release:
 You can start with step 3, which also checks the commit. Only one start can run at a time.
 After a failure, start the same command again. A check that passed does not run again. The command does these steps:
 
-1. It waits for the CI run of the commit, which also builds and attests the six archives.
+1. It takes the newest manual CI run of the commit, or starts one, and waits for it. That run also builds and attests the six
+   archives. A new run needs the newest commit of `main`.
    If CI fails, the command names each failed job and stops. `--override` starts the next two steps before CI passes.
 2. It checks the GitHub provenance of each archive and signs its checksum. The private key stays on the Mac.
 3. It starts `pre-release.yml` with each check that has no pass yet. Each job is one pass.
-   GitHub cancels a job that gets no machine in 15 minutes. The command starts such a job again, at most four times.
    At the same time, the Mac runs the full gate, unless the last gate that passed had the same commit.
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
@@ -247,8 +250,9 @@ Pushes compare with the last main commit that passed CI. Pull requests compare w
 CI skips all of these jobs when the changes affect only benchmark records in `benchmarks/`
 or the recorded terminal demo. Changes to benchmark code in `benches/` or `xtask/` run all checks.
 CI also runs all checks when it has no comparison commit.
-Manual CI runs every job. A newer push cancels the run of the older commit.
-Each run on `main` also builds and attests the six release archives.
+Manual CI runs every job. A newer run on the same branch cancels the older one.
+Each run on `main` also builds the five release archives of Linux and Windows.
+Only a manual run on `main` builds the archive of macOS, on a machine of WarpBuild. That run attests all six archives.
 
 ## Long gates
 

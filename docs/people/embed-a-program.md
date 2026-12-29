@@ -180,6 +180,8 @@ profile = "release"
 
 `sr build --target wasm32-unknown-unknown` writes that file to `target/wasm32-unknown-unknown/release/plugin.wasm`.
 
+If the plugin has only `kind = "cdylib"`, use `sr build --kind cdylib --target wasm32-unknown-unknown` to build it directly.
+
 ## Find the variable
 
 An entry `tool = { member = "codec-tool", artifact = "bin:codec-tool" }` gives `CARGO_BIN_FILE_TOOL_codec-tool`.

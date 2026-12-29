@@ -56,7 +56,7 @@ rustls = { version = "=0.24.0-dev.3", features = ["std", "webpki"], default-feat
 tokio = { version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false }
 
 [target."cfg(unix)".dependencies]
-libc = { version = "=0.2.191" }
+libc = { version = "=0.2.192" }
 signal-hook-registry = { version = "=1.4.8" }
 
 [target."cfg(windows)".dependencies]

@@ -79,8 +79,8 @@ deps = [
 ]
 
 [package."libc 0.2"]
-version = "0.2.191"
-sha256 = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+version = "0.2.192"
+sha256 = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [package."libfuzzer-sys 0.4"]
 version = "0.4.13"
@@ -281,7 +281,7 @@ deps = [
 [package."subrosa 0.4 (path .)"]
 version = "0.4.0"
 requires = [
- { key = "deps.libc", version = "=0.2.191", when = "cfg(unix)" },
+ { key = "deps.libc", version = "=0.2.192", when = "cfg(unix)" },
  { key = "deps.observation", version = "^0.0.0", path = "observation" },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false },
  { key = "deps.rsc-analysis", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },

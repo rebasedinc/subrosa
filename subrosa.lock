@@ -40,7 +40,7 @@ requires.deps = [
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
  { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
- { key = "deps.libc", version = "=0.2.191", when = "cfg(unix)" },
+ { key = "deps.libc", version = "=0.2.192", when = "cfg(unix)" },
  { key = "deps.signal-hook-registry", version = "=1.4.8", when = "cfg(unix)" },
  { key = "deps.windows-sys", version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" },
 ]
@@ -64,8 +64,8 @@ deps = [
 ]
 
 [package."libc 0.2"]
-version = "0.2.191"
-sha256 = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+version = "0.2.192"
+sha256 = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [package."mio 1"]
 version = "1.2.6"

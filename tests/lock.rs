@@ -3170,6 +3170,41 @@ fn a_locked_version_that_left_the_index_fails() {
     );
 }
 
+/// One package has one lock entry when an absolute dependency also reaches it by a relative path.
+/// An extra separator after the root gave the same package two identities and caused SR6004.
+#[test]
+fn absolute_and_relative_dependencies_share_one_lock_entry() {
+    let scratch = Scratch::new("absolute-deps", "");
+    let root = scratch.0.to_str().unwrap().replace('\\', "/");
+    scratch.write(
+        "project/subrosa.toml",
+        &format!(
+            "[package]\nname = 'app'\n[deps]\nbase = {{ path = \"{root}/base\" }}\nclient = {{ path = \"{root}/client\" }}\n"
+        ),
+    );
+    for (name, deps) in [
+        ("base", ""),
+        ("client", "[dependencies]\nbase = { path = '../base' }\n"),
+    ] {
+        scratch.write(
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname = '{name}'\nversion = '1.0.0'\nedition = '2024'\n{deps}"),
+        );
+        scratch.write(&format!("{name}/src/lib.rs"), "");
+    }
+    let output = scratch.sr("registry", &["lock"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let lock = scratch.read("project/subrosa.lock");
+    let entries: Vec<_> = lock.lines().filter(|line| line.starts_with("[package.")).collect();
+    assert_eq!(
+        entries,
+        [
+            format!("[package.\"base 1 (path {root}/base)\"]"),
+            format!("[package.\"client 1 (path {root}/client)\"]"),
+        ]
+    );
+}
+
 /// Contract: `sr import` translates Cargo lock formats 1 to 4 into `subrosa.lock`, then locks the
 /// project. Retains versions permitted by requirements. It reports each version of `Cargo.lock` that moves, and no
 /// record of another source, such as a path package. A checksum of `Cargo.lock` that differs from the index is

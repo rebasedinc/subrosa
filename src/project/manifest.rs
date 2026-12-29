@@ -3898,24 +3898,13 @@ impl<'d, 'a> Cx<'d, 'a> {
     }
 }
 
-/// `path`, written in the manifest in `dir`, relative to the root. A `.` segment
-/// goes, and `..` removes the segment before it, so two spellings of one
-/// directory are equal. An absolute path stays as written.
+/// Resolve a relative path against the manifest directory. Keep the root of an external directory.
+/// An absolute path stays as written.
 pub(crate) fn rooted(dir: &Path, path: &str) -> String {
     if Path::new(path).has_root() {
         return path.to_owned();
     }
-    let mut parts: Vec<_> = dir.iter().map(|part| part.to_string_lossy()).collect();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if parts.last().is_some_and(|last| last != "..") => {
-                parts.pop();
-            }
-            _ => parts.push(part.into()),
-        }
-    }
-    parts.join("/")
+    crate::sys::fs::slashed(&crate::sys::fs::normal(&dir.join(path)))
 }
 
 /// Whether `path` is a path below the root of segments of `members`: each a name, and with `glob` also

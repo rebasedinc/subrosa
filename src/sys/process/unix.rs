@@ -174,6 +174,9 @@ impl Tree {
     ) -> io::Result<super::Started> {
         let mut guardian = GUARDIAN.lock();
         let mut kept = started(&mut guardian)?.writer.try_clone()?;
+        // Each writer owns a descriptor. Each process group occupies one atomic pipe write.
+        #[cfg(target_os = "linux")]
+        drop(guardian);
         let mut memory = Observed::prepare(&mut command, helper, workload)?;
 
         #[cfg(target_os = "linux")]

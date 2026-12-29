@@ -6,6 +6,8 @@
 #[cfg(target_os = "linux")]
 mod case;
 #[cfg(target_os = "linux")]
+pub(in crate::sys) use case::Exits;
+#[cfg(target_os = "linux")]
 mod linux;
 pub(crate) mod startup;
 #[cfg(target_os = "linux")]
@@ -1306,13 +1308,15 @@ impl From<(Tree, tokio::process::Child)> for Started {
 struct Launched {
     waiting: WaitedChild,
     held: HeldTree,
-    id: Option<u32>,
+    id: io::Result<Option<u32>>,
     input: Option<Input>,
     pipes: [Option<Pipe>; 2],
 }
 
 impl Started {
     fn hold(self, context: Context, token: Token, output: Option<Box<dyn Send>>) -> Launched {
+        // The scope must know which file to remove even if the caller drops the start before handoff.
+        let id = self.id.map(|id| token.started(id).map(|()| id)).transpose();
         let held = HeldTree {
             context,
             token,
@@ -1326,7 +1330,7 @@ impl Started {
                 retained: Arc::clone(&held.child),
             },
             held,
-            id: self.id,
+            id,
             input: self.input,
             pipes: self.pipes,
         }
@@ -1581,20 +1585,34 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let started = context.trace().map(|trace| trace.now());
-    #[cfg(unix)]
-    let spawned = Tree::spawn(
-        command,
-        (launch, helper),
-        token.inherit(),
-        workload,
-        #[cfg(target_os = "linux")]
-        (_case && spec.terminal && (case_start == CaseStart::Direct || helper && spec.writes.is_empty()))
-            .then_some(&environment),
-    );
+    let local = |started: Started| started.hold(context.clone(), token.retained(), output);
+    #[cfg(target_os = "macos")]
+    let spawned = Tree::spawn(command, (launch, helper), token.inherit(), workload).map(local);
+    #[cfg(target_os = "linux")]
+    let spawned = if _case && launch.terminal && (case_start == CaseStart::Direct || helper && launch.writes.is_empty())
+    {
+        let environment = environment.into_owned();
+        let spec = routed.unwrap_or_else(|| spec.clone());
+        let runtime = context.clone();
+        // Keep the CPU grant if the caller leaves during launch. The worker returns the grant after the child handle.
+        token.cleaning();
+        let paid = std::mem::DropGuard::new(token.retained(), |token| token.cleaned());
+        let (result, _paid) = context
+            .launch(move || {
+                let result = Tree::spawn(command, (&spec, helper), paid.inherit(), None, Some(&environment))
+                    .map(|started| started.hold(runtime, paid.retained(), None));
+                (result, paid)
+            })
+            .await;
+        result
+    } else {
+        Tree::spawn(command, (launch, helper), token.inherit(), workload, None).map(local)
+    };
     #[cfg(windows)]
     let spawned = Tree::spawn(command, spec, &environment, context, token, workload)
         .await
-        .map(Started::from);
+        .map(Started::from)
+        .map(local);
     // A child that did not start ends its count on the token, as a child that ran does.
     let Launched {
         mut waiting,
@@ -1603,7 +1621,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         input,
         pipes,
     } = match spawned {
-        Ok(started) => started.hold(context.clone(), token.retained(), output),
+        Ok(started) => started,
         Err(error) => {
             token.finish_process().await?;
             return Err(error);
@@ -1620,12 +1638,10 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         });
         (held, source)
     };
-    if let Some(id) = id {
-        token.started(id)?;
-        #[cfg(unix)]
-        if let Some(scope) = workload {
-            scope.started(id);
-        }
+    let id = id?;
+    #[cfg(unix)]
+    if let Some((scope, id)) = workload.zip(id) {
+        scope.started(id);
     }
     let input = input.zip(spec.stdin.as_deref());
     let lines = || -> io::Result<Lines> {
@@ -1677,6 +1693,9 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
             let child = waiting.child.as_mut().expect("the exit future owns its child");
             #[cfg(windows)]
             windows::start(child, &environment, spec, draft.as_deref()).await?;
+            #[cfg(target_os = "linux")]
+            return child.wait(context).await;
+            #[cfg(not(target_os = "linux"))]
             child.wait().await
         }),
         stop: Box::pin(stop),

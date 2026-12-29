@@ -202,6 +202,8 @@ impl Runtime {
         let context = Context {
             handle: inner.handle().clone(),
             slots: Arc::new(Semaphore::new(WORKERS)),
+            #[cfg(target_os = "linux")]
+            exits: Arc::default(),
             compute: Arc::new(Semaphore::new(COMPUTE_WORKERS)),
             evictor: Arc::new(Semaphore::new(1)),
             buffers: Budget::class(&account, BUFFER_BYTES, "file", false),
@@ -340,6 +342,8 @@ impl<Q, A> Asker<Q, A> {
 pub struct Context {
     handle: runtime::Handle,
     slots: Arc<Semaphore>,
+    #[cfg(target_os = "linux")]
+    pub(super) exits: Arc<Mutex<super::process::Exits>>,
     compute: Arc<Semaphore>,
     /// The one pass of the evictor. It can take seconds, and a batch waits for each file worker.
     evictor: Arc<Semaphore>,
@@ -466,6 +470,12 @@ impl Context {
         work: impl FnOnce() -> T + Send + 'static,
     ) -> T {
         self.submit(&self.slots, "state", bytes <= INLINE_BYTES, work).await
+    }
+
+    /// A Linux test start waits for exec. Share the file workers so the root can keep draining other children.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn launch<T: Send + 'static>(&self, start: impl FnOnce() -> T + Send + 'static) -> T {
+        self.submit(&self.slots, "launch", false, start).await
     }
 
     /// Runs a pass of the evictor on its own thread, so no other job waits for it.

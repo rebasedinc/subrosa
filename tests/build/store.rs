@@ -2693,7 +2693,7 @@ fn cleanup_keeps_a_target_in_use_by_another_store() {
         "util/src/lib.rs",
         r#"#[test]
 fn running_executable_stays_present() {
-    let control = crate::support::scratch::root().parent().unwrap().parent().unwrap();
+    let control = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
     let exe = std::env::current_exe().unwrap();
     std::fs::write(control.join("ready"), []).unwrap();
     let start = std::time::Instant::now();

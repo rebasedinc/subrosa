@@ -24,7 +24,7 @@ fn a_build_script_sees_the_output_directory_on_its_first_command() {
         scratch.write(
             "app/build.rs",
             r#"fn main() {
-    let root = crate::support::scratch::root().parent().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     assert!(root.join("target").is_dir(), "the workspace output directory is missing");
 }
 "#,

@@ -3133,7 +3133,7 @@ dependencies = [
 [[package]]
 name = "rsnetwork"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsnetwork?branch=main#ae37d5ad62f67eb6e2a65f2bef217a6940dcbec5"
+source = "git+https://github.com/loadingalias/rsnetwork?branch=main#dd6d33ead36fd0e866ad2c0610fcdc38908b1053"
 dependencies = [
  "rscodec",
  "rscrypto",

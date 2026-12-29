@@ -165,6 +165,8 @@ module = { package = "runtime", artifact = "cdylib", target = "wasm32v1-none", d
 
 For a file of the same package, `default-features = false` stops the file from inheriting the host features.
 List any features that the module needs in the entry. In the host code, read `include_bytes!(env!("CARGO_CDYLIB_FILE_MODULE_runtime"))`.
+If the builder uses the release profile, set `profile = "release"` under `[target.wasm32v1-none]` in the root `subrosa.toml`.
+This setting applies to all crates for that target.
 Check the exports and the memory settings of the module before you remove a builder.
 
 ## Test the file that you ship

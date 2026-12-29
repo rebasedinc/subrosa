@@ -60,10 +60,15 @@ let output = Command::new(server).arg("ping").output().unwrap();
    profile = "release"
    ```
 
+   For a library that builds itself, follow the `SR5011` recipe for the second target.
+   Check each crate of that target before you set its profile. Keep the host defaults out of the module.
 4. Read the file with `include_bytes!(env!("CARGO_BIN_FILE_GUEST"))`.
+   For a library, use the variable from the recipe. Check the module's imports, exports and memory settings.
    Run `sr lock`, `sr ci --locked` and `sr export --locked`. Keep the original build if export gives SR3014.
 5. For stable Cargo, include the generated `subrosa-build.rs` beside the consumer manifest.
+   Keep the target flags in the workspace Cargo configuration.
    For nightly Cargo, enable `CARGO_UNSTABLE_BINDEPS=true` in each Cargo job.
+   Nightly Cargo cannot use an artifact of the same package. Keep the original build for that case.
 6. Repeat the original build and named tests with stock Cargo in a fresh checkout.
    Check the embedded program after an edit, a compile error, a repair and an undo.
    Compare the results with Subrosa. Keep the original script if any required result differs.

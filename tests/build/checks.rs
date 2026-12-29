@@ -335,7 +335,7 @@ fn a_nested_build_needs_no_index_of_a_registry() {
 
 /// Contract: a generated wasm runtime uses its builder's actual dependency name.
 /// The recipe keeps the host library and builds a cdylib without its host defaults.
-/// Catches alias-based recipe matching, a missing cycle guard and a runtime that inherits `std`.
+/// Catches alias-based recipe matching, a missing cycle guard and a runtime that inherits host defaults or its profile.
 /// Oracle: the recipe of substrate-wasm-builder, with the declaration and variable by hand.
 #[test]
 fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
@@ -378,6 +378,7 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
             .contains(&"it builds the `cdylib` of `util` for `wasm32v1-none`")
     );
     let kinds = "[crates.util]\nkind = [\"lib\", \"cdylib\"]";
+    let profile = "[target.wasm32v1-none]\nprofile = \"release\"";
     let entry = r#"[deps]
 util-cdylib = { package = "util", artifact = "cdylib", target = "wasm32v1-none", default-features = false, when = "cfg(not(target_family = \"wasm\"))" }"#;
     let help = warning.get("help").texts();
@@ -387,12 +388,14 @@ util-cdylib = { package = "util", artifact = "cdylib", target = "wasm32v1-none",
             format!("set the library kinds in `util/subrosa.toml`:\n{kinds}"),
             format!("declare the file in `util/subrosa.toml`:\n{entry}"),
             r#"read its path with `env!("CARGO_CDYLIB_FILE_UTIL_CDYLIB_util")`"#.to_owned(),
-            "a lock domain gives the package a compiler, a target, and a profile of its own: `[domains.<name>]` in the root `subrosa.toml`"
-                .to_owned(),
+            format!("set the profile for all crates of this target in the root `subrosa.toml`:\n{profile}"),
         ]
     );
+    assert!(!warning.get("notes").texts().iter().any(|line| line.contains("bindeps")));
     let kinds = help[0].split_once('\n').unwrap().1;
     let entry = help[1].split_once('\n').unwrap().1;
+    let profile = help[3].split_once('\n').unwrap().1;
+    scratch.write("subrosa.toml", &format!("{root}\n{profile}\n"));
     fs::remove_file(scratch.0.join("util/build.rs")).unwrap();
     scratch.write(
         "util/subrosa.toml",

@@ -536,10 +536,7 @@ impl Exec<'_> {
             return Ok(None);
         };
         let host = &self.lowering.compiler(unit).facts[0].1.target;
-        Ok(Some(nested_need(args, consumer, &view, &dir, host).help(
-            "a lock domain gives the package a compiler, a target, and a profile of its own: `[domains.<name>]` in the root \
-             `subrosa.toml`",
-        )))
+        Ok(Some(nested_need(args, consumer, &view, &dir, host)))
     }
 
     /// SR5009: the build script of action `index` failed, for `reason`.
@@ -993,14 +990,23 @@ impl Nested<'_> {
                 package.name
             ));
         }
-        if own && !runtime {
+        if !own {
+            diagnostic = diagnostic
+                .help("use `[domains.<name>]` in the root `subrosa.toml` for a separate compiler, target or profile");
+        } else if !runtime {
             diagnostic =
                 diagnostic.help("add `when` that excludes the artifact target, so the package does not need itself");
+        } else if let Some(profile) = self.profile {
+            diagnostic = diagnostic.help(format!(
+                "set the profile for all crates of this target in the root `subrosa.toml`:\n[target.{}]\nprofile = {}",
+                crate::format::toml::key(target),
+                crate::format::toml::quote(profile)
+            ));
         }
         if kind == CrateKind::ProcMacro {
             diagnostic =
                 diagnostic.note("The proc-macro artifact is native. Cargo's artifact dependencies do not provide it.");
-        } else {
+        } else if !own {
             diagnostic = diagnostic.note("Cargo with `-Z bindeps` sets the same artifact variable");
         }
         diagnostic

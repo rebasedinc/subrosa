@@ -868,6 +868,44 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
     assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 4 reused\n");
 }
 
+/// A peer can publish a shared task result before the original client saves its graph.
+/// Both clients must accept the same file. A second execution after the gate fails the generator.
+#[test]
+fn own_machine_two_builds_share_one_generated_product() {
+    let scratch = Scratch::new("shared-product");
+    let mut gate = Gate::closed(&scratch);
+    scratch.root(
+        &["emit"],
+        "\n[tasks.idl]\nrun = [\"emit\"]\noutputs = [\"target/idl.json\"]\n",
+    );
+    scratch.write("emit/subrosa.toml", "[package]\nname = \"emit\"\n");
+    scratch.write(
+        "emit/src/main.rs",
+        &format!(
+            r#"fn main() {{
+    {pause}
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::create_dir_all(out.join("target")).unwrap();
+    std::fs::write(out.join("target/idl.json"), "[41]").unwrap();
+}}
+"#,
+            pause = gate.one_start()
+        ),
+    );
+    let command = || scratch.command(&["build", "--workspace", "-j", "1", "--format", "json"]);
+    let mut owner = reaped::Reaped(Some(command().stdout(std::process::Stdio::null()).spawn().unwrap()));
+    gate.reached();
+    let peer = Waiting::start(command(), "emit");
+    let product = scratch.0.join("target/idl.json");
+    assert!(!product.try_exists().unwrap());
+    gate.open();
+    let (output, records) = peer.end();
+    assert_eq!(output.status.code(), Some(0), "{output:?}\n{}", records.join("\n"));
+    assert_eq!(outcome(&action_ends(&records.join("\n")), "emit"), ["reused", "reused"]);
+    assert_eq!(super::exit_of(owner.0.take().unwrap(), "generator").code(), Some(0));
+    assert_eq!(fs::read(product).unwrap(), b"[41]");
+}
+
 /// Canceling the first editor must preserve the compile that another editor needs.
 /// A workspace link gives the first editor another path. Keying interest by that spelling loses the reader.
 /// A restart can give the correct fix and hide a lost compile. Only the first compiler holds the gate after it closes.

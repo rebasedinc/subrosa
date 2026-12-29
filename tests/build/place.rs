@@ -1944,14 +1944,17 @@ fn main() -> io::Result<()> {
     assert_eq!(run(&binary), b"41");
 
     let build = ["build", "--workspace"];
-    assert_eq!(scratch.sr(&build).status.code(), Some(0));
-    assert_eq!(fs::read(&product).unwrap(), br#"{"version":1}"#);
-    fs::write(&product, b"edited").unwrap();
-    let refused = scratch.sr(&build);
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("SR5013"));
-    assert_eq!(fs::read(&product).unwrap(), b"edited");
-    fs::remove_file(&product).unwrap();
-    assert_eq!(scratch.sr(&build).status.code(), Some(0));
-    assert_eq!(fs::read(&product).unwrap(), br#"{"version":1}"#);
+    let expected = br#"{"version":1}"#;
+    fs::create_dir_all(product.parent().unwrap()).unwrap();
+    // The first file has matching bytes but belongs to the user. The second is an edit of a generated file.
+    for bytes in [expected.as_slice(), b"edited"] {
+        fs::write(&product, bytes).unwrap();
+        let refused = scratch.sr(&build);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("SR5013"));
+        assert_eq!(fs::read(&product).unwrap(), bytes);
+        fs::remove_file(&product).unwrap();
+        assert_eq!(scratch.sr(&build).status.code(), Some(0));
+        assert_eq!(fs::read(&product).unwrap(), expected);
+    }
 }

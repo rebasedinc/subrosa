@@ -423,12 +423,18 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host, ev
         for r in events
         if r.get("reason") == "compiler-artifact" and not r["fresh"]
     ]
-    if sr and not any(r.get("reason") == "compiler-artifact" for r in events):
+    if sr and phase != "fail-check" and not any(
+        r.get("reason") == "compiler-artifact" for r in events
+    ):
+        # The log numbers the build actions first. Test runs and documentation steps can finish in any order.
+        (build,) = [r for r in events if r.get("type") == "build"]
+        units = build["compiled"] + build["reused"]
         rebuilds = [
             r["crate"]
             for r in events
-            if r.get("event") == "end" and r.get("reason") == "ran"
+            if r.get("event") == "end" and r["action"] < units and r["reason"] == "ran"
         ]
+        require(len(rebuilds) == build["compiled"], "Incomplete build action log")
     warnings = diagnostics(events, tree)
     if phase.endswith("workspace-test"):
         output = workspace_cases(sr, events, text)

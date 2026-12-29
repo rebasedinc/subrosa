@@ -234,6 +234,7 @@ A missing input blocks the project. Each other project keeps its original scope.
    Keep raw logs private. They can contain local paths and compiler messages.
 3. Inspect `setup-ns.json` for fetch, import and policy costs. These costs stay outside the source-ready measurements.
 4. Inspect `result.json` and the two `measurement.json` files for the commands, input receipts, rebuilds and raw counters.
+   The `rebuilt` lists exclude test runs and documentation steps. A Subrosa build action can run a build script.
 5. Resume with the same selection, directory, executables, hardware and limits. A missing dependent can require untimed preparation.
 6. Use a new directory after any input change. Keep incomplete records with the original run.
 

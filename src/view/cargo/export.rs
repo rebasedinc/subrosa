@@ -1,7 +1,7 @@
 //! The export of a native project: the Cargo files that `sr export` writes from the native files, and one
 //! line for each native item that the export leaves out, or that Cargo reads with another meaning.
 
-use std::{borrow::Cow, fmt::Write as _, io, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _, io, path::Path};
 
 pub(crate) mod script;
 
@@ -44,6 +44,8 @@ pub(crate) struct Inputs<'i> {
     /// The names of the resolved compiler flags.
     names: &'i Interner,
     pub(crate) settings: &'i Settings,
+    /// The native tasks of each manifest, by directory. The Cargo view has no task records.
+    pub(crate) generators: BTreeMap<String, Vec<project::Generator>>,
     /// The root `[test]`.
     pub(crate) test: &'i TestSettings,
     /// Each built-in profile, then each custom profile ([`profiles`]).
@@ -81,6 +83,7 @@ impl<'i> Inputs<'i> {
         Self {
             names,
             settings: &outline.settings,
+            generators: BTreeMap::new(),
             test,
             profiles,
             domains: &outline.domains,
@@ -493,6 +496,18 @@ pub(crate) fn files(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, Str
 fn files_of(native: &View, view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
     let form = Form::of(native, view, inputs);
     let mut errors = no_form(view);
+    for (dir, tasks) in &inputs.generators {
+        for task in tasks {
+            if let Err(error) = script::program(native, task) {
+                errors.push(error);
+            } else if task.private() && !form.scripts.contains_key(dir.as_str()) {
+                errors.push(no_cargo_form(format!(
+                    "task `{}` needs a package for its private files",
+                    task.name
+                )));
+            }
+        }
+    }
     let dirs = (view.packages.iter())
         .filter(|package| package.member && !package.dir.is_empty())
         .map(|package| package.dir.as_str());
@@ -1260,6 +1275,18 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
     let members: Vec<&Package> = view.packages.iter().filter(|package| package.member).collect();
     let lookup = Lookup::of(view);
     let exported = built.packages.iter().filter(|package| package.member).count();
+    for (dir, tasks) in &inputs.generators {
+        for task in tasks.iter().filter(|task| !task.private()) {
+            if let Ok(tool) = script::program(view, task) {
+                let command = format!("cargo run --locked -p {} --bin {} --", tool.name, task.run[0]);
+                let note = format!(
+                    "Run `{command}` with arguments {:?} from the manifest directory. Set `OUT_DIR` to an empty directory.",
+                    &task.run[1..]
+                );
+                lines.push(left_out(&manifest_of(dir), &format!("task `{}`", task.name), &note));
+            }
+        }
+    }
     for lint in settings.lints.iter().filter(|lint| lint.limit()) {
         lines.push(left_out(
             root,

@@ -227,8 +227,19 @@ pub(crate) async fn exported<T>(
     };
     let build = locks.clone().next().and_then(|lock| lock.build.as_deref());
     let unpublished = unpublished(reads, root, build, targets).await?;
+    let mut generators = std::collections::BTreeMap::new();
+    if !outline.settings.generators.is_empty() {
+        generators.insert(String::new(), outline.settings.generators.clone());
+    }
+    for dir in outline.packages.iter() {
+        let package = reads.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+        if !package.generators.is_empty() {
+            generators.insert(slashed(dir), package.generators.clone());
+        }
+    }
     let names = reads.names().read();
-    let inputs = export::Inputs::of(&names, &outline, &test, (&profiles, &held, &unpublished), locks);
+    let mut inputs = export::Inputs::of(&names, &outline, &test, (&profiles, &held, &unpublished), locks);
+    inputs.generators = generators;
     Ok(render(&view, &inputs))
 }
 

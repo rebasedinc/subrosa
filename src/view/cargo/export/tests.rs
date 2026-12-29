@@ -28,6 +28,7 @@ fn export_files<const N: usize>(
 ) -> [String; N] {
     let held = crate::view::cargo::held(held.as_bytes());
     let inputs = Inputs {
+        generators: Default::default(),
         names: &names.read(),
         settings,
         test: &TestSettings::default(),
@@ -195,6 +196,7 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
         .filter(|(name, ..)| matches!(name.as_str(), "coverage" | "fuzz" | "fast" | "quick" | "deep"))
         .collect();
     let inputs = Inputs {
+        generators: Default::default(),
         names: &names.read(),
         settings: &settings,
         test: &TestSettings {
@@ -361,6 +363,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             ..Settings::default()
         };
         let inputs = Inputs {
+            generators: Default::default(),
             names: &names.read(),
             settings: &settings,
             test: &TestSettings::default(),
@@ -467,6 +470,7 @@ fn a_project_with_no_cargo_form_gives_sr3014_and_no_file() {
     let settings = Settings::default();
     let names = names();
     let inputs = Inputs {
+        generators: Default::default(),
         names: &names.read(),
         settings: &settings,
         test: &TestSettings::default(),
@@ -704,6 +708,7 @@ fn the_export_binds_the_edge_of_a_record_to_a_member() {
     let view = read(&(lines.join("\n") + "\n")).unwrap();
     let (names, settings, held) = (names(), Settings::default(), HeldLock::default());
     let inputs = Inputs {
+        generators: Default::default(),
         names: &names.read(),
         settings: &settings,
         test: &TestSettings::default(),
@@ -804,6 +809,7 @@ fn the_export_leaves_a_cargo_fuzz_workspace_to_its_own_files() {
     let view = read(&(lines.join("\n") + "\n")).unwrap();
     let (names, settings, held) = (names(), Settings::default(), HeldLock::default());
     let inputs = Inputs {
+        generators: Default::default(),
         names: &names.read(),
         settings: &settings,
         test: &TestSettings::default(),
@@ -845,6 +851,7 @@ fn the_export_keeps_a_cargo_fuzz_member_of_the_root_workspace() {
     let view = read(&(lines.join("\n") + "\n")).unwrap();
     let (names, settings, held) = (names(), Settings::default(), HeldLock::default());
     let inputs = Inputs {
+        generators: Default::default(),
         names: &names.read(),
         settings: &settings,
         test: &TestSettings::default(),

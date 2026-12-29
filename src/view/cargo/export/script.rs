@@ -9,6 +9,7 @@ use std::{
 use super::{CrateKind, Dep, Diagnostic, Inputs, Lookup, Package, Target, View, between, bound, no_cargo_form};
 use crate::{
     format::cfg::{Class, Condition, Predicate, class},
+    project::Generator,
     toolchain::lower::{artifact_variable, short_variable},
 };
 
@@ -27,15 +28,32 @@ pub(super) type Scripts<'v> = BTreeMap<&'v str, Result<String, Diagnostic>>;
 pub(super) fn render<'v>(view: &'v View, inputs: &Inputs<'_>) -> Scripts<'v> {
     let mut scripts = Scripts::new();
     let mut lookup = None;
-    if !inputs.nightly() {
-        for package in view.packages.iter().filter(|p| p.member && !p.separate) {
-            if package.deps.iter().any(|dep| dep.artifact.is_some()) {
-                let lookup = lookup.get_or_insert_with(|| Lookup::of(view));
-                scripts.insert(package.dir.as_str(), script(view, lookup, inputs, package));
-            }
+    for package in view.packages.iter().filter(|p| p.member && !p.separate) {
+        let tasks = inputs.generators.get(&package.dir).map_or(&[][..], Vec::as_slice);
+        if tasks.iter().any(Generator::private)
+            || !inputs.nightly() && package.deps.iter().any(|dep| dep.artifact.is_some())
+        {
+            let lookup = lookup.get_or_insert_with(|| Lookup::of(view));
+            scripts.insert(package.dir.as_str(), script(view, lookup, inputs, package, tasks));
         }
     }
     scripts
+}
+
+/// The unique workspace binary selected by a task.
+pub(super) fn program<'v>(view: &'v View, task: &Generator) -> Result<&'v Package, Diagnostic> {
+    let name = &task.run[0];
+    let mut tools = view
+        .packages
+        .iter()
+        .filter(|p| p.member && !p.separate && p.crates.iter().any(|krate| krate.kind == "bin" && krate.name == *name));
+    match (tools.next(), tools.next()) {
+        (Some(package), None) => Ok(package),
+        _ => Err(no_cargo_form(format!(
+            "task `{}` needs one workspace binary named `{name}`",
+            task.name
+        ))),
+    }
 }
 
 /// Cargo tracks a build script's declared paths. Include the sources of local libraries of the program.
@@ -82,10 +100,45 @@ fn script<'v>(
     lookup: &Lookup<'v>,
     inputs: &Inputs<'_>,
     owner: &'v Package,
+    tasks: &[Generator],
 ) -> Result<String, Diagnostic> {
     let mut text = format!("{HEADER}\n{BUILD}\nfn main() -> Result<(), Box<dyn std::error::Error>> {{\n");
     let mut dirs = BTreeSet::new();
-    for dep in &owner.deps {
+    let mut private = tasks.iter().filter(|task| task.private());
+    if let Some(task) = private.next() {
+        let tool = program(view, task)?;
+        let refuse = |why: &str| no_cargo_form(format!("Cargo cannot run task `{}` because {why}", task.name));
+        if super::super::build_script(owner).is_some() || private.next().is_some() {
+            return Err(refuse("the package needs two build scripts"));
+        }
+        if task.outputs.iter().any(|file| file.starts_with("target/")) {
+            return Err(refuse("it mixes private and public files"));
+        }
+        if tool.dir == owner.dir || !sources(view, lookup, tool, &owner.dir, &mut dirs) {
+            return Err(refuse("its program depends on the consumer"));
+        }
+        dirs.insert(&owner.dir);
+        let name = &task.run[0];
+        let args = ["build", "--locked", "--package", &tool.name, "--bin", name];
+        writeln!(
+            text,
+            r#"    let tool = build(&{args:?}, &env::var("HOST")?, &env::var("PROFILE")?, "bin", {name:?})?;
+    let args: &[&str] = &{:?};
+    if !Command::new(tool).args(args).status()?.success() {{
+        return Err("the generator failed".into());
+    }}
+    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
+    for file in {:?} {{
+        if !out.join(file).symlink_metadata()?.is_file() {{
+            return Err(format!("the generator did not write {{file}}").into());
+        }}
+    }}"#,
+            &task.run[1..],
+            task.outputs
+        )
+        .unwrap_or_default();
+    }
+    for dep in owner.deps.iter().filter(|_| !inputs.nightly()) {
         let Some(files) = &dep.artifact else { continue };
         let refused = |reason: &str| {
             no_cargo_form(format!(

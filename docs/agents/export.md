@@ -41,6 +41,17 @@ They reject an `artifact` in `[test-deps]` or `[build-deps]`.
 A separate compiler or an existing build script can also prevent this export.
 On `SR3014`, the export writes nothing. Keep the original script until you verify the Cargo build in a clean checkout.
 
+### Generated files
+
+A private task uses the same exported build script. The script builds the workspace binary for the host and runs it in the consumer directory.
+The generator writes its files into `OUT_DIR`. A second private task, a cycle or a task that mixes private and public outputs prevents export (`SR3014`).
+
+Cargo has no workspace step for public files. `SR3012` gives the command and arguments for each public task.
+
+1. Check that the generator and its children can run without `sr`.
+2. Set `OUT_DIR` to an empty directory. Run the command from the directory of the manifest that declares the task.
+3. Check each declared path under `OUT_DIR` before you publish it. Preserve user edits at the destination.
+
 `rust-toolchain.toml` names the target of each built file that has a standard library in the locked channel manifest.
 rustup refuses a toolchain with another target. When the export cannot read that manifest offline, the file keeps the targets that it names.
 

@@ -9,10 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Read the package directory at run time so each checkout uses its own fixtures and admission root.
+/// The test runner starts in the package directory. A prebuilt xtask also uses the checkout in which it runs.
 pub(crate) fn root() -> &'static Path {
     static ROOT: std::sync::LazyLock<PathBuf> =
-        std::sync::LazyLock::new(|| std::env::var_os("CARGO_MANIFEST_DIR").unwrap().into());
+        std::sync::LazyLock::new(|| std::env::current_dir().expect("the runner starts in a package directory"));
     &ROOT
 }
 

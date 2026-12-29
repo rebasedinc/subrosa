@@ -9,8 +9,8 @@ Build a program and the crate that embeds or starts it with one command.
    guest = { artifact = "bin:guest" }
    ```
 
-   In a `Cargo.toml`, write `guest = { path = "../guest", artifact = "bin:guest" }` below `[dependencies]`.
-   Cargo itself accepts such an entry only on nightly with `-Z bindeps`.
+   For stable Cargo, [check the exported build script](check-cargo-export.md#if-a-crate-embeds-a-program).
+   On nightly Cargo, use `-Z bindeps` for an `artifact` entry in `Cargo.toml`.
 
 2. Read the path of the program in the code of the crate:
 

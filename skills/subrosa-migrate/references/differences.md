@@ -42,9 +42,9 @@ For a dependency with `artifact`, compare the files that the consumer reads thro
 Run the consumer from the Cargo files, the trial, the import, and the export.
 Subrosa gives the directory of these files another name, and leaves out the dep-info file (`.d`) that Cargo writes there.
 The export for a nightly toolchain keeps the dependency. Cargo still needs `-Z bindeps`, also in each project that depends on this one.
-A stable Cargo refuses a workspace that has one. The export for a stable toolchain leaves out the files, and keeps the library of an entry with `lib = true`.
-SR3012 gives the manifest and line of each lost use.
-Keep `sr` for that package, or keep a nightly toolchain. Report the export as incomplete for each package in an SR3012 warning.
+On stable Cargo, the export can supply a workspace program through `subrosa-build.rs` beside the consumer manifest.
+[Check the exported program](improve.md#embed-a-program) before removing the original script.
+On SR3014 the export writes nothing. Record the blocker and retain the original build.
 `sr package` and `sr publish` stop at a normal or build dependency of this kind (SR4011), as no registry holds it.
 
 Check SR4023 for an undeclared cfg.

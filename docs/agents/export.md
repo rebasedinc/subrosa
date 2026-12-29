@@ -19,17 +19,23 @@ An `exclude` pattern with `!` beside `include` has no Cargo form (`SR3014`).
 For `files` on a library dependency, `SR3012` names each input. Cargo does not set `RUST_DEP_FILE_NAME`.
 Keep a build script that works in a fresh Cargo checkout. The export leaves the script unchanged.
 
-A dependency with `artifact` needs a nightly Cargo.
+The locked toolchain selects the form of an `artifact` dependency.
 
-| Toolchain of the project | Export of the dependency |
+| Toolchain | Cargo files |
 | --- | --- |
-| Nightly | Complete, with `artifact`, `target` and `lib`. Cargo needs `bindeps = true` below `[unstable]` in `.cargo/config.toml`, also in each project that depends on this one (`SR3004`). |
-| Stable or beta | Only its library, for an entry with `lib = true`. `SR3012` gives the manifest and line of each dependency that loses its built files. |
+| Nightly | Cargo reads `artifact`, `target` and `lib`. Set `bindeps = true` under `[unstable]` in each Cargo project's `.cargo/config.toml` (`SR3004`). |
+| Stable or beta | The consumer manifest names `subrosa-build.rs`. The script runs `$CARGO build --locked` for the program and sets its file variables (`SR3004`). |
+
+Track the generated script with the manifest. Subrosa continues to use the native entry.
+The script builds binaries, `cdylib` and `staticlib` files of another workspace member.
+It uses the domain target and profile unless the entry selects another target. A dependency with `lib = true` keeps its library.
+A separate compiler, a conditional or optional program, or an existing build script can prevent this export.
+On `SR3014`, the export writes nothing. Keep the original script until you verify the Cargo build in a clean checkout.
 
 `rust-toolchain.toml` names the target of each built file that has a standard library in the locked channel manifest.
 rustup refuses a toolchain with another target. When the export cannot read that manifest offline, the file keeps the targets that it names.
 
-No toolchain gets the built files of the same package or of a procedural macro (`SR3012`).
+Nightly Cargo cannot supply a built file of the same package or a procedural macro (`SR3012`).
 Cargo refuses a package that names one dependency by two names. The export keeps the first name and leaves out each other entry (`SR3012`).
 An optional entry stays. Cargo refuses a build that activates it beside another name of the package (`SR3004`).
 A feature loses each item that names an omitted entry.

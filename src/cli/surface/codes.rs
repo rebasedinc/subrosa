@@ -607,11 +607,7 @@ pub(super) const CODES: &[Code] = &[
                       of the native files that has no Cargo form stays out of them, and the line names it with \
                       what Cargo does: a policy that Cargo does not check, a table that Cargo reads from \
                       `.cargo/config.toml`, the `public` and the `cfg` of a dependency, or a `ui` crate. subrosa \
-                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy. \
-                      A stable Cargo refuses a workspace that has an artifact dependency. The export for a stable \
-                      toolchain leaves out the built files, and keeps the library of an entry with `lib = true`. A \
-                      Cargo build then fails where the package reads the files. Build that package with `sr`, or \
-                      select a nightly toolchain.",
+                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy.",
     },
     Code {
         code: "SR3013",
@@ -619,7 +615,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr ci` checks that each Cargo file that git tracks holds the lines of its export, because \
                       other tools read it. A note names each file that differs, such as a `Cargo.lock` whose version \
                       a bot raised, and each tracked file that the worktree lacks. A note also names the `Cargo.toml` \
-                      of a member that git does not track while it tracks the root `Cargo.toml`. A member in another \
+                      of a member or a generated build script that git omits while it tracks the root manifest. A member in another \
                       repository, such as a submodule, needs no such file. CRLF line endings match LF ones. The check \
                       compares no untracked file. Run `sr export`, then commit each file.",
     },
@@ -627,7 +623,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR3014",
         summary: "the project has no Cargo form",
         explanation: "`sr export` writes nothing if Cargo cannot represent a native item. Examples include two library crates in one package and conflicting dependency entries. \
-                      Two domains can also bind different versions of one compatibility line. \
+                      Two domains can also bind different versions of one compatibility line. A stable Cargo export needs a build script for embedded programs. \
+                      It cannot replace an existing script or select another compiler for the program. \
                       Export refuses expired exceptions and conflicting changes to imported Cargo policies. \
                       Compare the original text in `cargo-policy` with the native rules and the files on disk. \
                       Correct the named item and run `sr export` again.",

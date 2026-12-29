@@ -231,6 +231,11 @@ impl Keeper {
     }
 }
 
+enum Event {
+    Connected(host::Stream, mpsc::SyncSender<Self>),
+    Finished(u64),
+}
+
 pub(super) fn serve(endpoint: &str) -> io::Result<()> {
     if !crate::format::admission::delegation_name(endpoint) {
         return Err(io::Error::new(
@@ -244,57 +249,58 @@ pub(super) fn serve(endpoint: &str) -> io::Result<()> {
     let leader = fs::Lock::from(leader);
     let (listener, stop) = namespace.listen(endpoint)?;
     let keeper = Arc::new(Keeper::default());
-    let (events, incoming) = mpsc::channel();
+    let (events, incoming) = mpsc::sync_channel(0);
     let accept = crate::sys::rt::io_thread()
         .name("sr-custody-accept".to_owned())
         .spawn(move || {
             while let Ok(stream) = listener.accept() {
-                if events.send(stream).is_err() {
+                if events.send(Event::Connected(stream, events.clone())).is_err() {
                     break;
                 }
             }
         })?;
     let mut next = 0u64;
-    let mut threads = Vec::new();
+    let mut threads = FastMap::default();
     loop {
         match incoming.recv_timeout(Duration::from_secs(2)) {
-            Ok(stream) => {
+            Ok(Event::Connected(stream, events)) => {
                 next += 1;
                 let keeper = Arc::clone(&keeper);
                 let namespace = namespace.clone();
                 let connection = next;
-                threads.push(
-                    crate::sys::rt::io_thread()
-                        .name("sr-custody-peer".to_owned())
-                        .spawn(move || {
-                            drop(peer(&keeper, &namespace, connection, stream));
-                        })?,
-                );
+                let thread = crate::sys::rt::io_thread()
+                    .name("sr-custody-peer".to_owned())
+                    .spawn(move || {
+                        let _done = std::mem::DropGuard::new(events, |events| {
+                            // The listener can close before this peer ends.
+                            drop(events.send(Event::Finished(connection)));
+                        });
+                        // A broken connection ends this peer alone.
+                        drop(peer(&keeper, &namespace, connection, stream));
+                    })?;
+                threads.insert(connection, thread);
+                continue;
+            }
+            Ok(Event::Finished(connection)) => {
+                // Each peer sends its last event before exit. Join it before testing for an empty service.
+                let thread = threads.remove(&connection).expect("a finished peer has a thread");
+                drop(thread.join());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                keeper.collect();
-                let state = keeper.state.lock();
-                if state.roots.is_empty()
-                    && state.owners.is_empty()
-                    && threads.iter().all(std::thread::JoinHandle::is_finished)
-                {
-                    break;
-                }
-            }
+            // A service can start without a client. A failed native cleanup can still need confirmation.
+            Err(mpsc::RecvTimeoutError::Timeout) => keeper.collect(),
         }
-        let mut at = 0;
-        while at < threads.len() {
-            if threads[at].is_finished() {
-                drop(threads.swap_remove(at).join());
-            } else {
-                at += 1;
+        if threads.is_empty() {
+            let state = keeper.state.lock();
+            if state.roots.is_empty() && state.owners.is_empty() {
+                break;
             }
         }
     }
+    drop(incoming);
     drop(stop);
     drop(accept.join());
-    for thread in threads {
+    for thread in threads.into_values() {
         drop(thread.join());
     }
     drop(leader);

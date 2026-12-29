@@ -874,6 +874,8 @@ pub struct ProcessResult {
     pub stderr: Capture,
     /// Whether its whole tree is confirmed gone.
     pub cleaned: bool,
+    /// The total time in test rounds, when the child reports them. This excludes compilation between rounds.
+    pub round_time: Option<Duration>,
     /// Tree user and system CPU time. Windows includes every job process. Unix includes the child and descendants
     /// that it waits for.
     pub cpu: Duration,
@@ -1612,12 +1614,14 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
             long: false,
         })
     };
-    let rounds = match spec.rounds.zip(spec.deadline) {
-        Some((read, limit)) => Some(Rounds {
+    let rounds = match spec.rounds {
+        Some(read) => Some(Rounds {
             lines: lines()?,
             read,
-            limit,
+            limit: spec.deadline,
             started: None,
+            since: None,
+            elapsed: Duration::ZERO,
         }),
         None => None,
     };
@@ -1827,6 +1831,7 @@ impl<S: Future<Output = ()>, L: FnMut(&[u8])> Child<'_, S, L> {
             cleaned,
             cpu,
             memory,
+            round_time: streams.rounds.map(|rounds| rounds.elapsed),
             leaked: supervisor.leaked,
         })
     }
@@ -1861,9 +1866,19 @@ struct Streams<'d, L> {
 struct Rounds {
     lines: Lines,
     read: Round,
-    limit: Duration,
+    limit: Option<Duration>,
     /// The tests of the round that started or ended since the supervisor set its timer.
     started: Option<u32>,
+    since: Option<Instant>,
+    elapsed: Duration,
+}
+
+impl Rounds {
+    fn finish(&mut self) {
+        if let Some(since) = self.since.take() {
+            self.elapsed += since.elapsed();
+        }
+    }
 }
 
 impl<L: FnMut(&[u8])> Streams<'_, L> {
@@ -1983,13 +1998,18 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
             && let Some(rounds) = &mut streams.rounds
             && let Some(tests) = rounds.started.take()
         {
-            self.deadline = tests > 0;
-            let time = if self.deadline {
-                rounds.limit.saturating_mul(tests).min(NEVER)
-            } else {
-                NEVER
-            };
-            self.timer.as_mut().reset(Instant::now() + time);
+            rounds.finish();
+            let now = Instant::now();
+            rounds.since = (tests > 0).then_some(now);
+            if let Some(limit) = rounds.limit {
+                self.deadline = tests > 0;
+                let time = if self.deadline {
+                    limit.saturating_mul(tests).min(NEVER)
+                } else {
+                    NEVER
+                };
+                self.timer.as_mut().reset(now + time);
+            }
         }
         if self.exited.is_none()
             && self.exit_woke(cx)
@@ -2059,6 +2079,12 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
                 (None, None) if self.deadline => self.end(tree, Status::Deadline),
                 (None, None) => {}
             }
+        }
+        // A timeout or an early exit can end a round without a final line from libtest.
+        if (self.ending.is_some() || self.exited.is_some())
+            && let Some(rounds) = &mut streams.rounds
+        {
+            rounds.finish();
         }
         match self.exited {
             Some(exit) if !self.linger && pipes.iter().all(Option::is_none) => Poll::Ready(Ok(exit)),

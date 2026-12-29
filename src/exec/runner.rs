@@ -1628,15 +1628,16 @@ async fn executed(
 /// reused pass (`verifying`) also runs whole once more when its first process ended with another status than 0 while no
 /// case failed, and then each case takes the outcome of that run. It keeps the output of its first process when a retry
 /// follows. `draft` watches each process of a
-/// draft. Gives the last process and the longest time of a process.
+/// draft. Returns the last process and the longest durations of a process and its tests.
 async fn attempts(
     (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, CaseMemory<'_>),
     (spec, listing, draft): (&mut ProcessSpec, &[OsString], Option<&Draft>),
     (tested, mut tree, mut verifying): (&mut Tested, Option<&mut Tree>, Option<&mut Verifying>),
     (retries, again): (u32, impl Fn(&[(String, Case)]) -> Vec<OsString>),
-) -> (LaunchResult<process::ProcessResult>, Duration) {
+) -> (LaunchResult<process::ProcessResult>, Duration, Duration) {
     let listed = tested.harness != Harness::Custom;
     let total = retries.saturating_add(1);
+    let mut longest = Duration::ZERO;
     let mut slowest = Duration::ZERO;
     let mut attempt = 1;
     loop {
@@ -1645,16 +1646,18 @@ async fn attempts(
             .await
         {
             Ok(child) => child,
-            Err(status) => return (Err(status), slowest),
+            Err(status) => return (Err(status), longest, slowest),
         };
         let begun = Instant::now();
         let ran = start((runtime, stop, &child.0), (spec, draft), tree.as_deref_mut()).await;
         drop(child);
-        slowest = slowest.max(begun.elapsed());
+        let elapsed = begun.elapsed();
+        longest = longest.max(elapsed);
         let result = match ran {
             Ok(result) => result,
-            Err(status) => return (Err(status), slowest),
+            Err(status) => return (Err(status), longest, slowest),
         };
+        slowest = slowest.max(result.round_time.unwrap_or(elapsed));
         (tested.leaked, tested.peak) = (tested.leaked | result.leaked, tested.peak.max(observed(&result)));
         tested.cpu = Some((tested.cpu.unwrap_or(0)).saturating_add(crate::sys::rt::micros(result.cpu)));
         // A run of doctests with no case listed takes each case that its lines name.
@@ -1676,7 +1679,7 @@ async fn attempts(
                 .await
             {
                 Ok(child) => child,
-                Err(status) => return (Err(status), slowest),
+                Err(status) => return (Err(status), longest, slowest),
             };
             let selected = (executed((runtime, stop, &child.0), &list, (false, draft)).await)
                 .ok()
@@ -1706,7 +1709,7 @@ async fn attempts(
         let failed = tested.cases.iter().any(|(_, case)| *case == Case::Failed);
         let ended = attempt == 1 && verifying.is_some() && !failed && result.status != Status::Exited(0);
         if (!failed && !ended) || attempt == total || stopped {
-            return (Ok(result), slowest);
+            return (Ok(result), longest, slowest);
         }
         if let Some(verifying) = verifying.as_deref_mut().filter(|_| attempt == 1) {
             verifying.ended = ended.then_some(result.status);

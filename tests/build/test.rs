@@ -3594,6 +3594,30 @@ fn a_case_takes_each_setting_from_its_first_group() {
     );
 }
 
+/// SR5025 excludes the compile of a doctest even when the project sets no timeout.
+/// The macro takes longer than the one-second limit. The test only compares two constants.
+#[test]
+fn slow_excludes_the_compile_of_a_doctest_without_a_timeout() {
+    let scratch = Scratch::new("doctest-slow");
+    scratch.root(&["mac"], "\n[test]\nslow = 1\n");
+    scratch.write(
+        "mac/subrosa.toml",
+        "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\ntest = false\n",
+    );
+    scratch.write(
+        "mac/src/lib.rs",
+        "//! ```\n//! assert_eq!(mac::one!(), 1);\n//! ```\n\n#[proc_macro]\n\
+         pub fn one(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+         std::thread::sleep(std::time::Duration::from_millis(1100));\n    \"1u8\".parse().unwrap()\n}\n",
+    );
+    let output = scratch.sr(&["test", "--format", "json"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let passed = "mac mac/src/lib.rs - (line 1) passed".replace('/', std::path::MAIN_SEPARATOR_STR);
+    assert_eq!(case_outcomes(&stdout), [passed]);
+    assert_eq!(diagnostics_of(&stdout), Vec::new());
+}
+
 /// Contract (`timeout` and `slow` of `[test]`): a limit is the time of one test, so one process of N tests gets N times
 /// the limit. The doctests of a library run in one process, and so do the tests of a group with `process = "shared"`.
 /// The compile of rustdoc takes nothing from the limit. A test that hangs still ends its process. A pass that took longer

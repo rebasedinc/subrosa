@@ -569,7 +569,7 @@ impl<'r> Launch<'r> {
             });
         spec.deadline = settings.timeout.map(|seconds| Duration::from_secs(seconds.into()));
         let doctest = harness == Harness::Doctest;
-        spec.rounds = doctest.then_some(super::list::round);
+        spec.rounds = (doctest && settings.timeout.is_some()).then_some(super::list::round);
         // Rustdoc reports each case when it runs the library. Only a selector that can exclude a case needs its list.
         let selector = tests
             .selector
@@ -1820,6 +1820,7 @@ impl<'r> Launch<'r> {
         // rustdoc gives the count of its doctests when they start ([`super::list::round`]).
         let tests = if doctest { 1 } else { chosen.len() };
         self.spec.deadline = run.timeout.map(|(seconds, _)| each_of(tests, seconds));
+        self.spec.rounds = (doctest && (run.timeout.is_some() || run.slow.is_some())).then_some(super::list::round);
         let timeout = run
             .timeout
             .map(|(seconds, group)| (seconds, self.settings.table(group)));
@@ -1831,7 +1832,7 @@ impl<'r> Launch<'r> {
         let mut tree = (tree.is_some() || self.tested.decision.execution == Reason::Untraced)
             .then(|| Tree::new(tree, self.tested.named()));
         let process_context = (self.runtime, self.stop, &held.tokens[0], memory);
-        let (ran, slowest) = match self.harness {
+        let (ran, longest, slowest) = match self.harness {
             Harness::Fuzz => {
                 let replay = Replay {
                     spec: &self.spec,
@@ -1843,7 +1844,7 @@ impl<'r> Launch<'r> {
                     blobs: self.blobs.clone(),
                 };
                 let (ran, slowest) = replayed(process_context, &replay, &mut self.tested, chosen).await;
-                (ran.map(|()| None), slowest)
+                (ran.map(|()| None), slowest, slowest)
             }
             _ => {
                 match selection {
@@ -1858,8 +1859,8 @@ impl<'r> Launch<'r> {
                 };
                 let (ran, retried) = ((&mut self.tested, tree.as_mut(), verifying.as_mut()), (retries, again));
                 let process = (&mut self.spec, self.listing.as_slice(), self.draft.as_ref());
-                let (ran, slowest) = attempts(process_context, process, ran, retried).await;
-                (ran.map(Some), slowest)
+                let (ran, longest, slowest) = attempts(process_context, process, ran, retried).await;
+                (ran.map(Some), longest, slowest)
             }
         };
         drop((held, place));
@@ -1874,7 +1875,7 @@ impl<'r> Launch<'r> {
                 && self.tested.flaky.is_empty()
                 && verifying.as_ref().is_none_or(|verifying| verifying.ended.is_none())
                 && (self.tested.cases.iter()).all(|(_, case)| !matches!(case, Case::Failed | Case::Unstarted));
-            let micros = crate::sys::rt::micros(slowest);
+            let micros = crate::sys::rt::micros(longest);
             let ran = (
                 passed,
                 micros,

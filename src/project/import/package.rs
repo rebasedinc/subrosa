@@ -242,21 +242,18 @@ impl Manifest<'_, '_, '_> {
         let report = &mut *self.report;
         // `translate` reports the facts of the root manifest, so a root package does not report them again. Cargo reads
         // `[patch]`, `[replace]`, and `[profile]` only in the root manifest, which the package of `cargo fuzz init` that is
-        // the root of its own workspace also is. A path or git entry of `[patch.crates-io]` is no fact.
+        // the root of its own workspace also is. Imported patches are not facts.
         if !member.dir.is_empty() {
             let why = if own {
                 APART
             } else {
                 "Cargo reads it only in the root manifest"
             };
-            let patched = (member.manifest.patches.iter())
-                .filter(|patch| !own && patch.replace.is_none() && patch.source == "crates-io")
-                .map(|patch| format!("patch.crates-io.{}", patch.key));
-            for fact in member.manifest.facts.iter().cloned().chain(patched) {
+            for fact in &member.manifest.facts {
                 if own
                     && member.manifest.patches.iter().any(|patch| {
                         self.context.registries.iter().any(|(name, _)| name == &patch.source)
-                            && fact == format!("patch.{}.{}", patch.source, patch.key)
+                            && *fact == patch.manifest_key()
                     })
                 {
                     continue;
@@ -264,8 +261,15 @@ impl Manifest<'_, '_, '_> {
                 let root_only = ["patch", "replace", "profile"].contains(&fact.split('.').next().unwrap_or_default());
                 report.extend(match root_only {
                     true => Some(line("SR3002", file, format!("`{fact}`"), why)),
-                    false => fact_line(file, &fact),
+                    false => fact_line(file, fact),
                 });
+            }
+            if !own {
+                for patch in &member.manifest.patches {
+                    if patch.replace.is_none() && !patch.needs_registry_config() {
+                        report.push(line("SR3002", file, format!("`{}`", patch.manifest_key()), why));
+                    }
+                }
             }
             // The domain `fuzz` holds the package alone.
             let workspace = member.manifest.workspace.as_ref().filter(|_| own);
@@ -335,7 +339,7 @@ impl Manifest<'_, '_, '_> {
                 // Keep each target key. Even a condition that never holds can constrain the lock.
                 let group = std::iter::once(dep).chain(others.iter().copied());
                 let shared = cargo::shared(dep, context.workspace);
-                let target = cargo::member_of(dep, shared, Path::new(member.dir), context);
+                let target = context.declared_member(dep, shared, Path::new(member.dir));
                 // Native has no entry for a dependency of a package on itself when the package has no library.
                 let library = (member.package.crates.iter()).find(|krate| krate.kind.is_library());
                 if let Some(target) = target.filter(|target| target.dir == member.dir && library.is_none()) {

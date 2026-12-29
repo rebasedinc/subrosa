@@ -2870,10 +2870,9 @@ fn delisted(
     }
 }
 
-/// The edge of a package that names the source of the replacement itself, as a fork names its own package by path. It
-/// has no registry to replace, and Cargo counts the patch as used.
+/// A fork's own path dependency can count toward a registry patch. It does not identify the repository of a git patch.
 fn inner_edge(patch: &Patch, solution: &Solution, names: &Interner) -> Option<String> {
-    if matches!(patch.source, Source::Registry(_)) {
+    if matches!(patch.source, Source::Registry(_)) || matches!(patch.selector(), project::PatchFrom::Git(_)) {
         return None;
     }
     solution.records().iter().find_map(|from| {
@@ -2934,7 +2933,7 @@ fn check_patches(
         return Ok(());
     }
 
-    // Explain a wrong registry or workspace only on failure. Do not open any other lock or index.
+    // Explain a wrong source or workspace only on failure. Do not open any other lock or index.
     let mut edges = FastMap::default();
     let selected = solution.records().iter().flat_map(|record| {
         record
@@ -2970,7 +2969,8 @@ fn check_patches(
             } else if let Some(dep) = edges.get(patch.name.as_str()) {
                 let reason = match request.indexed(&dep.source) {
                     Source::Registry(registry) => format!("the dependency uses a different registry `{registry}`"),
-                    _ => "the dependency already names an explicit source".to_owned(),
+                    Source::Git { url, .. } => format!("the dependency uses git repository `{url}`"),
+                    Source::Path(_) => "the dependency already names an explicit path".to_owned(),
                 };
                 format!(
                     "`{} {}`{} – {reason}",

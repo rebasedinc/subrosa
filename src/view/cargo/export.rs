@@ -21,9 +21,10 @@ use crate::{
     },
     plan::profile::{Codegen, Packages, chain, resolve},
     project::{
-        self, BUILTIN_PROFILES, CrateKind, GitRef, Lint, Outline, ProfileSettings, Settings, Source, THIRD_PARTY,
-        TargetFlags, TestSettings, between,
+        self, BUILTIN_PROFILES, CrateKind, GitRef, Lint, Outline, PatchFrom, ProfileSettings, Settings, Source,
+        THIRD_PARTY, TargetFlags, TestSettings, between,
     },
+    source::CRATES_IO,
     sys::fs::{normal, slashed},
     view::read::{Bind, Dep, Package, Target, View, cargo_fuzz},
 };
@@ -821,7 +822,7 @@ fn lint_tables(prefix: &str, lints: &[Entry<'_>], cfgs: &[(String, Vec<String>)]
 
 /// The root Cargo workspace takes the patches of the default domain. Independent workspaces keep their manifests.
 fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
-    let mut tables: Vec<(&str, String)> = vec![("crates-io", String::new())];
+    let mut tables: Vec<(&str, String)> = vec![(CRATES_IO, String::new())];
     tables.extend(
         settings
             .registries
@@ -867,6 +868,12 @@ fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
                 )
             }
         };
+        let selector = patch.selector();
+        if let PatchFrom::Git(url) = selector
+            && !tables.iter().any(|(name, _)| *name == url)
+        {
+            tables.push((url, String::new()));
+        }
         let names = |registry: &str| {
             (view
                 .packages
@@ -878,19 +885,22 @@ fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
                     if *name == patch.name && &**source == registry)
             })
         };
-        for (registry, text) in &mut tables {
-            if patch
-                .from
-                .as_deref()
-                .map_or_else(|| *registry == "crates-io" || names(registry), |from| from == *registry)
-            {
+        for (source, text) in &mut tables {
+            let target = PatchFrom::named(source);
+            let selected = match selector {
+                PatchFrom::AnyRegistry => {
+                    target.is_crates_io() || matches!(target, PatchFrom::Registry(name) if names(name))
+                }
+                _ => selector == target,
+            };
+            if selected {
                 writeln!(text, "{} = {value}", toml::key(patch.key())).unwrap_or_default();
             }
         }
     }
     (tables.into_iter())
         .filter(|(_, text)| !text.is_empty())
-        .map(|(registry, text)| format!("\n[patch.{}]\n{text}", toml::key(registry)))
+        .map(|(source, text)| format!("\n[patch.{}]\n{text}", toml::key(source)))
         .collect()
 }
 

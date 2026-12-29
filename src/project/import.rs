@@ -511,8 +511,8 @@ fn patches_text(
     for (domain, dir, manifest) in roots {
         let file = display(Path::new(dir), "Cargo.toml");
         for (source, entry) in cargo::patches([&inherited.config.patches, &manifest.patches]) {
-            let registry = &entry.source;
-            if entry.replace.is_none() && registry != CRATES_IO && !root_registry(registry) {
+            let from = &entry.source;
+            if entry.replace.is_none() && entry.needs_registry_config() && !root_registry(from) {
                 continue;
             }
             let mut patch = entry.dep.clone();
@@ -525,7 +525,7 @@ fn patches_text(
             );
             let table = match entry.replace {
                 Some(_) => vec!["replace"],
-                None => vec!["patch", registry],
+                None => vec!["patch", from],
             };
             if dir.is_empty() {
                 patched.item(&[&table[..], &[entry.key.as_str()]].concat());
@@ -538,28 +538,12 @@ fn patches_text(
                 *path = rooted(Path::new(dir), path);
             }
             let mut extra = Vec::new();
-            let mut alias = if entry.replace.is_some() {
-                patch.name.clone()
-            } else {
-                entry.key.clone()
-            };
-            if !dir.is_empty() {
-                alias = format!("{domain}-{alias}");
-            }
-            if keys.contains(&alias) {
-                alias = format!("{registry}-{alias}");
-            }
-            if !keys.insert(alias.clone()) {
-                report.push(
-                    Diagnostic::error("SR3005", format!("{origin}: duplicate native patch key `{alias}`")).into(),
-                );
-                continue;
-            }
+            let alias = entry.reserve_native_key((!dir.is_empty()).then_some(domain), &mut keys);
             if alias != patch.name {
                 patch.package = Some(patch.name.clone());
             }
             if entry.replace.is_none() {
-                extra.push(format!("from = {}", quote(registry)));
+                extra.push(format!("from = {}", quote(from)));
             }
             if entry.replace.is_none() || independent.is_some() {
                 extra.push(format!("domain = {}", quote(domain)));
@@ -617,7 +601,7 @@ fn used_registries(root: &CargoManifest, members: &[Member<'_>], inherited: &Inh
         .chain(publish.map(String::as_str))
         .chain(
             patches
-                .flat_map(|patch| [Some(&*patch.source), patch.dep.registry.as_deref()])
+                .flat_map(|patch| [patch.registry(), patch.dep.registry.as_deref()])
                 .flatten(),
         )
         .map(str::to_owned)
@@ -767,12 +751,8 @@ fn members_text<'m>(
     for other in members {
         let context = context_of(other);
         for dep in &other.manifest.deps {
-            let target = cargo::member_of(
-                dep,
-                cargo::shared(dep, context.workspace),
-                Path::new(other.dir),
-                context,
-            );
+            let shared = cargo::shared(dep, context.workspace);
+            let target = context.resolved_member(dep, shared, Path::new(other.dir));
             let at = target.and_then(|target| members.binary_search_by(|member| member.dir.cmp(&target.dir)).ok());
             if let Some(at) = at.filter(|&at| members[at].dir != other.dir) {
                 incoming[at].push((other, dep));
@@ -937,7 +917,7 @@ fn translate(
     };
     let imported_patch = |fact: &&String| {
         cargo::patches([&inherited.config.patches, &root.patches])
-            .any(|(_, patch)| root_registry(&patch.source) && **fact == format!("patch.{}.{}", patch.source, patch.key))
+            .any(|(_, patch)| root_registry(&patch.source) && **fact == patch.manifest_key())
     };
     report.extend(
         inherited
@@ -1329,6 +1309,7 @@ pub(crate) async fn plan(
     let project = (walk.configs.first().zip(configs.first())).filter(|_| walk.project);
     if let Some((read, (file, document))) = project {
         config = cargo::config_tables(file, &read.bytes)?;
+        config.check_patches(file)?;
         let list = document.array(document.root(), "paths").ok().flatten();
         for node in list.into_iter().flat_map(|list| document.items(list)) {
             if let Value::String(path) = &node.value {
@@ -1337,9 +1318,12 @@ pub(crate) async fn plan(
             }
         }
     }
-    for (file, document) in &configs {
-        if let Some(source) = cargo::url_patch(document) {
-            return Err(cargo::patch_error(file, source));
+    for (file, document) in configs.iter().skip(usize::from(walk.project)) {
+        if let Some((url, _)) = cargo::url_patches(document).next() {
+            let message = format!("cannot import `[patch.\"{url}\"]` from the external Cargo configuration `{file}`");
+            return Err(vec![Diagnostic::error("SR3003", message).help(
+                "move the patch to the workspace manifest or its `.cargo/config.toml` and adjust relative paths",
+            )]);
         }
     }
     let mut manifests = Vec::new();
@@ -1352,9 +1336,7 @@ pub(crate) async fn plan(
         let bytes = r.read(&root.join(dir).join("Cargo.toml")).await?;
         let bytes = bytes.as_deref().map_or(&[][..], |bytes| &bytes[..]);
         let manifest = cargo::read(Path::new(dir), bytes)?;
-        if let Some(source) = &manifest.url_patch {
-            return Err(cargo::patch_error(&display(Path::new(dir), "Cargo.toml"), source));
-        }
+        manifest.check_patches(&display(Path::new(dir), "Cargo.toml"))?;
         comments.push(comments_of(bytes));
         let package = (r.get::<CargoMember>(&(root.clone(), dir.clone(), file.clone()))).await?;
         // Native discovery finds the kinds that Cargo discovers. Each kind is the native default.
@@ -1407,9 +1389,7 @@ pub(crate) async fn plan(
             let bytes = r.read(&root.join("Cargo.toml")).await?;
             let bytes = bytes.as_deref().map_or(&[][..], |bytes| &bytes[..]);
             virtual_root = (cargo::read(Path::new(""), bytes)?, comments_of(bytes));
-            if let Some(source) = &virtual_root.0.url_patch {
-                return Err(cargo::patch_error("Cargo.toml", source));
-            }
+            virtual_root.0.check_patches("Cargo.toml")?;
             (&virtual_root.0, &virtual_root.1)
         }
     };

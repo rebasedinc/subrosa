@@ -4990,6 +4990,61 @@ fn a_domain_patch_tracks_only_the_edges_that_select_it() {
     assert!(text(&refused.stderr).contains("SR6013"), "{}", text(&refused.stderr));
 }
 
+/// Matching versions at two git URLs must not let a patch cross sources.
+#[test]
+fn a_git_patch_only_replaces_matching_versions_at_its_own_url() {
+    use subrosa::format::lock;
+
+    let scratch = Scratch::new("git-patch-sources", "");
+    let package = "[package]\nname='alpha'\nversion='1.0.0'\n";
+    for dir in ["up", "other", "vendor", "registry-copy"] {
+        scratch.write(&format!("{dir}/Cargo.toml"), package);
+        scratch.write(&format!("{dir}/src/lib.rs"), "");
+    }
+    let [up, other] = ["up", "other"].map(|name| {
+        let dir = scratch.0.join(name);
+        git::run(&dir, &["init", "-q"]);
+        git::run(&dir, &["add", "-A"]);
+        git::run(&dir, &["commit", "-q", "-m", name]);
+        git::file_url(&dir)
+    });
+    let manifest = format!(
+        "[package]\nname='app'\n[deps]\nalpha='1'\n\
+         one={{package='alpha',git='{up}',branch='main'}}\n\
+         two={{package='alpha',git='{other}',branch='main'}}\n\
+         [patch]\nlocal={{package='alpha',from='{up}.git/',path='../vendor',version='1'}}\n\
+         alpha={{path='../registry-copy'}}\n"
+    );
+    scratch.write("project/subrosa.toml", &manifest);
+    let result = scratch.sr("registry", &["lock"]);
+    assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+    let held = scratch.read("project/subrosa.lock");
+    let lock::Read::One(lock) = lock::read(held.as_bytes()).unwrap() else {
+        panic!("expected a single lock")
+    };
+    let other = format!("alpha 1 (git {other} branch main)");
+    for id in [
+        other.as_str(),
+        "alpha 1 (path ../registry-copy)",
+        "alpha 1 (path ../vendor)",
+    ] {
+        assert!(lock.packages.iter().any(|p| p.identity == id), "{held}");
+    }
+
+    // The wildcard conflicts only with another registry patch. Git URLs conflict after normalization.
+    let duplicate = |from: &str| format!("{manifest}extra={{package='alpha',from='{from}',path='../vendor'}}\n");
+    for (modified, code) in [
+        (manifest.replace("version='1'", "version='2'"), "SR6013"),
+        (duplicate(&up), "SR1003"),
+        (duplicate("crates-io"), "SR1003"),
+    ] {
+        scratch.write("project/subrosa.toml", &modified);
+        let result = scratch.sr("registry", &["lock"]);
+        assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
+        assert!(text(&result.stderr).contains(code), "{}", text(&result.stderr));
+    }
+}
+
 /// Contract: a fork names its own package by path, so a patch of that package is in use, although no registry edge takes
 /// it. The lock keeps the evidence, and `sr why` gives it. Catches SR6013 for two patches from one fork, of which one
 /// needs the other. Oracle: `Resolve::register_used_patches` of Cargo (a patch is unused when the graph lacks its

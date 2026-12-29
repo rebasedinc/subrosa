@@ -1167,7 +1167,7 @@ impl<I: Index> Check<'_, I> {
             let names = interner.read();
             let parent = names.text(parent);
             let wanted = super::lock::requirement_text(requirement);
-            let Source::Registry(registry) = original else {
+            let Some(source) = original.registry_or_git_url() else {
                 return;
             };
             let version = version.map_or_else(|| "member".to_owned(), ToString::to_string);
@@ -1175,7 +1175,7 @@ impl<I: Index> Check<'_, I> {
             self.patches.insert(
                 patch.key().to_owned(),
                 format!(
-                    "`{parent}` requires `{} {wanted}` from `{registry}` and selects `{} {version}{selected}`",
+                    "`{parent}` requires `{} {wanted}` from `{source}` and selects `{} {version}{selected}`",
                     patch.name, patch.name
                 ),
             );
@@ -1241,7 +1241,7 @@ impl<I: Index> Check<'_, I> {
                             .iter()
                             .any(|&at| patch.accepts(requirement, Some(&file.candidates[at].version))) =>
                     {
-                        "the locked or newer registry version takes precedence"
+                        "the locked or newer version takes precedence"
                     }
                     _ => "another constraint excludes the replacement",
                 };

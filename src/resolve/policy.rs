@@ -8,7 +8,7 @@ use crate::{
     diagnostic::Diagnostic,
     format::semver::{Bucket, Version, VersionReq},
     model::{Interner, Sym, hash::FastMap},
-    project::{Dep, Patch, Scope, Source, Target, supply},
+    project::{Dep, Patch, PatchFrom, Scope, Source, Target, supply},
 };
 
 /// A filter that removes a candidate.
@@ -209,8 +209,8 @@ impl ResolveRequest {
 }
 
 impl Patch {
-    /// A native replacement wins outright. A registry overlay competes with published versions.
-    /// A lock or an exact edge can decide without consulting the registry.
+    /// A native replacement wins outright. A scoped overlay competes with the original source.
+    /// A lock or an exact edge can decide without consulting the original source.
     pub(super) fn preferred(
         &self,
         prefer: &Prefer,
@@ -244,24 +244,29 @@ impl Patch {
 }
 
 impl ResolveRequest {
-    /// The domain has at most one patch for each package and registry. A native wildcard occupies the whole name.
+    /// Each package and source has at most one patch in the domain.
     pub(super) fn patch(&self, names: &Interner, source: &Source, name: Sym) -> Option<&Patch> {
         if self.patches.is_empty() {
             return None;
         }
-        let Source::Registry(registry) = self.indexed(source) else {
-            return None;
+        let origin;
+        let from = match self.indexed(source) {
+            Source::Registry(registry) => PatchFrom::Registry(registry),
+            Source::Git { url, .. } => {
+                origin = crate::vcs::Origin::parse(url, crate::vcs::Author::User).ok()?;
+                PatchFrom::Git(origin.canonical())
+            }
+            Source::Path(_) => return None,
         };
         let package = names.text(name);
         let index = self
             .patches
             .binary_search_by(|patch| {
-                patch.name.as_str().cmp(package).then_with(|| {
-                    patch
-                        .from
-                        .as_deref()
-                        .map_or(std::cmp::Ordering::Equal, |from| from.cmp(registry))
-                })
+                patch
+                    .name
+                    .as_str()
+                    .cmp(package)
+                    .then_with(|| patch.selector().cmp_source(from))
             })
             .ok()?;
         Some(&self.patches[index])

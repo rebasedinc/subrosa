@@ -81,7 +81,7 @@ async fn written(session: &mut Session, runtime: &rt::Context, root: &Root) -> R
                 let manifest = path.ends_with("Cargo.toml");
                 if let Some(bytes) = session.engine.read(runtime, &at).await? {
                     if manifest {
-                        project::import::guard_export(&path, &bytes)?;
+                        project::import::guard_export(&path, &bytes, &text)?;
                     }
                     B3::of(&bytes) == base && form::digest(&bytes) == form::digest(text.as_bytes())
                 } else {

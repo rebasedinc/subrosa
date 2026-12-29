@@ -237,6 +237,14 @@ impl Source {
         }
     }
 
+    pub(crate) fn registry_or_git_url(&self) -> Option<&str> {
+        match self {
+            Self::Registry(registry) => Some(registry),
+            Self::Git { url, .. } => Some(url),
+            Self::Path(_) => None,
+        }
+    }
+
     pub(crate) fn is_crates_io(&self) -> bool {
         matches!(self, Self::Registry(id) if &**id == crate::source::CRATES_IO)
     }
@@ -1516,6 +1524,59 @@ pub fn nightly(toolchain: Option<&Toolchain>) -> Option<&str> {
     )
 }
 
+/// The source a patch replaces. A git URL covers every branch, tag and revision of that repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PatchFrom<'a> {
+    AnyRegistry,
+    Registry(&'a str),
+    Git(&'a str),
+}
+
+impl<'a> PatchFrom<'a> {
+    pub(crate) fn named(from: &'a str) -> Self {
+        // Registry names cannot contain ':'. Checking for "://" would misclassify scp-style
+        // addresses such as "host:path" as registries and bypass Git URL validation in Origin::parse.
+        if from.contains(':') {
+            Self::Git(from)
+        } else {
+            Self::Registry(from)
+        }
+    }
+
+    pub(crate) fn is_crates_io(self) -> bool {
+        self == Self::Registry(crate::source::CRATES_IO)
+    }
+
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self == other
+            || matches!(
+                (self, other),
+                (Self::AnyRegistry, Self::Registry(_)) | (Self::Registry(_), Self::AnyRegistry)
+            )
+    }
+
+    /// The domain rejects conflicting patches, so at most one entry can match a registry during lookup.
+    pub(crate) fn cmp_source(self, source: Self) -> std::cmp::Ordering {
+        if self.overlaps(source) {
+            std::cmp::Ordering::Equal
+        } else {
+            self.cmp(&source)
+        }
+    }
+
+    fn matches_git(self, url: &str) -> bool {
+        use crate::vcs::{Author, Origin};
+        let Self::Git(from) = self else { return false };
+        let Ok(from) = Origin::parse(from, Author::User) else {
+            return false;
+        };
+        let Ok(origin) = Origin::parse(url, Author::User) else {
+            return false;
+        };
+        from.canonical() == origin.canonical()
+    }
+}
+
 /// A replacement source for a package across the domain graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Patch {
@@ -1523,7 +1584,7 @@ pub struct Patch {
     pub alias: Option<String>,
     /// The domain of the declaring workspace. An absent domain covers all domains.
     pub domain: Option<String>,
-    /// The registry to replace. An absent registry covers each registry.
+    /// The registry name or git URL to replace. An absent source covers all registries.
     pub from: Option<String>,
     /// The package replaced.
     pub name: String,
@@ -1535,6 +1596,18 @@ pub struct Patch {
 }
 
 impl Patch {
+    pub(crate) fn selector(&self) -> PatchFrom<'_> {
+        self.from.as_deref().map_or(PatchFrom::AnyRegistry, PatchFrom::named)
+    }
+
+    pub(crate) fn applies_to(&self, source: &Source) -> bool {
+        match source {
+            Source::Registry(registry) => self.selector().overlaps(PatchFrom::Registry(registry)),
+            Source::Git { url, .. } => self.selector().matches_git(url),
+            Source::Path(_) => false,
+        }
+    }
+
     /// The key of this entry in the manifest and the lock.
     #[must_use]
     pub fn key(&self) -> &str {

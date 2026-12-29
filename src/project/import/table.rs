@@ -930,7 +930,7 @@ pub(crate) const CARGO: &[Row] = &[
     row(
         Manifest("patch.<source>.<name>"),
         Later("point each dependency on the package at the patched source by hand"),
-        "subrosa imports a `[patch]` of crates-io by a path or a git source only",
+        "subrosa accepts path or git replacements for crates.io and configured registries. A patch for a git repository must point to a local directory",
     ),
     row(
         Manifest("patch.crates-io.<name>"),

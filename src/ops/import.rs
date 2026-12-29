@@ -1101,7 +1101,7 @@ type Compared<'c> = (
 async fn publish(
     runtime: &rt::Context,
     (engine, native): (&mut Engine, &mut Engine),
-    (dest, cargo, olds): (&Path, &[String], &[Option<Vec<u8>>]),
+    (dest, cargo, olds): (&Path, &[String], Vec<Option<Vec<u8>>>),
     (pending, export, state): (Vec<Edit>, Export, Option<PathBuf>),
     report: &mut Vec<Line>,
     choose: Option<fn(&[String]) -> bool>,
@@ -1115,7 +1115,11 @@ async fn publish(
         .filter(|line| fixable(&line.file))
         .map(|line| line.file.as_str())
         .collect();
-    let (mut edits, mut backs, mut paths) = over(export.files, (cargo, olds), dest);
+    let CargoConfigChanges {
+        mut edits,
+        mut backs,
+        exported: mut paths,
+    } = CargoConfigChanges::for_export(dest, export.files, cargo, olds)?;
     for edit in pending {
         let held = engine.read(runtime, &edit.path).await?;
         if held.as_deref().map(|bytes| &bytes[..]) != edit.bytes.as_deref() {
@@ -1466,7 +1470,7 @@ async fn write(
                 (exported, fixed) = publish(
                     runtime,
                     (&mut engine, &mut native),
-                    (dest, &cargo, &olds),
+                    (dest, &cargo, olds),
                     (edits, export, state),
                     &mut report,
                     choose,
@@ -1575,46 +1579,63 @@ async fn exports(
     Err(vec![error])
 }
 
-/// The edits in `dest` that write each file of `export` at the path of a Cargo file of `cargo`, on the base of its
-/// bytes in `olds`, the back edit of each, and the path of each such file. A legacy `rust-toolchain` goes, and
-/// `rust-toolchain.toml` takes its place.
-fn over(
-    export: Vec<(String, String)>,
-    (cargo, olds): (&[String], &[Option<Vec<u8>>]),
-    dest: &Path,
-) -> (Vec<Edit>, Vec<Edit>, Vec<String>) {
-    let read = |path: &str| (cargo.iter().position(|file| file == path)).map(|at| olds[at].as_ref());
-    let (mut edits, mut backs, mut paths) = (Vec::new(), Vec::new(), Vec::new());
-    let mut push = |edit: Edit, old: Option<&Vec<u8>>| {
-        if edit.bytes.as_ref() != old {
-            backs.push(edit.back(old.cloned()));
-            edits.push(edit);
-        }
-    };
-    for (path, text) in export {
-        let legacy = read(LEGACY).flatten().filter(|_| path == "rust-toolchain.toml");
-        let old = match (read(&path), legacy) {
-            (Some(old), _) => old,
-            (None, Some(_)) => None,
-            (None, None) => continue,
+struct CargoConfigChanges {
+    edits: Vec<Edit>,
+    backs: Vec<Edit>,
+    /// Includes unchanged files, which need no journal entry.
+    exported: Vec<String>,
+}
+
+impl CargoConfigChanges {
+    /// Replace only files selected for import. A legacy `rust-toolchain` becomes `rust-toolchain.toml`.
+    fn for_export(
+        dest: &Path,
+        export: Vec<(String, String)>,
+        cargo: &[String],
+        mut olds: Vec<Option<Vec<u8>>>,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        let mut take = |path: &str| cargo.iter().position(|file| file == path).map(|at| olds[at].take());
+        let (mut edits, mut backs, mut exported) = (Vec::new(), Vec::new(), Vec::new());
+        let mut push = |edit: Edit, old: Option<Vec<u8>>| {
+            if edit.bytes != old {
+                backs.push(edit.back(old));
+                edits.push(edit);
+            }
         };
-        if let Some(legacy) = legacy {
-            let edit = Edit {
-                path: dest.join(LEGACY),
-                base: Some(B3::of(legacy)),
-                bytes: None,
+        for (path, text) in export {
+            let legacy = if path == "rust-toolchain.toml" {
+                take(LEGACY).flatten()
+            } else {
+                None
             };
-            push(edit, Some(legacy));
+            let old = match take(&path) {
+                Some(old) => old,
+                None if legacy.is_some() => None,
+                None => continue,
+            };
+            if path.ends_with("Cargo.toml")
+                && let Some(bytes) = &old
+            {
+                import::guard_export(&path, bytes, &text)?;
+            }
+            if let Some(legacy) = legacy {
+                let edit = Edit {
+                    path: dest.join(LEGACY),
+                    base: Some(B3::of(&legacy)),
+                    bytes: None,
+                };
+                push(edit, Some(legacy));
+            }
+            let edit = Edit {
+                path: dest.join(&path),
+                base: old.as_deref().map(B3::of),
+                bytes: Some(text.into_bytes()),
+            };
+            push(edit, old);
+            exported.push(path);
         }
-        let edit = Edit {
-            path: dest.join(&path),
-            base: old.map(|old| B3::of(old)),
-            bytes: Some(text.into_bytes()),
-        };
-        push(edit, old);
-        paths.push(path);
+        Ok(Self { edits, backs, exported })
     }
-    (edits, backs, paths)
 }
 
 /// The edit that writes the new file `path` with `text`.

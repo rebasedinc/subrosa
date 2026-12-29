@@ -2469,6 +2469,91 @@ fn native_in(dir: &Path, at: &str, args: &[&str]) -> (Option<i32>, String, Strin
     (output.status.code(), text(output.stdout), text(output.stderr))
 }
 
+/// The two loader types unify only when the direct path and git sibling bind to one package.
+#[test]
+fn a_git_patch_shares_the_vendored_loader_across_import_and_export() {
+    use subrosa::format::lock;
+
+    let dir = scratch::Scratch::new("git-patch").unwrap();
+    let (repo, ws) = (dir.join("upstream"), dir.join("ws"));
+    let loader = "[package]\nname = 'loader'\nversion = '1.0.0'\nedition = '2021'\n";
+    let core = "[package]\nname = 'editor-core'\nversion = '1.0.0'\nedition = '2021'\n\
+                [dependencies]\nloader = { version = '1', path = '../loader' }\n";
+    let load = "pub fn load() -> loader::Loader { loader::Loader }\n";
+    write_files(
+        &repo,
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = ['core', 'loader']\n"),
+            ("core/Cargo.toml", core),
+            ("core/src/lib.rs", load),
+            ("loader/Cargo.toml", loader),
+            ("loader/src/lib.rs", "pub struct Loader;\n"),
+        ],
+    );
+    git::run(&repo, &["init", "-q"]);
+    git::run(&repo, &["add", "-A"]);
+    git::run(&repo, &["commit", "-q", "-m", "initial"]);
+    let (url, rev) = (git::file_url(&repo), git::run(&repo, &["rev-parse", "HEAD"]));
+    let manifest = format!(
+        "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2021'\n\
+         [dependencies]\nloader = {{ path = 'vendor/loader' }}\neditor-core = {{ git = '{url}', rev = '{rev}' }}\n\
+         [patch.'{url}/']\nloader = {{ path = './vendor/loader', version = '1' }}\n"
+    );
+    let toolchain = format!("[toolchain]\nchannel = '{}'\n", pinned::channel());
+    let app = "pub fn load() -> loader::Loader { editor_core::load() }\n";
+    write_files(
+        &ws,
+        &[
+            ("Cargo.toml", manifest.as_str()),
+            ("rust-toolchain.toml", &toolchain),
+            ("src/lib.rs", app),
+            ("vendor/loader/Cargo.toml", loader),
+            ("vendor/loader/src/lib.rs", "pub struct Loader;\n"),
+        ],
+    );
+    for args in [
+        &["import", "--check"][..],
+        &["import"],
+        &["build", "--locked"],
+        &["export"],
+    ] {
+        let (code, out, err) = native(&dir, args);
+        assert_eq!(code, Some(0), "{args:?}: {out}{err}");
+    }
+    let lock::Read::One(lock) = lock::read(&fs::read(ws.join("subrosa.lock")).unwrap()).unwrap() else {
+        panic!("expected a single lock")
+    };
+    let core = lock
+        .packages
+        .iter()
+        .find(|p| p.identity.starts_with("editor-core "))
+        .unwrap();
+    assert_eq!(core.revision, Some(format!("sha1:{rev}")));
+    assert_eq!(core.deps, ["loader 1 (path vendor/loader)"]);
+    assert!(
+        lock.patch_use
+            .iter()
+            .any(|(key, edge)| key == "loader" && edge.contains("editor-core") && edge.contains(&url))
+    );
+    let cargo = cargo::consumer(&ws, &dir.join("home"))
+        .args(["check", "--locked"])
+        .output()
+        .unwrap();
+    assert!(cargo.status.success(), "{}", String::from_utf8_lossy(&cargo.stderr));
+
+    // One intact entry must not hide a second missing entry or a changed target.
+    for original in [
+        format!("{manifest}extra = {{ path = 'other' }}\n"),
+        manifest.replace("./vendor/loader", "other"),
+    ] {
+        fs::write(ws.join("Cargo.toml"), &original).unwrap();
+        let (code, out, err) = native(&dir, &["export"]);
+        assert_eq!(code, Some(1), "{out}{err}");
+        assert!(format!("{out}{err}").contains("SR3003"), "{out}{err}");
+        assert_eq!(fs::read_to_string(ws.join("Cargo.toml")).unwrap(), original);
+    }
+}
+
 /// Trial, import, and export protect Cargo source patches. A refused migration must preserve each original file.
 /// The Cargo fixture supplies the original manifest and lock text. A refusal must keep those exact bytes.
 #[test]
@@ -2477,7 +2562,7 @@ fn a_source_patch_survives_refused_migration_and_export() {
     let root = scratch.join("ws");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/lib.rs"), "").unwrap();
-    let cargo = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[patch.'file:///upstream']\nleaf = { path = \"../patched\" }\n";
+    let cargo = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[patch.'file:///upstream']\nleaf = { git = \"file:///other\" }\n";
     fs::write(root.join("Cargo.toml"), cargo).unwrap();
     let lock = "version = 4\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
     fs::write(root.join("Cargo.lock"), lock).unwrap();

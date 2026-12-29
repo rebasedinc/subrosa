@@ -158,6 +158,11 @@ In `tree-1`, one client builds the edited source. In `tree-8-same`, eight client
 In `tree-8`, the first client gets the same edit. The other seven get distinct edits.
 Each client must match its clean Cargo result.
 
+For a source edit, the log also gives nanoseconds from the last write through the last output check.
+Preparation includes disk synchronization. The command ends when the last client exits.
+Sampling and counters include the disk scan. The output check reads each result in checkout order.
+The separate clean Cargo comparison still decides whether to accept the measurement.
+
 The session total sums the seven build commands after the first build. It excludes verification and preparation.
 The error check records the first matching error line on standard error and the full command time.
 The test inventory includes each package, harness, case and outcome.

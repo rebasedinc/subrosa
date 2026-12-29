@@ -1179,6 +1179,7 @@ class Project:
             self.edit(tree, phase, f"v{row['nonce']}_{i}", sr, row)
             for i, tree in zip(variants, trees, strict=True)
         ]
+        saved = time.monotonic_ns()
         args = (
             resolve_args(self.p, phase, sr)
             if resolution
@@ -1214,6 +1215,7 @@ class Project:
                 settle(paths)
             else:
                 sample = ["off"]
+            ready = time.monotonic_ns()
             self.run(
                 [
                     self.host.xtask,
@@ -1262,6 +1264,7 @@ class Project:
                         cpu_ns=None, peak_bytes=None, read_bytes=None, write_bytes=None
                     )
             row[arm] = cost
+            checking = time.monotonic_ns()
         output = []
         for i, tree in enumerate(trees):
             lock = tree / "Cargo.lock"
@@ -1330,6 +1333,15 @@ class Project:
                 if timed:
                     row[arm]["rebuilt"].append(rebuilds)
             output.append(result)
+        if timed and "edit" in row:
+            checked = time.monotonic_ns()
+            wall = cost["wall_ns"]
+            print(
+                f"{self.p['project']} {phase} {arm} from last write to output check {checked - saved} ns"
+                f" (prepare {ready - saved}, command {wall},"
+                f" sampling and counters {checking - ready - wall}, check {checked - checking})",
+                flush=True,
+            )
         return output
 
     def phase(self, step, folder, group, nonce):

@@ -3114,12 +3114,12 @@ dependencies = [
 [[package]]
 name = "rscrypto"
 version = "0.16.1"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#a1386ba06868317096021d3705e0c23e4bac52bf"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#bb8cc099d297b8a1a2848e60694647ca657aab83"
 
 [[package]]
 name = "rscrypto-rustls"
 version = "0.4.1"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#a1386ba06868317096021d3705e0c23e4bac52bf"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#bb8cc099d297b8a1a2848e60694647ca657aab83"
 dependencies = [
  "rscrypto",
  "rustls",

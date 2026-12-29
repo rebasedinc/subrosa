@@ -137,11 +137,11 @@ deps = [
 
 [package."rscrypto 0.16 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.16.1"
-revision = "sha1:a1386ba06868317096021d3705e0c23e4bac52bf"
+revision = "sha1:bb8cc099d297b8a1a2848e60694647ca657aab83"
 
 [package."rscrypto-rustls 0.4 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.4.1"
-revision = "sha1:a1386ba06868317096021d3705e0c23e4bac52bf"
+revision = "sha1:bb8cc099d297b8a1a2848e60694647ca657aab83"
 dir = "rscrypto-rustls"
 deps = [
  "rscrypto",

@@ -2,7 +2,7 @@
 //! name that the place can have ([`super::drafts`]): one in scope, one of a type, a module or an enum, and one that needs
 //! an import. One order ranks them.
 
-use std::{cmp::Reverse, collections::BTreeSet, ops::Range, path::Path};
+use std::{cell::LazyCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::Path};
 
 use rsc_analysis::{
     draft::{Drafts, IMPORTS, Offer, What},
@@ -418,7 +418,7 @@ impl Facts {
                 query.list((Vec::new(), true), (&tree, &|_| 0))
             }
         };
-        let (lines, syntax) = (File::of(text), project::syntax(edition));
+        let (lines, syntax) = (LazyCell::new(|| File::of(text)), project::syntax(edition));
         let bang = text.as_bytes().get(at) == Some(&b'!');
         let removed = self.removed(runtime, open, file).await;
         let names = names.into_iter().filter(|(offer, _)| !removed.contains(&offer.path));

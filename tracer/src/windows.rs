@@ -4642,7 +4642,7 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     loaded_image(named.then(|| out.as_bytes()));
 }
 
-/// MSVC loads its front end, database support and back end on demand. Their imports belong to the compiler.
+/// MSVC loads its front end, database support, back end and disassembler on demand. Their imports belong to the compiler.
 /// `loaded_image` still records each pass as an input. A plugin or a pass from another directory keeps the late hooks.
 fn compiler_pass(path: &[u8]) -> bool {
     if state().programs.as_bytes().is_empty() {
@@ -4651,11 +4651,8 @@ fn compiler_pass(path: &[u8]) -> bool {
     let Some(dir) = compiler_dir(state().program.as_bytes()).filter(|dir| !dir.is_empty()) else {
         return false;
     };
-    case::strip_prefix(path, dir).is_some_and(|name| {
-        [b"c1.dll".as_slice(), b"c1xx.dll", b"c2.dll", b"mspdbcore.dll"]
-            .iter()
-            .any(|pass| name.eq_ignore_ascii_case(pass))
-    })
+    let passes: &[&[u8]] = &[b"c1.dll", b"c1xx.dll", b"c2.dll", b"mspdbcore.dll", b"msvcdis140.dll"];
+    case::strip_prefix(path, dir).is_some_and(|name| passes.iter().any(|pass| name.eq_ignore_ascii_case(pass)))
 }
 
 /// Whether the library at `path` is one of the system: it lies below the directory of Windows, or it is the setup

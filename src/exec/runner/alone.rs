@@ -606,14 +606,15 @@ pub(super) fn private_temporary() -> Result<PathBuf, (PathBuf, std::io::Error)> 
 /// Removes `temporary`, the private directory of a test process. When the test `failed` and left a file there, the
 /// directory stays for its reader, as the files of each test stay under Cargo. Then this gives its path.
 async fn cleared(runtime: &rt::Context, temporary: PathBuf, failed: bool) -> Option<PathBuf> {
-    let clear = move || {
-        // `remove_dir` takes only an empty directory.
-        if failed && std::fs::remove_dir(&temporary).is_err() {
-            return Some(temporary);
+    let clear = move || match std::fs::remove_dir(&temporary) {
+        Ok(()) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) if failed => Some(temporary),
+        Err(_) => {
+            // Keep the test result if cleanup leaves files on disk.
+            drop(std::fs::remove_dir_all(temporary));
+            None
         }
-        // A directory that does not go costs only its disk.
-        drop(std::fs::remove_dir_all(&temporary));
-        None
     };
     runtime.blocking(0, clear).await
 }

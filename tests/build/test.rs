@@ -3064,11 +3064,9 @@ fn each_case_runs_with_a_private_temporary_directory() {
     assert_eq!(left, Vec::<std::ffi::OsString>::new());
 }
 
-/// Contract: when a process of `sr test` fails and leaves a file in its private temporary directory, the directory
-/// stays and SR5077 names it. So its reader opens what the test left there, as after `cargo test`. The directory of a
-/// pass goes, and so does an empty one. Catches a removal after a failure, for a case that runs alone and for a crate
-/// with a harness of its own, and a directory that stays with no name. Oracle: the text that each process writes before
-/// it fails.
+/// SR5077 must name exactly the directories where failed cases and custom harnesses left files.
+/// This catches deleted evidence and a stale path when the case removed its own directory.
+/// The two retained files identify their writers.
 #[test]
 fn a_failed_test_leaves_its_files() {
     let scratch = Scratch::new("test-leaves");
@@ -3080,6 +3078,7 @@ fn a_failed_test_leaves_its_files() {
     let leave =
         "fn leave(text: &str) {\n    std::fs::write(std::env::temp_dir().join(\"left\"), text).unwrap();\n}\n\n";
     let cases = "#[test]\nfn empty() {\n    panic!();\n}\n\n#[test]\nfn fails() {\n    leave(\"case\");\n    panic!();\n}\n\n\
+                 #[test]\nfn removed() {\n    std::fs::remove_dir(std::env::temp_dir()).unwrap();\n    panic!();\n}\n\n\
                  #[test]\nfn passes() {\n    leave(\"pass\");\n}\n";
     scratch.write("util/tests/cases.rs", &format!("{leave}{cases}"));
     let whole = "fn main() {\n    leave(\"whole\");\n    panic!();\n}\n";
@@ -3094,16 +3093,18 @@ fn a_failed_test_leaves_its_files() {
         .unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let kept = "  = note: it left files in ";
     let mut left: Vec<_> = fs::read_dir(&temporary)
         .unwrap()
         .map(|dir| {
             let dir = dir.unwrap().path();
-            let note = format!("  = note: it left files in `{}`\n", dir.display());
+            let note = format!("{kept}`{}`\n", dir.display());
             assert!(stderr.contains(&note), "{note}{stderr}");
             fs::read_to_string(dir.join("left")).unwrap()
         })
         .collect();
     left.sort_unstable();
+    assert_eq!(stderr.matches(kept).count(), left.len(), "{stderr}");
     assert_eq!(left, ["case", "whole"]);
 }
 

@@ -746,13 +746,17 @@ impl Units {
         Self {
             codegen: self.codegen.clone(),
             units,
-            source_files: self
-                .source_files
-                .iter()
-                .filter_map(|(owner, source, file)| Some((at[owner.index()]?, at[source.index()]?, file.clone())))
-                .collect(),
+            source_files: self.moved_files(&at),
             ..Self::none(self.profile)
         }
+    }
+
+    /// Keep a file binding with its two units when a selection changes their indices.
+    fn moved_files(&self, at: &[Option<Id<Unit>>]) -> Vec<(Id<Unit>, Id<Unit>, DependencyFile)> {
+        self.source_files
+            .iter()
+            .filter_map(|(owner, source, file)| Some((at[owner.index()]?, at[source.index()]?, file.clone())))
+            .collect()
     }
 
     /// The units of a plan with no unit, in the profile `profile`: those of the run of a bundle, which builds nothing.
@@ -947,6 +951,7 @@ impl Units {
             profile: self.profile,
             codegen: self.codegen.clone(),
             units,
+            source_files: self.moved_files(&at),
             roots: roots.into_iter().map(moved).collect(),
             doctests,
             waiting: self.waiting.clone(),

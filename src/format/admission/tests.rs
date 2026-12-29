@@ -100,6 +100,26 @@ fn linux_memory_availability_keeps_its_units() {
     }
 }
 
+/// Linux omits the byte counters of an idle device. Such a device must not hide traffic on other devices.
+/// A partial or invalid pair must keep the measurement unknown.
+#[test]
+fn an_idle_device_keeps_the_io_totals_of_the_group() {
+    use crate::format::io_stat::read as io_bytes;
+
+    let devices = "8:0 rbytes=4096 wbytes=8192 rios=1 wios=2\n8:16 \n8:32 wbytes=512 rbytes=0\n";
+    assert_eq!(io_bytes(devices), Some([4096, 8704]));
+    assert_eq!(io_bytes("8:0  cost.usage=0\n"), Some([0, 0]));
+    for invalid in [
+        "8:0 rbytes=1",
+        "8:0 wbytes=1 rbytes=bad",
+        "8:0 rbytes=1 wbytes=0 wbytes=1",
+        "8:0 rbytes=18446744073709551615 wbytes=2\n8:1 rbytes=1 wbytes=0",
+        "invalid",
+    ] {
+        assert_eq!(io_bytes(invalid), None, "{invalid:?}");
+    }
+}
+
 /// Contract: Linux limits and OOM evidence use the current v2 controller, never a relative path.
 /// Catches host-root substitution, duplicate v2 records, and parent traversal. Oracle: literal proc records.
 #[test]

@@ -17,6 +17,7 @@ fn run(data: &[u8]) {
     let _ = subrosa::format::admission::process(data);
     let _ = subrosa::format::admission::footprint(data);
     if let Ok(name) = std::str::from_utf8(data) {
+        let _ = subrosa::format::io_stat::read(name);
         let _ = subrosa::format::admission::delegation_name(name);
         assert!(!subrosa::format::admission::delegation_name(&format!("../{name}")));
     }

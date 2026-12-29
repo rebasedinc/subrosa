@@ -757,7 +757,9 @@ impl TrialGroup {
 
     /// Each device contributes its own charge for this group and its descendants.
     pub(super) fn io_bytes(&self) -> Option<[u64; 2]> {
-        let text = fs::read_to_string(self.path.join("io.stat")).ok()?;
+        let file = File::open(self.path.join("io.stat")).ok()?;
+        let limit = u64::try_from(admission::MAX_BYTES).ok()? + 1;
+        let text = io::read_to_string(file.take(limit)).ok()?;
         crate::format::io_stat::read(&text)
     }
 

@@ -25,6 +25,7 @@ const SESSION: &[&str] = &[
 ];
 const LOCAL: &[(&str, &[&str])] = &[
     ("session", SESSION),
+    ("developer", &["saved"]),
     ("requests", &["tree-1", "tree-8-same", "tree-8"]),
     (
         "agents",
@@ -242,7 +243,7 @@ fn plan(projects: &str, phases: &str, hosts: &str, against: Option<&str>) -> Res
                     "tree-5" | "tree-8" | "tree-8-same" => s.minutes * 12,
                     "release" | "team-release" => s.minutes * 4,
                     "locked" | "lock" | "update" | "add-dep" | "remove-dep" => 2,
-                    "workspace-test" => s.minutes * 4,
+                    "workspace-test" | "saved" => s.minutes * 4,
                     _ if phase.starts_with("warm-") => 1,
                     _ => s.minutes,
                 };
@@ -454,7 +455,7 @@ mod tests {
     fn local_tools_share_one_build_and_the_same_edits() -> Result<(), String> {
         let text = plan(
             "ripgrep",
-            "session,agents,requests",
+            "session,agents,requests,developer",
             "macos-arm64",
             Some("kache,sccache,kache"),
         )?;
@@ -480,11 +481,12 @@ mod tests {
                 "tree-next",
                 "tree-5",
                 "tree-8",
+                "saved",
                 "tree-1",
                 "tree-8-same",
             ]
         );
-        for request in &steps[steps.len() - 3..] {
+        for request in &steps[steps.len() - 4..] {
             assert!(request.get("prerequisites").items().is_empty());
         }
         for step in steps {

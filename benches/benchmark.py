@@ -496,6 +496,19 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host, ev
                 scratch,
             )
             require(result == "dle\n", "PCRE2 lookbehind produced the wrong match")
+    if phase == "saved":
+        formatted = (evidence / "formatted").read_bytes()
+        require(leaf.encode() in formatted, "Formatter lost the saved edit")
+        steps, previous = [], []
+        for part in ("edit-check", "edit-test"):
+            log = (evidence / part).read_text(encoding="utf-8")
+            result, compiled = inspect_build(
+                p, part, sr, log, tree, leaf, deep, scratch, rustc, host, evidence
+            )
+            steps.append(result)
+            previous.extend(compiled)
+        output = formatted, steps, output
+        rebuilds = previous + rebuilds
     return (warnings, output), rebuilds
 
 
@@ -1033,6 +1046,7 @@ class Project:
             "native-edit",
             "edit-check",
             "edit-test",
+            "saved",
             "tree-5",
             *REQUESTS,
             "tree-edit",
@@ -1043,7 +1057,9 @@ class Project:
         ):
             if phase in ("fail-check", "fix-check"):
                 shutil.copyfile(self.stock / p["leaf"], tree / p["leaf"])
-            row["edit"] = apply(p, tree, phase, token)
+            if phase == "saved":
+                apply(p, tree, "edit-test", token)
+            row["edit"] = apply(p, tree, "edit-check" if phase == "saved" else phase, token)
             if phase == "deep":
                 deep = token
             else:
@@ -1121,6 +1137,32 @@ class Project:
                 extra=self.environment(home),
             )
 
+    def formatter(self):
+        # rustfmt on standard input needs the edition of the file's package.
+        leaf = self.stock / self.p["leaf"]
+        manifest = next(
+            d / "Cargo.toml" for d in leaf.parents
+            if d.is_relative_to(self.stock) and (d / "Cargo.toml").is_file()
+        )
+        edition = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"].get("edition", "2015")
+        if isinstance(edition, dict):
+            workspace = tomllib.loads((self.stock / "Cargo.toml").read_text(encoding="utf-8"))
+            edition = workspace["workspace"]["package"]["edition"]
+        return [self.cargo.with_name("rustfmt" + EXE), "--edition", edition]
+
+    def driver(self, arm, tool, token):
+        """Put the whole edit sequence in one measured process tree."""
+        sr = arm == "sr"
+        tasks = [[*tool[:-2], "fmt", "--stdin", self.p["leaf"]] if sr else self.formatter()]
+        for part in ("edit-check", "edit-test"):
+            args = build_args(self.p, part, sr, self.jobs, token, self.clippy)
+            if arm == "mitts":
+                args[1:1] = ["--target-dir", "target"]
+            tasks.append([*tool, *args])
+        project = {k: self.p[k] for k in ("project", "leaf", "dependency")}
+        data = json.dumps([project, tasks], default=str)
+        return [sys.executable, "-B", Path(__file__).resolve(), data]
+
     def run_arm(self, arm, step, folder, group, row):
         phase = step["comparison"]
         resolution = step["group"] in ("resolve", "deps")
@@ -1171,12 +1213,18 @@ class Project:
         for tree in trees:
             if not tree.exists():
                 self.copy(self.native if sr else self.stock, tree)
+        settle_before_edit = phase in REQUESTS or phase == "saved"
+        version = f"v{row['nonce']}_"
+        if phase == "saved":
+            driver = self.driver(arm, tool, version + "0")
         paths = [home, *(private / str(i) / "target" for i in range(start + count))]
         if timed:
             initial = self.host.footprint([path for path in paths if path.exists()])
+            if settle_before_edit:
+                settle(paths)
         variants = [0] * count if phase == "tree-8-same" else range(count)
         edits = [
-            self.edit(tree, phase, f"v{row['nonce']}_{i}", sr, row)
+            self.edit(tree, phase, version + str(i), sr, row)
             for i, tree in zip(variants, trees, strict=True)
         ]
         saved = time.monotonic_ns()
@@ -1196,6 +1244,8 @@ class Project:
             sample = ["diagnostic", code, f"error: {edits[0][0]}"]
         command = [*tool, *args]
         limit = min(86400, step["deadline_seconds"])
+        if phase == "saved":
+            command = [*driver, dest, saved, limit, edits[0][0], *command]
         if clean:
             for tree in trees:
                 if (tree / "target").exists():
@@ -1211,10 +1261,10 @@ class Project:
             )
         else:
             # Keep the eight clean builds concurrent with one job each. Only the scored arms collect counters.
-            if timed:
-                settle(paths)
-            else:
+            if not timed:
                 sample = ["off"]
+            elif not settle_before_edit:
+                settle(paths)
             ready = time.monotonic_ns()
             self.run(
                 [
@@ -1477,7 +1527,13 @@ class Project:
             seed = time.time_ns()
             # The first checkout of each cold request must see the same source bytes.
             names = (s["comparison"] for s in steps)
-            save(path, {name: seed if name in REQUESTS else seed + i for i, name in enumerate(names)})
+            save(
+                path,
+                {
+                    name: seed if name in REQUESTS else seed + i
+                    for i, name in enumerate(names)
+                },
+            )
         nonces = read(path)
         for selected in roots.values():
             with (
@@ -1545,3 +1601,40 @@ class Project:
                     if time.monotonic() >= self.host.deadline:
                         raise TimeoutError("Host deadline reached")
         return self.ready
+
+
+def developer(data, folder, start, limit, token, *build):
+    """Keep the format, diagnostic, selected test and second edit on the same checkout and clock."""
+    dest = Path(folder)
+    p, tasks = json.loads(data)
+    deadline = time.monotonic() + int(limit)
+
+    def mark(name):
+        print(
+            f"{name} after saved edit {time.monotonic_ns() - int(start)} ns",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    for name, command in zip(
+        ("formatted", "edit-check", "edit-test"), tasks, strict=True
+    ):
+        source = Path(p["leaf"]).read_bytes() if name == "formatted" else None
+        with (dest / name).open("wb") as log:
+            subprocess.run(
+                command,
+                input=source,
+                stdout=log,
+                stderr=None if source is not None else subprocess.STDOUT,
+                timeout=deadline - time.monotonic(),
+                check=True,
+            )
+        mark(name)
+    apply(p, Path.cwd(), "leaf", token)
+    mark("second write")
+    subprocess.run(build, timeout=deadline - time.monotonic(), check=True)
+    mark("build")
+
+
+if __name__ == "__main__":
+    developer(*sys.argv[1:])

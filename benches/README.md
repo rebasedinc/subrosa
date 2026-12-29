@@ -110,6 +110,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
 | --- | --- |
 | `session` | Build, edit the leaf, edit a dependency, edit the leaf again, undo, redo, switch away and switch back. |
 | `agents` | Build in checkout two and edit it twice. Build a different edit in checkout three. Build five more checkouts concurrently from the same store. Then build eight cold checkouts concurrently. |
+| `developer` | Format a saved edit, check a warning, run a selected test, edit again and verify the product. |
 | `requests` | Compare one cold build with eight identical builds and eight distinct builds. |
 | `feedback` | Check a compiler error, check its correction, run Clippy, then run Clippy after an edit. |
 | `workspace` | Run all workspace tests. Repeat with the same inputs. |
@@ -139,6 +140,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
 4. Select other workflows by name. Leave out compiler caches for dependency resolution.
 
    ```sh
+   cargo xtask lab run ripgrep developer,requests linux-x64 --local --plan
    cargo xtask lab run ripgrep feedback,workspace,deps,native macos-arm64 --local
    cargo xtask lab run ripgrep fix-check macos-arm64 --local --plan
    ```
@@ -147,11 +149,21 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
    Use a signed team store with matching libraries.
    The lab only reads this directory. This measurement excludes cloud network latency.
 
-Each elapsed time covers the command. The edits and Git switches finish before the command starts.
+Each elapsed time covers the command. Only `saved` edits a source during the command. Git switches finish before the command starts.
 Before the timer, the runner ends all pending disk writes and reads the store and the outputs of the tool.
 Thus the clean reference build of an earlier comparison delays no tool, and each tool starts with its files in memory.
 `tree-edit` and `tree-edit-again` change the same source in checkout two. Each change has a new value and an independent clean check.
 `tree-next` starts checkout three.
+
+Select `developer` for one `saved` comparison. It starts with an empty build cache.
+The first edit names a test and adds a warning. The second edit changes the program output.
+Each tool must match clean Cargo on the formatted bytes, diagnostics, test results and product.
+The control uses rustfmt on the same buffer. The formatter leaves the file unchanged.
+
+Read each timed tool’s `0.stderr` for nanoseconds since the first edit finished.
+The entries give the end of formatting, the check, the test, the second write and the build.
+The check time includes delivery of the diagnostic. It gives no timestamp for the first byte.
+One process tree includes the Python driver and all tool commands. The log gives the end of the output checks separately.
 
 Select `requests` for three independent starts. Each start uses a fresh store and eight compiler jobs in total.
 In `tree-1`, one client builds the edited source. In `tree-8-same`, eight clients build that source in private checkouts.
@@ -159,7 +171,8 @@ In `tree-8`, the first client gets the same edit. The other seven get distinct e
 Each client must match its clean Cargo result.
 
 For a source edit, the log also gives nanoseconds from the last write through the last output check.
-Preparation includes disk synchronization. The command ends when the last client exits.
+The lab prepares the disk before the write for `developer` and `requests`.
+Other workflows include disk synchronization in preparation. The command ends when the last client exits.
 Sampling and counters include the disk scan. The output check reads each result in checkout order.
 The separate clean Cargo comparison still decides whether to accept the measurement.
 

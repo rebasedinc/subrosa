@@ -1178,17 +1178,16 @@ impl Exec<'_> {
             return Ok(true);
         };
         for file in self.artifacts(unit) {
-            let path = file.path.clone();
             if access == Access::Read {
                 let stored = self.store.path(&file.source);
-                if *cx.get::<Digest>(&path).await? != *cx.get::<Digest>(&stored).await? {
+                if *cx.get::<Digest>(&file.path).await? != *cx.get::<Digest>(&stored).await? {
                     return Ok(false);
                 }
                 continue;
             }
             let store = self.store.clone();
             let placed = cx.runtime().blocking(usize::MAX, move || file.place(&store)).await;
-            placed.map_err(|error| vec![error])?;
+            let Some(path) = placed.map_err(|error| vec![error])? else { continue };
             cx.renew::<Digest>(&path).await?;
             // Each worktree links the stored file, which moves its change time.
             cx.linked(&path)?;

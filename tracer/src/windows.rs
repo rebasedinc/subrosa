@@ -4630,7 +4630,7 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     let mut out = Text::new();
     // SAFETY: the notification carries a live counted path.
     let named = unsafe { unicode(data.full_name) }.is_some_and(|units| path(&mut out, units));
-    let later = !(named && system_image(out.as_bytes()));
+    let later = !(named && (system_image(out.as_bytes()) || compiler_pass(out.as_bytes())));
     // SAFETY: the loader owns the image. The patch uses only ntdll's leaf memory-protection system call.
     match unsafe { patch_image(data.base, data.size as usize, later) } {
         Some(true) if named => event(b'j', out.as_bytes()),
@@ -4640,6 +4640,22 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     }
     // A full event buffer uses only NtWriteFile.
     loaded_image(named.then(|| out.as_bytes()));
+}
+
+/// MSVC loads its front end, database support and back end on demand. Their imports belong to the compiler.
+/// `loaded_image` still records each pass as an input. A plugin or a pass from another directory keeps the late hooks.
+fn compiler_pass(path: &[u8]) -> bool {
+    if state().programs.as_bytes().is_empty() {
+        return false;
+    }
+    let Some(dir) = compiler_dir(state().program.as_bytes()).filter(|dir| !dir.is_empty()) else {
+        return false;
+    };
+    case::strip_prefix(path, dir).is_some_and(|name| {
+        [b"c1.dll".as_slice(), b"c1xx.dll", b"c2.dll", b"mspdbcore.dll"]
+            .iter()
+            .any(|pass| name.eq_ignore_ascii_case(pass))
+    })
 }
 
 /// Whether the library at `path` is one of the system: it lies below the directory of Windows, or it is the setup

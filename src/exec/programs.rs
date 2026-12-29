@@ -55,27 +55,41 @@ const BOUND: usize = 16 << 20;
 const LEAST: Duration = Duration::from_millis(20);
 /// What stands for each name of a run ([`Compile::names`]) in a note, a key and a digest.
 const TOKENS: [&str; 3] = ["\x01", "\x02", "\x03"];
-/// What the C library and the loader read with no call that the trace shows. Each one is a part of the key.
-const UNSEEN: &[&str] = &[
-    "LANG",
-    "LANGUAGE",
-    "LC_ALL",
-    "LC_CTYPE",
-    "LC_MESSAGES",
-    #[cfg(target_os = "linux")]
-    "LD_LIBRARY_PATH",
-    #[cfg(target_os = "macos")]
-    "DYLD_LIBRARY_PATH",
-    #[cfg(target_os = "macos")]
-    "DYLD_FALLBACK_LIBRARY_PATH",
-    "PATH",
+/// Variables that can affect a compiler without a named lookup. MSVC passes can read the whole block.
+/// The private operation paths and job handles change on each launch. The compiler does not consume them.
+fn unseen(name: &OsStr) -> bool {
     #[cfg(windows)]
-    "INCLUDE",
-    #[cfg(windows)]
-    "EXTERNAL_INCLUDE",
-    #[cfg(windows)]
-    "VSLANG",
-];
+    return name.to_str().is_none_or(|name| {
+        name.eq_ignore_ascii_case("PATH")
+            || trace::keyed(name)
+                && ![
+                    super::BUILD_FACTS,
+                    super::CARGO_REPORT,
+                    crate::format::trace::JOBSERVER_VARIABLE,
+                    "CARGO_MAKEFLAGS",
+                    "MAKEFLAGS",
+                ]
+                .iter()
+                .any(|private| name.eq_ignore_ascii_case(private))
+    });
+    #[cfg(unix)]
+    [
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        #[cfg(target_os = "linux")]
+        "LD_LIBRARY_PATH",
+        #[cfg(target_os = "macos")]
+        "DYLD_LIBRARY_PATH",
+        #[cfg(target_os = "macos")]
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "PATH",
+    ]
+    .iter()
+    .any(|variable| name == variable)
+}
 
 /// The settings of the tracer for the script with the output directory `own`: `c` when a C compiler counts too, that
 /// directory, the notes of the last run `kept`, and the place of those of this run. Then each directory of the store and
@@ -297,13 +311,7 @@ impl Compile<'_> {
             return None;
         }
         // This read of the whole environment is no event, so no variable of it becomes an input of the script.
-        let mut unseen: Vec<_> = (env::vars_os())
-            .filter(|(name, _)| {
-                UNSEEN
-                    .iter()
-                    .any(|unseen| name == unseen || cfg!(windows) && name.eq_ignore_ascii_case(OsStr::new(unseen)))
-            })
-            .collect();
+        let mut unseen: Vec<_> = env::vars_os().filter(|(name, _)| unseen(name)).collect();
         unseen.sort();
         // The Mac launcher selects the SDK and can add header and library search paths.
         for (name, value) in command.get_envs() {

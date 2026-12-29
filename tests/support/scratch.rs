@@ -338,7 +338,7 @@ impl Scratch {
         let temporary = std::env::temp_dir();
         let base = temporary
             .join("sr-tests")
-            .join(format!("{:08x}", hash(root())))
+            .join(format!("{:08x}", hash(self::root())))
             .join(format!("{:08x}", hash(&name)));
         fs::create_dir_all(&base)?;
         fs::write(base.join("name"), &name)?;

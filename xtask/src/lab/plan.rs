@@ -364,7 +364,7 @@ mod tests {
         )
     }
 
-    /// Resuming a missing cache comparison must keep the accepted build when a later edit needs preparation.
+    /// A restart keeps the accepted build. A test run can have the same name as its compile and double the count.
     #[test]
     fn resume_keeps_the_accepted_build() -> Result<(), String> {
         let text = plan("ripgrep", "build,leaf", "macos-arm64", Some("kache"))?;

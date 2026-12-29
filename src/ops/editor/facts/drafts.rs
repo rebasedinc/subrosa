@@ -546,18 +546,23 @@ impl Facts {
             Spot::Record(name, row) => thread.places.find(runtime, &self.store, name, *row).await?,
         };
         let text = super::text(runtime, open, &file).await?;
-        let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
-        let start = match spot {
-            Spot::Crate(..) => unfolded(&tree, at),
+        let edition = project::syntax(self.edition(&file));
+        let range = match spot {
+            Spot::Crate(..) => {
+                let tree = rsc_syntax::parse(text.as_bytes(), edition);
+                let start = unfolded(&tree, at);
+                tree.root().tokens().find(|(_, range)| range.start == start)?.1
+            }
             // A record gives a byte in the saved source, before any edit of an open document.
             Spot::Record(..) => {
                 if matches!(text, Cow::Borrowed(_)) && super::text(runtime, &[], &file).await? != text {
                     return None;
                 }
-                at
+                rsc_syntax::lex(text.as_bytes(), edition)
+                    .find(|token| token.range.start == at)?
+                    .range
             }
         };
-        let (_, range) = tree.root().tokens().find(|(_, range)| range.start == start)?;
         let name = text.get(range.clone())?.trim_start_matches("r#");
         // The file can have new bytes since the thread read it.
         let same = defined.path.rsplit("::").next() == Some(name);
@@ -622,8 +627,8 @@ impl Facts {
             Named::Item(defined, what) => {
                 let kinds = [Of::Other, Of::Impl].map(|holder| kind(what, holder));
                 if !hover {
-                    let place = self.place_of(runtime, (open, &changes), &defined, &kinds).await?;
-                    return Some(Answer::Places(vec![place]));
+                    let place = self.place_of(runtime, (open, &changes), &defined, &kinds).await;
+                    return Some(Answer::Places(place.into_iter().collect()));
                 }
                 let own = self.written(runtime, open, &defined).await;
                 if let Some((text, place)) = own.filter(|_| what != What::Generic) {

@@ -1,9 +1,8 @@
-//! The public names of the libraries that the members of a saved check link, for completion.
-//! After a saved check, the editor runs one compile for each `.rmeta` of a dependency that the store lacks, and one
-//! for the sysroot of each toolchain. Each compile loads the fact collector with `SR_FACTS_API` (`evidence::collector`),
-//! which reads the names from the metadata, so no dependency and no standard library is checked again. The store keeps
-//! each result beside the collector, by the digest of the `.rmeta`, so each project, worktree and agent shares it. That
-//! of the sysroot has a second file: the record of the standard library, with which rsc types each crate.
+//! The compiler's public names for the editor.
+//! A save collects the names of the sysroot and path dependencies. A field or method rename can also need those of
+//! packages in the store. For each missing result, the editor runs the fact collector with `SR_FACTS_API` to read the
+//! metadata. The store shares results by the digest of the `.rmeta` beside the collector. The sysroot also supplies
+//! the record of the standard library that rsc uses to type each crate.
 
 use std::{
     cell::RefCell,

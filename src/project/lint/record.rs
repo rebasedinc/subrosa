@@ -1,6 +1,5 @@
-//! The record of each library that a crate links: the types that other crates can name, as rsc reads them from the source
-//! of the library. A record is a note of the store, so each project and each worktree shares it. No record needs a build
-//! of its library, and no edit of a function body changes one.
+//! Each project and worktree shares the types that rsc reads from a library. A body edit can move a definition
+//! without changing a type. Packages in the store keep their definition locations in a separate note.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

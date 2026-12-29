@@ -238,8 +238,7 @@ pub(crate) struct Facts {
     /// The tree in the store of each package of the store or of git, by the `<name>-<version>` that rustc gives its files.
     /// Two trees with one such name give `None`, so no answer names a file of the wrong tree.
     packages: BTreeMap<String, Option<PathBuf>>,
-    /// The public names of the sysroot and of each library that a member links (`exec::api`), by their file. A file
-    /// that the store lacks gives none until a check writes it.
+    /// The public names from the compiler, by file. A field or method rename can add libraries to this set.
     api: Decoded,
     /// The crates that each unit of the plan can name: each extern name with its library, then each crate of the sysroot.
     externs: Externs,
@@ -455,7 +454,13 @@ impl Facts {
             let own = roots.find(|unit| Path::new(names.text(unit.dir)) == dir);
             self.own = own.map_or(0, |unit| lowering.compiler_at(unit));
         }
-        if held.as_ref() == Some(&key) && (!proof || self.packages.is_empty()) {
+        let deferred = || {
+            self.externs
+                .iter()
+                .flatten()
+                .any(|(_, source)| matches!(source, Library::Record))
+        };
+        if held.as_ref() == Some(&key) && !(proof && deferred()) {
             self.key = held;
             return Ok(());
         }
@@ -569,9 +574,8 @@ impl Facts {
         })
     }
 
-    /// Writes the public names whose files the store lacks, with the variables `env`, and opens each file that a
-    /// compile wrote. The editor calls it after a saved check, so no read for an answer starts a
-    /// compile. A file that exceeds the buffers of the runtime stays out. Then the type engine reads the crate of `file`.
+    /// Collects missing public names with the variables `env` after a save or before a rename.
+    /// A file that exceeds the buffers of the runtime stays out. Then the type engine reads the crate of `file`.
     pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>, file: &Path) {
         let jobs = std::mem::take(&mut self.jobs);
         if !jobs.is_empty() {

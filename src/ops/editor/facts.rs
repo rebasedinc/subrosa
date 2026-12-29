@@ -377,7 +377,7 @@ impl Facts {
             facts.wide.clear();
         }
         facts.plan = plan;
-        facts.planned(runtime).await?;
+        facts.planned(runtime, false).await?;
         Ok(facts)
     }
 
@@ -387,13 +387,17 @@ impl Facts {
     /// # Errors
     ///
     /// Those of [`Self::read`].
-    async fn widen(&mut self, runtime: &rt::Context, file: &Path) -> Result<(), Failure> {
+    async fn widen(&mut self, runtime: &rt::Context, file: &Path, proof: bool) -> Result<(), Failure> {
         let package = self.package(file).filter(|_| !file.starts_with(&self.store));
         let new = package
             .filter(|(dir, _)| !self.wide.contains(dir))
             .map(|(dir, _)| dir.clone());
         let Some((dir, root)) = new.zip(self.key.as_ref().map(|key| key.0.clone())) else {
-            return Ok(());
+            return if proof {
+                self.planned(runtime, true).await
+            } else {
+                Ok(())
+            };
         };
         let mut new = super::dependents(runtime, &mut self.engine, &root, &dir).await?;
         new.retain(|dir| !self.wide.contains(dir));
@@ -401,7 +405,7 @@ impl Facts {
         self.wide.append(&mut new);
         // The saved files are the same, so the changes of the open documents hold.
         let reach = std::mem::take(&mut self.reach);
-        self.planned(runtime).await?;
+        self.planned(runtime, proof).await?;
         self.reach = reach;
         Ok(())
     }
@@ -409,20 +413,20 @@ impl Facts {
     /// [`Self::widen`] for an answer. A plan that fails, such as one whose facts exceed the memory of the editor, leaves
     /// that of the open documents.
     async fn reaching(&mut self, runtime: &rt::Context, file: &Path) -> Result<(), Diagnostic> {
-        if self.widen(runtime, file).await.is_err() {
+        if self.widen(runtime, file, false).await.is_err() {
             self.wide.clear();
-            let narrow = self.planned(runtime).await;
+            let narrow = self.planned(runtime, false).await;
             narrow.map_err(|errors| (errors.into_iter().next()).unwrap_or_else(|| declined("the plan failed")))?;
         }
         Ok(())
     }
 
-    /// Reads the results of the plan, when these facts hold those of another one.
+    /// Reads the results of a new plan. Only the proof of a rename needs compiler names for immutable dependencies.
     ///
     /// # Errors
     ///
     /// Those of [`Self::read`].
-    async fn planned(&mut self, runtime: &rt::Context) -> Result<(), Failure> {
+    async fn planned(&mut self, runtime: &rt::Context, proof: bool) -> Result<(), Failure> {
         let root = project::find(runtime, &mut self.engine, &self.plan.0).await?;
         let (start, others) = (&self.plan.0, [self.plan.1.as_slice(), &self.wide].concat());
         let (planned, dir, editions) = match super::request(runtime, &mut self.engine, &root, start, &others).await {
@@ -451,7 +455,7 @@ impl Facts {
             let own = roots.find(|unit| Path::new(names.text(unit.dir)) == dir);
             self.own = own.map_or(0, |unit| lowering.compiler_at(unit));
         }
-        if held.as_ref() == Some(&key) {
+        if held.as_ref() == Some(&key) && (!proof || self.packages.is_empty()) {
             self.key = held;
             return Ok(());
         }
@@ -464,7 +468,7 @@ impl Facts {
         if self.wide.is_empty() {
             self.waiting = self.known.iter().any(|known| known.record.producer.is_none());
         }
-        let linked = Linked::of(&units, &lowering, &self.engine.names().read());
+        let linked = Linked::of(&units, &lowering, &self.engine.names().read(), proof);
         self.members.clone_from(&linked.members);
         let producers: Vec<_> = (self.known.iter())
             .map(|known| known.record.producer.as_ref().map(|producer| producer.action))
@@ -644,6 +648,25 @@ impl Facts {
             range: place.start as usize..place.end as usize,
             points: [file.point(place.start), file.point(place.end)],
         }
+    }
+
+    /// The current location of a compiler definition. A store sweep can remove a source after the plan indexed it.
+    async fn definition_place(&self, runtime: &rt::Context, collected: &Collected, index: u32) -> Option<Located> {
+        let (holder, definition) = self.best(collected, collected.definitions().at(index));
+        let place = self.located(holder, definition.name_place?);
+        if place.file.starts_with(&self.store) {
+            let source = text(runtime, &[], &place.file).await?;
+            if source.get(place.range.clone())?.trim_start_matches("r#") != definition.name {
+                return None;
+            }
+        } else if !self.files.contains_key(&place.file) {
+            // A member can use a type whose name never occurs in its sources.
+            let stat = runtime.metadata(place.file.clone()).await.1.ok()?;
+            if stat.kind != EntryKind::File {
+                return None;
+            }
+        }
+        Some(place)
     }
 
     /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open`: that of the facts
@@ -835,8 +858,7 @@ impl Facts {
                 Answer::Places(vec![self.located(collected, collected.bindings().at(binding).place)])
             }
             (Asked::Definition, Target::Definition(index)) => {
-                let (holder, definition) = self.best(collected, collected.definitions().at(index));
-                let place = definition.name_place.map(|place| self.located(holder, place));
+                let place = self.definition_place(runtime, collected, index).await;
                 Answer::Places(place.into_iter().collect())
             }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
@@ -1270,6 +1292,8 @@ impl Facts {
 enum Library {
     /// The directory of its public names ([`api::open`]).
     Names(PathBuf),
+    /// Its record gives definitions. Only the proof of a field or method needs the names from the compiler.
+    Record,
     /// The facts of the member with this unit, which hold each name of each module.
     Member(usize),
 }
@@ -1283,7 +1307,8 @@ type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 /// the library units that each unit links, the crate name of each unit, whether it is a member, and the index of its
 /// compiler.
 struct Linked {
-    externs: Vec<Vec<(String, usize)>>,
+    /// A record without a metadata request keeps its extern name for the proof of a rename in a module.
+    externs: Vec<Vec<(String, Option<usize>)>>,
     links: Vec<Vec<usize>>,
     crates: Vec<String>,
     members: Vec<bool>,
@@ -1291,7 +1316,7 @@ struct Linked {
 }
 
 impl Linked {
-    fn of(units: &plan::Units, lowering: &Lowering, names: &crate::model::Interner) -> Self {
+    fn of(units: &plan::Units, lowering: &Lowering, names: &crate::model::Interner, proof: bool) -> Self {
         fn linked(unit: &plan::Unit) -> impl Iterator<Item = (crate::model::Sym, usize)> + '_ {
             (unit.inputs.iter()).filter_map(|input| match *input {
                 plan::Input::Link { name, unit: library } => Some((name, library.index())),
@@ -1301,7 +1326,13 @@ impl Linked {
         let externs = (units.units.iter())
             .map(|unit| match unit.member() {
                 true => (linked(unit))
-                    .map(|(name, library)| (names.text(name).replace('-', "_"), library))
+                    .map(|(name, library)| {
+                        let mutable = matches!(units.units[library].place, plan::Place::Member | plan::Place::Path);
+                        (
+                            names.text(name).replace('-', "_"),
+                            (proof || mutable).then_some(library),
+                        )
+                    })
                     .collect(),
                 false => Vec::new(),
             })
@@ -1335,6 +1366,9 @@ fn public(
         return (vec![Vec::new(); linked.externs.len()], BTreeMap::new(), Vec::new());
     }
     // The output directory of the result of each unit, and its `.rmeta`. A proc macro has none.
+    let libraries = linked.externs.iter().flatten().filter_map(|&(_, library)| library);
+    let mut libraries = libraries.filter(|&library| !linked.members[library]).peekable();
+    let producers = if libraries.peek().is_some() { producers } else { &[] };
     let results: Vec<_> = (producers.iter())
         .map(|producer| {
             let result = store.read_result(producer.as_ref()?).ok()??;
@@ -1355,8 +1389,12 @@ fn public(
                 return Vec::new();
             };
             let libraries = externs.iter().filter_map(|(name, library)| {
-                let member = linked.members[*library].then_some(Library::Member(*library));
-                Some((name.clone(), member.or_else(|| dir(*library).map(Library::Names))?))
+                let source = match *library {
+                    None => Library::Record,
+                    Some(unit) if linked.members[unit] => Library::Member(unit),
+                    Some(unit) => Library::Names(dir(unit)?),
+                };
+                Some((name.clone(), source))
             });
             let sysroot = |name: &str| (name.to_owned(), Library::Names(sysroot.clone()));
             libraries
@@ -1367,9 +1405,7 @@ fn public(
     let mut api = BTreeMap::new();
     let mut jobs = Vec::new();
     let sysroots = (0..collectors.len()).map(|compiler| (compiler, None));
-    let libraries = linked.externs.iter().flatten().map(|&(_, library)| library);
-    let libraries = (libraries.filter(|&library| !linked.members[library]))
-        .map(|library| (linked.compilers[library], Some(library)));
+    let libraries = libraries.map(|library| (linked.compilers[library], Some(library)));
     for (compiler, library) in sysroots.chain(libraries) {
         let Some(names) = library.map_or_else(|| place(compiler, None), dir) else {
             continue;

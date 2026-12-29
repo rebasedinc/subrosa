@@ -2294,7 +2294,7 @@ fn a_rename_check_keeps_the_facts_of_a_project_that_holds_its_sr() {
 /// Contract: definition, references and hover reach an item of a package of the store, and an agent gets the same
 /// definition. rustc names each file of such a package `<name>-<version>/<path>`, which is no path.
 /// Catches an answer that drops the place of the item, a place in the wrong file or line, and a hover with no parent,
-/// signature or documentation.
+/// signature or documentation. A missing or replaced source must never give a saved or draft location.
 /// Oracle: the places of `value`, counted by hand in the two sources, and its `///` line.
 #[test]
 fn navigation_reaches_an_item_of_a_package_of_the_store() {
@@ -2308,10 +2308,8 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
         )
     };
     let at = r#""position":{"line":1,"character":26}"#;
-    let defined = server.call(
-        "textDocument/definition",
-        &format!(r#"{{"textDocument":{{"uri":"{main}"}},{at}}}"#),
-    );
+    let saved = format!(r#"{{"textDocument":{{"uri":"{main}"}},{at}}}"#);
+    let defined = server.call("textDocument/definition", &saved);
     assert_eq!(
         defined.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 1, (7, 12))))
@@ -2322,13 +2320,32 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
     );
     let expected = format!("[{},{}]", place(&main, 1, (25, 30)), place(&lib, 1, (7, 12)));
     assert_eq!(named.get("result"), &Json::parse(&expected));
-    let hover = server.call(
-        "textDocument/hover",
-        &format!(r#"{{"textDocument":{{"uri":"{main}"}},{at}}}"#),
-    );
+    let hover = server.call("textDocument/hover", &saved);
     assert_eq!(
         hover.get("result").get("contents").get("value").text(),
         "```rust\nleaf\n```\n\n```rust\npub fn value() -> u32\n```\n\n---\n\nThe value of the leaf."
+    );
+    // A sweep can remove a source while the editor still holds the saved files of the plan.
+    let source = root.0.join(&tree).join("src/lib.rs");
+    let bytes = fs::read(&source).unwrap();
+    fs::write(&source, "pub fn other() {}\n").unwrap();
+    let replaced = server.call("textDocument/definition", &saved);
+    assert_eq!(replaced.get("result"), &Json::Array(vec![]));
+    fs::write(&source, &bytes).unwrap();
+    let site = typed(
+        &mut server,
+        &main,
+        2,
+        (app, "println!", "let _ = leaf::inner::Thing::new"),
+    );
+    fs::remove_file(&source).unwrap();
+    let missing = server.call("textDocument/definition", &site);
+    assert_eq!(missing.get("result"), &Json::Array(vec![]));
+    fs::write(source, bytes).unwrap();
+    let restored = server.call("textDocument/definition", &site);
+    assert_eq!(
+        restored.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 14, (15, 18))))
     );
     server.close();
     let path = root.0.join("one/src/main.rs");
@@ -3384,17 +3401,16 @@ fn completion_lists_the_public_names_of_a_path() {
     server.close();
 }
 
-/// Contract: processes that need the same public names at the same time run one compile for them. When the process that
-/// compiles them stops, another one takes its place. Two servers save one project whose store holds each check and no
-/// public names. The test holds the lock of the names of the sysroot, as a third process that compiles them, and frees it
-/// with no result.
-/// Catches a compile in each process, a compile beside the process that holds the lock, and a wait that outlives it.
-/// Oracle: the three sets of names that the project needs, which are those of the sysroot, `leaf` and `oak-tree`.
+/// Two servers share the compiler's names of the sysroot. A draft can name a dependency item that no saved file names.
+/// Catches a compiler process per dependency, a lost definition after a function body and a second sysroot compile.
+/// The fixture defines `new` at UTF-16 columns 15 to 18 on line 14. Only the sysroot needs a metadata read.
 #[test]
-fn servers_compile_the_public_names_of_a_library_once() {
+fn servers_share_the_sysroot_and_find_draft_names_in_library_sources() {
     let root = Scratch::new("lsp-names");
     let app = "fn main() {\n    println!(\"{}\", leaf::value());\n}\n";
-    saved_with_leaf(&root, app).0.close();
+    let (server, tree) = saved_with_leaf(&root, app);
+    server.close();
+    let lib = uri(&root, &format!("{tree}/src/lib.rs"));
     let mut drivers = fs::read_dir(root.0.join("store/toolchains-v1/drivers")).unwrap();
     let names = drivers.find_map(|dir| Some(dir.unwrap().path().join("api")).filter(|names| names.is_dir()));
     let names = names.unwrap();
@@ -3416,23 +3432,33 @@ fn servers_compile_the_public_names_of_a_library_once() {
         let saved = format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#);
         server.notify("textDocument/didSave", &saved);
     }
-    // A set of names has the digest of its library as its name. A lock and a private directory also have an extension.
-    let sets = || (fs::read_dir(&names).unwrap()).filter(|set| set.as_ref().unwrap().path().extension().is_none());
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
-    while sets().count() < 2 {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
+    // Start both readers while another process owns the lock. It exits without a result.
+    for server in &mut servers {
+        while server.works.0 == 0 {
+            if let Some(body) = server.message(120) {
+                server.pushed.push_back(body);
+            }
+        }
     }
     drop(peer);
     for mut server in servers {
         server.ended(1);
         let listed = completed(&mut server, &main, 2, (app, "println!", "std::coll"));
         assert_eq!(listed, (vec![("collections".to_owned(), 9)], false));
+        let site = typed(
+            &mut server,
+            &main,
+            3,
+            (app, "println!", "let _ = leaf::inner::Thing::new"),
+        );
+        let defined = server.call("textDocument/definition", &site);
+        let expected = format!(r#"[{{"uri":"{lib}","range":{}}}]"#, range(14, (15, 18)));
+        assert_eq!(defined.get("result"), &Json::parse(&expected));
         server.close();
     }
     let compile = format!(r#""name":"rustc{}","cat":"process""#, std::env::consts::EXE_SUFFIX);
     let compiles = traces.map(|trace| fs::read_to_string(trace).unwrap().matches(&compile).count());
-    assert_eq!(compiles[0] + compiles[1], 3, "{compiles:?}");
+    assert_eq!(compiles[0] + compiles[1], 1, "{compiles:?}");
 }
 
 /// Contract: after a saved check, completion of a name with no path lists the names in scope at the cursor: the locals,

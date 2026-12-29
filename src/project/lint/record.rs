@@ -97,8 +97,39 @@ fn links(units: &Units, index: usize) -> impl Iterator<Item = (Sym, usize)> {
 pub(crate) struct Records {
     /// That of each library, by its unit.
     libraries: BTreeMap<usize, B3>,
+    /// The package and build output directories of the records of immutable sources.
+    pub(crate) places: Places,
     /// [`Code::standard`].
     standard: Option<B3>,
+}
+
+/// The directories of a library by the name that rsc gives its definitions.
+#[derive(Default)]
+pub(crate) struct Places(BTreeMap<String, (PathBuf, Option<String>)>);
+
+impl Places {
+    /// The source and byte of a definition. A macro can give a definition without a place.
+    pub(crate) async fn find(
+        &self,
+        runtime: &rt::Context,
+        store: &Path,
+        name: &str,
+        row: u32,
+    ) -> Option<(PathBuf, usize)> {
+        let (dir, out) = self.0.get(name)?;
+        let (notes, key) = (store.join(TYPE_NOTES), places(name));
+        let bytes = runtime
+            .blocking(usize::MAX, move || fetched(&notes, &key, usize::MAX))
+            .await?;
+        let (path, start) = store::place(&bytes, row)?;
+        let file = normal(&store.join(source(store, dir, out.as_deref(), path)?));
+        file.starts_with(store).then_some((file, start))
+    }
+}
+
+/// The key of the separate note of definition locations. A record refers to another by its types alone.
+fn places(name: &str) -> String {
+    format!("places {name}")
 }
 
 /// The path below the package base, or the absolute path in the store for a file from a build script.
@@ -275,9 +306,11 @@ impl Code {
     }
 
     /// The record of the crate, from its sources alone.
-    fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> Vec<u8> {
+    fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> (Vec<u8>, Vec<u8>) {
         self.read(store, self.linked(store).0, load, |facts, code, types| {
-            recorded(facts, typed::record(&self.name, code, types).ok())
+            let mut record = typed::record(&self.name, code, types).ok();
+            let places = record.as_mut().map(|record| std::mem::take(&mut record.places));
+            (recorded(facts, record), places.unwrap_or_default())
         })
     }
 }
@@ -383,7 +416,7 @@ impl Query for Record {
 
     async fn compute(cx: &mut Cx<'_>, (root, code): &Self::Key) -> Result<B3, Failure> {
         let (code, store) = (code.clone(), shared(cx, root).to_owned());
-        let work = move |load: &mut dyn FnMut(&Path) -> File| code.record(&store, |path| Some(load(path)?.1));
+        let work = move |load: &mut dyn FnMut(&Path) -> File| code.record(&store, |path| Some(load(path)?.1)).0;
         let record = files(cx, root, work).await?;
         save(cx, root, record).await
     }
@@ -429,6 +462,7 @@ pub(crate) async fn records(
     let collector = lowering.compilers.first().and_then(|compiler| compiler.collector);
     let mut records = Records {
         libraries: BTreeMap::new(),
+        places: Places::default(),
         standard: collector.filter(|key| written(store, key).exists()),
     };
     for level in levels {
@@ -461,11 +495,18 @@ pub(crate) async fn records(
             // The directory of a package in the store names its sources.
             let record = B3::of(format!("{build} {code:?}").as_bytes());
             records.libraries.insert(index, record);
-            if !fetched_at(&notes, &key(&record)).exists() {
+            let name = key(&record);
+            records
+                .places
+                .0
+                .insert(name.clone(), (code.dir.clone(), code.out.clone()));
+            let spots = places(&name);
+            if !fetched_at(&notes, &name).exists() || !fetched_at(&notes, &spots).exists() {
                 let (notes, base) = (notes.clone(), store.to_owned());
                 jobs.push(Box::new(move || {
-                    let text = code.record(&base, |path| fs::read(base.join(path)).ok().map(Arc::new));
-                    note_fetched(&notes, &key(&record), &text);
+                    let (text, locations) = code.record(&base, |path| fs::read(base.join(path)).ok().map(Arc::new));
+                    note_fetched(&notes, &spots, &locations);
+                    note_fetched(&notes, &name, &text);
                 }));
             }
         }

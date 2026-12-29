@@ -40,6 +40,13 @@ impl Class {
     }
 }
 
+impl Renamable {
+    /// Whether a field or method of a linked crate can take the new name on a receiver.
+    pub(super) fn receiver(&self) -> bool {
+        Class::of(self.kind) != Class::Scope
+    }
+}
+
 /// The macros of the standard library that take expressions and patterns, so their input reads as other code.
 const PLAIN: [&str; 21] = [
     "assert",
@@ -148,6 +155,7 @@ impl Facts {
                 let mut linked = self.externs.iter().flatten();
                 let unknown = |(name, library): &&(String, Library)| {
                     let known = match library {
+                        Library::Record => return true,
                         Library::Names(dir) => self.api.contains_key(dir),
                         Library::Member(unit) => self.known.get(*unit).is_some_and(|known| known.collected().is_some()),
                     };

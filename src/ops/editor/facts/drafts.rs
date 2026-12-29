@@ -70,6 +70,7 @@ pub(super) struct Thread {
     /// The unit of the crate, until another plan or another check gives the facts.
     pub(super) unit: Option<usize>,
     code: Code,
+    places: record::Places,
     /// The root of the project and the store. Two checkouts of one project have the same `code`.
     place: (PathBuf, PathBuf),
     questions: mpsc::Sender<Question>,
@@ -406,9 +407,10 @@ impl Facts {
             self.thread = match (kept, code) {
                 (Some(thread), _) => Some(Thread {
                     unit: Some(unit),
+                    places: records.places,
                     ..thread
                 }),
-                (None, Some(code)) => Thread::start(unit, code, place),
+                (None, Some(code)) => Thread::start(unit, code, place, records.places),
                 (None, None) => None,
             };
         }
@@ -481,7 +483,7 @@ impl Thread {
         }
     }
 
-    fn start(unit: usize, code: Code, place: (PathBuf, PathBuf)) -> Option<Self> {
+    fn start(unit: usize, code: Code, place: (PathBuf, PathBuf), places: record::Places) -> Option<Self> {
         let (questions, next) = mpsc::channel();
         let (own, (root, store)) = (code.clone(), place.clone());
         let thread = std::thread::Builder::new()
@@ -493,6 +495,7 @@ impl Thread {
             unit: Some(unit),
             code,
             place,
+            places,
             questions,
             sent: BTreeMap::new(),
         })
@@ -529,20 +532,31 @@ impl Facts {
     }
 
     /// The place of the name of `defined` in the open or saved text of its file, with that text. `None` for a definition of
-    /// another crate or of a macro.
+    /// a macro or a library without source locations.
     pub(super) async fn written<'t>(
         &self,
         runtime: &rt::Context,
         open: &[Open<'t>],
         defined: &Defined,
     ) -> Option<(Cow<'t, str>, Located)> {
-        let Some(Spot::Crate(file, at)) = &defined.place else {
-            return None;
+        let thread = self.thread.as_ref()?;
+        let spot = defined.place.as_ref()?;
+        let (file, at) = match spot {
+            Spot::Crate(file, at) => (thread.code.file(&self.root, file), *at),
+            Spot::Record(name, row) => thread.places.find(runtime, &self.store, name, *row).await?,
         };
-        let file = self.thread.as_ref()?.code.file(&self.root, file);
         let text = super::text(runtime, open, &file).await?;
         let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
-        let start = unfolded(&tree, *at);
+        let start = match spot {
+            Spot::Crate(..) => unfolded(&tree, at),
+            // A record gives a byte in the saved source, before any edit of an open document.
+            Spot::Record(..) => {
+                if matches!(text, Cow::Borrowed(_)) && super::text(runtime, &[], &file).await? != text {
+                    return None;
+                }
+                at
+            }
+        };
         let (_, range) = tree.root().tokens().find(|(_, range)| range.start == start)?;
         let name = text.get(range.clone())?.trim_start_matches("r#");
         // The file can have new bytes since the thread read it.
@@ -573,17 +587,11 @@ impl Facts {
         defined: &Defined,
         kinds: &[&str],
     ) -> Option<Located> {
-        let place = match self.written(runtime, open, defined).await {
-            Some((_, place)) => place,
-            None => {
-                let (collected, index) = self.known(&defined.path, kinds)?;
-                let (holder, held) = self.best(collected, collected.definitions().at(index));
-                placed(changes, self.located(holder, held.name_place?))?
-            }
-        };
-        // The code of a member can hold a value of a type without its name, so no member has the file of that type.
-        let held = self.files.contains_key(&place.file) || runtime.metadata(place.file.clone()).await.1.is_ok();
-        held.then_some(place)
+        if let Some((_, place)) = self.written(runtime, open, defined).await {
+            return Some(place);
+        }
+        let (collected, index) = self.known(&defined.path, kinds)?;
+        placed(changes, self.definition_place(runtime, collected, index).await?)
     }
 
     /// The definition or the hover of the name at byte `at` of the open `file`, for a name that the facts do not tell.

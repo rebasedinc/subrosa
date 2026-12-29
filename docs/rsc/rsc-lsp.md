@@ -56,6 +56,7 @@ rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). I
 - Completion, signature help, type hints, hover, go to definition and go to type definition follow the text as you
   type. An edit in another package counts after you save it. So does a new name in the call of a macro that is not of the
   standard library.
+- Go to definition omits a dependency location if the source file is missing or the name no longer matches.
 - Other navigation and the hints of parameter names come from the last saved check. Until the next save, a name that an
   unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
   Most new statements, imports and items change no other name. An edit of a macro, a module, a glob import or an
@@ -64,9 +65,10 @@ rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). I
 - Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
   of dependencies.
 - Type errors appear when you save.
-- A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
-  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The
-  next save reuses the work of that check.
+- Save each open file before a rename. The first rename of a field or method can ask rustc for the public names of dependencies.
+  A name that is new to the project usually needs no compile.
+  For another name, the compiler first checks the renamed code in a copy of the project.
+  This check can take as long as a save check. The next save reuses its work.
 - That check runs each build script, procedural macro and Clippy that the next save runs, and changes no saved file. A
   rename declines when such code tries to write a saved file. On Linux, the check needs kernel 6.2 or later.
 - A rename that does not compile, or that gives a name another meaning, declines and gives its reason. The rename of a

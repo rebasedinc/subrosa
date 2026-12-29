@@ -251,10 +251,10 @@ impl Facts {
         (file, others): (&Path, &[PathBuf]),
         target: &Renamable,
     ) -> Result<Self, Failure> {
-        let definition = &target.declared.file;
+        let (definition, proof) = (&target.declared.file, target.receiver());
         // The members of an earlier request cannot name the item.
         self.wide.clear();
-        self.widen(runtime, definition).await?;
+        self.widen(runtime, definition, proof).await?;
         if self.known.iter().any(|known| known.record.producer.is_none()) {
             let saved = Request {
                 start: file.parent().unwrap_or(file),
@@ -266,10 +266,11 @@ impl Facts {
             drop(Box::pin(super::super::checked(runtime, &saved, &wide, None, None)).await);
             self.checked();
             self = Self::read(Some(self), runtime, request, (file, others)).await?;
-            self.widen(runtime, definition).await?;
+            self.widen(runtime, definition, proof).await?;
         }
-        // The proof of a member reads the public names of each linked crate.
-        self.publish(runtime, &request.env.vars, file).await;
+        if proof {
+            self.publish(runtime, &request.env.vars, file).await;
+        }
         Ok(self)
     }
 

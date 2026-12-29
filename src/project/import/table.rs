@@ -24,6 +24,9 @@ pub(crate) struct Row {
     pub(crate) speed: bool,
 }
 
+/// Cargo reads these variables from the shell in this order to select its output directory.
+pub(in crate::project) const TARGET_DIR: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+
 /// The keys of the Cargo configuration that a variable of another name sets, each with its variables from the highest
 /// precedence. Each other key has one variable ([`setter`]).
 pub(crate) const ALIASES: [(&str, &[&str]); 7] = [
@@ -42,7 +45,7 @@ pub(crate) const ALIASES: [(&str, &[&str]); 7] = [
         "build.rustc-workspace-wrapper",
         &["RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"],
     ),
-    ("build.target-dir", &["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]),
+    ("build.target-dir", &TARGET_DIR),
 ];
 
 /// An item of Cargo. A segment in angle brackets, such as `<name>`, is a placeholder: it matches one segment of a key.

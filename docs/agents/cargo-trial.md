@@ -11,7 +11,12 @@ Use the same packages, features, targets and profiles. Run in order from the wor
 `sr --format json fmt --check` needs no trial. It [checks the format](fmt.md) and changes no file.
 It can report `SR5018` in a workspace that passes `cargo fmt --check`. Before import, `sr ci` does not include this check.
 
-Subrosa can fetch inputs, use the machine store and write under `target/.subrosa/`.
+Subrosa can fetch inputs and use the machine store. It writes under `.subrosa/` in the Cargo target directory.
+The first setting wins. Check the shell for `CARGO_TARGET_DIR`, then `CARGO_BUILD_TARGET_DIR`. Next check `build.target-dir`.
+The default is `target/`. When both files exist, Cargo uses `.cargo/config` and ignores `.cargo/config.toml`.
+
+In Cargo `[env]`, these variables apply only to child processes. Subrosa reports each omitted entry at its source with `SR3002`.
+Before import, check scripts that start Cargo. The native `[env]` reserves both names (`SR1005`).
 Build scripts and tests can write elsewhere. Treat their output as data.
 
 Read each JSON line on stdout. Keep stderr. Require exit 0 for both, no errors and empty `build.failed`.

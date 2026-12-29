@@ -204,7 +204,7 @@ impl Read {
 
 /// The tool and the two forms of its configuration file: Cargo in a `.cargo` directory, and rustup.
 type Forms = (&'static str, [&'static str; 2]);
-const CARGO: Forms = ("Cargo", ["config", "config.toml"]);
+const CARGO: Forms = ("Cargo", discover::CARGO_CONFIG);
 const RUSTUP: Forms = ("rustup", ["rust-toolchain", "rust-toolchain.toml"]);
 
 /// The file of `forms` in `dir` that its tool reads: the form without `.toml` when it is a file, else the other form.

@@ -124,15 +124,24 @@ pub(super) fn env_text(document: &Document<'_>, text: &mut Text, lines: &mut Lin
     };
     let mut body = String::new();
     for (name, node) in document.entries(env) {
-        let path = ["env", &*name.name];
+        let name = &*name.name;
+        let path = ["env", name];
         if (lines.shadowed)(&path) {
             continue;
         }
-        if !lines.project {
-            lines.machine(&path, &format!("set `{}` in the environment of subrosa", name.name));
+        if table::TARGET_DIR.contains(&name) {
+            lines.push(
+                "SR3002",
+                &path,
+                "Cargo sets this variable only for child processes. Subrosa reserves the name and omits the value",
+            );
             continue;
         }
-        let Some((value, relative)) = env_value(document, (&name.name, &node.value), lines) else {
+        if !lines.project {
+            lines.machine(&path, &format!("set `{name}` in the environment of subrosa"));
+            continue;
+        }
+        let Some((value, relative)) = env_value(document, (name, &node.value), lines) else {
             continue;
         };
         let normal = rooted(Path::new(""), &value);
@@ -145,9 +154,9 @@ pub(super) fn env_text(document: &Document<'_>, text: &mut Text, lines: &mut Lin
             } else {
                 &normal
             };
-            writeln!(body, "{} = {{ path = {} }}", key(&name.name), quote(path)).unwrap_or_default();
+            writeln!(body, "{} = {{ path = {} }}", key(name), quote(path)).unwrap_or_default();
         } else {
-            writeln!(body, "{} = {}", key(&name.name), quote(&value)).unwrap_or_default();
+            writeln!(body, "{} = {}", key(name), quote(&value)).unwrap_or_default();
         }
     }
     if !body.is_empty() {

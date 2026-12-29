@@ -5775,6 +5775,54 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
     assert_eq!(sr(&["build"]), "profile=dev · 0 compiled, 1 reused");
 }
 
+/// Cargo sets target variables in `[env]` for child processes. A trial must report the source and use Cargo's output
+/// directory. Lowering either variable into the native manifest used to stop the trial with SR1005.
+#[test]
+fn a_trial_distinguishes_the_cargo_target_directory_from_the_child_environment() {
+    let scratch = scratch::Scratch::new("trial-target").unwrap();
+    let ws = scratch.join("app");
+    let manifest = "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2021'\n";
+    let config = "build.target-dir = 'configured'\n[env]\nKEEP = 'yes'\nCARGO_BUILD_TARGET_DIR = 'child'\n\
+                  CARGO_TARGET_DIR = { value = 'guest/target', relative = true, force = true }\n";
+    write_files(
+        &ws,
+        &[
+            ("Cargo.toml", manifest),
+            ("src/main.rs", r#"fn main() { print!("{}", env!("KEEP")); }"#),
+            (".cargo/config.toml", "build.target-dir = 'ignored'\n"),
+            (".cargo/config", config),
+        ],
+    );
+    let shell = [("CARGO_BUILD_TARGET_DIR", "alias"), ("CARGO_TARGET_DIR", "shell")];
+    for (count, target) in ["configured", "alias", "shell"].into_iter().enumerate() {
+        let output = trial_command(&scratch, &ws, None, &["--format", "json", "build"])
+            .env("CARGO_HOME", scratch.join("cargo"))
+            .envs(shell[..count].iter().copied())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        let records: Vec<_> = stdout.lines().map(json::Json::parse).collect();
+        let warnings: Vec<_> = records
+            .iter()
+            .filter(|row| row.get("message").text().starts_with(".cargo/config: `env."))
+            .map(|row| (row.get("code").text(), row.get("message").text()))
+            .collect();
+        let expected = shell.map(|(name, _)| format!(".cargo/config: `env.{name}` is not imported as written"));
+        assert_eq!(
+            warnings,
+            expected.each_ref().map(|message| ("SR3002", message.as_str()))
+        );
+        let artifact = records.iter().find(|row| row.get("type").text() == "artifact").unwrap();
+        let path = Path::new(artifact.get("path").text()).canonicalize().unwrap();
+        assert!(
+            path.starts_with(ws.join(target).join(".subrosa").canonicalize().unwrap()),
+            "{stdout}"
+        );
+        assert_eq!(Command::new(path).output().unwrap().stdout, b"yes");
+    }
+}
+
 /// A direct manifest read sees the checkout in a trial and the generated file after import.
 /// A hit on the unchanged source file alone can give the native program the trial's build identifier.
 #[test]

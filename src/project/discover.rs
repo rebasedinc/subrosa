@@ -189,6 +189,9 @@ impl Query for CargoRoot {
     }
 }
 
+/// Cargo reads the first file that exists in each configuration directory.
+pub(super) const CARGO_CONFIG: [&str; 2] = ["config", "config.toml"];
+
 /// The target directory that Cargo uses for the root of the key, from the start directory of the key: the variable
 /// `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`, relative to the start directory, else `build.target-dir` of the
 /// nearest Cargo configuration from the root up, then that of the home of Cargo, relative to the directory above its
@@ -202,7 +205,7 @@ impl Query for CargoTarget {
     type Value = PathBuf;
 
     async fn compute(cx: &mut Cx<'_>, (root, start): &(PathBuf, PathBuf)) -> Result<PathBuf, Failure> {
-        for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
+        for name in super::import::table::TARGET_DIR {
             if let Some(value) = (*cx.get::<EnvOs>(&name.to_owned()).await?)
                 .as_ref()
                 .filter(|value| !value.is_empty())
@@ -213,7 +216,7 @@ impl Query for CargoTarget {
         let home = (*cx.get::<Home>(&("CARGO_HOME".to_owned(), ".cargo".to_owned())).await?).clone();
         let dirs = root.ancestors().map(|dir| dir.join(".cargo"));
         for dir in dirs.chain(home) {
-            for name in ["config.toml", "config"] {
+            for name in CARGO_CONFIG {
                 let Some(bytes) = cx.read(&dir.join(name)).await? else {
                     continue;
                 };
@@ -224,7 +227,6 @@ impl Query for CargoTarget {
                 if let Some(set) = set {
                     return Ok(dir.parent().unwrap_or(&dir).join(set));
                 }
-                // Cargo reads `config` only where `config.toml` is absent.
                 break;
             }
         }

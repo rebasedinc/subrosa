@@ -6198,7 +6198,13 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
     let two = scratch.write("path-two", &files);
     scratch.plan(&two);
     let (build, mut processes) = scratch.run(&two, Mode::Build);
-    assert!(reasons(&build).contains(&("here", events::Why::Variable("CARGO_MANIFEST_DIR".to_owned()))));
+    let why = reasons(&build);
+    for name in ["here", "build-script-build"] {
+        assert!(
+            why.contains(&(name, events::Why::Variable("CARGO_MANIFEST_DIR".to_owned()))),
+            "{why:?}"
+        );
+    }
     let copy = build.outcome.unwrap();
     processes.sort();
     let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);

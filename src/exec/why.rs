@@ -36,15 +36,14 @@ impl Exec<'_> {
     ) -> Why {
         let found = (self.before.get(&self.identity(index))).or_else(|| self.places.get(&self.place(index)));
         let Some(&(before, observed)) = found else {
-            // The shared store can know the inputs of a compile before this checkout has a result.
-            // A path read through env! makes that path part of the key in each checkout.
-            if !self.lowering.unit(index).1
-                && let Some(now) = checked.first().filter(|now| !now.env.is_empty())
+            // A script that gets a checkout path has a local key (bound_key). A compile must read the path.
+            let script = self.lowering.unit(index).1;
+            if let Some(now) = checked.first().filter(|now| script || !now.env.is_empty())
                 && let Some((name, _)) = self
                     .unkeyed_env(index)
                     .paths
                     .into_iter()
-                    .find(|(path, _)| now.env.iter().any(|(name, value)| name == path && value.is_some()))
+                    .find(|(path, _)| script || now.env.iter().any(|(name, value)| name == path && value.is_some()))
             {
                 return Why::Variable(name);
             }

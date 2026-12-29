@@ -12,6 +12,8 @@ A test that embeds this path with `env!` needs a new compile for each checkout.
 Read it at run time if the runner supplies it and the test needs the current checkout.
 
 For scripts, query `build-script-build`. A reused compile can coexist with `end=ran` and `reason=impure` for execution.
+When a script receives a checkout path, each checkout needs its own result.
+After another checkout records the inputs, `reason="variable"` can name that path variable even if the script never reads it.
 On macOS, `input` can identify missing process records, the protected program and its interpreter. Preserve the reason.
 
 The newest event log can predate the command or belong to another terminal.

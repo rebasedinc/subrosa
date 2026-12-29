@@ -590,10 +590,8 @@ impl Facts {
                 opened.collect::<Vec<_>>()
             };
             for (names, dir) in runtime.blocking(0, read).await {
-                let bytes = (self.collected().chain(self.api.values().map(|api| &**api)))
-                    .map(Collected::private)
-                    .sum::<usize>();
-                if self.charge.resize(bytes + names.private()).is_ok() {
+                let bytes = names.private();
+                if bytes == 0 || self.charge.grow(bytes).is_ok() {
                     self.api.insert(dir, names);
                 }
             }

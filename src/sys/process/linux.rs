@@ -758,18 +758,7 @@ impl TrialGroup {
     /// Each device contributes its own charge for this group and its descendants.
     pub(super) fn io_bytes(&self) -> Option<[u64; 2]> {
         let text = fs::read_to_string(self.path.join("io.stat")).ok()?;
-        text.lines().try_fold([0u64; 2], |[read, written], line| {
-            let field = |name: &str| {
-                line.split_ascii_whitespace()
-                    .find_map(|word| word.strip_prefix(name))?
-                    .parse::<u64>()
-                    .ok()
-            };
-            Some([
-                read.checked_add(field("rbytes=")?)?,
-                written.checked_add(field("wbytes=")?)?,
-            ])
-        })
+        crate::format::io_stat::read(&text)
     }
 
     pub(super) fn read(&self) -> (Option<std::time::Duration>, Memory) {

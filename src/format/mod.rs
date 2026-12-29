@@ -23,6 +23,7 @@ pub mod events;
 pub mod gitignore;
 pub mod gzip;
 pub mod index;
+pub mod io_stat;
 pub mod json;
 pub mod lock;
 pub mod log;

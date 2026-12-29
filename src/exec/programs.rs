@@ -19,7 +19,6 @@ use std::{
     os::{
         fd::AsFd,
         unix::{
-            ffi::{OsStrExt as _, OsStringExt as _},
             fs::{MetadataExt as _, OpenOptionsExt as _},
             process::{CommandExt as _, ExitStatusExt as _},
         },
@@ -32,7 +31,10 @@ use std::{
 use super::trace::{self, Trace, Tracer};
 use crate::{
     digest::B3,
-    format::state::{Decoder, Persist, Writer},
+    format::{
+        native,
+        state::{Decoder, Persist, Writer},
+    },
     store::{Look, Observed, Purity},
     sys::{fs::changes_from, tracer::PRELOAD},
 };
@@ -80,13 +82,13 @@ pub(super) fn settings(c: bool, [own, kept, new]: [&Path; 3], (apart, outside): 
 pub(super) fn notes(store: &Path, package: &Path, env: &[(OsString, OsString)]) -> PathBuf {
     const DECIDE: [&str; 5] = ["DEBUG", "HOST", "OPT_LEVEL", "PROFILE", "TARGET"];
     let decides =
-        |name: &OsStr| name.as_bytes().starts_with(b"CARGO_FEATURE_") || DECIDE.iter().any(|one| name == *one);
+        |name: &OsStr| name.as_encoded_bytes().starts_with(b"CARGO_FEATURE_") || DECIDE.iter().any(|one| name == *one);
     let mut env: Vec<_> = env.iter().filter(|(name, _)| decides(name)).collect();
     env.sort();
-    let mut text = package.as_os_str().as_bytes().to_vec();
+    let mut text = native::bytes(package.as_os_str()).into_owned();
     for part in env.into_iter().flat_map(|(name, value)| [name, value]) {
         text.push(0);
-        text.extend_from_slice(part.as_bytes());
+        text.extend_from_slice(&native::bytes(part));
     }
     store.join(crate::store::PROGRAMS).join(B3::of(&text).hex().digits(32))
 }
@@ -293,22 +295,25 @@ impl Compile<'_> {
         let mut saved = Saved::decode(&mut Decoder::new(note))?;
         let last = std::mem::replace(&mut saved.names, self.names.clone());
         let [old, new] = [&last, &self.names].map(|names| names.each_ref().map(String::as_str));
-        let place_of = |names, name: &OsStr| OsString::from_vec(exchanged(name.as_bytes(), TOKENS, names).into_owned());
+        let place_of = |names, name: &OsStr| {
+            native::name(&exchanged(&native::bytes(name), TOKENS, names)).map(Cow::into_owned)
+        };
         let held = (saved.observed.env.iter()).all(|(name, value)| self.variable(name) == *value)
-            && (saved.observed.paths.iter())
-                .all(|(name, look, value)| self.state(&place_of(new, name), *look, i64::MAX) == Some(*value));
+            && saved.observed.paths.iter().all(|(name, look, value)| {
+                place_of(new, name).is_some_and(|path| self.state(&path, *look, i64::MAX) == Some(*value))
+            });
         if !held {
             return None;
         }
         let mut outputs = Vec::with_capacity(saved.outputs.len());
         for (name, file) in &mut saved.outputs {
-            let path = self.top.join(place_of(new, name));
+            let path = self.top.join(place_of(new, name)?);
             let Some((mode, digest)) = file else {
                 outputs.push((path, None));
                 continue;
             };
             // A file of the last run that is damaged or gone gives no result.
-            let bytes = fs::read(store.join(old[0]).join(place_of(old, name))).ok()?;
+            let bytes = fs::read(store.join(old[0]).join(place_of(old, name)?)).ok()?;
             let bytes = Some(bytes).filter(|bytes| B3::of(bytes) == *digest)?;
             let given = exchanged(&bytes, old, new).into_owned();
             // Each place of an object is a count of bytes, so a name of another length would move the rest.
@@ -414,8 +419,10 @@ impl Compile<'_> {
         if trace.drifted(&paths).is_some() {
             return None;
         }
-        let token = |name: &OsStr| OsString::from_vec(self.taken(name.as_bytes()).into_owned());
-        paths.iter_mut().for_each(|(name, ..)| *name = token(name));
+        let token = |name: &OsStr| native::name(&self.taken(&native::bytes(name))).map(Cow::into_owned);
+        for (name, ..) in &mut paths {
+            *name = token(name)?;
+        }
         let names: BTreeSet<&str> = trace.variables.iter().map(String::as_str).collect();
         if names.contains("") || names.contains(trace::TABLE) {
             return None;
@@ -428,10 +435,10 @@ impl Compile<'_> {
         for name in &trace.written {
             let path = self.top.join(name);
             match fs::symlink_metadata(&path) {
-                Ok(file) if path.starts_with(&self.top) && file.is_dir() => outputs.push((token(name), None)),
+                Ok(file) if path.starts_with(&self.top) && file.is_dir() => outputs.push((token(name)?, None)),
                 Ok(file) if path.starts_with(&self.top) && file.is_file() => {
                     let bytes = fs::read(&path).ok().filter(|bytes| plain(bytes))?;
-                    outputs.push((token(name), Some((file.mode() & 0o777, B3::of(&bytes)))));
+                    outputs.push((token(name)?, Some((file.mode() & 0o777, B3::of(&bytes)))));
                 }
                 // The compiler took its own temporary file away.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -452,12 +459,7 @@ impl Compile<'_> {
     fn state(&self, name: &OsStr, look: Look, before: i64) -> Option<Option<B3>> {
         let path = self.top.join(name);
         let own = !Path::new(name).is_absolute();
-        let changed = |file: &fs::Metadata| {
-            file.ctime()
-                .saturating_mul(1_000_000_000)
-                .saturating_add(file.ctime_nsec())
-        };
-        let found = |path: &Path| match fs::metadata(path) {
+        let found = |path: &Path| match crate::sys::fs::metadata(path) {
             Ok(file) => Some(Some(file)),
             Err(error) if crate::engine::inputs::nameless(&error) => Some(None),
             Err(_) => None,
@@ -466,7 +468,7 @@ impl Compile<'_> {
             // A script can write a file in the tick of the clock in which the compiler starts, which then reads it.
             Look::Content if own => {
                 let bytes = fs::read(&path).ok()?;
-                (changed(&found(&path)??) <= before).then(|| Some(B3::of(&self.taken(&bytes))))
+                (found(&path)??.changed() <= before).then(|| Some(B3::of(&self.taken(&bytes))))
             }
             Look::Content | Look::Entries if !own => {
                 // The trace of the script takes the bytes of a file, or the names of a directory, only from these calls.
@@ -476,13 +478,13 @@ impl Compile<'_> {
                 }
                 let file = found(&path)??;
                 let identity = [
-                    file.ino().to_le_bytes(),
-                    file.size().to_le_bytes(),
-                    changed(&file).to_le_bytes(),
+                    file.tuple.1.to_le_bytes(),
+                    file.tuple.2.to_le_bytes(),
+                    file.changed().to_le_bytes(),
                 ];
-                (changed(&file) < before).then(|| Some(B3::of(&identity.concat())))
+                (file.changed() < before).then(|| Some(B3::of(&identity.concat())))
             }
-            Look::Kind => Some(found(&path)?.map(|file| B3::of(&[u8::from(file.is_dir())]))),
+            Look::Kind => Some(found(&path)?.map(|file| B3::of(&[u8::from(file.kind == crate::sys::fs::EntryKind::Dir)]))),
             Look::Search => {
                 let (_, dirs) = env::vars_os().find(|(name, _)| name == "PATH")?;
                 let place = env::split_paths(&dirs)

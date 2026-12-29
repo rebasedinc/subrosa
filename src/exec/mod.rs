@@ -22,7 +22,6 @@ pub use link::linker_entry as mac_link;
 #[cfg(any(target_os = "macos", windows))]
 pub use link::linker_entry;
 mod materialize;
-#[cfg(unix)]
 pub mod programs;
 mod retained;
 pub(crate) mod reuse;

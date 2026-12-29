@@ -1,7 +1,7 @@
-//! The saved results of compilers that a build script starts on Linux and macOS.
+//! The saved results of compilers that a build script starts.
 //!
 //! A script starts with an empty output directory, so one edit would run each of its compilers again. The tracer starts
-//! subrosa in the place of each one (`compiles` in `tracer/src/unix.rs`). This process looks for the result of the same
+//! subrosa in the place of each one. This process looks for the result of the same
 //! command in the last run of the script, and checks each input of it. When each one is as it was, it takes the outputs
 //! from the output directory of that run, says what the compiler said, and ends. Else it runs the compiler under a trace
 //! of its own, which holds each input. In both cases it notes the result for the next run (`keep`).
@@ -16,16 +16,20 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Write as _},
-    os::{
-        fd::AsFd,
-        unix::{
-            fs::{MetadataExt as _, OpenOptionsExt as _},
-            process::{CommandExt as _, ExitStatusExt as _},
-        },
-    },
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use crate::sys::tracer::PRELOAD;
+#[cfg(unix)]
+use std::os::{
+    fd::AsFd,
+    unix::{
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+        process::{CommandExt as _, ExitStatusExt as _},
+    },
 };
 
 use super::trace::{self, Trace, Tracer};
@@ -36,7 +40,7 @@ use crate::{
         state::{Decoder, Persist, Writer},
     },
     store::{Look, Observed, Purity},
-    sys::{fs::changes_from, tracer::PRELOAD},
+    sys::fs::changes_from,
 };
 
 /// The first argument of subrosa in the place of a compiler. The settings ([`settings`]), the library of the tracer, the
@@ -65,6 +69,12 @@ const UNSEEN: &[&str] = &[
     #[cfg(target_os = "macos")]
     "DYLD_FALLBACK_LIBRARY_PATH",
     "PATH",
+    #[cfg(windows)]
+    "INCLUDE",
+    #[cfg(windows)]
+    "EXTERNAL_INCLUDE",
+    #[cfg(windows)]
+    "VSLANG",
 ];
 
 /// The settings of the tracer for the script with the output directory `own`: `c` when a C compiler counts too, that
@@ -129,14 +139,22 @@ pub(super) fn restart(new: &Path, store: &Path, out: &Path) {
 }
 
 /// Ends as the compiler that `args` name when the tracer started subrosa in its place.
-pub fn serve(args: &[OsString]) -> Option<ExitCode> {
-    let [role, settings, library, link, program, name, rest @ ..] = args else {
+pub fn serve(args: &[OsString], #[cfg(windows)] observer: Option<[OsString; 4]>) -> Option<ExitCode> {
+    #[cfg(unix)]
+    let [role, settings, library, link, program, words @ ..] = args else {
         return None;
     };
+    #[cfg(windows)]
+    let [role, program, words @ ..] = args else {
+        return None;
+    };
+    let (_, rest) = words.split_first()?;
     let command = || match role.to_str()? {
         ROLE => {
             let mut command = Command::new(program);
-            command.arg0(name).args(rest);
+            #[cfg(unix)]
+            command.arg0(&words[0]);
+            command.args(rest);
             Some(command)
         }
         #[cfg(target_os = "macos")]
@@ -146,6 +164,8 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
     let mut selected = command()?;
     let tool = selected.get_program().to_owned();
     let compile = (|| {
+        #[cfg(windows)]
+        let [settings, library, link, token] = observer.as_ref()?;
         let (settings, outside) = settings.to_str()?.split_once("\n\n")?;
         let mut settings = settings.lines().skip(1);
         let [own, kept, new] = [settings.next()?, settings.next()?, settings.next()?].map(Path::new);
@@ -167,7 +187,9 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
             library: Path::new(library),
             link,
             program: Path::new(&tool),
-            words: &args[5..],
+            words,
+            #[cfg(windows)]
+            token,
         })
     })();
     if let Some(compile) = compile
@@ -212,6 +234,8 @@ struct Compile<'a> {
     outside: &'a str,
     library: &'a Path,
     link: &'a OsStr,
+    #[cfg(windows)]
+    token: &'a OsStr,
     program: &'a Path,
     /// The name and the arguments of the program.
     words: &'a [OsString],
@@ -234,6 +258,22 @@ impl Compile<'_> {
     /// the trace shows. An argument can name the standard input, or a file of more arguments. The directory for temporary
     /// files has another name in each run.
     fn key(&self, command: &Command) -> Option<String> {
+        // MSVC can take implicit options, use a shared program database or read a precompiled header.
+        #[cfg(windows)]
+        if env::var_os("CL").is_some()
+            || env::var_os("_CL_").is_some()
+            || !self.words.iter().any(|word| matches!(word.to_str(), Some("/c" | "-c")))
+            || self.words.iter().any(|word| {
+                let Some(option) = word.to_str().and_then(|w| w.strip_prefix(['/', '-'])) else {
+                    return false;
+                };
+                ["Zi", "ZI", "Fd", "FS", "GL", "MP", "Y"]
+                    .iter()
+                    .any(|flag| option.starts_with(*flag))
+            })
+        {
+            return None;
+        }
         let (cwd, temporary) = (env::current_dir().ok()?, env::temp_dir());
         let names = [
             b"/dev/stdin",
@@ -258,7 +298,11 @@ impl Compile<'_> {
         }
         // This read of the whole environment is no event, so no variable of it becomes an input of the script.
         let mut unseen: Vec<_> = (env::vars_os())
-            .filter(|(name, _)| UNSEEN.iter().any(|unseen| name == unseen))
+            .filter(|(name, _)| {
+                UNSEEN
+                    .iter()
+                    .any(|unseen| name == unseen || cfg!(windows) && name.eq_ignore_ascii_case(OsStr::new(unseen)))
+            })
             .collect();
         unseen.sort();
         // The Mac launcher selects the SDK and can add header and library search paths.
@@ -295,9 +339,8 @@ impl Compile<'_> {
         let mut saved = Saved::decode(&mut Decoder::new(note))?;
         let last = std::mem::replace(&mut saved.names, self.names.clone());
         let [old, new] = [&last, &self.names].map(|names| names.each_ref().map(String::as_str));
-        let place_of = |names, name: &OsStr| {
-            native::name(&exchanged(&native::bytes(name), TOKENS, names)).map(Cow::into_owned)
-        };
+        let place_of =
+            |names, name: &OsStr| native::name(&exchanged(&native::bytes(name), TOKENS, names)).map(Cow::into_owned);
         let held = (saved.observed.env.iter()).all(|(name, value)| self.variable(name) == *value)
             && saved.observed.paths.iter().all(|(name, look, value)| {
                 place_of(new, name).is_some_and(|path| self.state(&path, *look, i64::MAX) == Some(*value))
@@ -343,61 +386,98 @@ impl Compile<'_> {
     /// Runs `command` under a trace of its own, and saves its result for `key`.
     fn run(&self, mut command: Command, key: &str) -> io::Result<ExitCode> {
         let mut prefix = self.link.to_owned();
+        #[cfg(windows)]
+        prefix.push(self.token);
         prefix.push("-");
         let at = |name: &str| {
             let mut path = prefix.clone();
             path.push(name);
             PathBuf::from(path)
         };
-        let prefix = PathBuf::from(prefix.clone());
-        let tracer = Tracer::nested(self.library, self.outside, &prefix);
+        #[cfg(unix)]
+        let prefix = Path::new(&prefix);
+        #[cfg(windows)]
+        let prefix = Path::new(self.link);
+        let tracer = Tracer::nested(self.library, self.outside, prefix);
         // The driver of a compiler leaves its own files there. No argument names the directory ([`Compile::key`]).
         let temporary = env::temp_dir();
-        let observation = tracer.observation(&prefix, (None, Some(&temporary), None), None);
-        let preload = crate::sys::process::prepare(&observation, env::var_os(PRELOAD).as_deref())?
-            .ok_or_else(|| io::Error::other("the loader cannot name the tracer"))?;
+        #[cfg(unix)]
+        {
+            let observation = tracer.observation(prefix, (None, Some(&temporary), None), None);
+            let preload = crate::sys::process::prepare(&observation, env::var_os(PRELOAD).as_deref())?
+                .ok_or_else(|| io::Error::other("the loader cannot name the tracer"))?;
+            command.env(PRELOAD, preload);
+        }
         // A file keeps what the compiler says, and no process that it leaves behind can hold this one open.
         let files = [at("out"), at("err")];
         let out = File::create_new(&files[0])?;
-        let same = |one: &fs::Metadata, other: &fs::Metadata| (one.dev(), one.ino()) == (other.dev(), other.ino());
-        let [one, other] = [
-            io::stdout().as_fd().try_clone_to_owned()?,
-            io::stderr().as_fd().try_clone_to_owned()?,
-        ]
-        .map(|stream| File::from(stream).metadata());
+        #[cfg(unix)]
+        let same = {
+            let [one, other] = [
+                io::stdout().as_fd().try_clone_to_owned()?,
+                io::stderr().as_fd().try_clone_to_owned()?,
+            ]
+            .map(|stream| File::from(stream).metadata());
+            let (one, other) = (one?, other?);
+            (one.dev(), one.ino()) == (other.dev(), other.ino())
+        };
+        #[cfg(windows)]
+        let same = {
+            use std::os::windows::io::AsRawHandle;
+            io::stdout().as_raw_handle() == io::stderr().as_raw_handle()
+        };
         // One pipe can take both, and then holds their order.
-        let error = match same(&one?, &other?) {
+        let error = match same {
             true => out.try_clone()?,
             false => File::create_new(&files[1])?,
         };
-        command.env(PRELOAD, preload).stdout(out).stderr(error);
+        command.stdout(out).stderr(error);
         let (started, time) = (changes_from(), Instant::now());
-        let status = command.status()?;
+        #[cfg(windows)]
+        crate::sys::rt::pass_interrupts();
+        let mut child = command.spawn()?;
+        let status = match child.wait() {
+            Ok(status) => status,
+            // A second start after a failed wait could repeat effects.
+            Err(error) => {
+                writeln!(io::stderr(), "cannot wait for the compiler: {error}").unwrap_or_default();
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         let time = time.elapsed();
         let said = files.map(|file| fs::read(file).unwrap_or_default());
         say(&said);
         // The trace of the script takes each event here, also of a run with no saved result.
         let skip = (None, Some(temporary.as_path()), None);
+        #[cfg(unix)]
+        let token = b"0";
+        #[cfg(windows)]
+        let token = self.token.as_encoded_bytes();
         let trace = trace::read(
             &tracer,
-            &prefix,
+            prefix,
             (&self.top, None),
             &[],
             skip,
-            (started, trace::Scope::Program),
+            (started, trace::Scope::Program(token)),
         );
         // The trace of the script now holds each input of the run, so it needs no check that is for the note alone.
+        #[cfg(unix)]
         // SAFETY: this process has one thread.
         #[expect(unsafe_code, reason = "the entry point of the tracer")]
         unsafe {
             crate::sys::tracer::Leave::find().leave(None);
         }
         if status.success()
+            && (!cfg!(windows) || trace.process == Some(child.id()))
             && time >= LEAST
             && let Some(saved) = self.result(&trace, started, said)
         {
             self.note(key, &saved);
         }
+        #[cfg(windows)]
+        std::process::exit(status.code().unwrap_or(1));
+        #[cfg(unix)]
         Ok(ExitCode::from(status.code().map_or_else(
             || u8::try_from(128 + status.signal().unwrap_or(0)).unwrap_or(1),
             |code| u8::try_from(code).unwrap_or(1),
@@ -438,12 +518,19 @@ impl Compile<'_> {
                 Ok(file) if path.starts_with(&self.top) && file.is_dir() => outputs.push((token(name)?, None)),
                 Ok(file) if path.starts_with(&self.top) && file.is_file() => {
                     let bytes = fs::read(&path).ok().filter(|bytes| plain(bytes))?;
-                    outputs.push((token(name)?, Some((file.mode() & 0o777, B3::of(&bytes)))));
+                    let mode = crate::sys::fs::Metadata::of(&file).stat().2 & 0o777;
+                    outputs.push((token(name)?, Some((mode, B3::of(&bytes)))));
                 }
                 // The compiler took its own temporary file away.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 _ => return None,
             }
+        }
+        // An unobserved write, a shared database or a second output cannot supply a private object.
+        #[cfg(windows)]
+        if !matches!(outputs.as_slice(), [(name, Some(_))] if Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("obj")))
+        {
+            return None;
         }
         outputs.sort_by(|(one, _), (other, _)| one.cmp(other));
         Some(Saved {
@@ -477,6 +564,10 @@ impl Compile<'_> {
                     _ => drop(fs::read_dir(&path).ok()?),
                 }
                 let file = found(&path)??;
+                #[cfg(windows)]
+                if file.tuple.1 == 0 {
+                    return None;
+                }
                 let identity = [
                     file.tuple.1.to_le_bytes(),
                     file.tuple.2.to_le_bytes(),
@@ -484,7 +575,9 @@ impl Compile<'_> {
                 ];
                 (file.changed() < before).then(|| Some(B3::of(&identity.concat())))
             }
-            Look::Kind => Some(found(&path)?.map(|file| B3::of(&[u8::from(file.kind == crate::sys::fs::EntryKind::Dir)]))),
+            Look::Kind => {
+                Some(found(&path)?.map(|file| B3::of(&[u8::from(file.kind == crate::sys::fs::EntryKind::Dir)])))
+            }
             Look::Search => {
                 let (_, dirs) = env::vars_os().find(|(name, _)| name == "PATH")?;
                 let place = env::split_paths(&dirs)
@@ -583,7 +676,14 @@ fn plain(bytes: &[u8]) -> bool {
     ) {
         return find(bytes, b"__zdebug_").is_none() && find(bytes, b"__LLVM").is_none();
     }
-    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+    #[cfg(windows)]
+    {
+        crate::format::coff::sections(bytes).is_some()
+    }
+    #[cfg(unix)]
+    {
+        !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+    }
 }
 
 /// Makes the file `path` with its mode and its bytes, or a directory with none.
@@ -595,12 +695,14 @@ fn place(path: &Path, file: Option<&(u32, Vec<u8>)>) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(*mode)
-        .open(path)?
-        .write_all(bytes)
+    let mut options = File::options();
+    #[cfg(unix)]
+    options.mode(*mode);
+    #[cfg(windows)]
+    if *mode != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    options.write(true).create_new(true).open(path)?.write_all(bytes)
 }
 
 /// Says the text of a compiler. A script that closed a stream needs none of it.

@@ -885,33 +885,19 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         };
         value.ok_or_else(|| io::Error::other("the tracer settings are not UTF-8"))
     };
-    // The files that subrosa serves are optional, and so is the program of subrosa.
-    let (prefix, skip, serve) = (
-        text("SUBROSA_TRACE", true)?,
-        text("SUBROSA_TRACE_SKIP", true)?,
-        text("SUBROSA_TRACE_SERVE", false)?,
-    );
-    // The package of a run of a build script in the store is optional too, and so are the key of the entropy of a test
-    // run, the rule of a rename check, and the variables that the run of a build script lacks.
-    let (source, own) = (text("SUBROSA_TRACE_SOURCE", false)?, text("SUBROSA_TRACE_OWN", false)?);
-    let (entropy, keep, lacked, version) = (
-        text("SUBROSA_TRACE_ENTROPY", false)?,
-        text("SUBROSA_TRACE_KEEP", false)?,
-        text("SUBROSA_TRACE_LACKED", false)?,
-        text("SUBROSA_TRACE_VERSION", true)?,
-    );
     let mut settings = Vec::new();
     for field in [
-        prefix.as_bytes(),
-        skip.as_bytes(),
-        source.as_bytes(),
-        serve.as_bytes(),
+        text("SUBROSA_TRACE", true)?.as_bytes(),
+        text("SUBROSA_TRACE_SKIP", true)?.as_bytes(),
+        text("SUBROSA_TRACE_SOURCE", false)?.as_bytes(),
+        text("SUBROSA_TRACE_SERVE", false)?.as_bytes(),
         token,
-        own.as_bytes(),
-        entropy.as_bytes(),
-        keep.as_bytes(),
-        lacked.as_bytes(),
-        version.as_bytes(),
+        text("SUBROSA_TRACE_OWN", false)?.as_bytes(),
+        text("SUBROSA_TRACE_ENTROPY", false)?.as_bytes(),
+        text("SUBROSA_TRACE_KEEP", false)?.as_bytes(),
+        text("SUBROSA_TRACE_LACKED", false)?.as_bytes(),
+        text("SUBROSA_TRACE_VERSION", true)?.as_bytes(),
+        text("SUBROSA_TRACE_PROGRAMS", false)?.as_bytes(),
     ] {
         settings.extend_from_slice(field);
         settings.push(0);
@@ -923,8 +909,9 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
 /// subrosa under the token of `inject::Token` and entered no process of subrosa, so no process writes into the memory of subrosa:
 /// Defender quarantines a fresh subrosa that a traced process enters. A failure loads nothing. Then subrosa writes
 /// no record, and the run that started it keeps no result.
+/// A compiler supervisor also gets the script settings, observer library, record prefix and first child token.
 #[expect(unsafe_code, reason = "load the tracer into this process and start it")]
-pub fn trace_self() {
+pub fn trace_self() -> Option<[OsString; 4]> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
     // An ordinary program receives the settings directly through Injection. A nested sr can find
@@ -933,53 +920,44 @@ pub fn trace_self() {
         std::env::var_os(crate::format::trace::JOBSERVER_VARIABLE),
         std::env::var(PDB_ENDPOINT),
     ) else {
-        return;
+        return None;
     };
     if !endpoint.starts_with("subrosa-") || !endpoint.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return;
+        return None;
     }
     let Ok(file) = File::open(std::path::Path::new(&dir).join(endpoint)) else {
-        return;
+        return None;
     };
     let mut block = String::new();
     const LIMIT: u64 = 1 << 16;
     if !matches!(file.take(LIMIT).read_to_string(&mut block), Ok(n) if (n as u64) < LIMIT && block.ends_with('\0')) {
-        return;
+        return None;
     }
     let variable = |name: &str| {
         block
             .split('\0')
             .find_map(|entry| entry.strip_prefix(name)?.strip_prefix('=').map(OsString::from))
     };
-    let Some(library) = variable(crate::sys::tracer::PRELOAD) else {
-        return;
-    };
+    let library = variable(crate::sys::tracer::PRELOAD)?;
     // A project can set both variables. Only load the observer built into this executable.
     let observer = include_bytes!(concat!(env!("OUT_DIR"), "/tracer"));
     let Ok(held) = File::options().read(true).share_mode(FILE_SHARE_READ).open(&library) else {
-        return;
+        return None;
     };
     let mut bytes = Vec::new();
     if (&held).take(observer.len() as u64 + 1).read_to_end(&mut bytes).is_err() || bytes != observer {
-        return;
+        return None;
     }
     // SAFETY: the pseudo handle names this process.
-    let Some(token) = inject::Token::of(unsafe { GetCurrentProcess() }) else {
-        return;
-    };
-    let Ok(mut settings) = settings(variable, token.as_bytes()) else {
-        return;
-    };
+    let token = inject::Token::of(unsafe { GetCurrentProcess() })?;
+    let mut settings = settings(variable, token.as_bytes()).ok()?;
     let path: Vec<u16> = library.encode_wide().chain([0]).collect();
     // SAFETY: the path ends with NUL. The tracer's DllMain only keeps its module handle.
     let module = unsafe { LoadLibraryW(path.as_ptr()) };
     // SAFETY: the module is live, and the name ends with NUL.
-    let Some(start) = (!module.is_null())
+    let start = (!module.is_null())
         .then(|| unsafe { GetProcAddress(module, c"sr_trace".as_ptr().cast()) })
-        .flatten()
-    else {
-        return;
-    };
+        .flatten()?;
     // SAFETY: the tracer exports `sr_trace` with this ABI (tracer/src/windows.rs).
     let start = unsafe {
         std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(*mut c_void) -> u32>(
@@ -987,7 +965,16 @@ pub fn trace_self() {
         )
     };
     // SAFETY: the settings hold the terminated fields that `sr_trace` reads, and stay live through the call.
-    unsafe { start(settings.as_mut_ptr().cast()) };
+    if unsafe { start(settings.as_mut_ptr().cast()) } != 1 {
+        return None;
+    }
+    // The first child of the compiler supervisor has sequence number zero. Check its PID before reuse.
+    Some([
+        variable("SUBROSA_TRACE_PROGRAMS")?,
+        library,
+        variable("SUBROSA_TRACE")?,
+        format!("{}.0", std::str::from_utf8(token.as_bytes()).ok()?).into(),
+    ])
 }
 
 /// A wait of the Windows thread pool for one handle. Its callback wakes the task at once, and no thread of subrosa waits.

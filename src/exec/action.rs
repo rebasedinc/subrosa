@@ -446,7 +446,6 @@ pub(super) struct Miss {
     /// The prefix of the records of the trace of its run.
     pub(super) trace: Option<PathBuf>,
     /// The notes of the compilers of this run of a build script, and their place when it ends well (`programs.rs`).
-    #[cfg(unix)]
     pub(super) programs: Option<[PathBuf; 2]>,
     /// The write rule of the run of a build script of a dependency: what it may write, and what the rule keeps
     /// ([`refused`]).
@@ -1482,7 +1481,6 @@ impl Exec<'_> {
                 slot: None,
                 relative_out: None,
                 trace: None,
-                #[cfg(unix)]
                 programs: None,
                 rule: Default::default(),
                 #[cfg(windows)]
@@ -3127,7 +3125,6 @@ impl Exec<'_> {
             }
             // A C file of a package of the store never changes, and it compiles in the time that its note costs. A draft
             // keeps no result, and a second run proves the first one.
-            #[cfg(unix)]
             if let Some((_, own)) = &made {
                 // An empty setting still identifies a script. Its linked tools cannot request session variables.
                 let mut programs = OsString::new();

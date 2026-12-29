@@ -198,7 +198,6 @@ impl Exec<'_> {
         let read = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
         let env = (self.variables(cx, (index, miss), &declared, trace.as_ref(), read)).await?;
         let Some(env) = env else {
-            #[cfg(unix)]
             self.restart_programs(cx, index, miss).await;
             return Ok(None);
         };
@@ -237,7 +236,6 @@ impl Exec<'_> {
         let seen = (self.observe_run(cx, index, miss, (&said, named, env), trace)).await?;
         said.found.private = self.kept_copy(cx, index, miss, wrote).await?;
         // Only the notes of the final run leave this operation.
-        #[cfg(unix)]
         if let Some([new, kept]) = miss.programs.take() {
             let keep = move || super::programs::keep(&new, &kept);
             cx.runtime().blocking(0, keep).await;
@@ -246,7 +244,6 @@ impl Exec<'_> {
     }
 
     /// Keeps compiler outputs for a script that starts again with another variable.
-    #[cfg(unix)]
     async fn restart_programs(&self, cx: &mut Cx<'_>, index: usize, miss: &Miss) {
         let Some([new, _]) = &miss.programs else { return };
         let new = new.clone();
@@ -298,7 +295,6 @@ impl Exec<'_> {
             .unwrap_or_default();
         let asked = (declared.iter().map(|name| (name, false))).chain(missing.iter().map(|(name, late)| (name, *late)));
         if self.lacks(cx, index, asked) {
-            #[cfg(unix)]
             self.restart_programs(cx, index, miss).await;
             return Ok(None);
         }

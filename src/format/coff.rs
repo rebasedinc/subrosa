@@ -59,7 +59,7 @@ pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
 
 /// The place of each debug section of the x64 object `bytes`, with the place of its checksum, which holds. `None` for
 /// other bytes.
-pub(super) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+pub(crate) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
     let big = bytes.starts_with(b"\0\0\xff\xff");
     let (header, sections, symbols, count, width) = if big {
         if word(bytes, 4)? < 2

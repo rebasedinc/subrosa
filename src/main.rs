@@ -12,7 +12,7 @@ fn main() -> ExitCode {
         return exit;
     }
     #[cfg(windows)]
-    subrosa::sys::process::trace_self();
+    let programs = subrosa::sys::process::trace_self();
     #[cfg(windows)]
     subrosa::sys::tracer::own();
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -35,8 +35,11 @@ fn main() -> ExitCode {
     if let Some(exit) = subrosa::sys::process::supervise::enter(&args) {
         return exit;
     }
-    #[cfg(unix)]
-    if let Some(exit) = subrosa::exec::programs::serve(&args) {
+    if let Some(exit) = subrosa::exec::programs::serve(
+        &args,
+        #[cfg(windows)]
+        programs,
+    ) {
         return exit;
     }
     if let Some(code) = subrosa::view::cargo::serve(&args) {

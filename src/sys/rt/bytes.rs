@@ -66,7 +66,6 @@ impl Budget {
         Ok(())
     }
     /// The budget of a process that only reads the records of one run.
-    #[cfg(unix)]
     pub(crate) fn records() -> Self {
         const BYTES: usize = 256 << 20;
         Self::class(&Account::new(BYTES, 0), BYTES, "trace", false)

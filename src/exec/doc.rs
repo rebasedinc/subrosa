@@ -1733,7 +1733,6 @@ impl Exec<'_> {
             slot: None,
             relative_out: None,
             trace: None,
-            #[cfg(unix)]
             programs: None,
             rule: Default::default(),
             #[cfg(windows)]

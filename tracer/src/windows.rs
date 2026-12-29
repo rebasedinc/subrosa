@@ -370,6 +370,8 @@ struct State {
     /// The variables of the shell and of the root `[env]` that the run of a build script lacks, each with a line break, or
     /// nothing.
     lacked: Text<PATH>,
+    /// The optional compiler result settings of a build script.
+    programs: Text<PATH>,
     document: Option<Identity>,
     reader: Option<super::metadata::DraftReader>,
     token: Text<TOKEN>,
@@ -396,6 +398,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     serve: Text::new(),
     keep: Text::new(),
     lacked: Text::new(),
+    programs: Text::new(),
     document: None,
     reader: None,
     token: Text::new(),
@@ -3321,9 +3324,22 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
         let len = state().library.iter().position(|&unit| unit == 0).unwrap_or(PATH - 1);
         let mut version = Text::<21>::new();
         version.number(record::VERSION.load(Relaxed));
+        // The compiler must report reads and writes in the store. Its parent excludes the store.
+        let programs = &state().programs;
+        let mut skip = state().skip.event();
+        if record::OWN.load(Relaxed)
+            && program
+                .as_bytes()
+                .rsplit(|&b| b == b'/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"cl.exe"))
+            && let Some(at) = programs.as_bytes().windows(2).position(|pair| pair == b"\n\n")
+        {
+            skip = &programs.event()[at + 2..];
+        }
         let settings = [
             state().prefix.event(),
-            state().skip.event(),
+            skip,
             state().source.event(),
             state().serve.event(),
             token.event(),
@@ -3332,6 +3348,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
             state().keep.event(),
             state().lacked.event(),
             version.event(),
+            programs.event(),
         ];
         let injected = Injection::new(
             process.process,
@@ -3362,6 +3379,45 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
     }
 }
 
+/// Send a direct MSVC object compile to the running Subrosa executable. Keep the original command line intact.
+/// A missing application path, a long command or an unrecognized invocation keeps the ordinary launch.
+fn compile(app: &[u16], line: &[u16], command: &[u8]) -> Option<(Heap<u16>, Heap<u16>)> {
+    if record::OWN.load(Relaxed) || state().programs.as_bytes().is_empty() || state().own.as_bytes().is_empty() {
+        return None;
+    }
+    let mut program = Text::new();
+    if !path(&mut program, app) || program.as_bytes().get(1..3) != Some(b":/") {
+        return None;
+    }
+    let name = program.as_bytes().rsplit(|&b| b == b'/').next()?;
+    let words = || command.split(u8::is_ascii_whitespace);
+    if !name.eq_ignore_ascii_case(b"cl.exe") || !words().any(|word| matches!(word, b"/c" | b"-c")) {
+        return None;
+    }
+    let sr = core::str::from_utf8(state().own.as_bytes()).ok()?;
+    let mut image = Heap::new(sr.len() + 1)?;
+    for (slot, unit) in image.iter_mut().zip(sr.encode_utf16()) {
+        *slot = if unit == u16::from(b'/') {
+            u16::from(b'\\')
+        } else {
+            unit
+        };
+    }
+    let head = "sr --sr-program \""
+        .encode_utf16()
+        .chain(app.iter().copied())
+        .chain("\" ".encode_utf16());
+    let len = head.clone().count().checked_add(line.len() + 1)?;
+    if len > COMMAND {
+        return None;
+    }
+    let mut args = Heap::new(len)?;
+    for (slot, unit) in args.iter_mut().zip(head.chain(line.iter().copied())) {
+        *slot = unit;
+    }
+    Some((image, args))
+}
+
 unsafe extern "system" fn create_process_w(
     app: *const u16,
     command: *mut u16,
@@ -3376,12 +3432,18 @@ unsafe extern "system" fn create_process_w(
 ) -> i32 {
     let starting = Starting::of(flags);
     // SAFETY: the original ABI requires the command line through the call. Copy it before CreateProcess can change it.
-    let saved = starting
-        .as_ref()
-        .and_then(|_| unsafe { wide(command, COMMAND) })
-        .and_then(command_text);
+    let line = starting.as_ref().and_then(|_| unsafe { wide(command, COMMAND) });
+    let saved = line.and_then(command_text);
+    let mut route = saved.as_deref().and_then(|text| {
+        // SAFETY: CreateProcessW requires a terminated application name when it supplies one.
+        compile(unsafe { wide(app, PATH) }?, line?, text)
+    });
+    let (app, command) = match &mut route {
+        Some((image, args)) => (image.as_ptr(), args.as_mut_ptr()),
+        None => (app, command),
+    };
     let suspended = if starting.is_some() { flags | 4 } else { flags };
-    // SAFETY: preserve each argument except the temporary suspension, which `created` restores.
+    // SAFETY: the selected buffers stay live through the call. The remaining arguments retain their original ABI.
     let result = unsafe {
         CreateProcessW(
             app,
@@ -4926,7 +4988,7 @@ unsafe fn initialize(
     let init = || -> Option<()> {
         let mut source = settings.cast_const().cast::<u8>();
         // SAFETY: the injector supplies these terminated UTF-8 fields and keeps them live through this call.
-        let (prefix, skip, package, serve, token, own, entropy, keep, lacked, version) = unsafe {
+        let (prefix, skip, package, serve, token, own, entropy, keep, lacked, version, programs) = unsafe {
             (
                 field(&mut source)?,
                 field(&mut source)?,
@@ -4938,6 +5000,7 @@ unsafe fn initialize(
                 field(&mut source)?,
                 field(&mut source)?,
                 field::<21>(&mut source)?,
+                field(&mut source)?,
             )
         };
         if !record::versioned(version.as_bytes()) {
@@ -4952,6 +5015,7 @@ unsafe fn initialize(
         state.serve = serve;
         state.keep = keep;
         state.lacked = lacked;
+        state.programs = programs;
         state.document = document;
         state.reader = reader;
         if state.reader.is_some() {

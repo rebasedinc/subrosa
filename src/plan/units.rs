@@ -4065,9 +4065,10 @@ impl Walk {
                 None => linked.push((name, package, dep)),
             }
             // An entry of `[deps]` and one of `[test-deps]` can name one library: the crate links it once.
-            if let Some(&input) = self.library(package, own, target, state, slot)
-                && !inputs.contains(&(Edge::Link(name), input))
-            {
+            let Some(&input) = self.library(package, own, target, state, slot) else {
+                continue;
+            };
+            if !inputs.contains(&(Edge::Link(name), input)) {
                 inputs.push((Edge::Link(name), input));
             }
         }

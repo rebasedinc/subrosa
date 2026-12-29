@@ -1139,7 +1139,16 @@ pub(crate) const BUILD_FACTS: &str = "RUST_BUILD_FACTS";
 /// Host variables supplied to build tools, as Cargo supplies each one. A native program can enumerate their names and
 /// values. The home of the user is one: a tool such as a builder of a guest toolchain finds its files there.
 #[cfg(unix)]
-const HOST: &[&str] = &["HOME", "PATH", "TMPDIR"];
+const HOST: &[&str] = &[
+    "HOME",
+    "PATH",
+    "TMPDIR",
+    // dyld must find linked libraries before a build script can ask for a variable.
+    #[cfg(target_os = "macos")]
+    "DYLD_LIBRARY_PATH",
+    #[cfg(target_os = "macos")]
+    "DYLD_FALLBACK_LIBRARY_PATH",
+];
 
 #[cfg(windows)]
 const HOST: &[&str] = &[

@@ -2327,11 +2327,11 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
     );
     // A sweep can remove a source while the editor still holds the saved files of the plan.
     let source = root.0.join(&tree).join("src/lib.rs");
-    let bytes = fs::read(&source).unwrap();
-    fs::write(&source, "pub fn other() {}\n").unwrap();
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(&source, text.replace("fn value(", "fn valued(")).unwrap();
     let replaced = server.call("textDocument/definition", &saved);
     assert_eq!(replaced.get("result"), &Json::Array(vec![]));
-    fs::write(&source, &bytes).unwrap();
+    fs::write(&source, &text).unwrap();
     let site = typed(
         &mut server,
         &main,
@@ -2341,7 +2341,7 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
     fs::remove_file(&source).unwrap();
     let missing = server.call("textDocument/definition", &site);
     assert_eq!(missing.get("result"), &Json::Array(vec![]));
-    fs::write(source, bytes).unwrap();
+    fs::write(source, text).unwrap();
     let restored = server.call("textDocument/definition", &site);
     assert_eq!(
         restored.get("result"),

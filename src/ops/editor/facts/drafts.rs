@@ -546,10 +546,9 @@ impl Facts {
             Spot::Record(name, row) => thread.places.find(runtime, &self.store, name, *row).await?,
         };
         let text = super::text(runtime, open, &file).await?;
-        let edition = project::syntax(self.edition(&file));
         let range = match spot {
             Spot::Crate(..) => {
-                let tree = rsc_syntax::parse(text.as_bytes(), edition);
+                let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
                 let start = unfolded(&tree, at);
                 tree.root().tokens().find(|(_, range)| range.start == start)?.1
             }
@@ -558,9 +557,7 @@ impl Facts {
                 if matches!(text, Cow::Borrowed(_)) && super::text(runtime, &[], &file).await? != text {
                     return None;
                 }
-                rsc_syntax::lex(text.as_bytes(), edition)
-                    .find(|token| token.range.start == at)?
-                    .range
+                self.library_token(&file, &text, at)?
             }
         };
         let name = text.get(range.clone())?.trim_start_matches("r#");

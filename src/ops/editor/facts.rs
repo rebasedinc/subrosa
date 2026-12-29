@@ -654,16 +654,26 @@ impl Facts {
         }
     }
 
+    /// The complete token at a library offset. A replacement can keep the old name as a prefix.
+    fn library_token(&self, file: &Path, text: &str, at: usize) -> Option<Range<usize>> {
+        let edition = project::syntax(self.edition(file));
+        let token = rsc_syntax::lex(text.as_bytes(), edition).find(|token| token.range.end > at)?;
+        (token.range.start == at).then_some(token.range)
+    }
+
     /// The current location of a compiler definition. A store sweep can remove a source after the plan indexed it.
     async fn definition_place(&self, runtime: &rt::Context, collected: &Collected, index: u32) -> Option<Located> {
         let (holder, definition) = self.best(collected, collected.definitions().at(index));
         let place = self.located(holder, definition.name_place?);
         if place.file.starts_with(&self.store) {
             let source = text(runtime, &[], &place.file).await?;
-            if source.get(place.range.clone())?.trim_start_matches("r#") != definition.name {
+            let range = self.library_token(&place.file, &source, place.range.start)?;
+            if source.get(range.clone())?.trim_start_matches("r#") != definition.name {
                 return None;
             }
-        } else if !self.files.contains_key(&place.file) {
+            return Located::of(place.file, range, &collected::File::of(&source)?);
+        }
+        if !self.files.contains_key(&place.file) {
             // A member can use a type whose name never occurs in its sources.
             let stat = runtime.metadata(place.file.clone()).await.1.ok()?;
             if stat.kind != EntryKind::File {

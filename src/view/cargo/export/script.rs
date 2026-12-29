@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use super::{CrateKind, Diagnostic, Inputs, Lookup, Package, Target, View, between, bound, no_cargo_form};
+use super::{CrateKind, Dep, Diagnostic, Inputs, Lookup, Package, Target, View, between, bound, no_cargo_form};
 use crate::toolchain::lower::{artifact_variable, short_variable};
 
 pub(crate) const NAME: &str = "subrosa-build.rs";
@@ -110,6 +110,12 @@ fn script<'v>(
         if dirs.contains(owner.dir.as_str()) {
             return Err(refused("the program depends on its consumer"));
         }
+        let target = match target {
+            Some("host") => "&env::var(\"HOST\")?".to_owned(),
+            Some(triple) if triple != "target" => format!("{triple:?}"),
+            _ => "&env::var(\"TARGET\")?".to_owned(),
+        };
+        let profile = profile.map_or_else(|| "&env::var(\"PROFILE\")?".to_owned(), |p| format!("{p:?}"));
         let mut selected = BTreeSet::new();
         for selector in &files.kinds {
             let (kind, named) = selector
@@ -129,40 +135,7 @@ fn script<'v>(
                 if !selected.insert((&krate.kind, &krate.name)) {
                     continue;
                 }
-                let file = super::super::target_name(kind, &krate.name);
-                let mut command = args.clone();
-                if kind == CrateKind::Bin {
-                    command.extend(["--bin", krate.name.as_str()]);
-                } else {
-                    command.push("--lib");
-                }
-                let target = match target {
-                    Some("host") => "&env::var(\"HOST\")?".to_owned(),
-                    Some(triple) if triple != "target" => format!("{triple:?}"),
-                    _ => "&env::var(\"TARGET\")?".to_owned(),
-                };
-                let profile = profile.map_or_else(|| "&env::var(\"PROFILE\")?".to_owned(), |p| format!("{p:?}"));
-                writeln!(
-                    text,
-                    "    let path = build(&{command:?}, {target}, {profile}, {:?}, {file:?})?;",
-                    kind.as_str()
-                )
-                .unwrap_or_default();
-                let long = artifact_variable(kind, &dep.name, &krate.name);
-                let short = (file == dep.name).then(|| short_variable(kind, "FILE", &dep.name));
-                for variable in std::iter::once(long).chain(short) {
-                    writeln!(
-                        text,
-                        "    println!(\"cargo:rustc-env={variable}={{}}\", path.display());"
-                    )
-                    .unwrap_or_default();
-                }
-                let dir = short_variable(kind, "DIR", &dep.name);
-                writeln!(
-                    text,
-                    "    println!(\"cargo:rustc-env={dir}={{}}\", path.parent().ok_or(\"missing artifact directory\")?.display());"
-                )
-                .unwrap_or_default();
+                write_build(&mut text, dep, (kind, &krate.name), &args, (&target, &profile));
             }
             if !found {
                 return Err(refused("the declared artifact has no matching crate"));
@@ -175,6 +148,44 @@ fn script<'v>(
     }
     text.push_str("    Ok(())\n}\n");
     Ok(text)
+}
+
+/// One command selects one artifact and supplies the variables that the native compile receives.
+fn write_build(
+    text: &mut String,
+    dep: &Dep,
+    (kind, krate): (CrateKind, &str),
+    args: &[&str],
+    (target, profile): (&str, &str),
+) {
+    let file = super::super::target_name(kind, krate);
+    let mut command = args.to_owned();
+    if kind == CrateKind::Bin {
+        command.extend(["--bin", krate]);
+    } else {
+        command.push("--lib");
+    }
+    writeln!(
+        text,
+        "    let path = build(&{command:?}, {target}, {profile}, {:?}, {file:?})?;",
+        kind.as_str()
+    )
+    .unwrap_or_default();
+    let long = artifact_variable(kind, &dep.name, krate);
+    let short = (file == dep.name).then(|| short_variable(kind, "FILE", &dep.name));
+    for variable in std::iter::once(long).chain(short) {
+        writeln!(
+            text,
+            "    println!(\"cargo:rustc-env={variable}={{}}\", path.display());"
+        )
+        .unwrap_or_default();
+    }
+    let dir = short_variable(kind, "DIR", &dep.name);
+    writeln!(
+        text,
+        "    println!(\"cargo:rustc-env={dir}={{}}\", path.parent().ok_or(\"missing artifact directory\")?.display());"
+    )
+    .unwrap_or_default();
 }
 
 /// Cargo owns the target layout. Ask the selected compiler for the file name of a cross build or library.

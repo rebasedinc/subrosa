@@ -294,7 +294,7 @@ requires = [
  { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
  { key = "deps.signal-hook-registry", version = "=1.4.9", when = "cfg(unix)" },
- { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
+ { key = "deps.tokio", version = "=1.55.0", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
  { key = "deps.windows-sys", version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" },
 ]
 deps = [
@@ -329,15 +329,15 @@ deps = [
 ]
 
 [package."tokio 1"]
-version = "1.54.1"
-sha256 = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+version = "1.55.0"
+sha256 = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 deps = [
  "bytes",
  "libc",
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
- "windows-sys",
+ "windows-link 0.101",
 ]
 
 [package."unicode-ident 1"]
@@ -352,6 +352,10 @@ sha256 = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 version = "0.11.1+wasi-snapshot-preview1"
 sha256 = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
+[package."windows-link 0.101"]
+version = "0.101.0"
+sha256 = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
 [package."windows-link 0.2"]
 version = "0.2.1"
 sha256 = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
@@ -360,7 +364,7 @@ sha256 = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 version = "0.61.2"
 sha256 = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 deps = [
- "windows-link",
+ "windows-link 0.2",
 ]
 
 [package."zeroize 1"]

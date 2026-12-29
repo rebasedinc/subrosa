@@ -239,7 +239,19 @@ pub(super) async fn required(
 ) -> Result<(), Failed> {
     let (mut failed, mut errors) = (false, Vec::new());
     for mut wanted in requests {
-        wanted.selected = (ci.selected(obligation(&wanted, false), None)).map(plan::Kept::new);
+        if let Some(assigned) = ci.assigned(obligation(&wanted, false), None) {
+            // A check has separate requests for ordinary crates and fuzz targets.
+            // A root of the other request must not enter the key of this selection.
+            let fuzz = wanted.kinds.contains(&CrateKind::Fuzz);
+            let selected: Vec<_> = assigned
+                .filter(|unit| (unit.kind == CrateKind::Fuzz.as_str()) == fuzz)
+                .map(|unit| unit.id)
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            wanted.selected = Some(plan::Kept::new(selected));
+        }
         let what = (Mode::Check, wanted, After::Nothing(None));
         let ci = Some((ci, None));
         if let Err((found, _)) = build(runtime, (parsed, ci), what, format, environment, (stdout, stderr)).await {

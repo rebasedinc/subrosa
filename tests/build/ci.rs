@@ -2347,6 +2347,49 @@ fn sr_ci_runs_the_tests_of_a_package_in_each_context_that_it_names() {
     assert_eq!((code, obligations(&stdout)), (Some(0), passed.to_vec()), "{stdout}");
 }
 
+/// A CI shard runs only the checks of its assigned roots.
+/// A fuzz target in another shard must not add an empty build or change the selection of this shard.
+#[test]
+fn a_ci_shard_builds_only_its_assigned_check_profile() {
+    let scratch = required("ci-profiles", r#"["check"]"#);
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n[crates.parse]\nkind = \"fuzz\"\npath = \"fuzz/parse.rs\"\n",
+    );
+    scratch.write("util/fuzz/parse.rs", "fn main() {}\n");
+    scratch.write(".gitignore", "/target/\n");
+    assert_eq!(scratch.sr_in("plan", &["lock"]).0, Some(0));
+    git::run(&scratch.0, &["init", "-q"]);
+    git::run(&scratch.0, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let (code, plan) = scratch.sr_in("plan", &["ci", "--plan", "--shards", "5", "--format", "json"]);
+    assert_eq!(code, Some(0), "{plan}");
+    let file = scratch.0.parent().unwrap().join("plan.jsonl");
+    fs::write(&file, &plan).unwrap();
+    let items = assignments(&plan);
+    for (work, profile) in [("check app bin", "dev"), ("check parse fuzz", "fuzz")] {
+        let (id, k, _) = items.iter().find(|(_, _, name)| name == work).unwrap();
+        let (code, output) = scratch.sr_in(
+            "shard",
+            &[
+                "ci",
+                "--partition",
+                &format!("{k}/5"),
+                "--plan-file",
+                file.to_str().unwrap(),
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(code, Some(0), "{output}");
+        assert_eq!(item_ends(&output), [(id.clone(), "ran".to_owned())]);
+        let profiles: Vec<_> = records(&output, "build")
+            .into_iter()
+            .map(|line| Json::parse(line).get("profile").text().to_owned())
+            .collect();
+        assert_eq!(profiles, [profile], "{output}");
+    }
+}
+
 /// Contract: the check `check` of `sr ci` takes each crate of each member, also a fuzz crate, which gets
 /// `cfg(fuzzing)`. SR4038 names each fuzz crate that no required check covers.
 /// Catches a test, a bench, an example or a fuzz crate that does not compile and passes CI, and a fuzz crate that fails

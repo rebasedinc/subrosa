@@ -39,6 +39,8 @@ Run `sr --format json ci --locked` at the trusted workspace root. Require curren
 3. Require exit 0 and `planned` for each required obligation. Replace planning options with `--partition K/N --plan-file PLAN --record RECORD`.
    Use one distinct record per shard. Require `1 ≤ K ≤ N` and `N ≥ ci-plan.shards`.
    Extra slots can exit 0 with `shard-end.items=0`.
+   For `check`, each shard checks its fuzz targets separately from its other crates.
+   A shard starts no build for a group with no assigned root.
 4. Keep the release, Git commit, local edits, toolchain and policy fixed.
    Stop on unavailable Git source (`SR5034`), invalid plan (`SR5035`), changed inputs (`SR5036`) or record write failure (`SR5042`).
    Require all jobs to pass and [verify the records](ci-verify.md).

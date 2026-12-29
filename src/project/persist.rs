@@ -574,7 +574,7 @@ impl Persist for FeaturePolicy {
 
 impl Persist for super::Generator {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
-        assert!(self.check().is_ok());
+        self.check().expect("the project validated each generator");
         self.name.encode(e);
         self.run.encode(e);
         self.outputs.encode(e);

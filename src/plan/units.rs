@@ -3826,7 +3826,7 @@ impl Walk {
                     )]
                 };
                 for (end, _) in key.match_indices('/') {
-                    let parent = (scope, key[..end].to_owned());
+                    let parent = (scope, key.split_at(end).0.to_owned());
                     if let Some(&old) = outputs.get(&parent) {
                         return Err(conflict(old));
                     }

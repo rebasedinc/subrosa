@@ -438,6 +438,18 @@ struct Product {
 
 /// The edit set checks all previous file contents at replacement. A failed edit restores the earlier ones.
 async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Result<(), Failure> {
+    let refused = |path: &Path, error: &io::Error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return vec![
+                Diagnostic::error(
+                    "SR5013",
+                    format!("cannot replace `{}` with a task output", path.display()),
+                )
+                .help("move the existing file or choose a different output path"),
+            ];
+        }
+        vec![unwritten(path, error)]
+    };
     let mut bases = Vec::with_capacity(products.len());
     for product in &products {
         let owned = cx
@@ -471,7 +483,7 @@ async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Resul
                     })?;
                     Ok((base, bytes))
                 };
-                let (base, bytes) = prepare().map_err(|error| vec![unwritten(&path, &error)])?;
+                let (base, bytes) = prepare().map_err(|error| refused(&path, &error))?;
                 remaining -= bytes.len();
                 saved.push((path.clone(), (owner, B3::of(&bytes))));
                 changes.push(sys::fs::Edit {
@@ -485,7 +497,7 @@ async fn publish(cx: &mut Cx<'_>, out: PathBuf, products: Vec<Product>) -> Resul
                 std::fs::create_dir_all(parent).map_err(|error| vec![unwritten(parent, &error)])?;
             }
             sys::fs::tag(&out).map_err(|error| vec![unwritten(&out, &error)])?;
-            sys::fs::apply(&changes, None).map_err(|(at, error)| vec![unwritten(&changes[at].path, &error)])?;
+            sys::fs::apply(&changes, None).map_err(|(at, error)| refused(&changes[at].path, &error))?;
             Ok::<_, Failure>(saved)
         })
         .await?;

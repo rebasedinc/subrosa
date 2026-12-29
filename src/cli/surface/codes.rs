@@ -1061,7 +1061,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5003",
         summary: "build failed",
-        explanation: "A compile failed, or the `[lints]` of the project deny a warning that it reported. The \
+        explanation: "A compile failed, a task omitted a declared output, or the project denied a lint. The \
                       diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic \
                       or an internal compiler error, and names a compile that failed with no error. When the kernel \
                       refused a write of a proc macro, a note names each path and what the compile can write. A note \
@@ -1119,8 +1119,8 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR5009",
-        summary: "a build script failed",
-        explanation: "The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a \
+        summary: "a build script or generator failed",
+        explanation: "A task or build script exited with a code other than 0, wrote `cargo::error`, or wrote a \
                       line that Cargo refuses. A kernel memory kill reports the observed peak. \
                       The diagnostic holds each message and the end of the output of the \
                       script. When the kernel refused a write of the script, a note names each path and what the \
@@ -1157,7 +1157,7 @@ pub(super) const CODES: &[Code] = &[
                       the copy of the docs of the dependencies, or its state. `sr test --run-bundle` writes each \
                       file of the tests of its bundle into `target/`. `sr test --verify-reuse` writes the output of \
                       each pass that differed below `verify-reuse/` in the profile directory of `target/`. The \
-                      message names the file and the error of the host. The store keeps each result. The next build \
+                      message identifies the file. A task cannot replace an unowned or changed file. Move it or change the declared path. The next build \
                       writes a final file again, and the next verification that differs writes its output again. \
                       Close programs that hold the destination open. Check its write access and free space, then repeat the command.",
     },

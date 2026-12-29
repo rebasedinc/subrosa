@@ -565,8 +565,11 @@ impl Exec<'_> {
         )))
     }
 
-    /// SR5009: the build script of action `index` failed, for `reason`.
+    /// SR5009 names the failed script or task and the cause.
     fn script_failed(&self, index: usize, reason: &str) -> Diagnostic {
+        if let Some(task) = self.units.generator(index) {
+            return Diagnostic::error("SR5009", format!("task `{}` failed: {reason}", task.name));
+        }
         let at = self.lowering.unit(index).0;
         let unit = &self.units.units[at];
         let package = self.names.read().text(unit.package).to_owned();

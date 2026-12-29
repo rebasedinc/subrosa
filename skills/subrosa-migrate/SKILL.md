@@ -58,7 +58,9 @@ Record the last completed step and the next action before pausing.
    Project build scripts execute. Record each unsupported setting and any cleanup diagnostic.
    If the copy exceeds its bound (SR3016), record the skipped preview and use an in-place trial.
 4. Run `sr build` and `sr --format json test` with the team's scope in the Cargo workspace.
-   A trial stores its native files under `target/.subrosa/`. Project build scripts and tests can write elsewhere.
+   Look for the trial files under `.subrosa/` in the Cargo target directory. Build scripts and tests can write elsewhere.
+   If SR3002 names `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` in Cargo `[env]`, check which child programs need it.
+   Subrosa omits these entries. Use the shell or `build.target-dir` to select the trial directory.
 5. Compare the package, crate, target kind, test name, and outcome with the baseline. Use the `case` records and process exit status.
    Record missing, extra, ignored, or unstarted cases in the ledger.
    Classify each difference using [the comparison procedure](references/differences.md).

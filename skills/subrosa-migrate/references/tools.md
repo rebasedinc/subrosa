@@ -8,7 +8,7 @@ Skip generated build outputs and the installed copy of this skill when searching
 | --- | --- |
 | Cargo | Each `Cargo.toml` and `Cargo.lock`. Each `.cargo/config.toml` and `.cargo/config`. Each `[package.metadata.*]` and `[workspace.metadata.*]` table. |
 | Toolchain | `rust-toolchain.toml`, `rust-toolchain`, `rust-version`, `components`, `targets`. |
-| Cargo variables | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`, `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_BUILD_TARGET`, `CARGO_BUILD_WARNINGS`, `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL`, `CARGO_PROFILE_*`, `CARGO_TARGET_*_RUNNER`, `CARGO_TERM_*`, `CARGO_REGISTRIES_*`, `CARGO_NET_*`. |
+| Cargo variables | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`, `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_BUILD_TARGET`, `CARGO_BUILD_WARNINGS`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`, `CARGO_INCREMENTAL`, `CARGO_PROFILE_*`, `CARGO_TARGET_*_RUNNER`, `CARGO_TERM_*`, `CARGO_REGISTRIES_*`, `CARGO_NET_*`. |
 | Lint and format | `clippy.toml`, `.clippy.toml`, `rustfmt.toml`, `.rustfmt.toml`, the `[lints]` tables, and `-D warnings` in a script or CI. |
 | Public API lint | `hawk.toml`, `cargo hawk`, `cargo-hawk-installer.sh`, and the `hawk::` lint names in source attributes. |
 | Test | `.config/nextest.toml`, `nextest` in any script, `--partition`, `cargo nextest archive`, `--archive-file`, JUnit paths, and the test dependencies `trybuild`, `macrotest`, `escargot`, `cargo_metadata`, `insta`. |

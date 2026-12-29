@@ -3,7 +3,8 @@
 Compare saved test results with a fresh run before you import a Cargo project.
 
 Start in a trusted Cargo project with a committed `Cargo.lock` and no `subrosa.toml`.
-Subrosa writes trial outputs under `target/.subrosa/`. Build scripts and tests can write elsewhere.
+Subrosa writes trial outputs under `.subrosa/` in the [Cargo target directory](try-cargo.md#check-the-target-directory).
+Build scripts and tests can write elsewhere.
 
 1. Run the tests twice from the same directory. Stop if either command fails.
 

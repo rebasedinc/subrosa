@@ -357,21 +357,42 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
         "[package]\nname = \"util\"\n\n[build-deps]\nrenamed = { package = \"substrate-wasm-builder\" }\n",
     );
     scratch.write("util/build.rs", "fn main() { renamed::build(); }\n");
-    let output = scratch.sr(&["build", "-p", "util"]);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let output = scratch.sr(&["--format", "json", "build", "-p", "util"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let record = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .find(|row| row.get("message").get("code").get("code").text() == "SR5011")
+        .unwrap();
+    let warning = record.get("message");
+    assert_eq!(warning.get("level").text(), "warning");
+    assert_eq!(
+        warning.get("message").text(),
+        "the build script of `util` runs a nested build of Cargo"
+    );
+    assert!(
+        warning
+            .get("notes")
+            .texts()
+            .contains(&"it builds the `cdylib` of `util` for `wasm32v1-none`")
+    );
     let kinds = "[crates.util]\nkind = [\"lib\", \"cdylib\"]";
     let entry = r#"[deps]
 util-cdylib = { package = "util", artifact = "cdylib", target = "wasm32v1-none", default-features = false, when = "cfg(not(target_family = \"wasm\"))" }"#;
-    for text in [
-        "warning[SR5011]: the build script of `util` runs a nested build of Cargo",
-        "it builds the `cdylib` of `util` for `wasm32v1-none`",
-        kinds,
-        entry,
-        "env!(\"CARGO_CDYLIB_FILE_UTIL_CDYLIB_util\")",
-    ] {
-        assert!(stderr.contains(text), "missing {text:?}: {stderr}");
-    }
+    let help = warning.get("help").texts();
+    assert_eq!(
+        help,
+        [
+            format!("set the library kinds in `util/subrosa.toml`:\n{kinds}"),
+            format!("declare the file in `util/subrosa.toml`:\n{entry}"),
+            r#"read its path with `env!("CARGO_CDYLIB_FILE_UTIL_CDYLIB_util")`"#.to_owned(),
+            "a lock domain gives the package a compiler, a target, and a profile of its own: `[domains.<name>]` in the root `subrosa.toml`"
+                .to_owned(),
+        ]
+    );
+    let kinds = help[0].split_once('\n').unwrap().1;
+    let entry = help[1].split_once('\n').unwrap().1;
     fs::remove_file(scratch.0.join("util/build.rs")).unwrap();
     scratch.write(
         "util/subrosa.toml",

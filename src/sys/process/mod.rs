@@ -1227,7 +1227,7 @@ type Running = tokio::process::Child;
 /// kills its tree at once.
 pub struct Child<'c, S, L> {
     spec: &'c ProcessSpec,
-    held: HeldTree<'c>,
+    held: HeldTree,
     /// When the child started, for its span in the trace.
     started: Option<u64>,
     pipes: [Option<Pipe>; 2],
@@ -1302,9 +1302,40 @@ impl From<(Tree, tokio::process::Child)> for Started {
     }
 }
 
+/// A start retains the token and the child together. On cancellation the handle returns before cleanup starts.
+struct Launched {
+    waiting: WaitedChild,
+    held: HeldTree,
+    id: Option<u32>,
+    input: Option<Input>,
+    pipes: [Option<Pipe>; 2],
+}
+
+impl Started {
+    fn hold(self, context: Context, token: Token, output: Option<Box<dyn Send>>) -> Launched {
+        let held = HeldTree {
+            context,
+            token,
+            tree: Some(self.tree),
+            child: Arc::new(Mutex::new(None)),
+            output,
+        };
+        Launched {
+            waiting: WaitedChild {
+                child: Some(self.child),
+                retained: Arc::clone(&held.child),
+            },
+            held,
+            id: self.id,
+            input: self.input,
+            pipes: self.pipes,
+        }
+    }
+}
+
 /// The process tree and the token that pays for its lifetime stay in one owner.
-struct HeldTree<'c> {
-    context: &'c Context,
+struct HeldTree {
+    context: Context,
     token: Token,
     tree: Option<Tree>,
     child: Arc<Mutex<Option<Running>>>,
@@ -1341,12 +1372,12 @@ static RETIRED: Mutex<Retired> = Mutex::new(Retired {
     running: false,
 });
 
-impl Drop for HeldTree<'_> {
+impl Drop for HeldTree {
     fn drop(&mut self) {
         let Some(mut tree) = self.tree.take() else { return };
         tree.kill();
         let child = Arc::clone(&self.child);
-        RetiredProcess::keep(self.context, &self.token, self.output.take(), move || {
+        RetiredProcess::keep(&self.context, &self.token, self.output.take(), move || {
             let reaped = tree
                 .reap(|| {
                     let exited = child
@@ -1565,25 +1596,18 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         .await
         .map(Started::from);
     // A child that did not start ends its count on the token, as a child that ran does.
-    let Started {
-        tree,
-        child,
+    let Launched {
+        mut waiting,
+        held,
         id,
         input,
         pipes,
     } = match spawned {
-        Ok(spawned) => spawned,
+        Ok(started) => started.hold(context.clone(), token.retained(), output),
         Err(error) => {
             token.finish_process().await?;
             return Err(error);
         }
-    };
-    let held = HeldTree {
-        context,
-        token: token.retained(),
-        tree: Some(tree),
-        child: Arc::new(Mutex::new(None)),
-        output,
     };
     #[cfg(windows)]
     let (held, draft) = {
@@ -1595,10 +1619,6 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
                 .protect(prepared)
         });
         (held, source)
-    };
-    let mut waiting = WaitedChild {
-        child: Some(child),
-        retained: Arc::clone(&held.child),
     };
     if let Some(id) = id {
         token.started(id)?;
@@ -1756,7 +1776,7 @@ impl<S: Future<Output = ()>, L: FnMut(&[u8])> Child<'_, S, L> {
             supervisor,
             ..
         } = self;
-        let context = held.context;
+        let context = &held.context;
         let token = &held.token;
         let tree = held.tree.as_mut().expect("a completed child owns its tree");
         let Streams {

@@ -627,9 +627,9 @@ fn a_build_needs_no_stack_of_the_main_thread() {
 /// reused results. A compile error prints the errors of rustc, then SR5003 with each crate that had errors, and the
 /// build exits with code 1. Failed actions leave no output directory. The flush of each operation removes its mark. The
 /// machine key `jobs` takes a whole number from 1 to 4096, and another value is SR1016. A failed compile or
-/// build-script run of a dependency names its path in the build. The `build` record of a failed build counts the result
-/// that it reused. Catches each of these that is missing or wrong. Oracle: the fixture has two crates, and the error is
-/// the one rustc gives for `&str + {integer}` (E0369): `app` compiles and fails, and `util` reuses its result.
+/// build-script run of a dependency names its path in the build. The summary must count reused results and name failed
+/// actions. It omitted a failed script. For E0369 (`&str + {integer}`), `app` fails and `util` reuses its result.
+/// On the second script failure, the build reuses the executable and runs it again. The skipped crates did not fail.
 #[test]
 fn a_build_counts_its_work_and_a_compile_error_leaves_no_result() {
     let scratch = Scratch::new("errors");
@@ -707,6 +707,15 @@ fn a_build_counts_its_work_and_a_compile_error_leaves_no_result() {
     let stderr = String::from_utf8_lossy(&failed.stderr);
     let script = "error[SR5009]: the build script of `leaf` failed: it exited with code 3\n";
     assert!(stderr.contains(script) && stderr.contains(path), "{stderr}");
+    let failed = scratch.sr(&["check", "--format", "json", "-p", "app"]);
+    let json = String::from_utf8(failed.stdout).unwrap();
+    let build = r#"{"type":"build","profile":"dev","compiled":1,"reused":1,"failed":["build-script-build"]}"#;
+    assert_eq!(records(&json, "build"), [build], "{json}");
+    assert_eq!(failed.status.code(), Some(1), "{json}");
+    assert!(
+        json.contains(r#""code":"SR5009""#) && !json.contains(r#""code":"SR5003""#),
+        "{json}"
+    );
 }
 
 /// Contract: each unit whose target holds the condition of a root `[target]`

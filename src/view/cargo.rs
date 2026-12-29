@@ -4,7 +4,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeSet, hash_map::Entry},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt::Write as _,
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -255,14 +255,19 @@ pub(crate) fn name(sr: &Path) -> PathBuf {
     sr.with_file_name("./.").join(sr.file_name().unwrap_or_default())
 }
 
+/// Check the spelling of the build's `$CARGO` before path resolution removes the two dots.
+pub(crate) fn tagged(program: &OsStr) -> bool {
+    let text = program.to_string_lossy();
+    text.rsplit(std::path::is_separator).skip(1).take(2).eq([".", "."])
+}
+
 /// Handles only the name that a build gives to `$CARGO`. An explicit `sr` can inherit the same report.
 /// During a build, answer queries from the action facts. Record each answer with `+` and each missing source with `-`.
 /// The toolchain Cargo takes other commands. After the build, `env!("CARGO")` uses the caller's Cargo or the one on `PATH`.
 #[must_use]
 pub fn serve(args: &[OsString]) -> Option<u8> {
     let program = std::env::args_os().next()?;
-    let text = program.to_string_lossy();
-    if !text.rsplit(std::path::is_separator).skip(1).take(2).eq([".", "."]) {
+    if !tagged(&program) {
         return None;
     }
     let Some(report) = std::env::var_os(crate::exec::CARGO_REPORT).map(PathBuf::from) else {

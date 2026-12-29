@@ -3225,6 +3225,15 @@ guest = { artifact = "bin:guest" }
     assert_eq!(code, Some(0), "{err}");
     let checkout = dir.join("checkout");
     copy(&ws, &checkout);
+    git::run(&ws, &["init", "-q"]);
+    git::run(&ws, &["add", "--", "Cargo.toml", "guest/Cargo.toml", "leaf/Cargo.toml"]);
+    let check = || bare(&dir, &[], &["export", "--check"]);
+    let (code, err) = check();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("SR3013") && err.contains("subrosa-build.rs"), "{err}");
+    git::run(&ws, &["add", "--", "subrosa-build.rs"]);
+    let (code, err) = check();
+    assert_eq!(code, Some(0), "{err}");
     let run = || {
         cargo::consumer(&checkout, &dir.join("home"))
             .args(["run", "--offline", "--locked", "-p", "app"])

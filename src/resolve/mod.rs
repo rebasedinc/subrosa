@@ -316,6 +316,8 @@ pub struct Prefer {
     )>,
     versions: FastMap<(Source, Sym), Vec<Version>>,
     pins: FastMap<(Source, Sym), Version>,
+    /// An explicit registry version applies even when the previous lock used another source.
+    registry_pin: Option<(Sym, Version)>,
     /// The packages that take the lowest version that the rest of the solution permits ([`Prefer::lowest`]).
     lowest: FastSet<(Source, Sym)>,
     /// The newest trusted publish of each package that a read lock holds: its version and its publisher. Each higher
@@ -496,7 +498,10 @@ impl Prefer {
     }
 
     pub(crate) fn pinned(&self, source: &Source, name: Sym) -> Option<&Version> {
-        self.pins.get(&(source.clone(), name))
+        self.pins.get(&(source.clone(), name)).or_else(|| {
+            let (package, version) = self.registry_pin.as_ref()?;
+            (*package == name && matches!(source, Source::Registry(_))).then_some(version)
+        })
     }
 
     /// As SemVer matches, and a pinned prerelease where `requirement` takes its release.

@@ -648,6 +648,56 @@ fn a_refused_update_keeps_each_domain_lock() {
     assert_eq!(files.map(|file| scratch.read(file)), before);
 }
 
+/// Only an exact update admits a young transitive release after a path becomes a registry dependency.
+/// A preliminary solve can refuse that release after it writes the first domain.
+#[test]
+fn a_precise_update_applies_across_a_source_change() {
+    let scratch = Scratch::new("update-source", "");
+    scratch.write("alpha/Cargo.toml", "[package]\nname='alpha'\nversion='1.1.0'\n");
+    scratch.write("alpha/src/lib.rs", "");
+    scratch.write("project/src/lib.rs", "");
+    scratch.write(
+        "project/fuzz/subrosa.toml",
+        "[package]\nname='harness'\n[deps]\nparent={path='..'}\n",
+    );
+    let manifest = |alpha: &str| {
+        let parent = "[package]\nname='parent'\nversion='1.0.0'\n";
+        scratch.write(
+            "project/Cargo.toml",
+            &format!("{parent}[dependencies]\nalpha={alpha}\n"),
+        );
+        scratch.write(
+            "project/subrosa.toml",
+            &format!(
+                "[workspace]\nmembers=['fuzz']\n[domains.fuzz]\nroot='fuzz'\nmembers=['fuzz']\n\
+                 {parent}[deps]\nalpha={alpha}\n"
+            ),
+        );
+    };
+    manifest("{path='../alpha'}");
+    let locked = scratch.sr("registry", &["lock"]);
+    assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
+    let locks = || ["project/subrosa.lock", "project/subrosa.fuzz.lock"].map(|file| scratch.read(file));
+    let before = locks();
+    let index = scratch.read("registry/al/ph/alpha") + &ALPHA_1_2.replace("2026", "2099");
+    scratch.write("registry/al/ph/alpha", &index);
+    manifest("'=1.2.0'");
+    let refused = scratch.sr("registry", &["update", "alpha"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("SR6010"), "{}", text(&refused.stderr));
+    assert_eq!(locks(), before);
+    let updated = scratch.sr("registry", &["update", "alpha", "--precise", "1.2.0"]);
+    assert_eq!(updated.status.code(), Some(0), "{}", text(&updated.stderr));
+    let record = format!(
+        "[package.\"alpha 1\"]\nversion = \"1.2.0\"\nsha256 = \"{}\"",
+        checksum('7')
+    );
+    for lock in locks() {
+        assert!(lock.contains(&record), "{lock}");
+        assert_eq!(lock.matches("[package.\"alpha ").count(), 1, "{lock}");
+    }
+}
+
 /// A version of `alpha` newer than each of the fixture in its bucket.
 const ALPHA_1_2: &str = concat!(
     r#"{"name":"alpha","vers":"1.2.0","deps":[],"cksum":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa7","#,

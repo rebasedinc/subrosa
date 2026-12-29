@@ -5,9 +5,10 @@ Change selected versions with `sr --format json update PACKAGE...`. Without name
 - `--list` operates alone. Read `inventory` with `format="updates"`, `file` and `document` for locked packages and RustSec advisories.
 - `--advisory ID` operates alone. It requests the smallest permitted fix for that advisory.
 - `--precise VERSION_OR_REVISION` requires one package. Use an exact version or a 40-digit hexadecimal Git revision.
-  This can bypass publication age checks. Require explicit review.
+  The exact registry version can bypass the publication age check, including after a source change. Require explicit review.
 
 `SR0006` identifies incompatible selections. `SR6012` means no matching package record.
+If resolution fails in any domain or a requested package is missing, all locks keep their original contents.
 Apply the [lock checks](lock.md). Confirm the requested change and review transitive moves.
 Repeat the [audit](audit.md) and affected checks after an update.
 

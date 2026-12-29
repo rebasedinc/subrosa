@@ -281,7 +281,13 @@ impl Query for Updated {
         let outline = cx.get::<project::Load>(root).await?;
         cx.get::<Drift>(&root.native().join(file(*domain, &outline.domains[*domain].name)))
             .await?;
-        settle(cx, root, *domain, Settle::Update(update)).await
+        // A revision moves the whole Git source. A draft identifies that source even for a new transitive dependency.
+        let sources = if matches!(update.precise, Some(Precise::Revision(_))) {
+            Some(Read::One(settle(cx, root, *domain, Settle::Sources).await?))
+        } else {
+            None
+        };
+        settle(cx, root, *domain, Settle::Update(update, sources.as_ref())).await
     }
 }
 
@@ -466,8 +472,10 @@ enum Settle<'u> {
     Audit,
     /// `sr why lock`, which writes nothing.
     Draft,
-    /// `sr update`, which relaxes the preferences.
-    Update(&'u Update),
+    /// The Git sources of a revision update. This resolve writes and reports nothing.
+    Sources,
+    /// `sr update` with the current sources for a Git revision.
+    Update(&'u Update, Option<&'u Read>),
     /// The draft of `sr add`: a draft with the requirements of an addition, whose packages it relaxes.
     Add(&'u Addition),
     /// The lock that a plan reads, with the toolchain record of this `rust-version` ([`Minimum`]).
@@ -486,8 +494,9 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     }
 }
 
-/// The lock of [`settle`]. An update relaxes the preferences and never replays. For the translation of a `Cargo.lock`, a
-/// held index file sets `answered` when it answers. Then a lock that moves a version is an empty failure.
+/// The lock of [`settle`]. An update can replay only an unaffected domain.
+/// For a `Cargo.lock` translation, a stored index file sets `answered` when it answers.
+/// A lock that moves a version then gives an empty failure.
 async fn settled(
     cx: &mut Cx<'_>,
     root: &Root,
@@ -504,9 +513,11 @@ async fn settled(
         _ => None,
     };
     let (update, draft) = match how {
-        Settle::Lock | Settle::Plan | Settle::Audit | Settle::Minimum(_) | Settle::Nightly => (None, false),
+        Settle::Lock | Settle::Plan | Settle::Audit | Settle::Minimum(_) | Settle::Nightly | Settle::Sources => {
+            (None, false)
+        }
         Settle::Draft => (None, true),
-        Settle::Update(update) => (Some(update), false),
+        Settle::Update(update, _) => (Some(update), false),
         Settle::Add(_) => (relaxed.as_ref(), true),
     };
     let outline = cx.get::<project::Load>(root).await?;
@@ -612,7 +623,10 @@ async fn settled(
     // store checked replays, and a plan checks what it reads instead.
     let (current, proof) = match &read {
         Some(Read::One(lock))
-            if update.is_none() && lock.build == inputs.build && same_inputs(lock, &inputs) && !tools_changed =>
+            if (update.is_none() || matches!(how, Settle::Update(change, _) if !change.touches(lock)))
+                && lock.build == inputs.build
+                && same_inputs(lock, &inputs)
+                && !tools_changed =>
         {
             path_inputs(cx, root, Some(&members), lock, policy).await?
         }
@@ -649,7 +663,11 @@ async fn settled(
     let runtime = cx.runtime();
     let default = bounded(&request, release.as_ref());
     let application = update.filter(|change| !change.tool);
-    let mut prefer = preferences(read.as_ref(), cx.names(), application, Some(&default)).map_err(resource)?;
+    let previous = match how {
+        Settle::Update(_, Some(sources)) => Some(sources),
+        _ => read.as_ref(),
+    };
+    let mut prefer = preferences(previous, cx.names(), application, Some(&default)).map_err(resource)?;
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let lowest = cx.lent::<Origins>().map(|origins| origins.lowest.clone());
     for (registry, name) in lowest.unwrap_or_default() {
@@ -743,7 +761,7 @@ async fn settled(
             (root, &file, &mut new),
             &tool_request,
             &declaration,
-            read.as_ref(),
+            previous,
             (
                 update.filter(|change| !change.tool || change.names.contains(&declaration.name)),
                 now,
@@ -762,7 +780,7 @@ async fn settled(
         &mut metadata,
         (root, &outline, domain),
         (&request, &file),
-        (&reached, read.as_ref()),
+        (&reached, previous),
         (application, now),
         (&mut new, &mut entering),
     )
@@ -788,7 +806,7 @@ async fn settled(
         }
         warnings.extend(gone);
     }
-    precise_update(update, &file, &new)?;
+    precise_update(update.filter(|change| change.touches(&new)), &file, &new)?;
     stats += more;
     warnings.extend(said);
     let proved = metadata.prove(runtime, entering);
@@ -822,6 +840,10 @@ async fn settled(
     {
         metadata.end(runtime, solution).await;
         return Err(vec![error]);
+    }
+    if matches!(how, Settle::Sources) {
+        metadata.end(runtime, solution).await;
+        return Ok(new);
     }
     if !draft {
         let completed = completion
@@ -3714,7 +3736,11 @@ fn preferences(
 ) -> io::Result<Prefer> {
     let mut prefer = Prefer::default();
     for name in update.map_or(&[][..], |update| &update.names) {
-        prefer.first(names.intern(name)?);
+        let symbol = names.intern(name)?;
+        prefer.first(symbol);
+        if let Some(Precise::Version(version)) = update.and_then(|change| change.precise.as_ref()) {
+            prefer.registry_pin = Some((symbol, version.clone()));
+        }
     }
     let locks = sides(read);
     let repair = match update.and_then(|u| u.precise.as_ref()) {

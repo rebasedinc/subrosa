@@ -151,7 +151,7 @@ impl ResolveRequest {
                 Some(Filter::Yanked)
             } else if trusting && matches!(&candidate.log, Logged::Entry(entry) if entry.weaker.is_some()) {
                 Some(Filter::Publisher)
-            } else if young {
+            } else if young && pin != Some(&candidate.version) {
                 if !timed {
                     return Err(untimed(names, candidate));
                 }

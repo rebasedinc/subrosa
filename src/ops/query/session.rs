@@ -1518,7 +1518,7 @@ impl Session {
     ) -> Result<Locks, Vec<Diagnostic>> {
         let outline = self.engine.get::<project::Load>(runtime, root).await?;
         self.lend_resolves(locked);
-        // Each lock is current first, and a version that `update` moves can have left the index (SR6018).
+        // A version that the update moves can have left the index (SR6018).
         if let Some(update) = update
             && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>()
         {
@@ -1526,12 +1526,23 @@ impl Session {
             self.engine.lend(report);
         }
         let (mut locks, mut errors) = (Vec::new(), Vec::new());
-        if update.is_none() && crate::resolve::needs_each_lock(&outline) {
+        if update.is_some() || crate::resolve::needs_each_lock(&outline) {
             self.engine.lend(crate::resolve::UpdateEdits::default());
         }
+        // Only an advisory needs a validated set of installed versions before it can select its domains.
+        let advisory = match update.and_then(|change| change.precise.as_ref()) {
+            Some(crate::resolve::Precise::Advisory(issue)) => Some(issue),
+            _ => None,
+        };
         for (domain, named) in outline.domains.iter().enumerate() {
-            let key = (root.clone(), domain);
-            match self.engine.get::<Q>(runtime, &key).await {
+            let lock = match update {
+                Some(change) if advisory.is_none() => {
+                    let key = (root.clone(), domain, change.clone());
+                    self.engine.get::<crate::resolve::Updated>(runtime, &key).await
+                }
+                _ => self.engine.get::<Q>(runtime, &(root.clone(), domain)).await,
+            };
+            match lock {
                 Ok(lock) => locks.push((crate::resolve::file(domain, &named.name), lock)),
                 Err(mut failed) => errors.append(&mut failed),
             }
@@ -1539,45 +1550,33 @@ impl Session {
         if let Some(update) = update
             && errors.is_empty()
         {
-            let advisory = match &update.precise {
-                Some(crate::resolve::Precise::Advisory(issue)) => Some(issue),
-                _ => None,
-            };
-            let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| update.holds(lock, name));
-            for name in update.names.iter().filter(|name| !held(name)) {
-                let error = Diagnostic::error("SR6012", format!("no lock holds a record of `{name}`"));
-                errors.push(error.help("name a package of a lock, or run `sr update` with no name"));
-            }
-            let known = errors.is_empty();
-            if advisory.is_some()
-                && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>()
-            {
-                report.locked = None;
-                self.engine.lend(report);
-            }
-            if locks.len() > 1 {
-                self.engine.lend(crate::resolve::UpdateEdits::default());
-            }
-            for (domain, (_, lock)) in locks.iter_mut().enumerate() {
-                let touched = match advisory {
-                    Some(issue) => lock.records().any(|p| issue.matches_record(p)),
-                    None => update.touches(lock),
-                };
-                if !known || !touched {
-                    continue;
+            if let Some(issue) = advisory {
+                if let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>() {
+                    report.locked = None;
+                    self.engine.lend(report);
                 }
-                if let Some(issue) = advisory
-                    && issue.patched.is_empty()
-                {
-                    errors.push(
-                        Diagnostic::error("SR6010", format!("{} has no published fix", issue.id)).help(issue.fix()),
-                    );
-                    break;
+                for (domain, (_, lock)) in locks.iter_mut().enumerate() {
+                    if !lock.records().any(|p| issue.matches_record(p)) {
+                        continue;
+                    }
+                    if issue.patched.is_empty() {
+                        errors.push(
+                            Diagnostic::error("SR6010", format!("{} has no published fix", issue.id)).help(issue.fix()),
+                        );
+                        break;
+                    }
+                    let key = (root.clone(), domain, update.clone());
+                    match self.engine.get::<crate::resolve::Updated>(runtime, &key).await {
+                        Ok(new) => *lock = new,
+                        Err(mut failed) => errors.append(&mut failed),
+                    }
                 }
-                let key = (root.clone(), domain, update.clone());
-                match self.engine.get::<crate::resolve::Updated>(runtime, &key).await {
-                    Ok(new) => *lock = new,
-                    Err(mut failed) => errors.append(&mut failed),
+            } else {
+                for name in &update.names {
+                    if !locks.iter().any(|(_, lock)| update.holds(lock, name)) {
+                        let error = Diagnostic::error("SR6012", format!("no lock holds a record of `{name}`"));
+                        errors.push(error.help("name a package of a lock, or run `sr update` with no name"));
+                    }
                 }
             }
         }

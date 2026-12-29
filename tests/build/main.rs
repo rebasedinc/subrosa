@@ -243,11 +243,10 @@ impl Scratch {
         dirs
     }
 
-    /// Gives the store the fact collector of the pinned toolchain, so each check collects facts. Its build takes seconds,
-    /// so the first query of one shared project builds it for each test.
+    /// Build the fact collector once per executable. Each test copies it into its own store.
     #[cfg(feature = "toolchain")]
     fn collects(&self) {
-        let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("collector");
+        let shared = Path::new(support::executable()).with_file_name("test-collector");
         fs::create_dir_all(shared.join("one/src")).unwrap();
         let lock = fs::File::create(shared.join("tests.lock")).unwrap();
         lock.lock().unwrap();

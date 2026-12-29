@@ -835,14 +835,11 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
         "util/build.rs",
         &format!(
             r#"fn main() {{
-    assert_eq!(std::fs::metadata({:?}).unwrap().len(), 0);
-    let waits = std::fs::File::open({:?}).unwrap();
-    waits.lock().unwrap();
-    std::fs::File::open({:?}).unwrap().lock_shared().unwrap();
+    {pause}
     println!("cargo::rustc-env=MESSAGE=first");
 }}
 "#,
-            gate.mark, gate.waits, gate.first
+            pause = gate.one_start()
         ),
     );
     scratch.write(
@@ -1072,6 +1069,17 @@ impl Gate {
         };
         gate.close();
         gate
+    }
+
+    /// Only the first process can reach the gate. A second start after the mark fails the fixture.
+    fn one_start(&self) -> String {
+        format!(
+            r#"assert_eq!(std::fs::metadata({:?}).unwrap().len(), 0);
+    let waits = std::fs::File::open({:?}).unwrap();
+    waits.lock().unwrap();
+    std::fs::File::open({:?}).unwrap().lock_shared().unwrap();"#,
+            self.mark, self.waits, self.first
+        )
     }
 
     /// The source of the proc macro `pause!()` of the gate in the fixture of `scratch`.

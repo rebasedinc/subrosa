@@ -101,6 +101,31 @@ pub(super) fn keep(new: &Path, kept: &Path) {
     }
 }
 
+/// Each attempt writes its own notes. Only a restart of this action can read the private ones.
+pub(super) fn pending(reports: &Path, index: usize, restart: bool) -> PathBuf {
+    reports
+        .join(format!("programs-{index}"))
+        .join(if restart { "next" } else { "first" })
+}
+
+/// A script that lacked an input gets an empty `OUT_DIR` again. Keep its completed compiler results private until then.
+/// A missing note or file costs one compile. The operation removes the private directory even on cancellation.
+pub(super) fn restart(new: &Path, store: &Path, out: &Path) {
+    if !new.is_dir() {
+        return;
+    }
+    let Ok(relative) = out.strip_prefix(store) else { return };
+    let previous = new.with_file_name("previous");
+    let saved = previous.join(relative);
+    let Some(parent) = saved.parent() else { return };
+    drop(fs::remove_dir_all(&previous));
+    drop(
+        fs::rename(new, &previous)
+            .and_then(|()| fs::create_dir_all(parent))
+            .and_then(|()| fs::rename(out, saved)),
+    );
+}
+
 /// Ends as the compiler that `args` name when the tracer started subrosa in its place.
 pub fn serve(args: &[OsString]) -> Option<ExitCode> {
     let [role, settings, library, link, program, name, rest @ ..] = args else {
@@ -255,6 +280,12 @@ impl Compile<'_> {
 
     /// Puts the outputs of the result of `key` in place, when each input is as it was. Gives what the compiler said.
     fn saved(&self, key: &str) -> Option<[Vec<u8>; 2]> {
+        if self.new.ends_with("next") {
+            let previous = self.new.with_file_name("previous");
+            if let Some(note) = crate::sys::fs::fetched(&previous, key, BOUND) {
+                return self.restore(key, &note, &previous);
+            }
+        }
         let note = crate::sys::fs::fetched(self.kept, key, BOUND)?;
         self.restore(key, &note, self.store)
     }

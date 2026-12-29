@@ -3134,7 +3134,8 @@ impl Exec<'_> {
                 if self.candidate.is_none() && !self.again.contains_key(&index) {
                     let package = self.package_at(&names, unit, None, &out);
                     let kept = super::programs::notes(&self.store.path(""), &package, &env);
-                    let new = prefix.with_extension("programs");
+                    let new =
+                        super::programs::pending(&miss.operation.reports(), index, self.spent.contains_key(&index));
                     let member = self.units.units[unit].member();
                     if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
                         programs = value;

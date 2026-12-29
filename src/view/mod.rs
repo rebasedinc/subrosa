@@ -223,7 +223,7 @@ pub(crate) async fn exported<T>(
     let targets = {
         let names = reads.names().read();
         let inputs = export::Inputs::of(&names, &outline, &test, (&profiles, &held, &[]), locks.clone());
-        export::targets(&export::built(&view, &inputs), &inputs)
+        export::targets(&view, &inputs)
     };
     let build = locks.clone().next().and_then(|lock| lock.build.as_deref());
     let unpublished = unpublished(reads, root, build, targets).await?;

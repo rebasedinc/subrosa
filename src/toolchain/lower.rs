@@ -2629,7 +2629,7 @@ fn variable(buffer: &mut String, prefix: &str, name: &str) {
 
 /// `CARGO_<KIND>_<what>_<DEP>`: the variable of the `FILE` or the `DIR` of an artifact of `kind` of the dependency alias
 /// `dep`.
-fn short_variable(kind: CrateKind, what: &str, dep: &str) -> String {
+pub(crate) fn short_variable(kind: CrateKind, what: &str, dep: &str) -> String {
     let [kind, dep] = [kind.as_str(), dep].map(|name| upper(name).collect::<String>());
     format!("CARGO_{kind}_{what}_{dep}")
 }

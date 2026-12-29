@@ -97,7 +97,7 @@ fn dep(name: &str, extra: &str) -> String {
 /// `channel`, the four tables of `.cargo/config.toml`, two domains, a solution beside `default`, a declared `coverage`,
 /// a profile that sets frame pointers and flags, a table of a package that sets frame pointers, a profile that sets a
 /// dependency setting that differs from its host setting, a `ui` crate with two cases, a feature group, a feature
-/// policy, the `deps` of a crate with two entries, an artifact entry, `public`, `cfg`, and an edge of another platform
+/// policy, the `deps` of a crate with two entries, `public`, `cfg`, and an edge of another platform
 /// under `[toolchain] targets`. Also a `!` entry below a member that `members` names by its path, a declared profile
 /// that inherits `fuzz`, which brings `[profile.fuzz]` with `inherits = "release"` and a line for the flags of
 /// libFuzzer of each, and a fuzz crate. Its
@@ -109,7 +109,6 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
         dep("p", r#","public":true"#),
         dep("c", r#","cfg":["tokio_unstable"]"#),
         dep("s", r#","crate":"app""#),
-        dep("z", r#","artifact":{"kinds":["bin"],"target":null,"lib":false}"#),
         dep("w", r#","when":"cfg(windows)""#),
         dep("t", r#","crate":"app""#),
         dep("f", r#","crate":"parse""#),
@@ -283,7 +282,6 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
         changed("app/subrosa.toml", "the `deps` of the crate `app`"),
         left("app/subrosa.toml", "`public` of the dependency `p`"),
         left("app/subrosa.toml", "`cfg` of the dependency `c`"),
-        left("app/subrosa.toml", "the artifact dependency `z`"),
         (
             "SR3015",
             "`Cargo.lock`: Cargo needs `w` for `app`, which `subrosa.lock` lacks".to_owned(),
@@ -295,10 +293,9 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
 /// Contract: the export loses no need of built files without a word. With a locked nightly, each entry holds the keys
 /// that Cargo reads with `-Z bindeps`, and `rust-toolchain.toml` names the target of each file but that of a custom
 /// toolchain, whose library is in no dist. The entry of a file from a lock domain with a `target` names that target. A
-/// stable Cargo refuses the whole workspace for `artifact`. So with a locked stable, an entry keeps its library alone,
-/// and an entry with no `lib = true` leaves the manifest, `Cargo.lock`, and each feature that names it. No Cargo takes
-/// a file of the own package, a procedural macro, or one package by two names, so the first name that stays holds the
-/// package. Cargo accepts an optional second name until a feature activates it, so it stays, before the first name too.
+/// stable Cargo needs a script. A dependency on an external artifact has no safe script and must stop the export.
+/// Nightly Cargo cannot supply the package itself, a procedural macro or two names for the same dependency. The first
+/// name stays. Cargo accepts an optional second name until a feature activates it, so it stays, before the first name too.
 /// One line names each lost need and each optional second name at its entry, with what to do. Catches an export that
 /// loses the library or the target of a domain, a key or a value that Cargo refuses, a toolchain file that stops each
 /// command of Cargo offline, a feature or a record of `Cargo.lock` that names no entry of a manifest, a name that Cargo
@@ -351,7 +348,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
     let native = "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\nalso = 8\nguest = 9\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\nagain = 7\n";
     let manifests = [("app/subrosa.toml".to_owned(), native.to_owned())];
     let names = names();
-    let exported = |channel: &str| {
+    let exported = |channel: &str, view: &super::View| {
         let settings = Settings {
             toolchain: Some(Toolchain {
                 channel: Some(channel.to_owned()),
@@ -374,7 +371,10 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             held: &HeldLock::default(),
             unpublished: &[],
         };
-        let export = export(&view, &inputs, &manifests).unwrap();
+        export(view, &inputs, &manifests)
+    };
+    let (manifest, locked, toolchain, lines) = {
+        let export = exported("nightly-2026-12-05", &view).unwrap();
         let file = |wanted: &str| &export.files.iter().find(|(path, _)| path == wanted).unwrap().1;
         let manifest = file("app/Cargo.toml")
             .split_once("\n[features]\n")
@@ -402,7 +402,6 @@ fn the_export_writes_or_names_each_need_of_built_files() {
         let message = "8 `app/subrosa.toml`: Cargo reads the dependency `also` with another meaning";
         ("SR3004", message.to_owned(), one("also"))
     };
-    let (manifest, locked, toolchain, lines) = exported("nightly-2026-12-05");
     assert_eq!(
         manifest,
         "pack = [\"dep:also\", \"dep:tool\", \"gen/std\", \"kit/std\"]\n\n\
@@ -433,29 +432,29 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             left(7, "the dependency `again`", &one("again")),
         ]
     );
-    let (manifest, locked, toolchain, lines) = exported("1.90.0");
+    let refused = |view: &super::View| {
+        let errors = exported("1.90.0", view).unwrap_err();
+        errors
+            .into_iter()
+            .map(|error| (error.code, error.message.clone()))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        manifest,
-        "pack = [\"dep:also\", \"kit/std\"]\n\n\
-         [dependencies]\nalso = { version = \"0.1.0\", path = \"..\", package = \"root\", optional = true }\n\
-         kit = { version = \"^1\" }\nroot = { version = \"0.1.0\", path = \"..\" }\n"
+        refused(&view),
+        [(
+            "SR3014",
+            "stable Cargo cannot supply `gen` to `app`: the program must be another member of the workspace".to_owned()
+        )]
     );
-    assert_eq!(locked, ["app", "guest", "kit", "root"]);
-    assert!(toolchain.ends_with("\nchannel = \"1.90.0\"\n"), "{toolchain}");
-    let help = "build `app` with `sr`, or give `[toolchain] channel` a nightly and run `sr export`";
+    let mut guest = view;
+    let app = guest.packages.iter_mut().find(|p| p.name == "app").unwrap();
+    app.deps.retain(|dep| dep.name == "guest");
     assert_eq!(
-        lines,
-        [
-            left(1, "the artifact dependency `gen`", help),
-            left(2, "`artifact` of the dependency `kit`, and keeps its library", help),
-            left(5, "the artifact dependency `tool`", help),
-            left(9, "the artifact dependency `guest`", help),
-            left(3, "the artifact dependency `plug`", help),
-            also(),
-            left(4, "the artifact dependency `twin`", help),
-            left(6, "the artifact dependency `app`", split),
-            left(7, "the dependency `again`", &one("again")),
-        ]
+        refused(&guest),
+        [(
+            "SR3014",
+            "stable Cargo cannot supply `guest` to `app`: the program requires another compiler".to_owned()
+        )]
     );
 }
 

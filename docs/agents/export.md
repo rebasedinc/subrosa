@@ -29,6 +29,8 @@ The locked toolchain selects the form of an `artifact` dependency.
 Track the generated script with the manifest. Subrosa continues to use the native entry.
 The script builds binaries, `cdylib` and `staticlib` files of workspace members.
 The entry can override the domain target. The target profile takes priority over the domain profile.
+For a different target, the script clears the caller's `CARGO_ENCODED_RUSTFLAGS`.
+Keep the flags for that target in the workspace Cargo configuration.
 A dependency with `lib = true` keeps its library.
 A separate compiler, a conditional or optional program, or an existing build script can prevent this export.
 On `SR3014`, the export writes nothing. Keep the original script until you verify the Cargo build in a clean checkout.

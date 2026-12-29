@@ -193,6 +193,13 @@ fn script<'v>(
         let path = between(&owner.dir, Path::new(dir));
         writeln!(text, "    println!(\"cargo:rerun-if-changed={{}}\", {path:?});").unwrap_or_default();
     }
+    let config = between(&owner.dir, Path::new(".cargo"));
+    writeln!(text, "    if PathBuf::from({config:?}).is_dir() {{").unwrap_or_default();
+    writeln!(
+        text,
+        "        println!(\"cargo:rerun-if-changed={{}}\", {config:?});\n    }}"
+    )
+    .unwrap_or_default();
     text.push_str("    Ok(())\n}\n");
     Ok(text)
 }
@@ -242,7 +249,12 @@ use std::{env, path::PathBuf, process::Command};
 fn build(args: &[&str], target: &str, profile: &str, kind: &str, name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?).join("artifacts");
     let profile = if profile == "debug" { "dev" } else { profile };
-    let status = Command::new(env::var_os("CARGO").ok_or("missing CARGO")?)
+    let mut cargo = Command::new(env::var_os("CARGO").ok_or("missing CARGO")?);
+    // Even an empty value hides the flags of the other target in the Cargo configuration.
+    if target != env::var("TARGET")? {
+        cargo.env_remove("CARGO_ENCODED_RUSTFLAGS");
+    }
+    let status = cargo
         .args(args)
         .args(["--target", target, "--profile", profile, "--target-dir"])
         .arg(&out)

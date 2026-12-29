@@ -3,6 +3,7 @@
 rsc-lsp is the Rust language server of Subrosa. Your editor starts it with `sr lsp`, in place of rust-analyzer.
 
 It checks the syntax as you type. When you save, it checks the saved files with the compiler. Pending saves in the same directory can share one check.
+After a change to the lint policy, wait for the new check before you request a compiler quick fix.
 
 ## Set up your editor
 

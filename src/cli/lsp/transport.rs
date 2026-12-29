@@ -385,7 +385,14 @@ async fn run(
                     if let Some(saved) = call.saved()
                         && let Some(uri) = client.reader(&saved)
                         && (uri != saved || client.saved.first() != Some(&uri))
+                        && let Some(doc) = client.open.get(&uri)
                     {
+                        // A new project policy can invalidate checked edits without changing the source.
+                        for shown in client.shown.values_mut() {
+                            if !shown.fixes.is_empty() && doc.path.starts_with(&shown.root) {
+                                shown.fixes.clear();
+                            }
+                        }
                         if !client.saved.contains(&uri) {
                             client.saved.push(uri);
                         }

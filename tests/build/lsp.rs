@@ -1208,7 +1208,7 @@ fn a_client_that_does_not_pull_gets_one_list_for_each_document() {
 
 /// A saved document gets the checked edit of its compiler diagnostic, and only its version can take it.
 /// Catches an edit with a wrong range, an edit without the version of its bytes, an edit for another range, and an
-/// edit that a newer version of the document still gets.
+/// edit that a newer version of the document or a new lint policy still gives.
 /// Oracle: a fresh `sr editor check` gives the rustc record. Its primary span is `x` at bytes 27..28 of line 0, and
 /// its suggestion removes `mut ` at bytes 23..27. That removal gives `let x`, read by hand.
 #[test]
@@ -1267,6 +1267,23 @@ fn a_saved_document_gets_the_checked_edit_of_its_version() {
     );
     let elsewhere = server.call("textDocument/codeAction", &at(0, 3));
     assert_eq!(elsewhere.get("result"), &Json::Array(vec![]));
+    // The lint policy can change without a new version of the document.
+    let manifest = super::lsp::uri(&root, "subrosa.toml");
+    root.root(&["nested"], "[lints]\nunused_mut = 'allow'\n");
+    server.notify(
+        "workspace/didChangeWatchedFiles",
+        &format!(r#"{{"changes":[{{"uri":"{manifest}","type":2}}]}}"#),
+    );
+    let allowed = server.call("textDocument/codeAction", &at(27, 27));
+    assert_eq!(allowed.get("result"), &Json::Array(vec![]));
+    assert_eq!(server.pushed(PUBLISH).get("diagnostics"), &Json::Array(vec![]));
+    root.root(&["nested"], "");
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{manifest}"}}}}"#),
+    );
+    assert_eq!(server.pushed(PUBLISH), result);
+    assert_eq!(server.call("textDocument/codeAction", &at(27, 27)), actions);
     // The edit applies to version 1 only. Version 2 has no checked edit before its own save.
     server.notify(
         "textDocument/didChange",

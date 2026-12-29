@@ -3237,7 +3237,10 @@ impl<'p> Exec<'p> {
                             self.rendered(cx, index, &said.warnings, None);
                             Ok((observed, said.warnings, Some(said.found)))
                         }
-                        Ok(None) => return Stepped::Again(index),
+                        Ok(None) => {
+                            self.restart_programs(cx, index, &miss).await;
+                            return Stepped::Again(index);
+                        }
                         Err(failure) => Err(failure),
                     },
                     false => {
@@ -3332,7 +3335,10 @@ impl<'p> Exec<'p> {
             }
             Step::Failed(index, miss, (result, refused, missing)) => {
                 match self.failed_run(cx, index, &miss, result, (&refused, &missing)).await {
-                    Ok(None) => Stepped::Again(index),
+                    Ok(None) => {
+                        self.restart_programs(cx, index, &miss).await;
+                        Stepped::Again(index)
+                    }
                     Ok(Some(failed)) => Stepped::Failed(index, vec![failed]),
                     Err(failure) => Stepped::Failed(index, failure),
                 }

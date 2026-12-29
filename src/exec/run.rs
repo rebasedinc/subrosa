@@ -198,7 +198,6 @@ impl Exec<'_> {
         let read = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
         let env = (self.variables(cx, (index, miss), &declared, trace.as_ref(), read)).await?;
         let Some(env) = env else {
-            self.restart_programs(cx, index, miss).await;
             return Ok(None);
         };
         let mut said = self.said(index, miss, directives)?;
@@ -243,8 +242,8 @@ impl Exec<'_> {
         Ok(Some((seen, said)))
     }
 
-    /// Keeps compiler outputs for a script that starts again with another variable.
-    async fn restart_programs(&self, cx: &mut Cx<'_>, index: usize, miss: &Miss) {
+    /// Keeps compiler outputs until the next attempt of this script.
+    pub(super) async fn restart_programs(&self, cx: &mut Cx<'_>, index: usize, miss: &Miss) {
         let Some([new, _]) = &miss.programs else { return };
         let new = new.clone();
         let out = self.out_dir(&self.names.read(), index, &self.store.path(&miss.dir));
@@ -294,11 +293,7 @@ impl Exec<'_> {
             .map(|directives| env_changed(&directives))
             .unwrap_or_default();
         let asked = (declared.iter().map(|name| (name, false))).chain(missing.iter().map(|(name, late)| (name, *late)));
-        if self.lacks(cx, index, asked) {
-            self.restart_programs(cx, index, miss).await;
-            return Ok(None);
-        }
-        if self.lacks_sources(index, miss) || self.homeless(index, miss, refused) {
+        if self.lacks(cx, index, asked) || self.lacks_sources(index, miss) || self.homeless(index, miss, refused) {
             return Ok(None);
         }
         self.run_failed(cx, index, &result, refused).await.map(Some)

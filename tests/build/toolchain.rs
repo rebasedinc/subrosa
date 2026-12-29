@@ -89,7 +89,7 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     } else {
         "LD_LIBRARY_PATH"
     };
-    // A `rustc` of the user comes first in `PATH`: a copy of subrosa, which answers a build script as its `cargo`.
+    // A `rustc` of the user comes first in `PATH`: a copy of subrosa with its own version line.
     let fake = scratch.0.join("fake");
     let tool = |name: &str| fake.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     fs::create_dir_all(&fake).unwrap();
@@ -195,8 +195,10 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     scratch.write("app/build.rs", &script.replace("\"-V\"", "\"--version\""));
     let stdout = String::from_utf8(command.output().unwrap().stdout).unwrap();
     let proxied: Vec<&str> = stdout.lines().nth(4).unwrap().split('|').collect();
-    let release = tools[0].split(' ').nth(1).unwrap();
-    assert_eq!(proxied[0], format!("cargo {release}"));
+    let mut rustc = Command::new(tool("rustc"));
+    let proxy = rustc.env_clear().arg("--version").output().unwrap();
+    assert!(proxy.status.success());
+    assert_eq!(proxied[0], String::from_utf8(proxy.stdout).unwrap().trim());
     let found: Vec<PathBuf> = std::env::split_paths(proxied[3]).collect();
     assert!(found.ends_with(&[path, vec![bin]].concat()), "{found:?}");
     let bare = scratch

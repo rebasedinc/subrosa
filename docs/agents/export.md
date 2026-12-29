@@ -27,8 +27,9 @@ The locked toolchain selects the form of an `artifact` dependency.
 | Stable or beta | The consumer manifest names `subrosa-build.rs`. The script runs `$CARGO build --locked` for the program and sets its file variables (`SR3004`). |
 
 Track the generated script with the manifest. Subrosa continues to use the native entry.
-The script builds binaries, `cdylib` and `staticlib` files of another workspace member.
-It uses the domain target and profile unless the entry selects another target. A dependency with `lib = true` keeps its library.
+The script builds binaries, `cdylib` and `staticlib` files of workspace members.
+The entry can override the domain target. The target profile takes priority over the domain profile.
+A dependency with `lib = true` keeps its library.
 A separate compiler, a conditional or optional program, or an existing build script can prevent this export.
 On `SR3014`, the export writes nothing. Keep the original script until you verify the Cargo build in a clean checkout.
 

@@ -7,7 +7,10 @@ use std::{
 };
 
 use super::{CrateKind, Dep, Diagnostic, Inputs, Lookup, Package, Target, View, between, bound, no_cargo_form};
-use crate::toolchain::lower::{artifact_variable, short_variable};
+use crate::{
+    format::cfg::{Class, Condition, Predicate, class},
+    toolchain::lower::{artifact_variable, short_variable},
+};
 
 pub(crate) const NAME: &str = "subrosa-build.rs";
 const HEADER: &str = "// sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.";
@@ -37,9 +40,18 @@ pub(super) fn render<'v>(view: &'v View, inputs: &Inputs<'_>) -> Scripts<'v> {
 
 /// Cargo tracks a build script's declared paths. Include the sources of local libraries of the program.
 /// An edit to one of them must start Cargo even when no file of the program changed.
-fn sources<'v>(view: &'v View, lookup: &Lookup<'v>, start: &'v Package, dirs: &mut BTreeSet<&'v str>) {
+fn sources<'v>(
+    view: &'v View,
+    lookup: &Lookup<'v>,
+    start: &'v Package,
+    consumer: &str,
+    dirs: &mut BTreeSet<&'v str>,
+) -> bool {
     let mut work = vec![start];
     while let Some(package) = work.pop() {
+        if start.dir != consumer && package.dir == consumer {
+            return false;
+        }
         if !package.tree && dirs.insert(&package.dir) {
             work.extend(
                 package
@@ -50,6 +62,19 @@ fn sources<'v>(view: &'v View, lookup: &Lookup<'v>, start: &'v Package, dirs: &m
             );
         }
     }
+    true
+}
+
+/// A library can build itself for a different platform. The nested build must exclude its own artifact.
+fn exclusion(dep: &Dep) -> Option<String> {
+    let Condition::Cfg(Predicate::Not(inner)) = Condition::parse(&dep.when.as_ref()?.0).ok()? else {
+        return None;
+    };
+    let Predicate::Option(key, Some(value)) = *inner else {
+        return None;
+    };
+    let name = format!("CARGO_CFG_{}", key.to_ascii_uppercase());
+    (class(&key) == Class::Platform).then(|| format!("!env::var({name:?})?.split(',').any(|part| part == {value:?})"))
 }
 
 fn script<'v>(
@@ -71,14 +96,18 @@ fn script<'v>(
         if super::super::build_script(owner).is_some() {
             return Err(refused("the package already has a build script"));
         }
-        if dep.class != "normal" || dep.optional || dep.scope.is_some() || dep.when.is_some() || !dep.cfg.is_empty() {
-            return Err(refused("the program must be an unconditional package dependency"));
+        if dep.class != "normal" || dep.optional || dep.scope.is_some() || !dep.cfg.is_empty() {
+            return Err(refused(
+                "the program must be a required package dependency without extra cfgs",
+            ));
         }
-        let Target::Member(name) = &dep.target else {
-            return Err(refused("the program must be another member of the workspace"));
-        };
-        let Some(package) = view.member(name).filter(|p| !p.separate) else {
-            return Err(refused("the program belongs to a separate workspace"));
+        let package = match &dep.target {
+            Target::Crate => owner,
+            Target::Member(name) => view
+                .member(name)
+                .filter(|p| !p.separate)
+                .ok_or_else(|| refused("the program belongs to a separate workspace"))?,
+            Target::External(..) => return Err(refused("the program must be another member of the workspace")),
         };
         let domain = inputs.domain(view, &dep.target);
         let target = files
@@ -90,15 +119,15 @@ fn script<'v>(
                 .settings
                 .targets
                 .iter()
-                .find(|t| t.condition.to_string() == triple)
+                .find(|entry| matches!(&entry.condition, Condition::Target(name) if name == triple))
         });
         if domain.is_some_and(|d| d.toolchain.is_some()) || settings.is_some_and(|t| t.toolchain.is_some()) {
             return Err(refused("the program requires another compiler"));
         }
-        let profile = domain
-            .and_then(|d| d.profile.as_deref())
-            .or_else(|| settings.and_then(|t| t.profile.as_deref()));
-        let mut args = vec!["build", "--locked", "--package", name.as_str()];
+        let profile = settings
+            .and_then(|entry| entry.profile.as_deref())
+            .or_else(|| domain.and_then(|domain| domain.profile.as_deref()));
+        let mut args = vec!["build", "--locked", "--package", package.name.as_str()];
         if !dep.default_features {
             args.push("--no-default-features");
         }
@@ -106,9 +135,24 @@ fn script<'v>(
         if !features.is_empty() {
             args.extend(["--features", features.as_str()]);
         }
-        sources(view, lookup, package, &mut dirs);
-        if dirs.contains(owner.dir.as_str()) {
+        if !sources(view, lookup, package, &owner.dir, &mut dirs) {
             return Err(refused("the program depends on its consumer"));
+        }
+        if dep.target == Target::Crate {
+            let Some(triple) = target.filter(|t| !matches!(*t, "host" | "target")) else {
+                return Err(refused("a package that builds itself must name a second target"));
+            };
+            let guard = exclusion(dep)
+                .filter(|_| !dep.default_features)
+                .ok_or_else(|| refused("the second build must exclude its target and disable default features"))?;
+            writeln!(text, "    if {guard} {{").unwrap_or_default();
+            writeln!(
+                text,
+                "        if env::var(\"TARGET\")? == {triple:?} {{ return Err(\"the program depends on itself\".into()); }}"
+            )
+            .unwrap_or_default();
+        } else if dep.when.is_some() {
+            return Err(refused("the program is conditional"));
         }
         let target = match target {
             Some("host") => "&env::var(\"HOST\")?".to_owned(),
@@ -140,6 +184,9 @@ fn script<'v>(
             if !found {
                 return Err(refused("the declared artifact has no matching crate"));
             }
+        }
+        if dep.target == Target::Crate {
+            text.push_str("    }\n");
         }
     }
     for dir in dirs.into_iter().chain(["Cargo.toml", "Cargo.lock"]) {

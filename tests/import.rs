@@ -3162,7 +3162,7 @@ fn an_export_takes_the_locked_release_and_reads_no_installed_toolchain() {
     );
 }
 
-/// A stable Cargo checkout must run the current guest with its domain profile. A missing script, a stale transitive
+/// A stable Cargo checkout must select the target profile before the domain profile. A missing script, a stale transitive
 /// input or a failed guest build can otherwise leave a working host that still runs the old program.
 #[test]
 fn a_stable_export_rebuilds_the_embedded_program() {
@@ -3176,11 +3176,16 @@ members = ["guest", "leaf"]
 
 [domains.vm]
 members = ["guest", "leaf"]
+target = "TRIPLE"
+profile = "dev"
+
+[target.TRIPLE]
 profile = "release"
 
 [deps]
 guest = { artifact = "bin:guest" }
 "#;
+    let app = app.replace("TRIPLE", &support::host());
     let host = r#"fn main() {
     let program = env!("CARGO_BIN_FILE_GUEST");
     assert_eq!(program, env!("CARGO_BIN_FILE_GUEST_guest"));
@@ -3190,7 +3195,7 @@ guest = { artifact = "bin:guest" }
     write_files(
         &ws,
         &[
-            ("subrosa.toml", app),
+            ("subrosa.toml", app.as_str()),
             ("src/main.rs", host),
             (
                 "guest/subrosa.toml",

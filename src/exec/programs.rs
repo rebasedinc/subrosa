@@ -686,7 +686,7 @@ fn plain(bytes: &[u8]) -> bool {
     }
     #[cfg(windows)]
     {
-        crate::format::coff::sections(bytes).is_some()
+        crate::format::coff::compiler_object(bytes)
     }
     #[cfg(unix)]
     {

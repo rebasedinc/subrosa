@@ -197,7 +197,9 @@ impl Exec<'_> {
         // The run is a program of the project, so it keys each variable that it gets, read by name or not.
         let read = self.supplied(index, trace.as_ref().map(|trace| &trace.variables));
         let env = (self.variables(cx, (index, miss), &declared, trace.as_ref(), read)).await?;
-        let Some(env) = env else { return Ok(None) };
+        let Some(env) = env else {
+            return Ok(None);
+        };
         let mut said = self.said(index, miss, directives)?;
         let wrote = trace.as_ref().is_some_and(|trace| trace.source);
         // The trace shows each nested build, by `$CARGO` or by the Cargo of `PATH`, and a proxy of rustup starts it twice.
@@ -232,13 +234,22 @@ impl Exec<'_> {
         let named = !declared.is_empty();
         let seen = (self.observe_run(cx, index, miss, (&said, named, env), trace)).await?;
         said.found.private = self.kept_copy(cx, index, miss, wrote).await?;
-        // A run that starts again leaves no output for a note to name.
-        #[cfg(target_os = "linux")]
+        // Only the notes of the final run leave this operation.
         if let Some([new, kept]) = miss.programs.take() {
             let keep = move || super::programs::keep(&new, &kept);
             cx.runtime().blocking(0, keep).await;
         }
         Ok(Some((seen, said)))
+    }
+
+    /// Keeps compiler outputs until the next attempt of this script.
+    pub(super) async fn restart_programs(&self, cx: &mut Cx<'_>, index: usize, miss: &Miss) {
+        let Some([new, _]) = &miss.programs else { return };
+        let new = new.clone();
+        let out = self.out_dir(&self.names.read(), index, &self.store.path(&miss.dir));
+        let store = self.store.path("");
+        let save = move || super::programs::restart(&new, &store, &out);
+        cx.runtime().blocking(0, save).await;
     }
 
     /// Whether the run of action `index` in `miss` keeps the private copy of its package, which it changed: its trace

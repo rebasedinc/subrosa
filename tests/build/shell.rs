@@ -192,6 +192,57 @@ fn main() {{
     }
 }
 
+/// A linked tool such as libclang must not restart a script for `PWD`. The same script still gets its own requests
+/// through dynamic std. Catches a library treated as the script, or a script treated as a library.
+#[test]
+#[cfg(unix)]
+fn a_linked_tool_and_its_script_have_separate_session_requests() {
+    let scratch = Scratch::new("shell-linked");
+    scratch.write("ws/subrosa.toml", &manifest(&["app", "kit"], ""));
+    scratch.write(
+        "ws/kit/subrosa.toml",
+        "[package]\nname = \"kit\"\n\n[crates.kit]\nkind = \"lib\"\ncrate-type = [\"dylib\"]\n",
+    );
+    scratch.write(
+        "ws/kit/src/lib.rs",
+        r#"use std::ffi::{c_char, CStr};
+unsafe extern "C" { fn getenv(name: *const c_char) -> *const c_char; }
+pub fn asks(name: &CStr) -> bool { !unsafe { getenv(name.as_ptr()) }.is_null() }
+"#,
+    );
+    scratch.write(
+        "ws/app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[build-deps]\nkit = {}\n",
+    );
+    scratch.write(
+        "ws/app/src/main.rs",
+        "fn main() { println!(\"{}\", env!(\"HERE\")); }\n",
+    );
+    scratch.write(
+        "ws/app/build.rs",
+        "fn main() { println!(\"cargo::rustc-env=HERE={}\", kit::asks(c\"PWD\")); }\n",
+    );
+    let run = |pwd: &str| {
+        let mut command = scratch.command(&["run", "-p", "app"]);
+        command
+            .current_dir(scratch.0.join("ws"))
+            .env("PWD", pwd)
+            .env("OLDPWD", "/old");
+        printed(&command.output().unwrap())
+    };
+    assert_eq!(run("/one"), "false");
+    scratch.write(
+        "ws/app/build.rs",
+        r#"fn main() {
+    assert!(!kit::asks(c"OLDPWD"));
+    println!("cargo::rustc-env=HERE={}", std::env::var("PWD").unwrap());
+}
+"#,
+    );
+    assert_eq!(run("/one"), "/one");
+    assert_eq!(run("/two"), "/two");
+}
+
 /// Contract: a library of macOS that asks for a variable of its own in the process of a build script starts no script
 /// again, and another value keeps the result. Each `fork` asks for `XPC_SERVICE_NAME`. Catches a script with `cc` that
 /// compiles its whole C library two times in a first build, and again for an editor, which has another value. Oracle: the

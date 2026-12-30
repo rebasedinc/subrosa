@@ -126,7 +126,6 @@ impl Tracer {
 
     /// The lines of the store and of the sysroots, and the other prefixes. The trace of a compiler that a build script
     /// starts leaves out only the others (`programs.rs`).
-    #[cfg(target_os = "linux")]
     pub(super) fn parts(&self) -> (&str, &str) {
         let own = |line: &String| line.strip_suffix(RUSTLIB).unwrap_or(line).len() + 1;
         self.prefixes.split_at(self.embedded.iter().map(own).sum())
@@ -134,7 +133,6 @@ impl Tracer {
 
     /// The tracer of a compiler that a build script starts, with the library and the prefixes `outside` of the tracer of
     /// the script. The records at `prefix`, and the other files beside them, are no input.
-    #[cfg(target_os = "linux")]
     pub(super) fn nested(library: &Path, outside: &str, prefix: &Path) -> Self {
         Self {
             library: library.to_owned(),
@@ -896,8 +894,7 @@ pub(super) enum Scope<'a> {
     Test(bool),
     /// A compiler that a build script starts (`programs.rs`). It keys as a compile does. Each path that it wrote is a
     /// part of its result, so no write keeps the result in the workspace.
-    #[cfg(target_os = "linux")]
-    Program,
+    Program(&'a [u8]),
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
@@ -948,10 +945,7 @@ impl Scope<'_> {
 
     /// Whether the run is one of a compiler that a build script starts.
     fn program(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return matches!(self, Self::Program);
-        #[cfg(not(target_os = "linux"))]
-        false
+        matches!(self, Self::Program(_))
     }
 }
 
@@ -970,7 +964,8 @@ pub(super) fn read(
     // Under the trace of an outer subrosa, this subrosa gives that tracer what the run did ([`delegate`]).
     let mut seen = Seen {
         started,
-        delegated: crate::sys::tracer::traced().then(Vec::new),
+        // Windows already records the compiler as a child of this process in the outer trace.
+        delegated: (crate::sys::tracer::traced() && !(cfg!(windows) && scope.program())).then(Vec::new),
         ..Seen::default()
     };
     let (sources, skipped) = (
@@ -995,7 +990,11 @@ pub(super) fn read(
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
     // subrosa gave, and each image that became the program of such a run with no end in its record.
     let (mut opened, mut closed, mut handed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut pending = vec![(b"0".to_vec(), None, !matches!(scope, Scope::Test(true)))];
+    let root_token = match scope {
+        Scope::Program(token) => token,
+        _ => b"0",
+    };
+    let mut pending = vec![(root_token.to_vec(), None, !matches!(scope, Scope::Test(true)))];
     while let Some((token, start, own)) = pending.pop() {
         let Some(token_name) = native::name(&token) else {
             seen.missed("a record of its trace does not read".to_owned());
@@ -1019,7 +1018,7 @@ pub(super) fn read(
             continue;
         };
         // A reason names a program by its file name, and a path as an observed set names it.
-        if token == b"0" {
+        if token == root_token {
             seen.process = Some(record.process.0);
         }
         let program = (native::name(record.program).as_deref().map(Path::new))
@@ -1036,10 +1035,9 @@ pub(super) fn read(
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
                     Scope::Action(_) | Scope::Test(_) => None,
-                    #[cfg(target_os = "linux")]
-                    Scope::Program => None,
+                    Scope::Program(_) => None,
                 };
-                !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
+                !(token == root_token && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
         if scope.compiles() && !compile {
             seen.asked.loaded = true;
@@ -1150,7 +1148,7 @@ pub(super) fn read(
                 }
                 Event::Metadata(call, validation, later, value, path) => {
                     #[cfg(windows)]
-                    if token != b"0" && draft.is_some_and(|source| source.names(path)) {
+                    if token != root_token && draft.is_some_and(|source| source.names(path)) {
                         seen.missed("a child queried the projected source outside its compiler".to_owned());
                     }
                     if call == trace::Call::Listing {
@@ -1192,7 +1190,7 @@ pub(super) fn read(
                     id,
                     changed,
                     path,
-                } if token == b"0"
+                } if token == root_token
                     && draft.is_some_and(|source| source.matches(record.process, path, volume, id, changed)) =>
                 {
                     seen.projected = Some(path.as_bytes().to_vec());
@@ -1285,7 +1283,7 @@ pub(super) fn read(
                         if !seen.variables.contains(name) {
                             seen.variables.insert(name.to_owned());
                         }
-                        if asks(scope.compiles(), (token == b"0", &program), (name, late)) {
+                        if asks(scope.compiles(), (token == root_token, &program), (name, late)) {
                             match seen.asked_by_code.get_mut(name) {
                                 Some(only) => *only &= late,
                                 None => {

@@ -124,6 +124,51 @@ fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
     assert!(a5 != a4 && b5 != b4, "{a5} {b5}");
 }
 
+/// An environment request can restart a script after it packed its objects. The restart must check each object.
+/// The compiler IDs catch a second compile of the unchanged file or reuse of an object the script removed.
+/// The marker catches a restart in a populated output directory.
+#[test]
+fn a_restart_checks_each_compiler_result_in_a_fresh_directory() {
+    let scratch = Scratch::new("programs-restart");
+    scratch.write("ws/subrosa.toml", &super::manifest(&["app"], ""));
+    scratch.write("ws/app/subrosa.toml", "[package]\nname = \"app\"\n");
+    scratch.write("ws/app/src/main.rs", "fn main() {}\n");
+    package(&scratch, "ws/app", "b.cu");
+    let steps = scratch.0.join("steps");
+    let compile = SCRIPT.strip_suffix("}\n").unwrap();
+    let script = format!(
+        r#"{compile}
+    use std::io::Write;
+    fs::File::create_new(format!("{{out}}/private")).unwrap();
+    fs::remove_file(format!("{{out}}/{{hash}}-b.o")).unwrap();
+    let objects = fs::read_to_string(format!("{{out}}/objects")).unwrap();
+    let mut steps = fs::OpenOptions::new().create(true).append(true).open({steps:?}).unwrap();
+    steps.write_all(objects.as_bytes()).unwrap();
+}}
+"#
+    );
+    scratch.write("ws/app/build.rs", &script);
+    let built = scratch
+        .command(&["build"])
+        .current_dir(scratch.0.join("ws"))
+        .env("AGAIN", "yes")
+        .output()
+        .unwrap();
+    assert_eq!(
+        built.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let text = fs::read_to_string(steps).unwrap();
+    let lines: Vec<_> = text.lines().map(|line| line.split(' ').next().unwrap()).collect();
+    let [_, first, removed, _, kept, rebuilt] = lines[..] else {
+        panic!("{text}")
+    };
+    assert_eq!(first, kept, "{text}");
+    assert_ne!(removed, rebuilt, "{text}");
+}
+
 /// Contract: a build script of a registry package that runs again compiles no unchanged C++ source and no unchanged CUDA
 /// kernel again. The script runs on a private copy of its package, so each path differs between two runs. Catches an
 /// update of Rust or of a variable that compiles a large C++ library again, an edit of one PTX kernel that compiles each

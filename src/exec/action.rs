@@ -446,7 +446,6 @@ pub(super) struct Miss {
     /// The prefix of the records of the trace of its run.
     pub(super) trace: Option<PathBuf>,
     /// The notes of the compilers of this run of a build script, and their place when it ends well (`programs.rs`).
-    #[cfg(target_os = "linux")]
     pub(super) programs: Option<[PathBuf; 2]>,
     /// The write rule of the run of a build script of a dependency: what it may write, and what the rule keeps
     /// ([`refused`]).
@@ -1482,7 +1481,6 @@ impl Exec<'_> {
                 slot: None,
                 relative_out: None,
                 trace: None,
-                #[cfg(target_os = "linux")]
                 programs: None,
                 rule: Default::default(),
                 #[cfg(windows)]
@@ -3127,19 +3125,21 @@ impl Exec<'_> {
             }
             // A C file of a package of the store never changes, and it compiles in the time that its note costs. A draft
             // keeps no result, and a second run proves the first one.
-            #[cfg(target_os = "linux")]
-            if let Some((_, own)) = &made
-                && self.candidate.is_none()
-                && !self.again.contains_key(&index)
-            {
-                let package = self.package_at(&names, unit, None, &out);
-                let kept = super::programs::notes(&self.store.path(""), &package, &env);
-                let new = prefix.with_extension("programs");
-                let member = self.units.units[unit].member();
-                if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
-                    settings.push(("SUBROSA_TRACE_PROGRAMS".into(), value));
-                    miss.programs = Some([new, kept]);
+            if let Some((_, own)) = &made {
+                // An empty setting still identifies a script. Its linked tools cannot request session variables.
+                let mut programs = OsString::new();
+                if self.candidate.is_none() && !self.again.contains_key(&index) {
+                    let package = self.package_at(&names, unit, None, &out);
+                    let kept = super::programs::notes(&self.store.path(""), &package, &env);
+                    let new =
+                        super::programs::pending(&miss.operation.reports(), index, self.spent.contains_key(&index));
+                    let member = self.units.units[unit].member();
+                    if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
+                        programs = value;
+                        miss.programs = Some([new, kept]);
+                    }
                 }
+                settings.push(("SUBROSA_TRACE_PROGRAMS".into(), programs));
             }
             miss.trace = Some(prefix);
             Some(observation)

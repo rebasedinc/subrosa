@@ -34,3 +34,22 @@ fn private_objects_have_stable_debug_names_and_checksums() {
         assert_eq!(invocation_suffix(name), expected);
     }
 }
+
+/// MSVC leaves the checksum of a private debug section at zero. Reject damage to a stored checksum or a shared section.
+/// The COFF symbol table of app-left puts the checksums of sections 7 and 11 at 1723 and 1759. Only 11 is COMDAT.
+#[cfg(windows)]
+#[test]
+fn only_a_private_compiler_section_can_omit_its_checksum() {
+    let mut bytes = *include_bytes!("../../../tests/fixtures/coff/app-left.coff");
+    bytes[1723..1727].fill(0);
+    assert!(super::compiler_object(&bytes));
+    assert_eq!(
+        stabilize(&mut bytes),
+        Err("the owned COFF object has invalid debug records")
+    );
+    bytes[1723] = 1;
+    assert!(!super::compiler_object(&bytes));
+    bytes[1723] = 0;
+    bytes[1759..1763].fill(0);
+    assert!(!super::compiler_object(&bytes));
+}

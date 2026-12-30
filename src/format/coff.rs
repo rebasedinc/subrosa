@@ -60,6 +60,19 @@ pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
 /// The place of each debug section of the x64 object `bytes`, with the place of its checksum, which holds. `None` for
 /// other bytes.
 pub(super) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+    let mut found = Vec::new();
+    inspect(bytes, Some(&mut found))?;
+    Some(found)
+}
+
+/// Whether the compiler wrote an x64 COFF object with visible section data.
+#[cfg(windows)]
+pub(crate) fn compiler_object(bytes: &[u8]) -> bool {
+    inspect(bytes, None).is_some()
+}
+
+/// Checks a compiler object. For a Rust object, also collects the sections whose checksums the linker must update.
+fn inspect(bytes: &[u8], mut rust: Option<&mut Vec<(Range<usize>, Range<usize>)>>) -> Option<()> {
     let big = bytes.starts_with(b"\0\0\xff\xff");
     let (header, sections, symbols, count, width) = if big {
         if word(bytes, 4)? < 2
@@ -90,7 +103,6 @@ pub(super) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>
         return None;
     }
     bytes.get(table_end..table_end.checked_add(strings)?)?;
-    let mut found = Vec::new();
     let mut index = 0;
     while index < count {
         let at = symbols + index * width;
@@ -119,14 +131,22 @@ pub(super) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>
                 return None;
             }
             let checksum = at + width + 8;
-            if number(bytes, checksum)? != usize::try_from(Crc32::coff(bytes.get(start..end)?)).ok()? {
+            let stored = number(bytes, checksum)?;
+            // MSVC omits the checksum of a private debug section. LLVM writes it also outside a COMDAT group.
+            let omitted = rust.is_none()
+                && stored == 0
+                && number(bytes, entry + 36)? & 0x1000 == 0
+                && *bytes.get(at + width + 14)? == 0;
+            if !omitted && stored != usize::try_from(Crc32::coff(bytes.get(start..end)?)).ok()? {
                 return None;
             }
-            found.push((start..end, checksum..checksum + 4));
+            if let Some(found) = &mut rust {
+                found.push((start..end, checksum..checksum + 4));
+            }
         }
         index = next;
     }
-    Some(found)
+    Some(())
 }
 
 /// Replaces the invocation suffix of each `S_OBJNAME` record of the debug section `bytes`. Returns the range of each.

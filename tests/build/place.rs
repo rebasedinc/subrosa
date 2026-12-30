@@ -1898,3 +1898,81 @@ fn finds_greet(scratch: &Scratch) {
         "{found}"
     );
 }
+
+/// A task cannot replace the cache tag, use the link directory, or publish Rust with another spelling.
+#[test]
+fn declared_products_leave_private_paths_to_the_build() {
+    let scratch = Scratch::new("reserved-products");
+    for output in [
+        "target/CACHEDIR.TAG/child",
+        "target/.Subrosa/links/x",
+        "target/idl/table.RS",
+    ] {
+        let task = format!("\n[tasks.emit]\nrun = [\"app\"]\noutputs = [\"{output}\"]\n");
+        scratch.root(&["app", "util"], &task);
+        let rejected = scratch.sr(&["build", "--workspace", "--plan"]);
+        let error = String::from_utf8(rejected.stderr).unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(error.contains("SR1003") && error.contains(output), "{error}");
+    }
+}
+
+/// An explicit package needs only its private table. A workspace build also publishes the interface.
+/// The next build must retain an edited interface, even when the generator result is still available.
+#[test]
+fn a_workspace_generator_protects_user_edits_and_keeps_rust_private() {
+    let scratch = Scratch::new("generated-files");
+    let task = "\n[tasks.idl]\nrun = [\"emit\", \"public\"]\noutputs = [\"target/idl/app.json\"]\n";
+    scratch.root(&["app", "emit"], task);
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[tasks.table]\nrun = [\"emit\", \"table\"]\noutputs = [\"table.rs\"]\n",
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() { print!(\"{}\", include!(concat!(env!(\"OUT_DIR\"), \"/table.rs\"))); }\n",
+    );
+    scratch.write("app/value", "41");
+    scratch.write("emit/subrosa.toml", "[package]\nname = \"emit\"\n");
+    scratch.write(
+        "emit/src/main.rs",
+        r#"use std::{env, fs, io, path::PathBuf};
+fn main() -> io::Result<()> {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if env::args().nth(1).unwrap() == "table" {
+        return fs::write(out.join("table.rs"), fs::read_to_string("value")?.trim());
+    }
+    fs::create_dir_all(out.join("target/idl"))?;
+    fs::write(out.join("target/idl/app.json"), "{\"version\":1}")
+}
+"#,
+    );
+    let product = scratch.0.join("target/idl/app.json");
+    let binary = scratch.0.join("target/debug").join(exe("app"));
+    let app = ["--format", "json", "build", "-p", "app"];
+    assert_eq!(scratch.sr(&app).status.code(), Some(0));
+    assert_eq!(run(&binary), b"41");
+    assert!(!scratch.0.join("app/table.rs").try_exists().unwrap());
+    assert!(!product.try_exists().unwrap());
+
+    scratch.write("app/value", "41\n");
+    let equal = scratch.sr(&app);
+    assert_eq!(equal.status.code(), Some(0));
+    assert_eq!(compiled(&String::from_utf8(equal.stdout).unwrap()), ["emit"]);
+    assert_eq!(run(&binary), b"41");
+
+    let build = ["build", "--workspace"];
+    let expected = br#"{"version":1}"#;
+    fs::create_dir_all(product.parent().unwrap()).unwrap();
+    // The first file has matching bytes but belongs to the user. The second is an edit of a generated file.
+    for bytes in [expected.as_slice(), b"edited"] {
+        fs::write(&product, bytes).unwrap();
+        let refused = scratch.sr(&build);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("SR5013"));
+        assert_eq!(fs::read(&product).unwrap(), bytes);
+        fs::remove_file(&product).unwrap();
+        assert_eq!(scratch.sr(&build).status.code(), Some(0));
+        assert_eq!(fs::read(&product).unwrap(), expected);
+    }
+}

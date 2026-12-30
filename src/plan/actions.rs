@@ -257,7 +257,7 @@ impl Query for Lowered {
             }
         }
         lowering.twins(&units);
-        lowering.runs(&units);
+        lowering.runs(&units)?;
         if (request.docs.is_none() && units.doctests.is_empty())
             || (toolchains.iter())
                 .all(|toolchain| toolchain::rustdoc_remap(&toolchain.release, toolchain.identity.field("commit-date")))
@@ -389,6 +389,7 @@ const BACKEND_HOST: u8 = 8;
 const SCRIPT_VARIABLE: u8 = 9;
 const GENERATED_DIRECTORY: u8 = 10;
 const LIBRARY: u8 = 11;
+const GENERATOR: u8 = 12;
 
 impl Lowering {
     /// Each domain resolves separately. Only a final link can bring two owners together.
@@ -545,14 +546,46 @@ impl Lowering {
 
     /// One run for each build script and each context that needs it: the triple, the settings, and the cfgs of the unit,
     /// or of its twin. A host library and its twin thus share the run of their build script.
-    fn runs(&mut self, units: &Units) {
+    fn runs(&mut self, units: &Units) -> Result<(), Failure> {
         self.run_of = vec![None; units.units.len()];
+        for (program, owner, task) in &units.generators {
+            let action = u32::try_from(units.units.len() + self.runs.len()).unwrap_or(u32::MAX);
+            let mut context = None;
+            for (id, unit) in Id::range(units.units.len()).zip(&units.units) {
+                if !unit.member() || Some(unit.package) != *owner || unit.kind == CrateKind::Build {
+                    continue;
+                }
+                context.get_or_insert(id);
+                if task.private()
+                    && unit
+                        .inputs
+                        .iter()
+                        .any(|input| matches!(input, Input::Run(exe) if exe == program))
+                    && self.run_of[id.index()].replace(action).is_some()
+                {
+                    return Err(vec![Diagnostic::error(
+                        "SR1003",
+                        format!("task `{}` needs a second private output directory", task.name),
+                    )]);
+                }
+            }
+            self.runs.push((*program, context.unwrap_or(*program)));
+        }
         let mut contexts = FastMap::default();
         for (consumer, unit) in Id::range(units.units.len()).zip(&units.units) {
             let context = self.twins[consumer.index()].map_or(consumer, Id::from_raw);
             let settings = &units.units[context.index()];
             for input in &unit.inputs {
                 if let Input::Run(build) = *input {
+                    if units.units[build.index()].kind == CrateKind::Bin {
+                        continue;
+                    }
+                    if self.run_of[consumer.index()].is_some() {
+                        return Err(vec![Diagnostic::error(
+                            "SR1003",
+                            "a build script and a task both supply `OUT_DIR`",
+                        )]);
+                    }
                     let next = u32::try_from(units.units.len() + self.runs.len()).unwrap_or(u32::MAX);
                     let run = *contexts
                         .entry((build, settings.triple, settings.codegen, &settings.cfg))
@@ -564,6 +597,7 @@ impl Lowering {
                 }
             }
         }
+        Ok(())
     }
 
     /// Facts, output names, and full compiles required by artifact edges, also in check mode. A unit of `checks` only
@@ -735,6 +769,11 @@ impl Lowering {
         let mut e = Encoder::new(Domain::Invocation);
         e.digest(&compiler.identity);
         e.u64(crate::format::trace::OBSERVATION);
+        if let Some(task) = units.generator(index) {
+            e.tag(GENERATOR);
+            e.str(&task.name);
+            e.seq(&task.outputs, |e, file| e.str(file));
+        }
         Key {
             e,
             lowering: self,

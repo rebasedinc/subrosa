@@ -146,6 +146,8 @@
 "path":{},
 "version-from":{},
 "bin":{}}}]}},
+"tasks":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"properties":{"run":{},
+"outputs":{}}}},
 "target":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"properties":{"linker":{},
 "rustflags":{},
 "runner":{},

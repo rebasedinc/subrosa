@@ -1357,8 +1357,16 @@ async fn fetch(
         let (registry, names, store, budget) =
             (Arc::clone(&registry), Arc::clone(&names), store.clone(), budget.clone());
         let start = runtime.trace().map(|trace| trace.now());
-        let copies = (store.as_ref(), cargo.as_ref());
-        let file = sparse::file(runtime, net, copies, (&url, token.as_deref()), (urgency, held)).await?;
+        let copies = store.as_ref().map(|store| (store, Notes::Fetch));
+        let file = sparse::file(
+            runtime,
+            net,
+            copies,
+            cargo.as_ref(),
+            (&url, token.as_deref()),
+            (urgency, held),
+        )
+        .await?;
         if let (Some(trace), Some(start)) = (runtime.trace(), start) {
             trace.span_alone("metadata fetch", &url, start, |_| {});
         }

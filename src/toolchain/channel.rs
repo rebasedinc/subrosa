@@ -185,7 +185,7 @@ pub(crate) async fn current(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Res
         _ => None,
     };
     let noted = note.clone();
-    let kept = move || noted.and_then(|(store, url)| store.note(Notes::Fetch, &url));
+    let kept = move || noted.and_then(|(store, url)| store.note(Notes::RawFetch, &url));
     let (text, new) = match cx.runtime().blocking(0, kept).await {
         Some(text) => (text, None),
         None => (read(cx, dist, &file).await?, note),
@@ -206,7 +206,7 @@ pub(crate) async fn current(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Res
         None => verified(cx, dist, path, (digest, &format!("`{file}` names"))).await?,
     };
     if let Some((store, url)) = new {
-        let keep = move || store.write_note(Notes::Fetch, &url, &text);
+        let keep = move || store.write_note(Notes::RawFetch, &url, &text);
         cx.runtime().blocking(0, keep).await;
     }
     Ok((digest, bytes))

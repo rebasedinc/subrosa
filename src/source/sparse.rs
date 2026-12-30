@@ -61,15 +61,16 @@ pub(super) enum Held<'a> {
 pub(super) async fn file(
     runtime: &Context,
     net: &Net,
-    (store, cargo): (Option<&Store>, Option<&CargoHome>),
+    store: Option<(&Store, Notes)>,
+    cargo: Option<&CargoHome>,
     (url, token): (&str, Option<&str>),
     (class, held): (Class, Held<'_>),
 ) -> Result<Fetched, Diagnostic> {
     let (note, lines) = match store {
-        Some(store) if !matches!(held, Held::Unused) => {
+        Some((store, notes)) if !matches!(held, Held::Unused) => {
             let (store, cargo, at) = (store.clone(), cargo.cloned(), url.to_owned());
             let budget = runtime.buffers().clone();
-            let copy = move || match store.note(Notes::Fetch, &at) {
+            let copy = move || match store.note(notes, &at) {
                 // An empty note says that the registry has no such package.
                 Some(note) => (note, None),
                 None => {

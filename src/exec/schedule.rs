@@ -105,6 +105,8 @@ pub(super) struct Emitted {
     artifacts: Vec<PathBuf>,
     /// The dep-info, its first artifact.
     info: Option<Result<DepInfo, Failed>>,
+    /// A nested compile that discovers a missing variable must finish its trace before it runs again.
+    finish_trace: bool,
     /// The metadata worker can use the previous output before the compile finishes.
     #[cfg(target_os = "macos")]
     slot: Option<Arc<store::Slot>>,
@@ -1918,6 +1920,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                             let info = dep_info(&path);
                             let unset = (info.iter().flat_map(|info| &info.env)).filter(|(_, value)| value.is_none());
                             if self.exec.lacks(self.cx, index, unset.map(|(name, _)| (name, false))) {
+                                emitted.finish_trace = crate::sys::tracer::traced();
                                 self.again(index);
                                 continue;
                             }
@@ -2482,9 +2485,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 schedule.follow(index);
             }
             match left {
-                // A nested caller needs the complete trace of each attempt, including one that learned a new input.
-                Phase::Running { .. }
-                    if matches!(schedule.nodes[index].phase, Phase::Resetting) && crate::sys::tracer::traced() => {}
+                // A consumer of invalid metadata can wait for cancellation. Stop it even under a tracer.
+                Phase::Running { emitted, .. }
+                    if emitted.finish_trace && matches!(schedule.nodes[index].phase, Phase::Resetting) => {}
                 Phase::Running { .. } | Phase::Claiming(_) | Phase::Checking(_) => self.shared.stops[index].set(),
                 Phase::Completing(_) => schedule.completions.retain(|&queued| queued != index),
                 Phase::Inspecting | Phase::Resetting => {}

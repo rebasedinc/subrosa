@@ -59,6 +59,8 @@ struct Query {
     typed: String,
     /// The typed letters in lower case.
     letters: String,
+    cased: bool,
+    pattern: Vec<char>,
     /// The first byte of the name in the open text, and the number of the bytes after the name.
     start: usize,
     after: usize,
@@ -78,6 +80,8 @@ impl Query {
         let typed = text.get(start..end).unwrap_or_default().to_owned();
         Self {
             letters: typed.to_lowercase(),
+            cased: typed.contains(char::is_uppercase),
+            pattern: typed.chars().collect(),
             typed,
             start,
             after: text.len() - end,
@@ -170,33 +174,49 @@ impl Query {
         let of = of.get(name_start(of.as_bytes(), of.len())..).unwrap_or_default();
         let all = |name: &str| uses(name) + own.count(name);
         let near = |name: &str| Reverse(last.get(&Counts::key(name.as_bytes())).copied());
-        offers.sort_by_cached_key(|offer| {
-            let (name, member) = (offer.name.as_str(), format!("{of}::{}", offer.name));
-            // Many types have `from` and `default`, so the uses of a name of a trait tell less.
-            let scale = if offer.holder == Of::Trait { 1 } else { 16 };
-            (
+        let mut member = format!("{of}::");
+        let prefix = member.len();
+        let mut order: Vec<_> = offers
+            .iter()
+            .enumerate()
+            .map(|(index, offer)| {
+                let name = offer.name.as_str();
+                member.truncate(prefix);
+                member.push_str(name);
+                // Many types have `from` and `default`, so the uses of a name of a trait tell less.
+                let scale = if offer.holder == Of::Trait { 1 } else { 16 };
                 (
-                    rank(&self.letters, name),
-                    offer.import.is_some(),
-                    !name.starts_with(&self.typed),
-                ),
-                (
-                    !offer.suits,
-                    !offer.named,
-                    !offer.fits,
-                    offer.what != What::Item(Of::Field),
-                ),
-                (near(&member), Reverse(all(&member))),
-                (offer.what != What::Local, offer.method),
-                (near(name), Reverse(all(name).saturating_mul(scale)), offer.steps),
-                offer.name.clone(),
-            )
-        });
-        let more = cut || imports == IMPORTS || offers.len() > COMPLETIONS;
-        offers.truncate(COMPLETIONS);
-        let items = Uses::of(tree, text, start);
+                    (
+                        rank(&self.letters, name),
+                        offer.import.is_some(),
+                        !name.starts_with(&self.typed),
+                    ),
+                    (
+                        !offer.suits,
+                        !offer.named,
+                        !offer.fits,
+                        offer.what != What::Item(Of::Field),
+                    ),
+                    (near(&member), Reverse(all(&member))),
+                    (offer.what != What::Local, offer.method),
+                    (near(name), Reverse(all(name).saturating_mul(scale)), offer.steps),
+                    name,
+                    index,
+                )
+            })
+            .collect();
+        let more = cut || imports == IMPORTS || order.len() > COMPLETIONS;
+        if order.len() > COMPLETIONS {
+            order.select_nth_unstable(COMPLETIONS);
+            order.truncate(COMPLETIONS);
+        }
+        order.sort_unstable();
+        let indices: Vec<_> = order.into_iter().map(|key| key.6).collect();
+        let mut offers: Vec<_> = offers.into_iter().map(Some).collect();
+        let items = LazyCell::new(|| Uses::of(tree, text, start));
         let place = |at: usize| if at < end { at } else { at - end + self.range().end };
-        let names = offers.into_iter().map(|offer| {
+        let names = indices.into_iter().map(|index| {
+            let offer = offers[index].take().expect("each ranked offer occurs once");
             let path = offer
                 .import
                 .iter()
@@ -215,10 +235,9 @@ impl Query {
             &*self.typed,
             rank(&self.letters, name).filter(|_| !self.letters.is_empty())?,
         );
-        let cased = typed.contains(char::is_uppercase);
         let matches = match rank {
-            2 => typed.chars().nth(2).is_some() && worded(typed, name, cased),
-            _ => !cased || name.starts_with(typed),
+            2 => self.pattern.len() >= 3 && worded(&self.pattern, name, self.cased),
+            _ => !self.cased || name.starts_with(typed),
         };
         matches.then(|| usize::from(rank) << 16 | name.len())
     }
@@ -226,31 +245,39 @@ impl Query {
 
 /// Whether each letter of `typed` follows the letter before it in `name` or starts a word of `name`, with its case when
 /// `cased`.
-fn worded(typed: &str, name: &str, cased: bool) -> bool {
-    let letters: Vec<char> = name.chars().collect();
-    let same = |at: usize, letter: char| {
-        let own = letters.get(at);
-        own.is_some_and(|&own| own == letter || !cased && own.to_lowercase().eq([letter]))
+fn worded(typed: &[char], name: &str, cased: bool) -> bool {
+    let mut short = [false; 64];
+    let mut long;
+    let ends = if typed.len() <= short.len() {
+        &mut short[..typed.len()]
+    } else {
+        long = vec![false; typed.len()];
+        &mut long[..]
     };
-    let upper = |at: usize| letters.get(at).is_some_and(|letter| letter.is_uppercase());
-    // The last capital of `HTTPServer` starts its second word, and no other letter of `PATH` starts one.
-    let starts = |&at: &usize| {
-        let word = |at: usize| !upper(at - 1) || letters.get(at + 1).is_some_and(|next| next.is_lowercase());
-        at == 0 || letters[at - 1] == '_' || upper(at) && word(at)
-    };
-    // The places after the last letter that matched.
-    let mut ends = BTreeSet::new();
-    for (index, letter) in typed.chars().enumerate() {
-        let words = (ends.first().copied().unwrap_or(0)..letters.len()).filter(starts);
-        ends = (ends.iter().copied().filter(|_| index > 0).chain(words))
-            .filter(|&at| same(at, letter))
-            .map(|at| at + 1)
-            .collect();
-        if ends.is_empty() {
-            return false;
+    // At a word boundary every prefix through the longest match can continue.
+    // Within a word only the prefixes that ended at the preceding character can continue.
+    let mut longest = 0;
+    let mut previous = None;
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        let starts = previous.is_none_or(|before: char| {
+            before == '_'
+                || c.is_uppercase() && (!before.is_uppercase() || chars.peek().is_some_and(|c| c.is_lowercase()))
+        });
+        let mut follows = false;
+        for (index, (&letter, end)) in typed.iter().zip(ends.iter_mut()).take(longest + 1).enumerate() {
+            let matched = (starts || follows) && (c == letter || !cased && c.to_lowercase().eq([letter]));
+            follows = std::mem::replace(end, matched);
+            if matched {
+                longest = longest.max(index + 1);
+                if longest == typed.len() {
+                    return true;
+                }
+            }
         }
+        previous = Some(c);
     }
-    true
+    typed.is_empty()
 }
 
 /// How `name` matches `query`, which is in lower case, when it holds the letters of `query` in order in any case: 0 for

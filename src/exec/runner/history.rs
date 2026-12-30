@@ -296,7 +296,7 @@ impl History {
         let reports = tested
             .reports()
             .enumerate()
-            .map(|(at, report)| (report.name, report.outcome, (at, report)));
+            .map(|(at, (report, alone))| (report.name, report.outcome, (at, report, alone)));
         let previous = earlier.and_then(|history| history.step.clone());
         let before = || previous.as_ref().map(|step| step.key.clone());
         let tree = if each {
@@ -306,7 +306,7 @@ impl History {
         } else {
             evidence(tested.tree.0, &tested.decision, before())
         };
-        let cases = Self::cases(reports, earlier, |(at, report), recorded, before| {
+        let cases = Self::cases(reports, earlier, |(at, report, alone), recorded, before| {
             if let Some(before) = before.filter(|_| report.origin.is_some()) {
                 return Recorded {
                     name: recorded.name,
@@ -314,7 +314,7 @@ impl History {
                     ..*before
                 };
             }
-            let alone = report.alone.filter(|_| each);
+            let alone = alone.filter(|_| each);
             let key = if each {
                 left(
                     alone.and_then(|alone| alone.key),

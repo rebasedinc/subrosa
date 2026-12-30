@@ -615,24 +615,23 @@ pub(crate) struct Streamed {
 }
 
 impl Streamed {
-    pub(crate) fn report(&self) -> CaseReport<'_> {
-        CaseReport {
+    pub(crate) fn report(&self) -> (CaseReport<'_>, Option<&Alone>) {
+        let case = CaseReport {
             name: &self.name,
             outcome: self.outcome,
-            alone: self.alone.as_ref(),
             origin: self.origin.as_ref(),
             differed: self.differed,
             decision: &self.decision,
             seed: self.seed,
-        }
+        };
+        (case, self.alone.as_ref())
     }
 }
 
-/// One listed case and the records of the process that supplied its result.
+/// The outcome and reuse decision of one listed case.
 pub(crate) struct CaseReport<'a> {
     pub(crate) name: &'a str,
     pub(crate) outcome: Case,
-    pub(crate) alone: Option<&'a Alone>,
     pub(crate) origin: Option<&'a Origin>,
     /// Whether a fresh run differed from its saved pass. Only the final suite holds the evidence.
     pub(crate) differed: Option<bool>,
@@ -701,24 +700,24 @@ impl Tested {
     }
 
     /// Joins the ordered process, reuse, and verification records to the inventory by numeric case index.
-    pub(crate) fn reports(&self) -> impl Iterator<Item = CaseReport<'_>> {
+    pub(crate) fn reports(&self) -> impl Iterator<Item = (CaseReport<'_>, Option<&Alone>)> {
         let mut processes = self.alone.iter().peekable();
         let mut reused = self.reused.iter().peekable();
         let mut verified = self.verified.iter().peekable();
         self.cases.iter().enumerate().map(move |(at, (name, outcome))| {
             let alone = processes.next_if(|process| process.case == at);
             let pass = reused.next_if(|(case, ..)| *case == at);
-            CaseReport {
+            let case = CaseReport {
                 name,
                 outcome: *outcome,
-                alone,
                 origin: pass.map(|(_, origin, _)| origin),
                 decision: self.decisions.get(at).unwrap_or(&self.decision),
                 differed: verified
                     .next_if(|verified| verified.case == at)
                     .map(|check| check.differed.is_some()),
                 seed: self.case_seed(*outcome, alone, pass.and_then(|(_, _, seed)| *seed)),
-            }
+            };
+            (case, alone)
         })
     }
 

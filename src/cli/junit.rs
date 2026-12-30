@@ -44,7 +44,7 @@ pub(super) fn report(ran: &[&Tested]) -> String {
 fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
     let (mut cases, mut counts) = (String::new(), [0; 4]);
     let one = tested.cases.len() == 1;
-    for case in tested.reports() {
+    for (case, alone) in tested.reports() {
         if case.outcome == Case::Filtered {
             continue;
         }
@@ -52,7 +52,7 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
         cases.push_str("    <testcase name=\"");
         escape(&mut cases, case.name, true);
         write!(cases, "\" classname=\"{suite}\"").unwrap_or_default();
-        let micros = match (case.alone, case.origin) {
+        let micros = match (alone, case.origin) {
             (Some(alone), _) => alone.duration,
             (None, Some(origin)) if one || tested.each_alone() => origin.micros,
             (None, None) if one && matches!(case.outcome, Case::Passed | Case::Failed) => tested.granted,
@@ -90,10 +90,10 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
             Case::Failed => {
                 counts[1] += 1;
                 cases.push_str("\n      <failure message=\"");
-                let status = case.alone.map_or(&tested.status, |alone| &alone.status);
+                let status = alone.map_or(&tested.status, |alone| &alone.status);
                 escape(&mut cases, &super::plan::status(status), true);
                 cases.push_str("\"/>");
-                if let Some(alone) = case.alone {
+                if let Some(alone) = alone {
                     outputs(&mut cases, [&alone.stdout, &alone.stderr]);
                 } else if one {
                     outputs(&mut cases, [&tested.stdout, &tested.stderr]);

@@ -1024,14 +1024,13 @@ pub(super) fn format(root: &Format) -> String {
 pub(super) fn case(
     w: &mut Writer,
     identity: (&str, &str, crate::project::CrateKind),
-    case: CaseReport<'_>,
+    (case, alone): (CaseReport<'_>, Option<&crate::exec::Alone>),
     verifying: bool,
     counts: &reuse::Summary,
 ) {
     let CaseReport {
         name,
         outcome,
-        alone,
         origin,
         seed,
         ..

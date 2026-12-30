@@ -1654,7 +1654,7 @@ fn finished(
     }
     let ran_tests = runs(report);
     let mut reuse = query::reuse::Summary::default();
-    for case in ran_tests.iter().flat_map(|tested| tested.reports()) {
+    for (case, _) in ran_tests.iter().flat_map(|tested| tested.reports()) {
         reuse.add(&case);
     }
     let reused_passes = |detail: &mut String| {
@@ -2237,19 +2237,22 @@ fn failed(tested: &Tested, (noun, rebuilt): (&str, &[Vec<String>; 2]), root: Opt
         Harness::Ui => String::new(),
         _ => format!(": {}", self::status(status)),
     };
-    let cases: Vec<_> = tested.reports().filter(|case| case.outcome == Case::Failed).collect();
+    let cases: Vec<_> = tested
+        .reports()
+        .filter(|(case, _)| case.outcome == Case::Failed)
+        .collect();
     let whole = (cases.is_empty()).then(|| {
         let message = format!("{named} failed{}", ended(&tested.status));
         (message, None, None, tested.tree.1)
     });
-    let each = cases.into_iter().map(|case| {
+    let each = cases.into_iter().map(|(case, alone)| {
         let message = format!(
             "`{}` of {named} failed{}",
             case.name,
-            ended(case.alone.map_or(&tested.status, |alone| &alone.status))
+            ended(alone.map_or(&tested.status, |alone| &alone.status))
         );
-        let seed = case.alone.and_then(|alone| alone.entropy).or(tested.tree.1);
-        (message, Some(case.name), case.alone, seed)
+        let seed = alone.and_then(|alone| alone.entropy).or(tested.tree.1);
+        (message, Some(case.name), alone, seed)
     });
     let shared = std::cell::OnceCell::new();
     let mut sources = FastMap::default();

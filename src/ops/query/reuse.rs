@@ -239,7 +239,7 @@ fn snapshot(report: &Report, profile: &str) -> io::Result<Vec<u8>> {
     let mut counts = Summary::default();
     if let Some(tests) = &report.tests {
         for (_, run) in &tests.ran {
-            for case in run.reports().filter(|case| case.outcome != Case::Filtered) {
+            for (case, _) in run.reports().filter(|(case, _)| case.outcome != Case::Filtered) {
                 counts.add(&case);
                 json::line(&mut bytes, &mut w, |w| {
                     write(

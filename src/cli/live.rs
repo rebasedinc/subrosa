@@ -484,13 +484,13 @@ fn write(feed: &Feed) {
                 .skip(*streamed)
                 .map(move |case| (unit, case, *verifying))
         });
-        for (unit, case, verifying) in early.chain(rest) {
+        for (unit, (case, alone), verifying) in early.chain(rest) {
             // The summary assigns environment group IDs in the same plan order.
             if case.decision.changes.is_some() {
                 groups.add(&case);
             }
             if records::line(&mut out, &mut line, |w| {
-                records::case(w, unit, case, verifying, &groups)
+                records::case(w, unit, (case, alone), verifying, &groups)
             })
             .is_err()
             {

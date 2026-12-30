@@ -86,7 +86,7 @@ pub(super) trait Problem {
     ) -> Result<(), Self::Stop>;
     /// The order key of `var`, from the values left, the conflicts that name it, and the decision of each variable.
     /// The smallest key goes first.
-    fn rank(&self, var: u32, left: &Set, conflicts: u32, decided: &[Option<u32>]) -> Rank;
+    fn rank(&self, var: u32, domain: (&Set, u32), conflicts: u32, decided: &[Option<u32>]) -> Rank;
     /// The candidate to try from `left`, given the decision of each variable: the locked one, else the newest.
     fn pick(&self, var: u32, left: &Set, decided: &[Option<u32>]) -> usize;
     /// Checks, at each decision, whether the operation goes on.
@@ -150,22 +150,22 @@ pub(super) struct Solve {
 
 struct Assignment {
     var: u32,
-    set: Set,
-    /// The values of the variable left after it.
+    /// The values left after this assignment.
     left: Set,
+    count: std::cell::OnceCell<u32>,
     level: u32,
-    /// The incompatibility that forced it, or `None` for a decision.
-    cause: Option<u32>,
+    /// The incompatibility and term that forced it, or `None` for a decision.
+    cause: Option<(u32, u32)>,
     /// The assignment of the variable before it.
     previous: Option<u32>,
 }
 
 struct VarState {
-    left: Set,
+    initial: Set,
     /// The last assignment of the variable. Each one names the one before it.
     last: Option<u32>,
-    /// The newest use of the variable in [`Solver::uses`]: an incompatibility that names it.
-    uses: Option<u32>,
+    /// The newest use in [`Solver::uses`]. No use has index `u32::MAX`.
+    uses: u32,
     /// The derived incompatibilities that name it.
     conflicts: u32,
     /// Its candidates whose facts the solver holds.
@@ -189,8 +189,8 @@ struct Solver<'p, P: Problem> {
     incompatibilities: Vec<Incompatibility>,
     /// A contradicted constraint stays so until the next backtrack.
     contradicted: Vec<Cell<bool>>,
-    /// Each use of a variable by an incompatibility, and the use of the variable before it.
-    uses: Vec<(u32, Option<u32>)>,
+    /// Each occurrence names its incompatibility, term position and previous occurrence of the variable.
+    uses: Vec<(u32, u32, u32)>,
     assignments: Vec<Assignment>,
     vars: Vec<VarState>,
     decided: Vec<Option<u32>>,
@@ -268,7 +268,7 @@ impl<P: Problem> Solver<'_, P> {
             let Some(var) = self.choose() else {
                 return Ok(Ok(std::mem::take(&mut self.decided)));
             };
-            let candidate = self.problem.pick(var, &self.vars[var as usize].left, &self.decided);
+            let candidate = self.problem.pick(var, self.left(var), &self.decided);
             self.ask(var, candidate)?;
             next = match self.refuted(var, candidate) {
                 Some((incompatibility, position)) => self.derive(incompatibility, position).0,
@@ -288,12 +288,14 @@ impl<P: Problem> Solver<'_, P> {
         let candidate = value(candidate);
         // The oldest such incompatibility: the last one that the walk from the newest finds.
         let mut found = None;
-        for at in self.uses(var) {
+        let mut next = self.vars[var as usize].uses;
+        while let Some(&(at, position, previous)) = self.uses.get(next as usize) {
+            next = previous;
             if self.contradicted[at as usize].get() {
                 continue;
             }
             let terms = &self.incompatibilities[at as usize].terms;
-            if !terms.iter().any(|term| term.var == var && term.set.contains(candidate)) {
+            if !terms[position as usize].set.contains(candidate) {
                 continue;
             }
             if let Relation::Almost(position) = self.relation(at)
@@ -305,34 +307,32 @@ impl<P: Problem> Solver<'_, P> {
         found
     }
 
-    /// Each incompatibility that names `var`, newest first.
-    fn uses(&self, var: u32) -> impl Iterator<Item = u32> + '_ {
-        let mut next = self.vars[var as usize].uses;
-        std::iter::from_fn(move || {
-            let (at, previous) = self.uses[next? as usize];
-            next = previous;
-            Some(at)
-        })
-    }
-
     /// Makes the state of each new variable of the problem: each of its values is left.
     fn grow(&mut self) {
         while self.vars.len() < self.problem.vars() {
             let size = self.problem.size(narrow(self.vars.len()));
             self.decided.push(None);
             self.vars.push(VarState {
-                left: Set::new(size + 1).complement(),
+                initial: Set::full(size + 1),
                 last: None,
-                uses: None,
+                uses: u32::MAX,
                 conflicts: 0,
                 asked: BitSet::new(size),
             });
         }
     }
 
+    /// Each assignment owns its remaining domain. Backtracking only changes the last assignment.
+    fn left(&self, var: u32) -> &Set {
+        let state = &self.vars[var as usize];
+        state
+            .last
+            .map_or(&state.initial, |at| &self.assignments[at as usize].left)
+    }
+
     /// The set of `var` that holds absent alone.
     fn absent(&self, var: u32) -> Set {
-        let domain = self.vars[var as usize].left.domain();
+        let domain = self.vars[var as usize].initial.domain();
         let mut set = Set::new(domain);
         set.insert(value(domain - 1));
         set
@@ -361,8 +361,8 @@ impl<P: Problem> Solver<'_, P> {
         for position in 0..self.incompatibilities[at as usize].terms.len() {
             let var = self.incompatibilities[at as usize].terms[position].var;
             let state = &mut self.vars[var as usize];
-            self.uses.push((at, state.uses));
-            state.uses = Some(narrow(self.uses.len() - 1));
+            self.uses.push((at, narrow(position), state.uses));
+            state.uses = narrow(self.uses.len() - 1);
             state.conflicts += u32::from(derived);
             if derived {
                 self.enqueue(var);
@@ -403,8 +403,12 @@ impl<P: Problem> Solver<'_, P> {
     /// The order key of `var` now, or `None` when it has a decision or may be absent.
     fn rank(&self, var: u32) -> Option<Rank> {
         let state = &self.vars[var as usize];
-        (self.decided[var as usize].is_none() && !absent(&state.left))
-            .then(|| self.problem.rank(var, &state.left, state.conflicts, &self.decided))
+        let last = &self.assignments[state.last? as usize];
+        let left = &last.left;
+        (self.decided[var as usize].is_none() && !absent(left)).then(|| {
+            let count = *last.count.get_or_init(|| narrow(left.len()));
+            self.problem.rank(var, (left, count), state.conflicts, &self.decided)
+        })
     }
 
     /// Queues `var` with its order key now, when it may be decided next.
@@ -417,25 +421,25 @@ impl<P: Problem> Solver<'_, P> {
     fn decide(&mut self, var: u32, candidate: usize) {
         self.level += 1;
         self.stats.decisions += 1;
-        let mut set = Set::new(self.vars[var as usize].left.domain());
+        let mut set = Set::new(self.vars[var as usize].initial.domain());
         set.insert(value(candidate));
-        self.assign(var, set, None);
         self.decided[var as usize] = Some(narrow(candidate));
+        self.assign(var, set, None);
     }
 
     /// Records the assignment of `set` to `var` at the current level. Returns its index.
-    fn assign(&mut self, var: u32, set: Set, cause: Option<u32>) -> u32 {
+    fn assign(&mut self, var: u32, mut set: Set, cause: Option<(u32, u32)>) -> u32 {
         let at = narrow(self.assignments.len());
-        let state = &mut self.vars[var as usize];
-        state.left.intersect_with(&set);
-        let previous = state.last.replace(at);
-        self.bytes += 2 * bytes(&set);
+        let previous = self.vars[var as usize].last.replace(at);
+        if let Some(index) = previous {
+            set.intersect_with(&self.assignments[index as usize].left);
+        }
+        self.bytes += bytes(&set);
         self.stats.peak = self.stats.peak.max(self.bytes);
-        let left = state.left.clone();
         self.assignments.push(Assignment {
             var,
-            set,
-            left,
+            left: set,
+            count: std::cell::OnceCell::new(),
             level: self.level,
             cause,
             previous,
@@ -449,23 +453,19 @@ impl<P: Problem> Solver<'_, P> {
         self.stats.backtracks += 1;
         self.contradicted.fill(Cell::new(false));
         while let Some(last) = self.assignments.pop_if(|last| last.level > level) {
-            self.bytes -= 2 * bytes(&last.set);
+            self.bytes -= bytes(&last.left);
             if last.cause.is_none() {
                 self.decided[last.var as usize] = None;
             }
             let state = &mut self.vars[last.var as usize];
             state.last = last.previous;
-            // Restore once, after the last removed assignment of this variable.
+            // Only the final remaining assignment can enter the queue.
             if last
                 .previous
                 .is_some_and(|at| self.assignments[at as usize].level > level)
             {
                 continue;
             }
-            state.left = match last.previous {
-                Some(at) => self.assignments[at as usize].left.clone(),
-                None => Set::new(last.left.domain()).complement(),
-            };
             self.enqueue(last.var);
         }
         self.level = level;
@@ -478,7 +478,7 @@ impl<P: Problem> Solver<'_, P> {
             .iter()
             .enumerate()
         {
-            let left = &self.vars[term.var as usize].left;
+            let left = self.left(term.var);
             if left.is_subset(&term.set) {
                 continue;
             }
@@ -499,7 +499,7 @@ impl<P: Problem> Solver<'_, P> {
     fn derive(&mut self, incompatibility: u32, position: usize) -> (u32, Option<u32>) {
         let term = &self.incompatibilities[incompatibility as usize].terms[position];
         let (var, set) = (term.var, term.set.complement());
-        let at = self.assign(var, set, Some(incompatibility));
+        let at = self.assign(var, set, Some((incompatibility, narrow(position))));
         (var, Some(at))
     }
 
@@ -515,8 +515,7 @@ impl<P: Problem> Solver<'_, P> {
             }
             // The newest incompatibilities first: a learned one cuts the most.
             let mut next = self.vars[var as usize].uses;
-            while let Some(at) = next {
-                let (incompatibility, previous) = self.uses[at as usize];
+            while let Some(&(incompatibility, position, previous)) = self.uses.get(next as usize) {
                 next = previous;
                 if self.contradicted[incompatibility as usize].get() {
                     continue;
@@ -525,8 +524,8 @@ impl<P: Problem> Solver<'_, P> {
                 // incompatibility whose term of `var` is not satisfied has no new relation, unless that term is its
                 // only one.
                 let terms = &self.incompatibilities[incompatibility as usize].terms;
-                let left = &self.vars[var as usize].left;
-                if terms.len() > 1 && !terms.iter().any(|term| term.var == var && left.is_subset(&term.set)) {
+                let left = self.left(var);
+                if terms.len() > 1 && !left.is_subset(&terms[position as usize].set) {
                     continue;
                 }
                 match self.relation(incompatibility) {
@@ -597,9 +596,20 @@ impl<P: Problem> Solver<'_, P> {
                 .expect("a conflict has a term");
             let term = &terms[position];
             let found = &self.assignments[satisfier as usize];
+            // Only a later derivation can have a restriction wider than the remaining domain.
+            // Recover that restriction from its immutable cause only during conflict resolution.
+            let forced = found
+                .cause
+                .filter(|_| found.previous.is_some())
+                .map(|(cause, position)| {
+                    self.incompatibilities[cause as usize].terms[position as usize]
+                        .set
+                        .complement()
+                });
+            let assigned = forced.as_ref().unwrap_or(&found.left);
             // The level where the remaining incompatibility holds with the satisfier. Considers other terms'
             // satisfiers and the earliest assignment that completes the satisfier's term.
-            let earlier = self.earliest(found.previous, |left| left.is_subset_with(&found.set, &term.set));
+            let earlier = self.earliest(found.previous, |left| left.is_subset_with(assigned, &term.set));
             let previous = (satisfiers.iter().enumerate())
                 .filter(|(other, _)| *other != position)
                 .map(|(_, &at)| at)
@@ -607,7 +617,7 @@ impl<P: Problem> Solver<'_, P> {
                 .map(|at| self.assignments[at as usize].level)
                 .max()
                 .unwrap_or(0);
-            let Some(cause) = found.cause.filter(|_| previous == found.level) else {
+            let Some((cause, _)) = found.cause.filter(|_| previous == found.level) else {
                 if matches!(
                     self.incompatibilities[incompatibility as usize].cause,
                     Cause::Derived(..)
@@ -619,7 +629,7 @@ impl<P: Problem> Solver<'_, P> {
                 return Ok(incompatibility);
             };
             // The satisfier is a derivation at the level of the rest: resolve with its cause.
-            let partial = !found.set.is_subset(&term.set);
+            let partial = !assigned.is_subset(&term.set);
             let mut merged: Vec<Term> = Vec::new();
             let cause_terms = &self.incompatibilities[cause as usize].terms;
             for other in terms.iter().chain(cause_terms).filter(|other| other.var != term.var) {
@@ -632,11 +642,11 @@ impl<P: Problem> Solver<'_, P> {
             }
             if partial {
                 // Not (satisfier \ term): the values outside the satisfier, and the term.
-                let mut set = found.set.complement();
+                let mut set = assigned.complement();
                 set.union_with(&term.set);
                 merged.push(Term { var: term.var, set });
             }
-            merged.retain(|term| term.set.len() != term.set.domain());
+            merged.retain(|term| !term.set.is_full());
             incompatibility = self.store(Incompatibility {
                 terms: merged,
                 cause: Cause::Derived(incompatibility, cause),

@@ -1058,7 +1058,7 @@ fn resolves(left: &Incompatibility, right: &Incompatibility, derived: &Incompati
             }
         }
         (resolvent.iter()).all(|term| {
-            term.set.complement().is_empty()
+            term.set.is_full()
                 || (derived.terms.iter()).any(|other| other.var == term.var && other.set.is_subset(&term.set))
         })
     })

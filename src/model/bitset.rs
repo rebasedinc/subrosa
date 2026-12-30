@@ -22,10 +22,21 @@ enum Words {
 impl<T> BitSet<T> {
     /// An empty set that can hold IDs `0..domain`.
     pub fn new(domain: usize) -> Self {
+        Self::filled(domain, 0)
+    }
+
+    /// Every ID below the domain boundary.
+    pub(crate) fn full(domain: usize) -> Self {
+        let mut set = Self::filled(domain, u64::MAX);
+        set.mask_tail();
+        set
+    }
+
+    fn filled(domain: usize, word: u64) -> Self {
         let count = domain.div_ceil(64);
         let words = match count {
-            0..=2 => Words::Inline([0; 2]),
-            _ => Words::Heap(vec![0; count].into_boxed_slice()),
+            0..=2 => Words::Inline([word; 2]),
+            _ => Words::Heap(vec![word; count].into_boxed_slice()),
         };
         Self {
             words,
@@ -94,6 +105,13 @@ impl<T> BitSet<T> {
         self.words().iter().all(|&word| word == 0)
     }
 
+    pub(crate) fn is_full(&self) -> bool {
+        let Some((&last, rest)) = self.words().split_last() else {
+            return true;
+        };
+        last == self.tail() && rest.iter().all(|&word| word == u64::MAX)
+    }
+
     /// Removes every member.
     pub fn clear(&mut self) {
         self.words_mut().fill(0);
@@ -126,12 +144,19 @@ impl<T> BitSet<T> {
         for (word, &mine) in words.iter_mut().zip(self.words()) {
             *word = !mine;
         }
-        if let Some(last) = words.last_mut()
-            && !self.domain.is_multiple_of(64)
-        {
-            *last &= (1 << (self.domain % 64)) - 1;
-        }
+        set.mask_tail();
         set
+    }
+
+    fn tail(&self) -> u64 {
+        u64::MAX >> (self.domain.wrapping_neg() % 64)
+    }
+
+    fn mask_tail(&mut self) {
+        let mask = self.tail();
+        if let Some(last) = self.words_mut().last_mut() {
+            *last &= mask;
+        }
     }
 
     /// Whether each member is also a member of `other`.
@@ -313,11 +338,17 @@ mod tests {
     #[test]
     fn operations_match_a_set_model() {
         const DOMAINS: [usize; 9] = [0, 1, 63, 64, 65, 127, 128, 129, 200];
+        for domain in DOMAINS {
+            let all = BitSet::<Node>::full(domain);
+            assert_eq!(members(&all), (0..u32::try_from(domain).unwrap()).collect::<Vec<_>>());
+            assert!(all.is_full());
+        }
         for seed in 0..2_000 {
             let mut rng = Rng::new(seed);
             let domain = DOMAINS[rng.below(DOMAINS.len())];
             let (mut bits, mut model) = random_set(&mut rng, domain);
             for step in 0..1 + rng.below(40) {
+                assert_eq!(bits.is_full(), model.len() == domain);
                 let at = format!("seed {seed}, step {step}, domain {domain}");
                 let member = u32::try_from(rng.below(domain)).unwrap();
                 match rng.below(6) {

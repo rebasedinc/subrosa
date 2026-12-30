@@ -1093,8 +1093,7 @@ impl<I: Index> Problem for Encoding<'_, I> {
         Ok(())
     }
 
-    fn rank(&self, var: u32, left: &Set, conflicts: u32, decided: &[Option<u32>]) -> Rank {
-        let count = narrow(left.len());
+    fn rank(&self, var: u32, (left, count): (&Set, u32), conflicts: u32, decided: &[Option<u32>]) -> Rank {
         // A choice of more than one bucket goes last, so it can take a bucket that the solution holds. A choice with
         // such a bucket goes after each choice with none, which brings a bucket: it then takes the newest bucket that
         // the solution holds, as Cargo takes the newest. The choice of a package that goes first with its bucket

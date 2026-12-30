@@ -293,12 +293,17 @@ impl Versions {
         if let Some(found) = found {
             return Arc::clone(found);
         }
-        let mut set = BitSet::new(self.candidates.len());
-        for (index, candidate) in self.candidates.iter().enumerate() {
-            if requirement.is_none_or(|requirement| requirement.matches(&candidate.version)) {
-                set.insert(Id::from_index(index).expect("a version index"));
+        let set = if let Some(requirement) = requirement {
+            let mut set = BitSet::new(self.candidates.len());
+            for (index, candidate) in self.candidates.iter().enumerate() {
+                if requirement.matches(&candidate.version) {
+                    set.insert(Id::from_index(index).expect("a version index"));
+                }
             }
-        }
+            set
+        } else {
+            BitSet::full(self.candidates.len())
+        };
         let set = Arc::new(set);
         match requirement {
             Some(requirement) => by.insert(requirement.clone(), Arc::clone(&set)),

@@ -42,14 +42,18 @@ let output = Command::new(server).arg("ping").output().unwrap();
 
 ## Embed a program
 
-1. List the program in the crate that reads it, such as `greet/subrosa.toml`:
+1. Identify every Cargo consumer and the toolchain it uses. Record the original script, inputs, outputs and other effects.
+   Keep the script if it also generates files, emits link instructions or needs another compiler.
+2. Try the change in a clean copy. Save the original script outside that copy.
+   Remove the nested build from the copy. Declare the program in the consumer's `subrosa.toml`.
 
    ```toml
    [deps]
    guest = { artifact = "bin:guest" }
    ```
 
-2. Give it the profile of the script in the root `subrosa.toml`. Add `target` if the program is not for the host.
+3. Match the target, features and profile settings of the nested build. Check `lto` and `panic` in its manifest.
+   For a release build, use the root `subrosa.toml`.
 
    ```toml
    [domains.guest]
@@ -57,14 +61,21 @@ let output = Command::new(server).arg("ping").output().unwrap();
    profile = "release"
    ```
 
-3. Read its path in the code, such as `include_bytes!(env!("CARGO_BIN_FILE_GUEST"))`.
-4. Run `sr lock`. Commit `subrosa.guest.lock`, and delete the script with its output.
+   For a library that builds itself, follow the `SR5011` recipe for the second target.
+   Check each crate of that target before you set its profile. Keep the host defaults out of the module.
+4. Read the file with `include_bytes!(env!("CARGO_BIN_FILE_GUEST"))`.
+   For a library, use the variable from the recipe. Compare the module's bytes, imports, exports and memory settings.
+   Run `sr lock`, `sr ci --locked` and `sr export --locked`. Keep the original build if export gives SR3014.
+5. For stable Cargo, include the generated `subrosa-build.rs` beside the consumer manifest.
+   Keep the target flags in the workspace Cargo configuration.
+   For nightly Cargo, enable `CARGO_UNSTABLE_BINDEPS=true` in each Cargo job.
+   Nightly Cargo cannot use an artifact of the same package. Keep the original build for that case.
+6. Repeat the original build and named tests with stock Cargo in a fresh checkout.
+   Check the embedded program after an edit, a compile error, a repair and an undo.
+   Compare the results with Subrosa. Keep the original script if any required result differs.
+7. Apply the verified change. Include the domain lock, the exported manifests and any generated script in the review.
 
 [Other programs, such as one for a build script or a virtual machine](https://subrosa.sh/docs/embed-a-program)
-
-The entry changes the exported `Cargo.toml`. On nightly, Cargo then refuses the workspace.
-Set `CARGO_UNSTABLE_BINDEPS=true` in each Cargo job that you keep.
-On stable, Cargo cannot build `greet`. Keep the script if a Cargo user builds that crate.
 
 ## Run tests in Wasmtime
 

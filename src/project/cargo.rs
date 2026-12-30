@@ -1554,6 +1554,7 @@ pub(super) async fn package(
     Ok(Package {
         name: cx.intern(&cargo.name)?,
         dir: relative.to_path_buf(),
+        generators: Vec::new(),
         links: cargo.links.as_deref().map(|links| cx.intern(links)).transpose()?,
         default_run: cargo.default_run.as_deref().map(|name| cx.intern(name)).transpose()?,
         version: Some(Box::new(version)),

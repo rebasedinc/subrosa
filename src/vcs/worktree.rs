@@ -755,7 +755,7 @@ async fn asked(cx: &mut Cx<'_>, dir: &Path, args: &[&str]) -> Result<Vec<u8>, Fa
     }
 }
 
-/// The `Cargo.toml` of each directory, `Cargo.lock`, `rust-toolchain.toml`, and `rust-toolchain` that git tracks below
+/// The Cargo manifests, generated build scripts, lock and toolchain files that git tracks below
 /// a directory. Each one is a path from the directory with `/`, from `git ls-files -z --cached` in the
 /// directory. `None` with no checkout ([`GitDir`]). The stat of the index keys it ([`Written`]), so a command with an
 /// unchanged index starts no git. It fails with SR8005 when git gives no answer.
@@ -778,6 +778,7 @@ impl Query for Tracked {
             "--cached",
             "--",
             ":(glob)**/Cargo.toml",
+            ":(glob)**/subrosa-build.rs",
             "Cargo.lock",
             "rust-toolchain.toml",
             "rust-toolchain",

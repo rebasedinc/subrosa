@@ -1177,17 +1177,18 @@ impl Exec<'_> {
             return Ok(true);
         };
         for file in self.artifacts(unit) {
-            let path = file.path.clone();
             if access == Access::Read {
                 let stored = self.store.path(&file.source);
-                if *cx.get::<Digest>(&path).await? != *cx.get::<Digest>(&stored).await? {
+                if *cx.get::<Digest>(&file.path).await? != *cx.get::<Digest>(&stored).await? {
                     return Ok(false);
                 }
                 continue;
             }
             let store = self.store.clone();
             let placed = cx.runtime().blocking(usize::MAX, move || file.place(&store)).await;
-            placed.map_err(|error| vec![error])?;
+            let Some(path) = placed.map_err(|error| vec![error])? else {
+                continue;
+            };
             cx.renew::<Digest>(&path).await?;
             // Each worktree links the stored file, which moves its change time.
             cx.linked(&path)?;
@@ -3875,11 +3876,12 @@ impl Exec<'_> {
         let package = self.package_dir(unit, &self.names.read());
         let home = (cx.runtime().real_path(package.clone()).await).unwrap_or_else(|_| package.clone());
         let (real, started) = (home.clone(), miss.started.time);
+        let products = self.units.generator(index).map(|_| self.project.out_of(&root));
         let trace = (cx.runtime())
             .read_trace(move || {
                 let place = (root.as_path(), top.as_deref());
                 let scope = match run {
-                    true => trace::Scope::Action((&scripts, &real)),
+                    true => trace::Scope::Action((&scripts, &real, products.as_deref())),
                     false => trace::Scope::Compile {
                         backend: component.as_deref(),
                         requests,

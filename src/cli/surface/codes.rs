@@ -607,11 +607,7 @@ pub(super) const CODES: &[Code] = &[
                       of the native files that has no Cargo form stays out of them, and the line names it with \
                       what Cargo does: a policy that Cargo does not check, a table that Cargo reads from \
                       `.cargo/config.toml`, the `public` and the `cfg` of a dependency, or a `ui` crate. subrosa \
-                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy. \
-                      A stable Cargo refuses a workspace that has an artifact dependency. The export for a stable \
-                      toolchain leaves out the built files, and keeps the library of an entry with `lib = true`. A \
-                      Cargo build then fails where the package reads the files. Build that package with `sr`, or \
-                      select a nightly toolchain.",
+                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy.",
     },
     Code {
         code: "SR3013",
@@ -619,7 +615,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr ci` checks that each Cargo file that git tracks holds the lines of its export, because \
                       other tools read it. A note names each file that differs, such as a `Cargo.lock` whose version \
                       a bot raised, and each tracked file that the worktree lacks. A note also names the `Cargo.toml` \
-                      of a member that git does not track while it tracks the root `Cargo.toml`. A member in another \
+                      of a member or a generated build script that git omits while it tracks the root manifest. A member in another \
                       repository, such as a submodule, needs no such file. CRLF line endings match LF ones. The check \
                       compares no untracked file. Run `sr export`, then commit each file.",
     },
@@ -627,7 +623,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR3014",
         summary: "the project has no Cargo form",
         explanation: "`sr export` writes nothing if Cargo cannot represent a native item. Examples include two library crates in one package and conflicting dependency entries. \
-                      Two domains can also bind different versions of one compatibility line. \
+                      Two domains can also bind different versions of one compatibility line. A stable Cargo export needs a build script for embedded programs. \
+                      It cannot replace an existing script or select another compiler for the program. \
                       Export refuses expired exceptions and conflicting changes to imported Cargo policies. \
                       Compare the original text in `cargo-policy` with the native rules and the files on disk. \
                       Correct the named item and run `sr export` again.",
@@ -1061,7 +1058,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5003",
         summary: "build failed",
-        explanation: "A compile failed, or the `[lints]` of the project deny a warning that it reported. The \
+        explanation: "A compile failed, a task omitted a declared output, or the project denied a lint. The \
                       diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic \
                       or an internal compiler error, and names a compile that failed with no error. When the kernel \
                       refused a write of a proc macro, a note names each path and what the compile can write. A note \
@@ -1119,8 +1116,8 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR5009",
-        summary: "a build script failed",
-        explanation: "The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a \
+        summary: "a build script or generator failed",
+        explanation: "A task or build script exited with a code other than 0, wrote `cargo::error`, or wrote a \
                       line that Cargo refuses. A kernel memory kill reports the observed peak. \
                       The diagnostic holds each message and the end of the output of the \
                       script. When the kernel refused a write of the script, a note names each path and what the \
@@ -1157,7 +1154,7 @@ pub(super) const CODES: &[Code] = &[
                       the copy of the docs of the dependencies, or its state. `sr test --run-bundle` writes each \
                       file of the tests of its bundle into `target/`. `sr test --verify-reuse` writes the output of \
                       each pass that differed below `verify-reuse/` in the profile directory of `target/`. The \
-                      message names the file and the error of the host. The store keeps each result. The next build \
+                      message identifies the file. A task cannot replace an unowned or changed file. Move it or change the declared path. The next build \
                       writes a final file again, and the next verification that differs writes its output again. \
                       Close programs that hold the destination open. Check its write access and free space, then repeat the command.",
     },

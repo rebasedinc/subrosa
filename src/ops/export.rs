@@ -82,6 +82,11 @@ async fn written(session: &mut Session, runtime: &rt::Context, root: &Root) -> R
                 if let Some(bytes) = session.engine.read(runtime, &at).await? {
                     if manifest {
                         project::import::guard_export(&path, &bytes)?;
+                    } else if at.ends_with(form::script::NAME) && !form::script::generated(&bytes) {
+                        let message = format!("the file `{path}` already exists and does not belong to the export");
+                        return Err(vec![
+                            Diagnostic::error("SR3014", message).help("move the file before you run `sr export`"),
+                        ]);
                     }
                     B3::of(&bytes) == base && form::digest(&bytes) == form::digest(text.as_bytes())
                 } else {
@@ -186,8 +191,7 @@ pub enum Status {
     Stale(usize, Option<String>, Option<String>),
     /// Git tracks it, and the worktree holds no such file.
     Missing,
-    /// It is the `Cargo.toml` of a member in the repository of the root. Git tracks the root `Cargo.toml`, and does not
-    /// track it.
+    /// Git tracks the root manifest but omits a member manifest or a build script that Cargo needs.
     Untracked,
 }
 
@@ -301,7 +305,7 @@ impl Query for Fresh {
         if !paths.iter().any(|path| tracked.contains(path.as_str())) {
             return Ok(Checked::Files(Vec::new()));
         }
-        // The root names each member, so Cargo cannot load a checkout with a root and with no member manifest.
+        // Each checkout needs the member manifests and the build scripts that they name.
         let rooted = tracked.contains("Cargo.toml");
         let digests = cx.get::<view::Export>(root).await?;
         let (mut files, mut stale) = (Vec::new(), Vec::new());
@@ -315,7 +319,13 @@ impl Query for Fresh {
                         continue;
                     }
                 },
-                false if rooted && path.ends_with("/Cargo.toml") && !inner(cx, root, path).await? => Status::Untracked,
+                false
+                    if rooted
+                        && (path.ends_with("/Cargo.toml") || Path::new(path).ends_with(form::script::NAME))
+                        && !inner(cx, root, path).await? =>
+                {
+                    Status::Untracked
+                }
                 false => continue,
             };
             files.push((path.clone(), status));

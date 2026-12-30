@@ -272,6 +272,7 @@ impl Persist for Units {
         self.profile.encode(e);
         self.codegen.encode(e);
         self.units.encode(e);
+        self.generators.encode(e);
         self.source_files.encode(e);
         self.roots.encode(e);
         self.doctests.encode(e);
@@ -285,6 +286,7 @@ impl Persist for Units {
             profile: Persist::decode(d)?,
             codegen: Persist::decode(d)?,
             units: Persist::decode(d)?,
+            generators: Persist::decode(d)?,
             source_files: Persist::decode(d)?,
             roots: Persist::decode(d)?,
             doctests: Persist::decode(d)?,
@@ -295,6 +297,11 @@ impl Persist for Units {
         let count = units.units.len();
         if units.units.iter().enumerate().any(|(at, unit)| {
             unit.codegen.index() >= units.codegen.len() || unit.inputs.iter().any(|input| input.unit().index() >= at)
+        }) || units.generators.iter().any(|(index, _, _)| {
+            units
+                .units
+                .get(index.index())
+                .is_none_or(|unit| unit.kind != crate::project::CrateKind::Bin || unit.harness)
         }) || units.roots.iter().any(|root| root.index() >= count)
             || units
                 .doctests
@@ -342,8 +349,8 @@ mod tests {
             let mut names = Interner::new(runtime.graph());
             let profile = names.intern_str("dev").unwrap();
             let mut read = |tail: &[u8]| {
-                // Profile, zero codegen settings, zero units, zero file bindings, then roots, doctests, waiting, ignored, and replaced.
-                let bytes = [&b"\x03dev\0\0\0"[..], tail].concat();
+                // Profile, then empty codegen settings, units, generators and file bindings. The tail starts with the roots.
+                let bytes = [&b"\x03dev\0\0\0\0"[..], tail].concat();
                 Units::decode(&mut Decoder::with_budget(&bytes, runtime.buffers(), &mut names))
             };
             assert_eq!(read(&[0, 0, 0, 0, 0]), Some(Units::none(profile)));

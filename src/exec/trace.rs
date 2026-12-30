@@ -488,7 +488,7 @@ impl Probing {
             (&self.dir, None),
             &[],
             (None, None, None),
-            (self.started, Scope::Action((&[], &self.dir))),
+            (self.started, Scope::Action((&[], &self.dir, None))),
         );
         // A directory that stays is below the temporary directory, which its owner removes.
         drop(std::fs::remove_dir_all(&self.dir));
@@ -872,8 +872,8 @@ impl Trace {
 pub(super) enum Scope<'a> {
     /// A build script, with the prefix of the records of each other build script of the workspace, and the real directory
     /// of its package. An entry that such a script writes moves the times of its directory at each moment, so they show
-    /// no second writer of the project.
-    Action((&'a [PathBuf], &'a Path)),
+    /// no second writer of the project. A generator also names the output tree where its children build.
+    Action((&'a [PathBuf], &'a Path, Option<&'a Path>)),
     /// A compile, or a check of rustfmt. Its compiler states each input in dep-info, and the trace adds the bytes, the
     /// kinds, and the listings that the tools of the toolchain read. So a native metadata reply that the tools received
     /// keys only the kind of its path, as for a compile with no trace. A proc macro gets each field of a reply, so a
@@ -1445,6 +1445,17 @@ fn delegate(prefix: &Path, trace: &Trace, events: &[u8], case: bool) {
         | trace.asked.flags();
     let prefix = native::bytes(prefix.as_os_str());
     crate::sys::tracer::observe(trace::OBSERVATION, &prefix, events, flags);
+}
+
+/// The caller's tracer observes this open in its own Cargo view. It can stand for the nested read only for equal bytes.
+fn read_for_caller(requested: &Path, served: &Path) -> io::Result<bool> {
+    let Some((file, _)) = fs::open_regular(requested)? else {
+        return Ok(false);
+    };
+    let Some((source, metadata)) = fs::open_regular(served)? else {
+        return Ok(false);
+    };
+    fs::equal_bytes(&source, &file, metadata.len())
 }
 
 /// Adds to `events` the event `tag` of `field`, in the form of a record.
@@ -2045,7 +2056,7 @@ impl Seen {
         let image = interpreter.as_deref().and_then(native::name);
         let image = image.as_deref().map_or(&*program, Path::new);
         let locked = tracer.sdk
-            && matches!(scope, Scope::Action((_, package)) if tracer.skips(package, &[]))
+            && matches!(scope, Scope::Action((_, package, _)) if tracer.skips(package, &[]))
             && ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"]
                 .iter()
                 .any(|dir| image.starts_with(dir));
@@ -2286,10 +2297,13 @@ impl Seen {
             if in_view(&path) {
                 let entry = !kind || self.found[Found::Entry as usize].contains(&path);
                 if let Some(logical) = crate::view::cargo::logical(&path).filter(|_| entry) {
-                    paths.insert((logical.into(), Look::Served));
-                    if let Some(events) = &mut self.delegated {
+                    if let Some(events) = &mut self.delegated
+                        && read_for_caller(&place.0.join(&logical), &path).ok() != Some(true)
+                    {
+                        // The caller rejects a physical path from another view.
                         put(events, if kind { b'S' } else { b'R' }, &fs::slashed_bytes(&path));
                     }
+                    paths.insert((logical.into(), Look::Served));
                 } else {
                     self.missed(format!("its Cargo view does not identify `{}`", path.display()));
                 }
@@ -2452,7 +2466,7 @@ impl Seen {
                 // with clean Cargo there.
                 let made = |state| self.unsampled || self.made.contains(&(call, state));
                 let beside = std::cell::LazyCell::new(|| match &scope {
-                    Scope::Action((scripts, _)) => wrote(scripts, changed, &tracer.budget),
+                    Scope::Action((scripts, ..)) => wrote(scripts, changed, &tracer.budget),
                     _ => false,
                 });
                 let change = match reply.settle(&path, call, further, made, || *beside) {
@@ -2595,7 +2609,12 @@ impl Seen {
             // A build script can leave a source in the checkout or in its package, and no output directory holds it. So
             // what it left there is an input: a build takes the saved run only while the place holds the same.
             let at = Path::new(&name);
-            if matches!(scope, Scope::Action((_, package)) if !at.is_absolute() || at.starts_with(package)) {
+            // A generator publishes only its declared files from OUT_DIR. The files that a child build wrote
+            // under target are not checkout sources. Keep the writes for invalidation and all reads of other files.
+            if let Scope::Action((_, package, products)) = scope
+                && (!at.is_absolute() || at.starts_with(package))
+                && products.is_none_or(|out| !path.starts_with(out))
+            {
                 if path.is_file() {
                     paths.insert((name.clone(), Look::Content));
                 } else if !path.is_symlink() && !place.0.starts_with(&path) {

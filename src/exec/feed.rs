@@ -18,6 +18,8 @@ use std::{
 
 use tokio::sync::Notify;
 
+use super::runner::Streamed;
+
 use crate::{
     digest::{B3, Domain, Hashing},
     format::{
@@ -93,9 +95,8 @@ struct Queue {
     /// JSON reports by plan position. An empty suite also releases the next position.
     suites: Vec<Option<(Arc<super::Tested>, bool)>>,
     next_suite: usize,
-    /// The final cases of the run unit at `next_suite`, which can still run others: each one in a report of its own, in
-    /// the order of its inventory. `streamed` counts them, so the report of the whole unit gives only the others.
-    head: Vec<(Arc<super::Tested>, bool)>,
+    /// At most `PROGRESS` final cases of the leading suite. The finished report supplies any unsent cases.
+    head: Vec<Streamed>,
     streamed: usize,
     /// Only JSON and `--no-capture` need names. Ordinary progress needs a count.
     cases: bool,
@@ -238,30 +239,35 @@ impl Feed {
         }
     }
 
-    /// Whether the cases of the run unit at `at` come next in the JSON records, because each earlier unit ended.
-    pub(super) fn heads(&self, at: usize) -> bool {
-        self.json && {
-            let queue = self.queue.lock();
-            queue.cases && queue.next_suite == at
+    /// Only the first unfinished suite can send cases. A slow reader leaves the rest in the final report.
+    pub(super) fn room(&self, at: usize) -> usize {
+        if !self.json {
+            return 0;
+        }
+        let queue = self.queue.lock();
+        if queue.cases && queue.next_suite == at && !self.pending_candidate(&queue) {
+            PROGRESS - queue.head.len()
+        } else {
+            0
         }
     }
 
-    /// Gives the next case of the run unit that heads the JSON records ([`Feed::heads`]), alone in its report.
-    pub(super) fn case(&self, alone: super::Tested, verifying: bool) {
+    pub(super) fn case(&self, case: Streamed) {
         let mut queue = self.queue.lock();
-        queue.head.push((Arc::new(alone), verifying));
+        if queue.head.is_empty() {
+            self.records.notify_one();
+        }
+        queue.head.push(case);
         queue.streamed += 1;
-        self.records.notify_one();
     }
 
-    /// Moves each report that comes next into `into`, with whether the run verifies its passes and the count of its
-    /// first cases that came before it.
-    pub(crate) fn suites(&self, into: &mut Vec<(Arc<super::Tested>, bool, usize)>) {
+    /// Take the pending cases first. Each finished suite skips the cases already sent.
+    pub(crate) fn suites(&self, head: &mut Vec<Streamed>, into: &mut Vec<(Arc<super::Tested>, bool, usize)>) {
         let mut queue = self.queue.lock();
         if self.pending_candidate(&queue) {
             return;
         }
-        into.extend(queue.head.drain(..).map(|(alone, verifying)| (alone, verifying, 0)));
+        std::mem::swap(head, &mut queue.head);
         // A failed build can leave gaps. Only the end proves that a missing run will never start.
         while queue.next_suite < queue.suites.len() {
             let at = queue.next_suite;

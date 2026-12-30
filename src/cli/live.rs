@@ -454,11 +454,12 @@ impl Stream {
 /// diagnostic of each unit has a record, also one that an earlier unit gave.
 fn write(feed: &Feed) {
     let (mut batch, mut diagnostics, mut starts) = (Vec::new(), Vec::new(), None);
+    let mut head = Vec::new();
     let (mut suites, mut line, mut groups) = (Vec::new(), Writer::new(), reuse::Summary::default());
     loop {
         let ended = feed.take(&mut batch, true);
         feed.diagnostics(&mut diagnostics, Duration::ZERO);
-        feed.suites(&mut suites);
+        feed.suites(&mut head, &mut suites);
         let mut out = io::stdout().lock();
         if let Some(header) = feed.header.get() {
             // The record of the actions comes first, so a stream names each action that it does not end.
@@ -472,22 +473,33 @@ fn write(feed: &Feed) {
             }
             super::emit(&mut out, events(header, batch.drain(..), starts).as_bytes());
         }
-        for (tested, verifying, streamed) in suites.drain(..) {
-            for case in tested.reports().skip(streamed) {
-                // The summary assigns environment group IDs in the same plan order.
-                if case.decision.changes.is_some() {
-                    groups.add(&case);
-                }
-                if records::line(&mut out, &mut line, |w| {
-                    records::case(w, &tested, case, verifying, &groups)
-                })
-                .is_err()
-                {
-                    // A closed pipe cannot receive further records. It does not change the test result.
-                    return;
-                }
+        let early = head.iter().map(|one| {
+            let (package, krate, kind) = &*one.unit;
+            ((package.as_str(), krate.as_str(), *kind), one.report(), one.verifying)
+        });
+        let rest = suites.iter().flat_map(|(tested, verifying, streamed)| {
+            let unit = (tested.package.as_str(), tested.shown(), tested.kind);
+            tested
+                .reports()
+                .skip(*streamed)
+                .map(move |case| (unit, case, *verifying))
+        });
+        for (unit, case, verifying) in early.chain(rest) {
+            // The summary assigns environment group IDs in the same plan order.
+            if case.decision.changes.is_some() {
+                groups.add(&case);
+            }
+            if records::line(&mut out, &mut line, |w| {
+                records::case(w, unit, case, verifying, &groups)
+            })
+            .is_err()
+            {
+                // A closed pipe cannot receive further records. It does not change the test result.
+                return;
             }
         }
+        head.clear();
+        suites.clear();
         // A write failure leaves the result of the build unchanged.
         drop(out.flush());
         if ended {

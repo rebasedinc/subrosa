@@ -2,8 +2,8 @@
 
 use super::{
     Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready,
-    Recorded, Room, Slots, TestAdmission, Tested, Verified, blobs, executed, history, observed, outcome, outcomes,
-    timed_out, unmarked, unstarted,
+    Recorded, Room, Slots, Streamed, TestAdmission, Tested, Verified, blobs, executed, history, observed, outcome,
+    outcomes, timed_out, unmarked, unstarted,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -26,7 +26,7 @@ use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
     collections::VecDeque,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -158,40 +158,6 @@ struct One {
     alone: Alone,
 }
 
-/// The case at `at` of the running unit `tested`, with its result `one` when it ran, alone in a report.
-fn record(tested: &Tested, at: usize, one: Option<&One>) -> Tested {
-    let of = |text: &String| text.clone();
-    let unit = (
-        of(&tested.package),
-        of(&tested.krate),
-        tested.kind,
-        tested.set.clone(),
-        tested.harness,
-    );
-    let mut record = Tested::new(unit, tested.class);
-    let (name, outcome) = &tested.cases[at];
-    record.cases = vec![(name.clone(), one.map_or(*outcome, |one| one.outcome))];
-    let decision = tested.decisions.get(at).unwrap_or(&tested.decision);
-    record.decision = one.and_then(|one| one.decision.as_ref()).unwrap_or(decision).clone();
-    if let Ok(reused) = tested.reused.binary_search_by_key(&at, |(case, ..)| *case) {
-        let (_, origin, seed) = tested.reused[reused];
-        record.reused = vec![(0, origin, seed)];
-    }
-    if let Some(one) = one {
-        record.alone = vec![Alone {
-            case: 0,
-            ..one.alone.clone()
-        }];
-        record.verified = (one.verified.iter())
-            .map(|verified| Verified {
-                case: 0,
-                ..verified.clone()
-            })
-            .collect();
-    }
-    record
-}
-
 /// Runs the case `name` of a group on a grant of its own. It waits for a place of the group of
 /// its `threads`, then asks for a grant of its `cores`, else of one token. So it holds no token while it waits. It
 /// returns its grant, then its place. `None` when no case may start by then, or when the scheduler gives no grant.
@@ -256,12 +222,36 @@ pub(super) async fn each(
         due[at] = true;
     }
     let mut next = 0;
+    let unit = std::cell::LazyCell::new(|| Arc::new((tested.package.clone(), tested.shown().to_owned(), tested.kind)));
     let mut stream = |results: &[Option<One>]| {
-        if let Some(feed) = lone.feed.as_ref().filter(|feed| feed.heads(lone.ready.1)) {
-            while next < due.len() && (!due[next] || results[next].is_some()) {
-                feed.case(record(tested, next, results[next].as_ref()), lone.verifying);
-                next += 1;
-            }
+        let Some(feed) = &lone.feed else { return };
+        let end = (next + feed.room(lone.ready.1)).min(due.len());
+        while next < end && (!due[next] || results[next].is_some()) {
+            let (name, outcome) = &tested.cases[next];
+            let one = results[next].as_ref();
+            let outcome = one.map_or(*outcome, |one| one.outcome);
+            let decision = one
+                .and_then(|one| one.decision.as_ref())
+                .or_else(|| tested.decisions.get(next))
+                .unwrap_or(&tested.decision);
+            let pass = tested
+                .reused
+                .binary_search_by_key(&next, |(case, ..)| *case)
+                .ok()
+                .map(|i| tested.reused[i]);
+            let alone = one.map(|one| &one.alone);
+            feed.case(Streamed {
+                unit: Arc::clone(&unit),
+                verifying: lone.verifying,
+                name: name.clone(),
+                outcome,
+                alone: alone.cloned(),
+                origin: pass.map(|(_, origin, _)| origin),
+                verified: one.and_then(|one| one.verified.clone()),
+                decision: decision.clone(),
+                seed: tested.case_seed(outcome, alone, pass.and_then(|(_, _, seed)| seed)),
+            });
+            next += 1;
         }
     };
     let (groups, mut own): (Vec<usize>, Vec<usize>) = chosen.into_iter().partition(|&at| lone.of(at).grouped());
@@ -655,13 +645,16 @@ async fn alone(
 
 /// The arguments that select the case `name` alone, after the arguments of its run: `--exact` unless `exact` holds,
 /// the name, then `--skip` with each other case of `named`, the cases that a word of the arguments names.
-pub(super) fn alone_args((exact, named): (bool, &[String]), name: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = (!exact).then(|| "--exact".into()).into_iter().collect();
-    args.push(name.into());
-    for other in named.iter().filter(|other| *other != name) {
-        args.extend(["--skip".into(), other.into()]);
-    }
-    args
+pub(super) fn alone_args<'a>(
+    (exact, named): (bool, &'a [String]),
+    name: &'a str,
+) -> impl Iterator<Item = &'a OsStr> + Clone {
+    let skipped = named.iter().filter(move |other| *other != name);
+    (!exact)
+        .then_some(OsStr::new("--exact"))
+        .into_iter()
+        .chain([OsStr::new(name)])
+        .chain(skipped.flat_map(|other| [OsStr::new("--skip"), OsStr::new(other)]))
 }
 
 /// The attempts of the case `name` of [`alone`], with `temporary` as its temporary directory. The case holds the units
@@ -680,7 +673,8 @@ async fn attempts_alone(
 ) -> Ran {
     let (mut spec, store) = (lone.spec.clone(), blobs.0.clone());
     with_temporary(&mut spec, temporary);
-    spec.args.extend(alone_args((lone.exact, &lone.named), name));
+    spec.args
+        .extend(alone_args((lone.exact, &lone.named), name).map(OsStr::to_owned));
     let traced = (lone.traced.as_ref()).zip(first);
     let mut ran = Ran::new(Ok(Status::Exited(0)));
     let mut first_child = Some(child);

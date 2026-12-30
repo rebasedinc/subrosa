@@ -1021,7 +1021,13 @@ pub(super) fn format(root: &Format) -> String {
 /// for another case. A reused pass names its origin, the time in seconds since the Unix epoch at which its run began,
 /// and the microseconds of that run. `reused` is `null` for another case. `seed` is the seed of
 /// the entropy of a case that ran traced, or of the run of a reused pass, in 16 hex digits, else `null`.
-pub(super) fn case(w: &mut Writer, tested: &Tested, case: CaseReport<'_>, verifying: bool, counts: &reuse::Summary) {
+pub(super) fn case(
+    w: &mut Writer,
+    identity: (&str, &str, crate::project::CrateKind),
+    case: CaseReport<'_>,
+    verifying: bool,
+    counts: &reuse::Summary,
+) {
     let CaseReport {
         name,
         outcome,
@@ -1032,7 +1038,7 @@ pub(super) fn case(w: &mut Writer, tested: &Tested, case: CaseReport<'_>, verify
     } = case;
     w.key("type");
     w.string("case");
-    unit(w, tested);
+    unit(w, identity);
     w.key("name");
     w.string(name);
     w.key("outcome");
@@ -1095,7 +1101,7 @@ pub(super) fn test(tested: &Tested) -> String {
     record(|w| {
         w.key("type");
         w.string("test");
-        unit(w, tested);
+        unit(w, (&tested.package, tested.shown(), tested.kind));
         w.key("harness");
         w.string(tested.harness.as_str());
         w.key("class");
@@ -1207,13 +1213,13 @@ pub(super) fn tests(runs: usize, reuse: &reuse::Summary) -> String {
 }
 
 /// The package, the crate, and the kind of the crate of a run unit.
-fn unit(w: &mut Writer, tested: &Tested) {
+fn unit(w: &mut Writer, (package, krate, kind): (&str, &str, crate::project::CrateKind)) {
     w.key("package");
-    w.string(&tested.package);
+    w.string(package);
     w.key("crate");
-    w.string(tested.shown());
+    w.string(krate);
     w.key("kind");
-    w.string(tested.kind.as_str());
+    w.string(kind.as_str());
 }
 
 /// `sr build`: the final file at `path` of a crate in `target/`, with the crate, its kind, its target, and

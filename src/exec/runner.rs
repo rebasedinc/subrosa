@@ -600,6 +600,34 @@ pub enum Fresh {
     },
 }
 
+/// A final case that reaches the reader before the rest of its suite.
+#[derive(Debug)]
+pub(crate) struct Streamed {
+    pub(crate) unit: Arc<(String, String, CrateKind)>,
+    pub(crate) verifying: bool,
+    name: String,
+    outcome: Case,
+    alone: Option<Alone>,
+    origin: Option<Origin>,
+    verified: Option<Verified>,
+    decision: Decision,
+    seed: Option<u64>,
+}
+
+impl Streamed {
+    pub(crate) fn report(&self) -> CaseReport<'_> {
+        CaseReport {
+            name: &self.name,
+            outcome: self.outcome,
+            alone: self.alone.as_ref(),
+            origin: self.origin.as_ref(),
+            verified: self.verified.as_ref(),
+            decision: &self.decision,
+            seed: self.seed,
+        }
+    }
+}
+
 /// One listed case and the records of the process that supplied its result.
 pub(crate) struct CaseReport<'a> {
     pub(crate) name: &'a str,

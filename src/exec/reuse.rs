@@ -18,7 +18,7 @@ use crate::{
         inputs::{DENIED, NOTED, kind_value, rights},
     },
     format::{native, state},
-    model::hash::FastMap,
+    model::hash::{FastMap, FastSet},
     store::{self, Look, Observed, Operation, Purity, Recorded, Store},
     sys::{
         fs::{EntryKind, Metadata, Tuple},
@@ -31,12 +31,17 @@ use crate::{
 const ENVIRONMENT: &str = "";
 
 /// Keys the launch context, the binary with its harness and runner, and each argument that the test can read.
-pub(super) fn first(context: &B3, inventory: &str, args: &[OsString], selected: &[OsString]) -> B3 {
+pub(super) fn first<'a>(
+    context: &B3,
+    inventory: &str,
+    args: &'a [OsString],
+    selected: impl Iterator<Item = &'a OsStr> + Clone,
+) -> B3 {
     let mut e = Encoder::new(Domain::Case);
     e.digest(context);
     e.str(inventory);
-    e.count(args.len() + selected.len());
-    for arg in args.iter().chain(selected) {
+    e.count(args.len() + selected.clone().count());
+    for arg in args.iter().map(OsString::as_os_str).chain(selected) {
         e.bytes(&native::bytes(arg));
     }
     e.finish()
@@ -612,21 +617,24 @@ impl Inputs<'_> {
         (runtime, store): (&rt::Context, &Store),
         paths: impl Iterator<Item = (&'p OsString, Look)>,
     ) -> Samples {
-        let mut known = Samples::default();
+        let mut seen = FastSet::default();
         let mut wanted = Vec::new();
+        let mut search = false;
         for (name, look) in paths {
-            let names = known.entry(look).or_default();
-            if !names.contains_key(name) {
-                names.insert(name.clone(), None);
+            let look = sample(look);
+            if seen.insert((name, look)) {
                 wanted.push((name.clone(), look));
+                search |= look == Look::Search;
             }
         }
+        drop(seen);
+        let mut known = Samples::default();
         if wanted.is_empty() {
             return known;
         }
         let reader = Reader {
             root: self.environment.root.clone(),
-            dirs: if known.contains_key(&Look::Search) {
+            dirs: if search {
                 self.variable("PATH").unwrap_or_default().to_owned()
             } else {
                 OsString::new()
@@ -638,16 +646,32 @@ impl Inputs<'_> {
         };
         let read = each_read((runtime, "observed inputs"), wanted, read).await;
         let notes = store.root().join(crate::sys::fs::DIGEST_NOTES);
-        for (name, look, state) in read {
-            let digest = match state {
-                Some(State::Digest(digest)) => Some(digest),
-                Some(State::File(file, tuple)) => {
-                    let noted = (tuple.2 >= NOTED).then(|| notes.clone());
-                    runtime.digest(file, Some(tuple), noted).await.ok().map(Some)
+        let mut read = read.into_iter();
+        while !read.as_slice().is_empty() {
+            let mut jobs = Vec::new();
+            for (name, look, state) in read.by_ref().take(READS) {
+                let value = match state {
+                    Some(State::File(file, tuple)) => {
+                        let noted = (tuple.2 >= NOTED).then(|| notes.clone());
+                        jobs.push(async move {
+                            let digest = runtime.digest(file, Some(tuple), noted).await.ok().map(Some);
+                            (name, look, digest)
+                        });
+                        continue;
+                    }
+                    Some(State::Digest(digest)) => Some(digest),
+                    None => None,
+                };
+                known.entry(look).or_default().insert(name, value);
+            }
+            if jobs.len() == 1 {
+                let (name, look, value) = jobs.pop().expect("one content read").await;
+                known.entry(look).or_default().insert(name, value);
+            } else {
+                for (name, look, value) in rt::all(jobs).await {
+                    known.entry(look).or_default().insert(name, value);
                 }
-                None => None,
-            };
-            known.entry(look).or_default().insert(name, digest);
+            }
         }
         known
     }
@@ -734,7 +758,11 @@ impl Inputs<'_> {
                     Err(miss) => return (miss, Verdict::Trace),
                 };
                 for (name, look, old) in &observed.paths {
-                    let value = known.get(look).and_then(|names| names.get(name)).copied().flatten();
+                    let value = known
+                        .get(&sample(*look))
+                        .and_then(|names| names.get(name))
+                        .copied()
+                        .flatten();
                     let why = match value {
                         Some(now) if now == *old => continue,
                         None => Reason::Observation,
@@ -811,7 +839,7 @@ impl Inputs<'_> {
         for (name, look) in paths {
             let digest = match look {
                 Look::Metadata(call) => trace.metadata(&name, call).map(Some),
-                _ => known.get(&look).and_then(|names| *names.get(&name)?),
+                _ => known.get(&sample(look)).and_then(|names| *names.get(&name)?),
             };
             let digest = digest.ok_or_else(|| named(Reason::Observation, &name))?;
             observed.paths.push((name, look, digest));
@@ -925,6 +953,11 @@ struct Reader {
     dirs: OsString,
 }
 
+/// The loader and a content read ask for the same bytes. The recorded observations keep their own kinds.
+fn sample(look: Look) -> Look {
+    if look == Look::Loader { Look::Content } else { look }
+}
+
 /// What a file worker reads of one observed path: its digest now, or the file whose content the root digests
 /// ([`Inputs::observe`]). A digest of `None` is a path with nothing there.
 enum State {
@@ -996,7 +1029,8 @@ async fn each_read<I: Send + 'static, T: Send + 'static>(
     items: Vec<I>,
     read: impl Fn(I) -> T + Clone + Send + 'static,
 ) -> Vec<T> {
-    let (mut items, mut values) = (items.into_iter(), Vec::new());
+    let mut values = Vec::with_capacity(items.len());
+    let mut items = items.into_iter();
     while !items.as_slice().is_empty() {
         let batch = runtime.start_batch(name, READS, &mut items, read.clone()).await;
         values.extend(batch.finish().await);

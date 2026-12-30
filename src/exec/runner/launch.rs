@@ -864,16 +864,22 @@ impl<'r> Launch<'r> {
                 false => Vec::new(),
             };
         // A case runs with its name, so its launch differs from that of a run of one process.
-        let selected = match chosen.alone {
-            true => &alone_args((self.exact, &chosen.named), ""),
-            false => &subset,
+        let inventory = identity.as_deref().unwrap_or(self.harness.as_str());
+        let launch = if chosen.alone {
+            reuse::first(
+                &self.context,
+                inventory,
+                &self.args,
+                alone_args((self.exact, &chosen.named), ""),
+            )
+        } else {
+            reuse::first(
+                &self.context,
+                inventory,
+                &self.args,
+                subset.iter().map(OsString::as_os_str),
+            )
         };
-        let launch = reuse::first(
-            &self.context,
-            identity.as_deref().unwrap_or(self.harness.as_str()),
-            &self.args,
-            selected,
-        );
         let earlier = self.adopt(launch, earlier, &chosen).await;
         let checked = (self.checked((&listed, earlier.as_ref(), missing), &mut chosen, started)).await?;
         let run = self.run_settings(&chosen, &listed);
@@ -1093,7 +1099,7 @@ impl<'r> Launch<'r> {
             && !(self.failed_only || self.selects || self.shown)
             && candidates.is_empty();
         let docs = (self.doctest && !unlisted && self.reusing)
-            .then(|| reuse::first(&self.context, "rustdoc --list", &self.listing, &[]));
+            .then(|| reuse::first(&self.context, "rustdoc --list", &self.listing, std::iter::empty()));
         // A runner can filter the list. Its untraced listing inherits even the values that a private test replaces.
         // Keep that environment out of the case identity. Each pass checks its own observations.
         let inventory = match &note {
@@ -1418,7 +1424,7 @@ impl<'r> Launch<'r> {
             .iter()
             .map(|&at| {
                 let args = alone_args((self.exact, &chosen.named), &cases[at].0);
-                let first = reuse::first(&self.context, inventory, &self.args, &args);
+                let first = reuse::first(&self.context, inventory, &self.args, args);
                 keys.push(first);
                 let history = if self.reusing {
                     checked.records[at]

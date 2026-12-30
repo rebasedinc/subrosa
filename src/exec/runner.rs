@@ -600,6 +600,24 @@ pub enum Fresh {
     },
 }
 
+/// Only the process fields of a JSON case. The suite keeps diagnostics, replay inputs and output paths.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CaseProcess {
+    pub(crate) status: Result<Status, &'static str>,
+    pub(crate) duration: u64,
+    pub(crate) output: [Option<B3>; 2],
+}
+
+impl From<&Alone> for CaseProcess {
+    fn from(process: &Alone) -> Self {
+        Self {
+            status: process.status.as_ref().copied().map_err(|error| error.code),
+            duration: process.duration,
+            output: [&process.stdout, &process.stderr].map(|blob| blob.as_ref().map(|blob| blob.digest)),
+        }
+    }
+}
+
 /// A final case that reaches the reader before the rest of its suite.
 #[derive(Debug)]
 pub(crate) struct Streamed {
@@ -607,7 +625,7 @@ pub(crate) struct Streamed {
     pub(crate) verifying: bool,
     name: String,
     outcome: Case,
-    alone: Option<Alone>,
+    alone: Option<CaseProcess>,
     origin: Option<Origin>,
     differed: Option<bool>,
     decision: Decision,
@@ -615,7 +633,7 @@ pub(crate) struct Streamed {
 }
 
 impl Streamed {
-    pub(crate) fn report(&self) -> (CaseReport<'_>, Option<&Alone>) {
+    pub(crate) fn report(&self) -> (CaseReport<'_>, Option<CaseProcess>) {
         let case = CaseReport {
             name: &self.name,
             outcome: self.outcome,
@@ -624,7 +642,7 @@ impl Streamed {
             decision: &self.decision,
             seed: self.seed,
         };
-        (case, self.alone.as_ref())
+        (case, self.alone)
     }
 }
 

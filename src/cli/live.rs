@@ -482,7 +482,7 @@ fn write(feed: &Feed) {
             tested
                 .reports()
                 .skip(*streamed)
-                .map(move |case| (unit, case, *verifying))
+                .map(move |(case, alone)| (unit, (case, alone.map(Into::into)), *verifying))
         });
         for (unit, (case, alone), verifying) in early.chain(rest) {
             // The summary assigns environment group IDs in the same plan order.

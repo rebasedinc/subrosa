@@ -1024,7 +1024,7 @@ pub(super) fn format(root: &Format) -> String {
 pub(super) fn case(
     w: &mut Writer,
     identity: (&str, &str, crate::project::CrateKind),
-    (case, alone): (CaseReport<'_>, Option<&crate::exec::Alone>),
+    (case, alone): (CaseReport<'_>, Option<crate::exec::CaseProcess>),
     verifying: bool,
     counts: &reuse::Summary,
 ) {
@@ -1048,7 +1048,7 @@ pub(super) fn case(
     }
     w.key("status");
     match alone {
-        Some(alone) => w.string(&super::plan::status(&alone.status)),
+        Some(alone) => w.string(&super::plan::status_text(alone.status)),
         None => w.null(),
     }
     w.key("duration");
@@ -1056,11 +1056,10 @@ pub(super) fn case(
         Some(alone) => w.u64(alone.duration),
         None => w.null(),
     }
-    for key in ["stdout", "stderr"] {
-        let blob = alone.and_then(|alone| if key == "stdout" { &alone.stdout } else { &alone.stderr }.as_ref());
+    for (index, key) in ["stdout", "stderr"].into_iter().enumerate() {
         w.key(key);
-        match blob {
-            Some(blob) => w.b3(&blob.digest),
+        match alone.and_then(|process| process.output[index]) {
+            Some(digest) => w.b3(&digest),
             None => w.null(),
         }
     }

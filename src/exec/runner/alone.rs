@@ -245,7 +245,7 @@ pub(super) async fn each(
                 verifying: lone.verifying,
                 name: name.clone(),
                 outcome,
-                alone: alone.cloned(),
+                alone: alone.map(Into::into),
                 origin: pass.map(|(_, origin, _)| origin),
                 differed: one
                     .and_then(|one| one.verified.as_ref())

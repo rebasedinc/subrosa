@@ -58,11 +58,11 @@ pub(crate) use layout::{CARGO_TESTS, Notice, TestLayout};
 pub(crate) use library::{Sourced, library};
 pub use materialize::{Materialized, Placed, Program, Run, libraries};
 pub(crate) use materialize::{Packed, SLICES, UNIVERSAL, universal};
-pub(crate) use runner::CaseReport;
 pub use runner::{
     Alone, Blob, Campaign, Case, Class, Entropy, Fresh, Fuzz, Harness, History, Minimized, Panic, Skipped, Tested,
     Tests, panicked,
 };
+pub(crate) use runner::{CaseProcess, CaseReport};
 pub(crate) use runner::{Runs, chosen, histories, last_runs, programs};
 pub(crate) use trace::{TRACED, probing};
 pub(crate) use verify::Repeated;

@@ -2085,13 +2085,17 @@ fn selected(selection: &Selection, format: Format, (stdout, stderr): (&mut impl 
 
 /// How the last process of a run unit ended, or the code of the error that ended it.
 pub(super) fn status(status: &Result<Status, Diagnostic>) -> String {
+    status_text(status.as_ref().copied().map_err(|error| error.code))
+}
+
+pub(super) fn status_text(status: Result<Status, &str>) -> String {
     match status {
         Ok(Status::Exited(code)) => format!("exit {code}"),
         Ok(Status::Signaled(signal)) => format!("signal {signal}"),
         Ok(Status::Deadline) => "deadline".to_owned(),
         Ok(Status::Cancelled) => "stopped".to_owned(),
         Ok(Status::CaptureFailed) => "output not stored".to_owned(),
-        Err(error) => error.code.to_owned(),
+        Err(code) => code.to_owned(),
     }
 }
 
@@ -2237,15 +2241,15 @@ fn failed(tested: &Tested, (noun, rebuilt): (&str, &[Vec<String>; 2]), root: Opt
         Harness::Ui => String::new(),
         _ => format!(": {}", self::status(status)),
     };
-    let cases: Vec<_> = tested
+    let mut cases = tested
         .reports()
         .filter(|(case, _)| case.outcome == Case::Failed)
-        .collect();
-    let whole = (cases.is_empty()).then(|| {
+        .peekable();
+    let whole = cases.peek().is_none().then(|| {
         let message = format!("{named} failed{}", ended(&tested.status));
         (message, None, None, tested.tree.1)
     });
-    let each = cases.into_iter().map(|(case, alone)| {
+    let each = cases.map(|(case, alone)| {
         let message = format!(
             "`{}` of {named} failed{}",
             case.name,

@@ -44,7 +44,8 @@ On `SR3014`, the export writes nothing. Keep the original script until you verif
 ### Generated files
 
 A private task uses the same exported build script. The script builds the workspace binary for the host and runs it in the consumer directory.
-The generator writes its files into `OUT_DIR`. A second private task, a cycle or a task that mixes private and public outputs prevents export (`SR3014`).
+The generator writes its files into `OUT_DIR`. The build script refuses a symbolic link in a declared output path before it runs the generator.
+A second private task, a cycle or a task that mixes private and public outputs prevents export (`SR3014`).
 
 Cargo has no workspace step for public files. `SR3012` gives the command and arguments for each public task.
 

@@ -127,11 +127,14 @@ fn script<'v>(
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?).canonicalize()?;
     let files = {:?};
     for name in files {{
-        let path = out.join(name);
-        if path.try_exists()? {{
-            if !path.canonicalize()?.starts_with(&out) {{
-                return Err(format!("{{name}} is outside OUT_DIR").into());
+        let mut path = out.clone();
+        for part in name.split('/') {{
+            path.push(part);
+            if path.is_symlink() {{
+                return Err(format!("{{name}} uses a symbolic link in OUT_DIR").into());
             }}
+        }}
+        if path.try_exists()? {{
             std::fs::remove_file(path)?;
         }}
     }}

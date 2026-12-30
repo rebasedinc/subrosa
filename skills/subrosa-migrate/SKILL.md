@@ -80,7 +80,7 @@ Record the last completed step and the next action before pausing.
 6. Edit native settings in `subrosa.toml`. Use `sr export` to regenerate Cargo files.
    Verify each kept export with `cargo metadata --locked --format-version 1` and its Cargo workflow.
    Compare dependency sources and edges from each workspace that consumes a local member. [Comparison procedure](references/differences.md)
-   Read each SR3012 warning of `sr export`. It names what Cargo users lose, such as the built files of a dependency.
+   Review every omission (SR3012) and change (SR3004). Verify [embedded programs](references/improve.md#embed-a-program) with each required Cargo toolchain.
 7. Run `sr build`, `sr check`, and `sr --format json test` for the baseline scope. Compare the results again.
    For a whole workspace, select `--workspace` and the same targets, features, and profiles used by Cargo.
    Exercise the binaries, generated artifacts, and nested workspace commands that the project ships.

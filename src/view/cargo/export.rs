@@ -3,6 +3,8 @@
 
 use std::{borrow::Cow, fmt::Write as _, io, path::Path};
 
+pub(crate) mod script;
+
 use super::{
     HeldLock, Lookup, Members, binding, bound, entry, extern_name, lock_text, locked, manifest, members, membership,
     workspace_metadata,
@@ -211,7 +213,7 @@ pub(crate) fn export(
 ) -> Result<Export, Vec<Diagnostic>> {
     let built = short(built(view, inputs), inputs.held);
     Ok(Export {
-        files: files_of(&built, inputs)?,
+        files: files_of(view, &built, inputs)?,
         lines: lines((view, &built), inputs, manifests),
     })
 }
@@ -221,7 +223,7 @@ pub(crate) fn export(
 /// own: it is no Cargo member, so `exclude` names its directory, and its own Cargo files and `Cargo.lock` stay. One of
 /// the root workspace stays a member, with each fuzz crate as the `[[bin]]` of cargo-fuzz. Cargo builds no fuzz crate of
 /// another package, so it keeps no fuzz crate and no dependency that only a fuzz crate declares, and a member of fuzz
-/// crates alone is no Cargo member. An entry whose built files Cargo cannot take ([`refused`]) keeps its library alone,
+/// crates alone is no Cargo member. An entry whose built files Cargo cannot take ([`omit`]) keeps its library alone,
 /// and an entry with no `lib = true` leaves, as each second name of a package ([`renamed`]) does that is not optional. A
 /// feature keeps no item of an entry that left. Cargo knows no target of a domain, so the entry of a built file names it.
 /// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
@@ -248,7 +250,7 @@ pub(crate) fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
         let second = renamed((view, &lookup), inputs, native);
         package.deps.retain(|dep| dep.optional || !second.contains(&dep));
         package.deps.retain_mut(|dep| {
-            if refused(inputs, native, dep).is_some() {
+            if omit(inputs, native, dep) {
                 return dep.artifact.take().is_some_and(|files| files.lib);
             }
             if let Some(files) = dep.artifact.as_mut().filter(|files| files.target.is_none()) {
@@ -346,20 +348,19 @@ pub(crate) fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
     Cow::Owned(built)
 }
 
-/// Why Cargo cannot take the need of built files of `dep`, an entry of the member `package`, and what to do. `None` for
-/// an entry with no such need, and for one that the export writes.
-fn refused(inputs: &Inputs<'_>, package: &Package, dep: &Dep) -> Option<(&'static str, String)> {
+/// Stable Cargo gets a build script. Nightly Cargo reads the key except for the cases in [`refused`].
+fn omit(inputs: &Inputs<'_>, package: &Package, dep: &Dep) -> bool {
+    dep.artifact.is_some() && (!inputs.nightly() || refused(package, dep).is_some())
+}
+
+/// Why nightly Cargo refuses this artifact key and how to correct the entry.
+fn refused(package: &Package, dep: &Dep) -> Option<(&'static str, String)> {
     let files = dep.artifact.as_ref()?;
     let name = &package.name;
     Some(if matches!(dep.target, Target::Crate) {
         (
             "Cargo gives a package no built file of its own through a dependency.",
             format!("move that crate of `{name}` into a member package of its own"),
-        )
-    } else if !inputs.nightly() {
-        (
-            "Cargo reads `artifact` only on a nightly toolchain. A stable Cargo refuses the whole workspace for it.",
-            format!("build `{name}` with `sr`, or give `[toolchain] channel` a nightly and run `sr export`"),
         )
     } else if files.kinds.iter().any(|kind| kind.starts_with("proc-macro")) {
         (
@@ -388,7 +389,7 @@ fn renamed<'v>((view, lookup): (&'v View, &Lookup<'v>), inputs: &Inputs<'_>, pac
             Target::Member(name) => Some(Bind::Member(name.clone())),
             _ => binding(view, lookup, package, dep).map(|(_, bind)| bind.clone()),
         };
-        let stays = refused(inputs, package, dep).is_none() || dep.artifact.as_ref().is_some_and(|files| files.lib);
+        let stays = !omit(inputs, package, dep) || dep.artifact.as_ref().is_some_and(|files| files.lib);
         let Some(bind) = bind.filter(|_| stays) else {
             return false;
         };
@@ -438,7 +439,7 @@ fn short<'v>(view: Cow<'v, View>, held: &HeldLock) -> Cow<'v, View> {
     Cow::Owned(view)
 }
 
-/// The target of each built file that `view`, the view of the files ([`built`]), names beside `[toolchain] std`. rustup
+/// The target of each built file in the native view beside `[toolchain] std`. rustup
 /// installs the standard library of each. No dist holds that of a custom toolchain or of a target with its own compiler:
 /// rustup would ask for it in each command of Cargo, and fail with no network.
 pub(crate) fn targets(view: &View, inputs: &Inputs<'_>) -> Vec<String> {
@@ -453,14 +454,26 @@ pub(crate) fn targets(view: &View, inputs: &Inputs<'_>) -> Vec<String> {
     };
     let std = (inputs.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.std);
     let deps = (view.packages.iter())
-        .filter(|package| package.member)
-        .flat_map(|package| &package.deps)
+        .filter(|package| package.member && !package.separate)
+        .flat_map(|package| {
+            package
+                .deps
+                .iter()
+                .filter(move |dep| !inputs.nightly() || refused(package, dep).is_none())
+        })
         .filter(|dep| !custom(dep));
+    let target = |dep: &Dep| {
+        let files = dep.artifact.as_ref()?;
+        files
+            .target
+            .clone()
+            .or_else(|| inputs.domain(view, &dep.target)?.target.clone())
+    };
     let mut targets = Vec::new();
-    for target in deps.filter_map(|dep| dep.artifact.as_ref()?.target.as_ref()) {
-        let named = matches!(target.as_str(), "host" | "target") || std.contains(target) || targets.contains(target);
-        if !named && !vendor(target) && !inputs.unpublished.contains(target) {
-            targets.push(target.clone());
+    for target in deps.filter_map(target) {
+        let named = matches!(target.as_str(), "host" | "target") || std.contains(&target) || targets.contains(&target);
+        if !named && !vendor(&target) && !inputs.unpublished.contains(&target) {
+            targets.push(target);
         }
     }
     targets
@@ -473,12 +486,12 @@ pub(crate) fn targets(view: &View, inputs: &Inputs<'_>) -> Vec<String> {
 ///
 /// SR3014 for each item with no Cargo form, as [`export`] gives it.
 pub(crate) fn files(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
-    files_of(&short(built(view, inputs), inputs.held), inputs)
+    files_of(view, &short(built(view, inputs), inputs.held), inputs)
 }
 
 /// Each file of the export of `view`, the view of the files ([`built`]), with `inputs`, as [`files`] gives it.
-fn files_of(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
-    let form = Form::of(view, inputs);
+fn files_of(native: &View, view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
+    let form = Form::of(native, view, inputs);
     let mut errors = no_form(view);
     let dirs = (view.packages.iter())
         .filter(|package| package.member && !package.dir.is_empty())
@@ -491,6 +504,12 @@ fn files_of(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, V
             None => {}
         }
     }
+    for (dir, output) in form.scripts {
+        match output {
+            Ok(text) => files.push((project::display(Path::new(dir), script::NAME), text)),
+            Err(error) => errors.push(error),
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -501,9 +520,9 @@ fn files_of(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, V
 /// The text of each file of `paths` of the export of `view` with `inputs`, in the order of `paths`. It serves the notes
 /// of the files that differ from their export, with one render of the view. A path that is no file of the export, or a file
 /// with no Cargo form, gives an empty text.
-pub(crate) fn exported(view: &View, inputs: &Inputs<'_>, paths: &[&str]) -> Vec<String> {
-    let view = short(built(view, inputs), inputs.held);
-    let form = Form::of(&view, inputs);
+pub(crate) fn exported(native: &View, inputs: &Inputs<'_>, paths: &[&str]) -> Vec<String> {
+    let view = short(built(native, inputs), inputs.held);
+    let form = Form::of(native, &view, inputs);
     (paths.iter())
         .map(|path| (form.file(&view, inputs, path).and_then(Result::ok)).unwrap_or_default())
         .collect()
@@ -513,8 +532,11 @@ pub(crate) fn exported(view: &View, inputs: &Inputs<'_>, paths: &[&str]) -> Vec<
 /// root by its directory. Then whether the oldest Cargo that it serves refuses resolver 3, and the format of the lock
 /// that this Cargo writes.
 struct Form<'v> {
+    native: &'v View,
     members: Members<'v>,
     dirs: Members<'v>,
+    /// The build scripts for stable Cargo, by the directory of the consumer.
+    scripts: script::Scripts<'v>,
     old: bool,
     lock: u8,
 }
@@ -522,7 +544,7 @@ struct Form<'v> {
 impl<'v> Form<'v> {
     /// The form of the export of `view` with `inputs`. The locked release and the oldest `rust-version` of a member give
     /// the oldest Cargo.
-    fn of(view: &'v View, inputs: &Inputs<'_>) -> Self {
+    fn of(native: &'v View, view: &'v View, inputs: &Inputs<'_>) -> Self {
         let oldest = (view.packages.iter())
             .filter(|package| package.member)
             .filter_map(|package| crate::resolve::release(package.rust_version.as_deref()?))
@@ -539,8 +561,10 @@ impl<'v> Form<'v> {
             .map(|package| (package.dir.as_str(), package))
             .collect();
         Self {
+            native,
             members: members(view),
             dirs,
+            scripts: script::render(native, inputs),
             // Cargo before 1.84 refuses resolver 3.
             old: below(84) || older(84),
             // The Cargo of the locked toolchain writes format 4 from 1.83, and format 3 below a `rust-version` of 1.78.
@@ -555,8 +579,14 @@ impl<'v> Form<'v> {
     ///
     /// SR3014 for a manifest with two entries of one dependency of one table that differ.
     fn file(&self, view: &View, inputs: &Inputs<'_>, path: &str) -> Option<Result<String, Diagnostic>> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let script = self.scripts.get(dir);
+        if name == script::NAME {
+            return script.cloned();
+        }
+        let build = script.map(|_| script::NAME);
         Some(match path {
-            "Cargo.toml" => root(view, &self.members, inputs, self.old),
+            "Cargo.toml" => root(view, &self.members, inputs, self.old, build),
             "Cargo.lock" => Ok(lock_text(&export_lock(view, inputs), inputs.held, self.lock)),
             "rust-toolchain.toml" => {
                 let toolchain = inputs.settings.toolchain.as_ref()?;
@@ -564,7 +594,7 @@ impl<'v> Form<'v> {
                     "{HEADER}[toolchain]\nchannel = {}\n",
                     toml::quote(toolchain.channel.as_ref()?)
                 );
-                let targets = [&toolchain.std[..], &targets(view, inputs)].concat();
+                let targets = [&toolchain.std[..], &targets(self.native, inputs)].concat();
                 for (key, items) in [("components", &toolchain.components), ("targets", &targets)] {
                     if !items.is_empty() {
                         writeln!(text, "{key} = {}", toml::string_array(items)).unwrap_or_default();
@@ -574,7 +604,7 @@ impl<'v> Form<'v> {
             }
             path => {
                 let package = self.dirs.get(path.strip_suffix("/Cargo.toml")?)?;
-                member(&self.members, package, inputs.settings).map(|text| format!("{HEADER}{text}"))
+                member(&self.members, package, inputs.settings, build).map(|text| format!("{HEADER}{text}"))
             }
         })
     }
@@ -657,7 +687,12 @@ pub(crate) fn manifest_of(dir: &str) -> String {
 ///
 /// SR3014 for two entries of one dependency of one table that differ: the `deps` of two crates of the package. SR3014
 /// too for an `exclude` that gives a file back beside `include`.
-fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Result<String, Diagnostic> {
+fn member(
+    members: &Members<'_>,
+    package: &Package,
+    settings: &Settings,
+    build: Option<&str>,
+) -> Result<String, Diagnostic> {
     let mut kept = package.clone();
     kept.version.get_or_insert_with(|| "0.0.0".to_owned());
     kept.deps.retain(super::cargo_edge);
@@ -701,7 +736,8 @@ fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Resu
         );
         return Err(no_cargo_form(message).help("write each pattern of the files in `include`"));
     };
-    let mut text = manifest(&kept, (&include, &exclude), |dep| entry(members, package, dep));
+    let build = build.or_else(|| super::build_script(&kept));
+    let mut text = manifest(&kept, build, (&include, &exclude), |dep| entry(members, package, dep));
     text.push_str(&member_lints(package, &settings.lints));
     Ok(text)
 }
@@ -709,10 +745,16 @@ fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Resu
 /// The root `Cargo.toml`: the header, the package of the root, if any, then `[workspace]` with each other member, each
 /// `!` entry of `members` as `exclude`, and the resolver, `[workspace.lints]`, `[patch]`, and `[profile]`. `old` gives
 /// resolver 2.
-fn root(view: &View, members: &Members<'_>, inputs: &Inputs<'_>, old: bool) -> Result<String, Diagnostic> {
+fn root(
+    view: &View,
+    members: &Members<'_>,
+    inputs: &Inputs<'_>,
+    old: bool,
+    build: Option<&str>,
+) -> Result<String, Diagnostic> {
     let mut text = HEADER.to_owned();
     if let Some(package) = (view.packages.iter()).find(|package| package.member && package.dir.is_empty()) {
-        text.push_str(&member(members, package, inputs.settings)?);
+        text.push_str(&member(members, package, inputs.settings, build)?);
         text.push('\n');
     }
     text.push_str("[workspace]\n");
@@ -1475,7 +1517,12 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
                 }
             }
             if let Some(files) = &dep.artifact {
-                let line = match refused(inputs, package, dep) {
+                let line = match refused(package, dep) {
+                    _ if !inputs.nightly() => Some(changed(
+                        &file,
+                        &format!("the artifact dependency `{}`", dep.name),
+                        "The exported build script runs Cargo for the program and sets its file variables.",
+                    )),
                     Some((cargo, help)) => {
                         let item = match files.lib {
                             true => format!("`artifact` of the dependency `{}`, and keeps its library", dep.name),

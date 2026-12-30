@@ -547,10 +547,7 @@ impl Exec<'_> {
             return Ok(None);
         };
         let host = &self.lowering.compiler(unit).facts[0].1.target;
-        Ok(Some(nested_need(args, consumer, &view, &dir, host).help(
-            "a lock domain gives the package a compiler, a target, and a profile of its own: `[domains.<name>]` in the root \
-             `subrosa.toml`",
-        )))
+        Ok(Some(nested_need(args, consumer, &view, &dir, host)))
     }
 
     /// SR5009: the build script of action `index` failed, for `reason`.
@@ -919,6 +916,7 @@ impl Nested<'_> {
             .unwrap_or(host);
         let table = builder.map_or("build-deps", |builder| builder.table);
         let own = package.name == consumer.name && package.dir == consumer.dir;
+        let runtime = own && builder.is_some_and(|builder| builder.own);
         let alias = if own {
             format!("{}-{}", package.name, kind.as_str())
         } else {
@@ -935,10 +933,16 @@ impl Nested<'_> {
             ));
         }
         let mut built = package.crates.iter().filter(|krate| krate.kind == kind.as_str());
-        let krate = self.krate.unwrap_or_else(|| match (built.next(), built.next()) {
+        let first = built.next();
+        let library = if runtime && first.is_none() {
+            package.crates.iter().find(|krate| krate.kind == "lib")
+        } else {
+            None
+        };
+        let krate = self.krate.unwrap_or_else(|| match (first, built.next()) {
             (Some(krate), None) => &krate.name,
             (Some(_), Some(_)) => "<name>",
-            (None, _) => &package.name,
+            (None, _) => library.map_or(&package.name, |krate| &krate.name),
         });
         let artifact = if self.krate.is_some() {
             format!("{}:{krate}", kind.as_str())
@@ -947,7 +951,7 @@ impl Nested<'_> {
         };
         fields.push(format!("artifact = {}", crate::format::toml::quote(&artifact)));
         fields.push(format!("target = {}", crate::format::toml::quote(target)));
-        if self.no_default_features {
+        if self.no_default_features || runtime {
             fields.push("default-features = false".to_owned());
         }
         if !self.features.is_empty() {
@@ -956,7 +960,7 @@ impl Nested<'_> {
                 crate::format::toml::string_array(&self.features)
             ));
         }
-        if own && builder.is_some_and(|builder| builder.own) {
+        if runtime {
             fields.push(format!(
                 "when = {}",
                 crate::format::toml::quote("cfg(not(target_family = \"wasm\"))")
@@ -968,6 +972,12 @@ impl Nested<'_> {
             format!("{}/{}", consumer.dir, crate::MANIFEST)
         };
         let variable = crate::toolchain::lower::artifact_variable(kind, &alias, krate);
+        if library.is_some() {
+            diagnostic = diagnostic.help(format!(
+                "set the library kinds in `{file}`:\n[crates.{}]\nkind = [\"lib\", \"cdylib\"]",
+                crate::format::toml::key(krate)
+            ));
+        }
         diagnostic = diagnostic
             .note(format!(
                 "it builds the `{}` of `{}` for `{target}`",
@@ -991,14 +1001,23 @@ impl Nested<'_> {
                 package.name
             ));
         }
-        if own && !builder.is_some_and(|builder| builder.own) {
+        if !own {
+            diagnostic = diagnostic
+                .help("use `[domains.<name>]` in the root `subrosa.toml` for a separate compiler, target or profile");
+        } else if !runtime {
             diagnostic =
                 diagnostic.help("add `when` that excludes the artifact target, so the package does not need itself");
+        } else if let Some(profile) = self.profile {
+            diagnostic = diagnostic.help(format!(
+                "set the profile for all crates of this target in the root `subrosa.toml`:\n[target.{}]\nprofile = {}",
+                crate::format::toml::key(target),
+                crate::format::toml::quote(profile)
+            ));
         }
         if kind == CrateKind::ProcMacro {
             diagnostic =
                 diagnostic.note("The proc-macro artifact is native. Cargo's artifact dependencies do not provide it.");
-        } else {
+        } else if !own {
             diagnostic = diagnostic.note("Cargo with `-Z bindeps` sets the same artifact variable");
         }
         diagnostic

@@ -1367,13 +1367,29 @@ impl View {
 
 /// The `Cargo.toml` that subrosa serves for the member `package`: each dependency with its source in the workspace.
 fn member(members: &Members<'_>, package: &Package) -> String {
-    manifest(package, (&[], &[]), |dep| entry(members, package, dep))
+    manifest(package, build_script(package), (&[], &[]), |dep| {
+        entry(members, package, dep)
+    })
+}
+
+/// The path of the build script in the package.
+fn build_script(package: &Package) -> Option<&str> {
+    package
+        .crates
+        .iter()
+        .find(|krate| krate.kind == "build")
+        .map(|krate| krate.path.as_str())
 }
 
 /// The `Cargo.toml` of `package`: its package data with the lists `include` and `exclude` and its `[package.metadata]`,
 /// its crates as explicit targets with no discovery, its features, and each dependency under the table of its class and
 /// condition, as the inline table that `entry` gives.
-fn manifest(package: &Package, (include, exclude): (&[String], &[String]), entry: impl Fn(&Dep) -> String) -> String {
+fn manifest(
+    package: &Package,
+    build: Option<&str>,
+    (include, exclude): (&[String], &[String]),
+    entry: impl Fn(&Dep) -> String,
+) -> String {
     let mut text = String::from("[package]\n");
     let mut field = |key: &str, value: Option<&str>| {
         if let Some(value) = value {
@@ -1393,8 +1409,7 @@ fn manifest(package: &Package, (include, exclude): (&[String], &[String]), entry
     field("readme", package.readme.as_deref());
     field("license-file", package.license_file.as_deref());
     field("default-run", package.default_run.as_deref());
-    let build = (package.crates.iter()).find(|krate| krate.kind == "build");
-    field("build", build.map(|krate| krate.path.as_str()));
+    field("build", build);
     if build.is_none() {
         text.push_str("build = false\n");
     }
@@ -1542,7 +1557,7 @@ pub(crate) fn published(
     kept.crates.retain(|krate| contains(&krate.path));
     let parts = |dep: &Dep| publishing((view, &lookup), lock, (package, registry), dep);
     kept.deps.retain(|dep| parts(dep).is_some());
-    let mut manifest = manifest(&kept, (&[], &[]), |dep| {
+    let mut manifest = manifest(&kept, build_script(&kept), (&[], &[]), |dep| {
         table(parts(dep).unwrap_or_default(), dep, &package.name)
     });
     // Cargo before 1.78 reads no `Cargo.lock` of format 4.

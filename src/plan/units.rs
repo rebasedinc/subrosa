@@ -26,9 +26,10 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DependencyFile, Edition, Entry, Generator, Load, NamedCompiler,
-        Outline, Package, Profile, ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY,
-        Target as DepTarget, ambiguous, config::Settings, display, inside, registry, undeclared, unreplaced,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DependencyFile, Edition, Entry, Generator, Load,
+        NamedCompiler, Outline, Package, Profile, ProgramProfile, ReplacedTests, Resolve, Root, Selected, Source,
+        THIRD_PARTY, Target as DepTarget, ambiguous, config::Settings, display, inside, registry, undeclared,
+        unreplaced,
     },
     resolve::{self, Bound, Owner, Solved},
     source::{Acquired, CargoHome, Origins, Tree, Trees},

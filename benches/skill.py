@@ -24,7 +24,8 @@ STEPS = ("help <command>", "explain <code>", "--format json --version", "skill i
 
 def inputs():
     """What decides an agent run: the skill, and each file that an import and an export write in the pinned repositories."""
-    parts = sorted((ROOT / "target/dist/results").rglob("trees.txt"))
+    # Only the Linux imports decide whether the skill needs another run.
+    parts = sorted((ROOT / "target/dist/results").glob("*/migrate x86_64-unknown-linux-gnu */**/trees.txt"))
     if not parts or execute(["git", "status", "--porcelain", SKILL]):
         raise ValueError("Commit the skill and start `cargo xtask release` first. It collects the results of the migration check")
     skill = f"skill {execute(['git', 'rev-parse', 'HEAD:skills/subrosa-migrate'])}\n"

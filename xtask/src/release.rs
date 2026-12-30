@@ -12,6 +12,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
@@ -255,7 +256,8 @@ cargo xtask compat editor $projects --sr "archives/subrosa-$TARGET/sr""#,
 
 /// The jobs whose results the release command reads: the files of each import, and the numbers of `report.json`.
 const READ: &[&str] = &[
-    "migrate x86_64-unknown-linux-gnu ",
+    "migrate ",
+    "audit ",
     "builds ",
     "resolve ",
     "benchmark ",
@@ -572,7 +574,7 @@ fn matrix(jobs: &[&Job]) -> String {
 
 /// The run of each job of `pre-release.yml` that passed. This login started it on `main`. GitHub keeps the results of a job for
 /// 90 days, and an older pass does not count.
-fn passes() -> Result<BTreeMap<String, String>, String> {
+fn passes() -> Result<BTreeMap<String, (String, String)>, String> {
     let login = output(gh().args(["api", "user", "--jq", ".login"]))?;
     let runs = api(
         &format!(
@@ -589,9 +591,15 @@ fn passes() -> Result<BTreeMap<String, String>, String> {
         }
         let passed = api(
             &format!("/actions/runs/{id}/jobs?per_page=100"),
-            r#".jobs[] | select(.conclusion == "success").name"#,
+            r#".jobs[] | select(.conclusion == "success") | "\(.completed_at) \(.name)""#,
         )?;
-        passes.extend(passed.lines().map(|job| (job.to_owned(), id.to_owned())));
+        for row in passed.lines() {
+            let (date, job) = row.split_once(' ').ok_or_else(|| format!("missing job in run {id}"))?;
+            // GitHub lists the newest run first.
+            passes
+                .entry(job.to_owned())
+                .or_insert_with(|| (id.to_owned(), date.to_owned()));
+        }
     }
     Ok(passes)
 }
@@ -601,18 +609,20 @@ fn results(jobs: &[Job]) -> Result<(), String> {
     let dir = root().join("target/dist/results");
     clear(&dir)?;
     let passes = passes()?;
+    let mut records = String::new();
     for Job { name, .. } in jobs {
+        let (run, date) = passes.get(name).ok_or_else(|| format!("{name} has no pass"))?;
+        writeln!(records, "{run} {date} {name}").unwrap_or_default();
         if !READ.iter().any(|check| name.starts_with(check)) {
             continue;
         }
-        let run = passes.get(name).ok_or_else(|| format!("{name} has no pass"))?;
         step(
             &format!("download the results of {name}"),
             gh().args(["run", "download", run, "--name", name, "--dir"])
                 .arg(dir.join(run).join(name)),
         )?;
     }
-    Ok(())
+    write(dir.join("passes.txt"), records)
 }
 
 /// Writes `report.json` and the complete rows beside it, and prints each count beside that of the last release. The CI run `ci`

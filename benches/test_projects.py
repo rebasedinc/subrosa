@@ -545,12 +545,26 @@ error: 1 target failed:
                 archive.addfile(program, io.BytesIO(b"sr"))
             with zipfile.ZipFile(root / "archives/subrosa-windows.zip", "w") as archive:
                 archive.writestr(zipfile.ZipInfo("subrosa-windows/sr.exe"), "sr 2")
+            # A pass can predate the release. Only pinned projects count, even if the job ran a second selection.
+            job = "migrate linux 2 of 3 0123456789ab"
+            (root / "results/passes.txt").write_text(f"1 2026-12-25T12:00:00Z {job}\n2 2026-12-28T00:00:00Z fuzz linux abcdef012345\n")
+            migrated = {"selected": 3, "completed": 3, "imported": 3, "deterministic": 3, "exported": 3, "equivalent": 3,
+                      "policy_preserved": 3, "built": 2, "migration_failures": 1}
+            for selection in ("pinned:2/3", "libffi-sys"):
+                folder = root / "results/1" / job / "benchmark_results/projects" / selection.split(":")[0]
+                folder.mkdir(parents=True)
+                item = migrated | {"slowest": {"project": 10}} if selection.startswith("pinned") else {}
+                (folder / "summary.json").write_text(json.dumps(plan | {"selection": selection, "results": {"migration-linux-x64": item}}))
             release = root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://runs", "7", "now"
             with redirect_stdout(io.StringIO()) as printed:
                 publish(*release)
             self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\nspeed-linux-x64 is slower: ripgrep, cold build, disk\n",
                           printed.getvalue())
             found = json.loads((root / "out/report.json").read_text())
+            self.assertEqual(found["checks"], [
+                {"name": "migrate", "target": "linux", "key": "0123456789ab", "date": "2026-12-25T12:00:00Z",
+                 "run": "https://runs/1", "part": "2 of 3", "revision": "0b", "counts": migrated},
+                {"name": "fuzz", "target": "linux", "key": "abcdef012345", "date": "2026-12-28T00:00:00Z", "run": "https://runs/2"}])
             self.assertEqual((root / "out/resolution.csv.gz").read_text(), "table")
             with gzip.open(root / "out/builds.jsonl.gz", "rt") as rows:
                 self.assertEqual(len(rows.readlines()), 10)

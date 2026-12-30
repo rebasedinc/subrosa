@@ -19,7 +19,7 @@ from itertools import groupby
 from pathlib import Path
 from statistics import median
 
-from project_report import EXCEPTIONS
+from project_report import EXCEPTIONS, MIGRATION
 
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
 # Each comparison writes its section to a file with this name, with the samples in its rows.
@@ -153,6 +153,27 @@ def exceptions():
         sys.exit(f"These exceptions ended: {', '.join(ended)}. Remove them from benches/exceptions.toml. Then each check runs without them")
 
 
+def checks(results, address):
+    """Keep the run that each job used, even when it passed before this release. Count only the pinned selection."""
+    passed = []
+    for line in (results / "passes.txt").read_text(encoding="utf-8").splitlines():
+        run, completed, job = line.split(" ", 2)
+        name, target, *part, key = job.split()
+        record = {"name": name, "target": target, "key": key, "date": completed, "run": f"{address}/{run}"}
+        if part:
+            record["part"] = " ".join(part)
+        if name in ("migrate", "audit"):
+            folder = results / run / job
+            summaries = (json.loads(path.read_text(encoding="utf-8")) for path in folder.rglob("projects/*/summary.json"))
+            summary, = (item for item in summaries if item["selection"].split(":")[0] == "pinned")
+            result, = summary["results"].values()
+            fields = MIGRATION + ("migration_failures",) if name == "migrate" else ("supply_chain_differences",)
+            record["counts"] = {field: result[field] for field in ("selected", "completed", *fields)}
+            record["revision"] = summary["revision"]
+        passed.append(record)
+    return passed
+
+
 def main(results, archives, out, version, revision, last_version, last_revision, address, ci, checked):
     """`results` holds a directory for each run of GitHub, below `address`. The run `ci` built `archives`. `out` can hold the
     `report.json` of the last release. The new file replaces it."""
@@ -160,13 +181,18 @@ def main(results, archives, out, version, revision, last_version, last_revision,
               "machines": {}}
     results, out, runs = Path(results), Path(out), {"resolution": [], "build": [], "graphs": []}
 
+    report["checks"] = checks(results, address)
+    report["exceptions"] = [{"check": check, "project": item["project"], "cause": item["cause"], "until": item["until"].isoformat(),
+                             **({"workspace": item["workspace"]} if "workspace" in item else {})}
+                            for check, entries in EXCEPTIONS.items() for item in entries]
+
     def run_of(path):
         return f"{address}/{path.relative_to(results).parts[0]}"
 
     for path in sorted(results.rglob("projects/*/summary.json")):
         summary = json.loads(path.read_text(encoding="utf-8"))
         name, *more = summary["results"]
-        # The check of the imports leaves a summary too, and no page shows it.
+        # The records of the jobs already hold the counts of imports and audits.
         if name.split("-")[0] not in runs:
             continue
         report["machines"][name] = machine(summary["host"])

@@ -129,8 +129,10 @@ After a failure, start the same command again. A check that passed does not run 
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
    The command then names what changed and stops. Run `cargo xtask skill` with one of the repositories and start again.
-5. It writes `report.json` for the website, from the results of each check from `builds` to `format` in the table below. The file
-   holds the counts, the measured ranges and the differences. The complete rows go beside it. The command prints each count
+5. It writes `report.json` for the website. Each job in `checks` names its run, completion time, target and input key.
+   The migration and audit jobs include counts for the pinned repositories. The file lists the exceptions in force separately.
+   A listed exception can go unused. The complete rows for builds, resolution and formatting go beside the report.
+   The command prints each count
    beside that of the last release, and each step that `benchmark` found slower.
 6. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.

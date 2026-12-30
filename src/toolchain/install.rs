@@ -642,16 +642,32 @@ pub(crate) async fn keep(
     let mut extract = Extract::new(runtime.buffers().clone(), store, ("library", false), None);
     let (store, target) = (store.clone(), target.to_owned());
     let kept = move || {
+        const CHUNK: usize = 64 * 1024;
+        let mut bytes = extract.budget.vec(CHUNK).map_err(Refused::Io)?;
+        bytes.resize(CHUNK, 0);
         for (name, path) in archives {
-            let bytes = fs::read(&path).at(&path).map_err(Refused::Io)?;
+            let mut file = fs::File::open(&path).at(&path).map_err(Refused::Io)?;
+            let size = file.metadata().at(&path).map_err(Refused::Io)?.len();
             extract.write(Event::Entry(tar::Entry {
                 path: format!("library/rust-std/lib/rustlib/{target}/lib/{name}").as_bytes(),
                 kind: tar::Kind::File,
                 mode: 0,
-                size: bytes.len() as u64,
+                size,
                 target: &[],
             }))?;
-            extract.write(Event::Data(&bytes))?;
+            let mut remaining = size;
+            while remaining != 0 {
+                let count = usize::try_from(remaining).unwrap_or(usize::MAX).min(CHUNK);
+                file.read_exact(&mut bytes[..count]).at(&path).map_err(Refused::Io)?;
+                extract.write(Event::Data(&bytes[..count]))?;
+                remaining -= count as u64;
+            }
+            if file.read(&mut bytes[..1]).at(&path).map_err(Refused::Io)? != 0 {
+                return Err(Refused::Entry {
+                    path: path.display().to_string(),
+                    rule: "grew while the installer read it",
+                });
+            }
         }
         let record = extract.finish()?;
         let mut bytes = Vec::new();
@@ -970,12 +986,16 @@ impl Extract {
     }
 }
 
-/// The stored files that a component record names.
+/// Each distinct stored file in a component. The executable bit selects a separate file.
 fn blobs<'a>(store: &Store, record: &'a Record) -> impl Iterator<Item = (PathBuf, bool, &'a B3)> {
     let files = store.toolchains("files");
-    record.iter().filter_map(move |(_, item)| match item {
-        Item::File(executable, digest) => Some((files.join(file(digest, *executable)), *executable, digest)),
-        Item::Link(_) => None,
+    let mut seen = FastSet::default();
+    record.iter().filter_map(move |(_, item)| {
+        let Item::File(executable, digest) = item else {
+            return None;
+        };
+        seen.insert((*executable, digest))
+            .then(|| (files.join(file(digest, *executable)), *executable, digest))
     })
 }
 

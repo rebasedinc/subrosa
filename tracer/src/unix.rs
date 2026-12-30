@@ -1453,6 +1453,22 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(
 const S_IFDIR: u64 = 0o040000;
 const S_IFREG: u64 = 0o100000;
 
+/// The file type in the mode field of the native stat.
+fn file_type(stat: &[u64; 32]) -> u64 {
+    #[cfg(target_os = "linux")]
+    let mode = stat[elf::MODE];
+    #[cfg(target_os = "macos")]
+    let mode = stat[0] >> 32;
+    mode & 0o170000
+}
+
+/// Whether the path names a regular file. Follow a link to the file that the kernel would run.
+#[cfg(target_os = "macos")]
+fn regular(program: &Text<PATH>) -> bool {
+    let mut stat = [0u64; 32];
+    lookup(Call::Stat, program.as_ptr(), stat.as_mut_ptr().cast()) == 0 && file_type(&stat) == S_IFREG
+}
+
 /// One descriptor lookup checks the saved document and supplies the recorded identity, and the kind of the file.
 /// The clock read `at` before the lookup. With no time, only the document check stays.
 fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 32], u64)> {
@@ -1467,9 +1483,9 @@ fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 3
     // The native stat of each supported ABI has the inode in word 1. Linux has the size in word 6 and the change time
     // in words 13 and 14. macOS has the change time in words 8 and 9, the size in word 12, and the mode at byte four.
     #[cfg(target_os = "linux")]
-    let (mode, size, seconds, nanos) = (stat[elf::MODE], stat[6], stat[13], stat[14]);
+    let (size, seconds, nanos) = (stat[6], stat[13], stat[14]);
     #[cfg(target_os = "macos")]
-    let (mode, size, seconds, nanos) = (stat[0] >> 32, stat[12], stat[8], stat[9]);
+    let (size, seconds, nanos) = (stat[12], stat[8], stat[9]);
     let changed = (seconds.cast_signed())
         .saturating_mul(1_000_000_000)
         .saturating_add(nanos.cast_signed());
@@ -1478,7 +1494,7 @@ fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 3
     held[8..16].copy_from_slice(&size.to_le_bytes());
     held[16..24].copy_from_slice(&changed.to_le_bytes());
     held[24..].copy_from_slice(&at.to_le_bytes());
-    Some((held, mode & 0o170000))
+    Some((held, file_type(&stat)))
 }
 
 /// The time now in ns since the Unix epoch, by the clock that stamps a change of a file ([`host::STAMP`]), as
@@ -2908,9 +2924,8 @@ fn start_of<'a>(program: &Text<PATH>, bytes: &'a mut [u8; macho::BYTES]) -> &'a 
     if program.as_bytes().is_empty() {
         return &[];
     }
-    // Darwin has the file type in the mode at byte four. Avoid opening devices and pipes.
-    let mut stat = [0u64; 32];
-    if lookup(Call::Stat, program.as_ptr(), stat.as_mut_ptr().cast()) != 0 || (stat[0] >> 32) & 0o170000 != 0o100000 {
+    // Avoid opening devices and pipes.
+    if !regular(program) {
         return &[];
     }
     // SAFETY: the path ends in NUL. O_NONBLOCK (4) also covers a replacement pipe.

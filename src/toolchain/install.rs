@@ -158,6 +158,12 @@ pub(crate) async fn view(
     if let Some(lock) = &lock {
         crate::store::name_components(lock, &ids).at(&view).map_err(failed)?;
     }
+    // A missing clock or volume ID costs a digest check. On macOS, `place` makes a copy.
+    let before = lock.as_ref().filter(|_| !cfg!(target_os = "macos")).and_then(|lock| {
+        let start = crate::sys::fs::change_now(lock).ok()?;
+        let volume = crate::sys::fs::Metadata::of_file(lock).ok()?.tuple.0;
+        (volume != 0).then_some((volume, start))
+    });
     let parent = store.toolchains("components");
     let downloads = ids.iter().filter(|id| !parent.join(id).is_file()).count();
     let installs = components
@@ -179,7 +185,7 @@ pub(crate) async fn view(
                 let path = dir.join(name);
                 if complete {
                     complete = match item {
-                        Item::File(executable, digest) => matches_file(&store, &path, *executable, digest)?,
+                        Item::File(executable, digest) => matches_file(&store, &path, *executable, digest, before)?,
                         Item::Link(link) => fs::read_link(&path).is_ok_and(|target| target == Path::new(link)),
                     };
                 }
@@ -936,7 +942,7 @@ impl Extract {
                     }
                     let target = self.files.join(&name);
                     self.store.hold(&target);
-                    if !matches_file(&self.store, &target, executable, &digest).map_err(Refused::Io)? {
+                    if !matches_file(&self.store, &target, executable, &digest, None).map_err(Refused::Io)? {
                         let missing = !target.try_exists().map_err(Refused::Io)?;
                         // Two components can publish the same file. Never move a shared name aside on Windows.
                         #[cfg(windows)]
@@ -944,7 +950,7 @@ impl Extract {
                         #[cfg(unix)]
                         let published = crate::sys::fs::rename_over(at, &target);
                         if let Err(error) = published
-                            && !matches_file(&self.store, &target, executable, &digest).map_err(Refused::Io)?
+                            && !matches_file(&self.store, &target, executable, &digest, None).map_err(Refused::Io)?
                         {
                             return Err(Refused::Io(error));
                         }
@@ -973,8 +979,14 @@ fn blobs<'a>(store: &Store, record: &'a Record) -> impl Iterator<Item = (PathBuf
     })
 }
 
-/// Checks a file against its recorded digest. An unchanged file can use the existing stat-bound digest note.
-fn matches_file(store: &Store, path: &Path, executable: bool, digest: &B3) -> io::Result<bool> {
+/// Checks a file against its recorded digest. In a view, `before` precedes verification of the stored files.
+fn matches_file(
+    store: &Store,
+    path: &Path,
+    executable: bool,
+    digest: &B3,
+    before: Option<(u64, i64)>,
+) -> io::Result<bool> {
     let meta = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         result => result.at(path)?,
@@ -987,6 +999,17 @@ fn matches_file(store: &Store, path: &Path, executable: bool, digest: &B3) -> io
     let meta = crate::sys::fs::Metadata::of(&meta);
     #[cfg(not(unix))]
     let meta = crate::sys::fs::metadata(path).at(path)?;
+    // A hard link that predates the check still names the file that the component verified.
+    // A write, rename or new link moves its change time. A copy needs its own check.
+    if before.is_some_and(|(volume, start)| volume == meta.tuple.0 && meta.changed() > 0 && meta.changed() < start) {
+        let source = store.toolchains("files").join(file(digest, executable));
+        if fs::symlink_metadata(&source).is_ok_and(|entry| entry.is_file())
+            && crate::sys::fs::same(path, &source)
+            && crate::sys::fs::metadata(&source).is_ok_and(|current| current.tuple == meta.tuple)
+        {
+            return Ok(true);
+        }
+    }
     let notes = store.root().join(crate::sys::fs::DIGEST_NOTES).join("toolchain");
     Ok(crate::sys::fs::noted_this_boot(path, &notes, meta.tuple).at(path)? == *digest)
 }
@@ -999,7 +1022,7 @@ fn verified_record(store: &Store, id: &str) -> io::Result<Option<Record>> {
     let files: Vec<_> = blobs(store, &record).collect();
     store.hold_each(files.iter().map(|(path, ..)| path.as_path()));
     for (path, executable, digest) in files {
-        if !matches_file(store, &path, executable, digest)? {
+        if !matches_file(store, &path, executable, digest, None)? {
             return Ok(None);
         }
     }

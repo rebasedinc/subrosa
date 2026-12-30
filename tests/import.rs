@@ -3164,6 +3164,7 @@ fn an_export_takes_the_locked_release_and_reads_no_installed_toolchain() {
 
 /// A stable Cargo checkout must select the target profile before the domain profile. A missing script, a stale transitive
 /// input or a failed guest build can otherwise leave a working host that still runs the old program.
+/// The export check must name the manifest that selects an untracked script.
 /// Building the Rust library beside the requested cdylib can disable link-time optimization and change the embedded bytes.
 #[test]
 fn a_stable_export_rebuilds_the_embedded_program() {
@@ -3238,7 +3239,10 @@ leaf = { artifact = "cdylib" }
     let check = || bare(&dir, &[], &["export", "--check"]);
     let (code, err) = check();
     assert_eq!(code, Some(1), "{err}");
-    assert!(err.contains("SR3013") && err.contains("subrosa-build.rs"), "{err}");
+    assert!(
+        err.contains("SR3013") && err.contains("git does not track `subrosa-build.rs`, which `Cargo.toml` names"),
+        "{err}"
+    );
     git::run(&ws, &["add", "--", "subrosa-build.rs"]);
     let (code, err) = check();
     assert_eq!(code, Some(0), "{err}");

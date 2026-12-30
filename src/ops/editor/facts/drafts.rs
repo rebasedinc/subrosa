@@ -32,6 +32,7 @@ use crate::{
     engine::At,
     evidence::collected::{Collected, File as Lines},
     model::hash::{FastMap, FastState},
+    ops::editor::syntax::{Document, Revision},
     plan::{Lowered, Plan},
     project::{
         self,
@@ -51,7 +52,7 @@ const QUESTIONS: usize = 4096;
 pub(super) struct Counts(FastMap<u64, u32>);
 
 /// A draft with the tree of its file, and the uses of a text in the other files of the crate.
-pub(super) type Drawn<'a> = (&'a Draft, &'a SyntaxTree<'a>, &'a dyn Fn(&str) -> u32);
+pub(super) type Drawn<'a> = (&'a Draft<'a>, &'a SyntaxTree<'a>, &'a dyn Fn(&str) -> u32);
 /// What a question asks. It tells whether it has its answer.
 type Ask = Box<dyn FnMut(&mut Drafts<'_>, Drawn<'_>) -> bool + Send>;
 
@@ -63,7 +64,12 @@ struct Question {
     /// A saved file can have new bytes.
     saved: bool,
     /// The file of a draft, its text, the bytes of the name at the cursor there, and what to ask.
-    draft: Option<(PathBuf, String, Range<usize>, Ask)>,
+    draft: Option<(PathBuf, Input, Range<usize>, Ask)>,
+}
+
+enum Input {
+    Text(String),
+    Parsed(Arc<Revision>),
 }
 
 /// The thread with the definitions of one crate. It ends when its host drops the sender.
@@ -312,7 +318,11 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Recei
                     let Some(name) = names.get(file) else {
                         return Some(files.show(file));
                     };
-                    Draft::read(name, text, cursor.clone(), edition, &set, |draft, tree| {
+                    let input = match text {
+                        Input::Text(text) => draft::File::Text(text, edition),
+                        Input::Parsed(revision) => draft::File::Revision(revision.parsed()?),
+                    };
+                    Draft::read(name, input, cursor.clone(), &set, |draft, tree| {
                         let held = files.read.get(file).and_then(Option::as_ref);
                         let held = held.filter(|held| !changed && draft.continues(&held.outline));
                         let answered = held.is_some_and(|held| {
@@ -435,7 +445,7 @@ impl Facts {
         &mut self,
         runtime: &rt::Context,
         open: &[Open<'_>],
-        document: (&Path, &str),
+        document: (&Path, &str, Option<&Document<'_>>),
         cursor: Range<usize>,
         ask: impl FnMut(&mut Drafts<'_>, Drawn<'_>) -> Option<T> + Send + 'static,
     ) -> Option<T> {
@@ -455,7 +465,7 @@ impl Thread {
     pub(super) async fn ask<T: Send + 'static>(
         &mut self,
         open: &[Open<'_>],
-        (file, text): (&Path, &str),
+        (file, text, document): (&Path, &str, Option<&Document<'_>>),
         cursor: Range<usize>,
         mut ask: impl FnMut(&mut Drafts<'_>, Drawn<'_>) -> Option<T> + Send + 'static,
     ) -> Option<oneshot::Receiver<T>> {
@@ -487,10 +497,13 @@ impl Thread {
             drop(reply.take().map(|sent| sent.send(value)));
             true
         });
+        let input = document
+            .and_then(|doc| doc.held(file, text.as_bytes(), self.code.syntax()))
+            .map_or_else(|| Input::Text(text.to_owned()), |held| Input::Parsed(Arc::clone(held)));
         let question = Question {
             texts,
             saved: false,
-            draft: Some((file.to_owned(), text.to_owned(), cursor, ask)),
+            draft: Some((file.to_owned(), input, cursor, ask)),
         };
         slot.send(question);
         Some(answer)
@@ -568,19 +581,21 @@ impl Facts {
             return Vec::new();
         }
         let locals = |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.locals(drawn.0);
-        let found = self.drafted(runtime, open, document, at..at, locals).await;
+        let found = self
+            .drafted(runtime, open, (document.0, document.1, None), at..at, locals)
+            .await;
         found.unwrap_or_default()
     }
 
     /// The place of the name of `defined` in the open or saved text of its file, with that text. `None` for a definition of
     /// a macro or a library without source locations.
     pub(super) async fn written<'t>(
-        &self,
+        &mut self,
         runtime: &rt::Context,
         open: &[Open<'t>],
         defined: &Defined,
     ) -> Option<(Cow<'t, str>, Located)> {
-        let thread = self.thread.as_ref()?;
+        let thread = self.thread.as_mut()?;
         let spot = defined.place.as_ref()?;
         let (file, at) = match spot {
             Spot::Crate(file, at) => (thread.code.file(&self.root, file), *at),
@@ -624,7 +639,7 @@ impl Facts {
     /// The place of the name of `defined`, of a kind of `kinds`, in the open or saved text of its file. `None` when this
     /// host does not have that file, or when an edit can change the place.
     async fn place_of(
-        &self,
+        &mut self,
         runtime: &rt::Context,
         (open, changes): (&[Open<'_>], &Changes),
         defined: &Defined,
@@ -654,7 +669,7 @@ impl Facts {
         let hover = matches!(asked, Asked::Hover);
         let ask = move |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.named(drawn.0, hover);
         let named = self
-            .drafted(runtime, open, (file, text), name.end..name.end, ask)
+            .drafted(runtime, open, (file, text, None), name.end..name.end, ask)
             .await?;
         let place = |range| Located::of(file.to_owned(), range, &Lines::of(text)?);
         let mut changes = Changes::new();
@@ -705,7 +720,7 @@ impl Facts {
         self.refresh(runtime, open, file, &mut changes).await;
         let types = |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.types(drawn.0);
         let found = match self.exact((file, text)) {
-            true => self.drafted(runtime, open, (file, text), end..end, types).await,
+            true => self.drafted(runtime, open, (file, text, None), end..end, types).await,
             false => None,
         };
         let found = match found {

@@ -142,12 +142,12 @@ impl Facts {
         &mut self,
         runtime: &rt::Context,
         open: &[Open<'_>],
-        (file, text): (&Path, &str),
+        (file, text, document): (&Path, &str, Option<&crate::ops::editor::syntax::Document<'_>>),
         at: usize,
     ) -> Result<Answer, Diagnostic> {
         const CALLABLE: &[&str] = &["function", "method", "struct", "variant"];
         let call = |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| drafts.call(drawn.0);
-        let called = self.drafted(runtime, open, (file, text), at..at, call).await;
+        let called = self.drafted(runtime, open, (file, text, document), at..at, call).await;
         let Some(Called {
             callee,
             name,

@@ -145,6 +145,22 @@ pub(super) fn note(note: &Path, body: &[u8], bound: usize) -> Option<Vec<u8>> {
 }
 
 fn read_note(note: &Path, body: &[u8], bound: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = verified(note, body, bound)?;
+    bytes.drain(..body.len());
+    Ok(bytes)
+}
+
+/// Keep the allocation of a checked type record. Advancing its iterator moves no payload bytes.
+#[cfg(feature = "editor")]
+pub(crate) fn type_payload(notes: &Path, key: &str) -> Option<std::vec::IntoIter<u8>> {
+    let mut bytes = verified(&fetched_at(notes, key), key.as_bytes(), usize::MAX)
+        .ok()?
+        .into_iter();
+    bytes.nth(key.len().checked_sub(1)?)?;
+    Some(bytes)
+}
+
+fn verified(note: &Path, body: &[u8], bound: usize) -> io::Result<Vec<u8>> {
     let most = body.len().saturating_add(bound).saturating_add(32);
     let file = fs::File::open(note)?;
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid store note");
@@ -158,7 +174,6 @@ fn read_note(note: &Path, body: &[u8], bound: usize) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     bytes.truncate(bytes.len() - 32);
-    bytes.drain(..body.len());
     Ok(bytes)
 }
 
@@ -176,6 +191,7 @@ pub(super) fn write_note(notes: &Path, name: &str, body: Vec<u8>, payload: &[u8]
 }
 
 fn put_note(notes: &Path, name: &str, mut body: Vec<u8>, payload: &[u8]) -> io::Result<()> {
+    body.reserve_exact(payload.len().saturating_add(32));
     body.extend_from_slice(payload);
     let check = B3::of(&body);
     body.extend_from_slice(check.as_bytes());

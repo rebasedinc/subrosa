@@ -68,7 +68,7 @@ struct Input {
 }
 
 #[derive(Debug)]
-pub(super) struct Revision {
+pub(in crate::ops::editor) struct Revision {
     pub(super) source: Source,
     input: rt::Mutex<Option<Input>>,
     parsed: OnceLock<Result<OwnedRevision, Error>>,
@@ -130,7 +130,11 @@ impl Session<'_> {
 
 impl Revision {
     pub(super) fn tree(&self) -> Option<rsc_syntax::SyntaxTree<'_>> {
-        Some(self.parsed.get()?.as_ref().ok()?.tree())
+        Some(self.parsed()?.tree())
+    }
+
+    pub(in crate::ops::editor) fn parsed(&self) -> Option<&OwnedRevision> {
+        self.parsed.get()?.as_ref().ok()
     }
 
     pub(super) fn answer(&self, index: usize) -> Option<&Answer> {

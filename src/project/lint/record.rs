@@ -34,7 +34,7 @@ use crate::{
     project::{CrateKind, cfgs},
     store::Store,
     sys::{
-        fs::{TYPE_NOTES, fetched, fetched_at, note_fetched},
+        fs::{TYPE_NOTES, fetched, fetched_at, note_fetched, type_payload},
         rt,
     },
     toolchain::{Lowering, lower},
@@ -104,23 +104,36 @@ pub(crate) struct Records {
 
 /// The directories of a library by the name that rsc gives its definitions.
 #[derive(Default)]
-pub(crate) struct Places(BTreeMap<String, (PathBuf, Option<String>)>);
+pub(crate) struct Places(BTreeMap<String, Library>);
+
+/// A new source generation replaces the locations even when the type record stays the same.
+struct Library {
+    dir: PathBuf,
+    out: Option<String>,
+    note: Option<Box<store::Places>>,
+}
 
 impl Places {
     /// The source and byte of a definition. A macro can give a definition without a place.
     pub(crate) async fn find(
-        &self,
+        &mut self,
         runtime: &rt::Context,
         store: &Path,
         name: &str,
         row: u32,
     ) -> Option<(PathBuf, usize)> {
-        let (dir, out) = self.0.get(name)?;
-        let (notes, key) = (store.join(TYPE_NOTES), places(name));
-        let bytes = runtime
-            .blocking(usize::MAX, move || fetched(&notes, &key, usize::MAX))
-            .await?;
-        let (path, start) = store::place(&bytes, row)?;
+        let Library { dir, out, note } = self.0.get_mut(name)?;
+        if note.is_none() {
+            let (notes, key) = (store.join(TYPE_NOTES), places(name));
+            *note = runtime
+                .blocking(usize::MAX, move || {
+                    store::Places::read(fetched(&notes, &key, usize::MAX)?)
+                        .ok()
+                        .map(Box::new)
+                })
+                .await;
+        }
+        let (path, start) = note.as_ref()?.find(row)?;
         let file = normal(&store.join(source(store, dir, out.as_deref(), path)?));
         file.starts_with(store).then_some((file, start))
     }
@@ -283,9 +296,13 @@ impl Code {
     pub(crate) fn linked(&self, store: &Path) -> (store::Store, Vec<String>) {
         let (mut marked, notes) = (BTreeMap::new(), store.join(TYPE_NOTES));
         let mut read = |name: &str| {
-            let mut note = fetched(&notes, name, usize::MAX)?;
-            let types = note.split_off(note.iter().position(|byte| *byte == b'\n')? + 1);
-            marked.insert(name.to_owned(), String::from_utf8(note).ok()?);
+            let mut types = type_payload(&notes, name)?;
+            let line = types.as_slice().iter().position(|byte| *byte == b'\n')?;
+            if line != 0 {
+                let macros = str::from_utf8(&types.as_slice()[..line]).ok()?;
+                marked.insert(name.to_owned(), macros.to_owned());
+            }
+            types.nth(line)?;
             Some(types)
         };
         let mut types = standard(self.standard, store);
@@ -353,8 +370,10 @@ pub(super) fn recorded(facts: &Crate<'_>, types: Option<store::Record>) -> Vec<u
         .flat_map(|(_, tree)| format_macros(tree.source()))
         .collect();
     let mut record = macros.into_iter().collect::<Vec<_>>().join(" ").into_bytes();
+    let types = types.map(|types| types.types).unwrap_or_default();
+    record.reserve_exact(1 + types.len());
     record.push(b'\n');
-    record.extend(types.map(|types| types.types).unwrap_or_default());
+    record.extend(types);
     record
 }
 
@@ -495,19 +514,21 @@ pub(crate) async fn records(
             let record = B3::of(format!("{build} {code:?}").as_bytes());
             records.libraries.insert(index, record);
             let name = key(&record);
-            records
-                .places
-                .0
-                .insert(name.clone(), (code.dir.clone(), code.out.clone()));
             let spots = places(&name);
+            let library = Library {
+                dir: code.dir.clone(),
+                out: code.out.clone(),
+                note: None,
+            };
             if !fetched_at(&notes, &name).exists() || !fetched_at(&notes, &spots).exists() {
-                let (notes, base) = (notes.clone(), store.to_owned());
+                let (notes, base, name) = (notes.clone(), store.to_owned(), name.clone());
                 jobs.push(Box::new(move || {
                     let (text, locations) = code.record(&base, |path| fs::read(base.join(path)).ok().map(Arc::new));
                     note_fetched(&notes, &spots, &locations);
                     note_fetched(&notes, &name, &text);
                 }));
             }
+            records.places.0.insert(name, library);
         }
         make(cx.runtime(), jobs).await;
     }

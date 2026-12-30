@@ -203,7 +203,7 @@ impl Coded {
             }
             Self::Signature(position) => {
                 let at = offset(position)?;
-                facts.signature(runtime, open, (file, text), at).await
+                facts.signature(runtime, open, (file, text, document), at).await
             }
             Self::Hints(points) => {
                 let range = Lines::new(text, encoding).bytes(points).ok_or_else(outside)?;
@@ -928,7 +928,9 @@ impl<'s> Client<'s> {
         if let (Coded::Complete(at), Some(facts)) = (&coded, &mut self.facts)
             && let Some(at) = Lines::new(&buffer.text, self.encoding).offset(at.0, at.1)
         {
-            facts.ahead(&open, (&buffer.path, &buffer.text), at).await;
+            facts
+                .ahead(&open, (&buffer.path, &buffer.text, Some(&buffer.document)), at)
+                .await;
         }
         let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);

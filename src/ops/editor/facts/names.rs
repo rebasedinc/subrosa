@@ -371,7 +371,7 @@ fn parsed<'t>(document: Option<&'t Document<'_>>, text: &'t str, edition: projec
 impl Facts {
     /// Asks for the names of [`Self::complete`] while the host still checks its inputs, when the last draft of the type
     /// thread was one of the same file. A new plan or a new check makes this answer void.
-    pub(crate) async fn ahead(&mut self, open: &[Open<'_>], document: (&Path, &str), at: usize) {
+    pub(crate) async fn ahead(&mut self, open: &[Open<'_>], document: (&Path, &str, Option<&Document<'_>>), at: usize) {
         let thread = self.thread.as_mut().filter(|thread| thread.drew(document.0));
         self.ahead = if let Some(thread) = thread {
             let query = Query::new(document.1, at);
@@ -404,9 +404,9 @@ impl Facts {
             Some(answer) => answer.await.ok(),
             None => {
                 let query = Query::new(text, at);
-                let (document, range) = ((file, text), query.range());
+                let range = query.range();
                 let ask = move |drafts: &mut Drafts<'_>, drawn: Drawn<'_>| query.answer(drafts, drawn);
-                self.drafted(runtime, open, document, range, ask).await
+                self.drafted(runtime, open, (file, text, document), range, ask).await
             }
         };
         let (names, more) = match found {
@@ -510,7 +510,7 @@ impl Facts {
             drafts.offers(drawn.0, &|own| own == name, &|own| (own == name).then_some(0))
         };
         let mut found = self
-            .drafted(runtime, open, (file, text), range, ask)
+            .drafted(runtime, open, (file, text, document), range, ask)
             .await
             .unwrap_or_default();
         let removed = self.removed(runtime, open, file).await;

@@ -16,7 +16,8 @@ use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 pub use analysis::{Action, Findings};
 use analysis::{Key, Output};
-use storage::{Ledger, Revision};
+use storage::Ledger;
+pub(super) use storage::Revision;
 
 use crate::{digest::B3, engine::Engine, project::Edition, sys::rt};
 
@@ -262,11 +263,19 @@ impl<'s> Document<'s> {
 
     /// Completion can borrow a finished item tree after checking its grammar and the exact open text.
     pub(crate) fn items(&self, bytes: &[u8], edition: Edition) -> Option<rsc_syntax::SyntaxTree<'_>> {
+        self.held(&self.path, bytes, crate::project::syntax(edition))?.tree()
+    }
+
+    /// A draft keeps the owner and its memory charge until the worker finishes.
+    pub(super) fn held(&self, path: &Path, bytes: &[u8], edition: rsc_syntax::Edition) -> Option<&Arc<Revision>> {
         let revision = self.revision.as_ref()?;
-        if revision.source.expression || revision.source.edition != edition {
+        if path != &*self.path
+            || revision.source.expression
+            || crate::project::syntax(revision.source.edition) != edition
+        {
             return None;
         }
-        revision.tree().filter(|tree| tree.source() == bytes)
+        (revision.tree()?.source() == bytes).then_some(revision)
     }
 
     /// Capture the connection before returning the future. Each reader has its own deadline.

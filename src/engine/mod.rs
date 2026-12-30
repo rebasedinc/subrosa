@@ -2025,16 +2025,7 @@ impl Engine {
                 index
             })
             .collect();
-        let kept = self.kept(&mut turn, &table).await;
-        let mut renumbered = vec![u32::MAX; self.records.len()];
-        let mut next = 0;
-        for (id, _) in self.records.iter_enumerated() {
-            cooperate(&mut turn).await;
-            if kept[id.index()] {
-                renumbered[id.index()] = next;
-                next += 1;
-            }
-        }
+        let (renumbered, next) = self.kept(&mut turn, &table).await;
         let header = Header {
             build: build.to_owned(),
             boot: crate::sys::fs::boot().unwrap_or_default().to_owned(),
@@ -2045,7 +2036,7 @@ impl Engine {
         let size = self
             .write_body(
                 &mut turn,
-                (&kept, &table),
+                (&table, written),
                 &renumbered,
                 next,
                 state::Size(start),
@@ -2065,7 +2056,7 @@ impl Engine {
         let mut file = self
             .write_body(
                 &mut turn,
-                (&kept, &table),
+                (&table, written),
                 &renumbered,
                 next,
                 state::header(&header, buffer),
@@ -2105,24 +2096,26 @@ impl Engine {
     async fn write_body<S: Sink>(
         &self,
         turn: &mut Turn,
-        (kept, table): (&[bool], &[Option<u32>]),
+        (table, written): (&[Option<u32>], u32),
         renumbered: &[u32],
         next: u32,
         sink: S,
         mut deferred: impl AsyncFnMut(Writer<'static, S>, &Arc<dyn Decoded>, usize) -> Writer<'static, S>,
     ) -> S {
         let mut e = Writer::into(sink);
-        let written: Vec<&Kind> = (self.kinds.iter().zip(table))
-            .filter_map(|(kind, index)| index.map(|_| kind))
-            .collect();
-        e.seq(&written, |e, kind| e.str(kind.name));
+        e.count(written as usize);
+        for (kind, index) in self.kinds.iter().zip(table) {
+            if index.is_some() {
+                e.str(kind.name);
+            }
+        }
         e.count(next as usize);
         // Keys are written front-coded against the previous key of the same
         // kind, which shares its name and usually most of its paths.
         let mut last: Vec<&[u8]> = vec![&[]; self.kinds.len()];
         for (id, record) in self.records.iter_enumerated() {
             cooperate(turn).await;
-            let Some(record) = record.last().filter(|_| kept[id.index()]) else {
+            let Some(record) = record.last().filter(|_| renumbered[id.index()] != u32::MAX) else {
                 continue;
             };
             let kind = usize::from(record.kind);
@@ -2205,49 +2198,63 @@ impl Engine {
         }
     }
 
-    /// Which records a save keeps: each that [`Engine::forget`] did not mark, with a value that a run verified in the
+    /// The new IDs and count of saved records. An omitted ID is `u32::MAX`.
+    /// A save keeps each record that [`Engine::forget`] did not mark, with a value that a run verified in the
     /// last [`WINDOW`] revisions or of a query that keeps its records. Then each record that a kept record reads, and
     /// only those whose dependencies it keeps. Each is of a kind that `table` writes. An unverified record keeps its last
     /// verified revision. A later run checks each change since that revision. Thus a build and a query of one workspace
     /// each keep the facts of the other, and a request that no run reads in the window leaves the state. A failed record
     /// counts as the record of its last value.
-    async fn kept(&self, turn: &mut Turn, table: &[Option<u32>]) -> Vec<bool> {
+    async fn kept(&self, turn: &mut Turn, table: &[Option<u32>]) -> (Vec<u32>, u32) {
         let mut kept = Vec::with_capacity(self.records.len());
         let known = |record: &Record| table[usize::from(record.kind)].is_some();
         let reads = |record: &Record| record.last().map_or(&[][..], |last| &self.deps[last.deps.range()]);
-        for record in self.records.iter() {
+        let mut count = 0;
+        for (id, record) in self.records.iter_enumerated() {
             cooperate(turn).await;
-            kept.push(record.last().is_some_and(|last| {
+            let keep = record.last().is_some_and(|last| {
                 let recent = self.revision - last.verified_at < WINDOW || self.kinds[usize::from(record.kind)].kept;
                 !record.forgotten && recent && known(record)
-            }));
+            });
+            kept.push(if keep { id.raw() } else { u32::MAX });
+            count += u32::from(keep);
         }
-        // When every record stays, every dependency stays too.
-        if !kept.contains(&false) {
-            return kept;
+        // When every record stays, every ID stays too.
+        if count as usize == kept.len() {
+            return (kept, count);
         }
-        let mut reading: Vec<NodeId> = Id::range(kept.len()).filter(|id| kept[id.index()]).collect();
+        let mut reading: Vec<NodeId> = Id::range(kept.len())
+            .filter(|id| kept[id.index()] != u32::MAX)
+            .collect();
         while let Some(id) = reading.pop() {
             cooperate(turn).await;
             for &dep in reads(&self.records[id]) {
-                if !kept[dep.index()] && self.records[dep].last().is_some() && known(&self.records[dep]) {
-                    kept[dep.index()] = true;
+                if kept[dep.index()] == u32::MAX && self.records[dep].last().is_some() && known(&self.records[dep]) {
+                    kept[dep.index()] = dep.raw();
                     reading.push(dep);
                 }
             }
         }
-        let mut changed = true;
-        while changed {
-            changed = false;
+        loop {
+            count = 0;
+            let mut changed = false;
             for (id, record) in self.records.iter_enumerated() {
                 cooperate(turn).await;
-                if kept[id.index()] && reads(record).iter().any(|dep| !kept[dep.index()]) {
-                    kept[id.index()] = false;
+                if kept[id.index()] == u32::MAX {
+                    continue;
+                }
+                if reads(record).iter().any(|dep| kept[dep.index()] == u32::MAX) {
+                    kept[id.index()] = u32::MAX;
                     changed = true;
+                } else {
+                    kept[id.index()] = count;
+                    count += 1;
                 }
             }
+            if !changed {
+                return (kept, count);
+            }
         }
-        kept
     }
 
     /// Marks each record that this revision verified with one of `inputs` as a dependency, also through another such

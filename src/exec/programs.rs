@@ -385,8 +385,7 @@ impl Compile<'_> {
     /// Checks the inputs and each output of `note` below `store` before it restores a file.
     fn restore(&self, key: &str, note: &[u8], store: &Path) -> Option<[Vec<u8>; 2]> {
         let mut saved = Saved::decode(&mut Decoder::new(note))?;
-        let last = std::mem::replace(&mut saved.names, self.names.clone());
-        let [old, new] = [&last, &self.names].map(|names| names.each_ref().map(String::as_str));
+        let [old, new] = [&saved.names, &self.names].map(|names| names.each_ref().map(String::as_str));
         let place_of =
             |names, name: &OsStr| native::name(&exchanged(&native::bytes(name), TOKENS, names)).map(Cow::into_owned);
         let held = (saved.observed.env.iter()).all(|(name, value)| self.variable(name) == *value)
@@ -411,22 +410,29 @@ impl Compile<'_> {
                 continue;
             };
             // A file of the last run that is damaged or gone gives no result.
-            let bytes = fs::read(store.join("out").join(old[0]).join(place_of(old, name)?)).ok()?;
-            let bytes = Some(bytes).filter(|bytes| B3::of(bytes) == *digest)?;
-            let given = exchanged(&bytes, old, new).into_owned();
-            // Each place of an object is a count of bytes, so a name of another length would move the rest.
-            if given.len() != bytes.len() {
+            let mut bytes = fs::read(store.join("out").join(old[0]).join(place_of(old, name)?)).ok()?;
+            if B3::of(&bytes) != *digest {
                 return None;
             }
-            *digest = B3::of(&given);
-            outputs.push((path, Some((*mode, given))));
+            if let Cow::Owned(replaced) = exchanged(&bytes, old, new) {
+                // A change in length would invalidate offsets in the object.
+                if replaced.len() != bytes.len() {
+                    return None;
+                }
+                bytes = replaced;
+                *digest = B3::of(&bytes);
+            }
+            outputs.push((path, Some((*mode, bytes))));
         }
         if !outputs.iter().all(|(path, file)| place(path, file.as_ref()).is_ok()) {
             return None;
         }
         for text in &mut saved.said {
-            *text = exchanged(text, old, new).into_owned();
+            if let Cow::Owned(replaced) = exchanged(text, old, new) {
+                *text = replaced;
+            }
         }
+        saved.names.clone_from(&self.names);
         self.note(key, &saved);
         Some(saved.said)
     }
@@ -689,6 +695,9 @@ impl Saved {
 fn exchanged<'t>(text: &'t [u8], from: [&str; 3], to: [&str; 3]) -> Cow<'t, [u8]> {
     let mut text = Cow::Borrowed(text);
     for (from, to) in from.into_iter().zip(to) {
+        if from == to {
+            continue;
+        }
         let (mut new, mut kept) = (Vec::new(), 0);
         while let Some(at) = find(&text[kept..], from.as_bytes()) {
             new.extend_from_slice(&text[kept..kept + at]);

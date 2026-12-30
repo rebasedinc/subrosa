@@ -243,6 +243,11 @@ pub fn read(bytes: &[u8]) -> Result<Read, Error> {
 /// The text of `lock` in the canonical form: tables and keys in a fixed order, LF line ends, and a final newline.
 #[must_use]
 pub fn write(lock: &Lock) -> String {
+    write_with(lock, &lock.options.allow, |_, _| true)
+}
+
+/// Serialize a projection of the member bindings with the allowances of this request.
+pub(crate) fn write_with(lock: &Lock, allow: &[String], include: impl Fn(&str, &str) -> bool) -> String {
     let single = single(lock.records());
     // The oldest revision that holds each key of the lock.
     let binds = (lock.members.iter().map(|member| &member.binds))
@@ -266,7 +271,7 @@ pub fn write(lock: &Lock) -> String {
     if let Some(targets) = &options.targets {
         line(&mut out, "targets", &toml::string_array(targets));
     }
-    list(&mut out, "allow", &options.allow);
+    list(&mut out, "allow", allow);
     for (name, url) in &options.registries {
         line(&mut out, &format!("registries.{}", toml::key(name)), &toml::quote(url));
     }
@@ -311,7 +316,8 @@ pub fn write(lock: &Lock) -> String {
         for (table, lines) in &member.requires {
             list(&mut out, &format!("requires.{}", toml::key(table)), lines);
         }
-        list(&mut out, "deps", &edges(&single, &member.deps));
+        let deps = member.deps.iter().filter(|dep| include(&member.name, dep));
+        list(&mut out, "deps", &edges(&single, deps));
         list(&mut out, "binds", &bound(&member.binds));
     }
     records(&mut out, ("package", &single), &lock.packages);
@@ -391,8 +397,9 @@ fn single<'a>(records: impl Iterator<Item = &'a Package>) -> Single<'a> {
 }
 
 /// `edges` as TOML strings, each as its name alone where the lock holds one identity of that name: that of the edge.
-fn edges(single: &Single<'_>, edges: &[String]) -> Vec<String> {
-    (edges.iter())
+fn edges<'a>(single: &Single<'_>, edges: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    edges
+        .into_iter()
         .map(|edge| match single.get(name_of(edge)) {
             Some(&Some(identity)) if identity == edge => toml::quote(name_of(edge)),
             _ => toml::quote(edge),

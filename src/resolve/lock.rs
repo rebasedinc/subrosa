@@ -1189,7 +1189,7 @@ async fn write<'e>(
     (store, (policy, release), completed): (Option<&Store>, Beside<'_>, Option<Completed>),
 ) -> Result<(), Failure> {
     let runtime = cx.runtime();
-    let text = lock::write(&unbound(new, request, &cx.names().read())?);
+    let text = unbound(new, request, &cx.names().read(), &new.options.allow)?;
     let digest = B3::of(text.as_bytes());
     let (_, proof) = path_inputs(cx, root, None, new, policy).await?;
     let note = store.cloned().zip(completed);
@@ -1724,13 +1724,17 @@ fn bound(mut lock: Lock, request: &ResolveRequest, names: &Interner) -> Lock {
     lock
 }
 
-/// `lock` with no binding that a requirement of `request` decides, as the file holds it. SR9001 when a binding that a
-/// requirement decides is not a binding of its member, which a read would give it.
-pub(crate) fn unbound(lock: &Lock, request: &ResolveRequest, names: &Interner) -> Result<Lock, Failure> {
-    let mut written = lock.clone();
+/// Write only the bindings that the reader cannot infer. Reject a missing implied binding with SR9001.
+pub(crate) fn unbound(
+    lock: &Lock,
+    request: &ResolveRequest,
+    names: &Interner,
+    allow: &[String],
+) -> Result<String, Failure> {
     let (decided, roots) = (decided(request, &lock.packages, names), roots(request, names));
-    for member in &mut written.members {
-        let Some(decided) = roots.get(member.name.as_str()).map(|&at| &decided[at]) else {
+    let implied = |name: &str| roots.get(name).map(|&at| &decided[at]);
+    for member in &lock.members {
+        let Some(decided) = implied(&member.name) else {
             continue;
         };
         if !decided
@@ -1743,9 +1747,10 @@ pub(crate) fn unbound(lock: &Lock, request: &ResolveRequest, names: &Interner) -
             );
             return Err(vec![Diagnostic::error("SR9001", message)]);
         }
-        member.deps.retain(|identity| !decided.contains(identity.as_str()));
     }
-    Ok(written)
+    Ok(lock::write_with(lock, allow, |member, identity| {
+        implied(member).is_none_or(|deps| !deps.contains(identity))
+    }))
 }
 
 /// Says that the lock `file` replays, when the run is a draft.
@@ -3568,10 +3573,10 @@ fn solved(mut inputs: Lock, request: &ResolveRequest, solution: &Solution, names
         })
         .collect();
     let bound = |indices: &mut dyn Iterator<Item = u32>| {
-        let mut deps: Vec<String> = indices.map(|index| identities[index as usize].clone()).collect();
-        deps.sort();
+        let mut deps: Vec<_> = indices.map(|index| &identities[index as usize]).collect();
+        deps.sort_unstable();
         deps.dedup();
-        deps
+        deps.into_iter().cloned().collect()
     };
     let mut bindings = vec![Vec::new(); request.roots.len()];
     for (requirement, &record) in request.requirements.iter().zip(solution.requirements()) {

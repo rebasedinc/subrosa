@@ -1446,10 +1446,10 @@ async fn write(
                     let request = native
                         .get::<resolve::Request>(runtime, &(found.as_ref().clone(), domain))
                         .await?;
-                    let mut lock = resolve::unbound(&lock, &request, &native.names().read())?;
+                    let mut allow = lock.options.allow.clone();
                     // These grants only acknowledge buckets of the validated solution. They cannot change its selection.
                     for (package, buckets) in &duplicates {
-                        lock.options.allow.push(resolve::allowance(&project::Allowance {
+                        allow.push(resolve::allowance(&project::Allowance {
                             rule: "duplicates",
                             scope: project::Scope::Package(package.clone()),
                             buckets: buckets.clone(),
@@ -1458,7 +1458,7 @@ async fn write(
                             expires: None,
                         }));
                     }
-                    new(path, lock::write(&lock))
+                    new(path, resolve::unbound(&lock, &request, &native.names().read(), &allow)?)
                 };
                 edit.base = *engine.get::<FileDigest>(runtime, &edit.path).await?;
                 if edit.base != edit.bytes.as_deref().map(B3::of) {

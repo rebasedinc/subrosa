@@ -2209,6 +2209,16 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         self.schedule.reset(affected.into_iter());
     }
 
+    /// A retry drops its output, but the outer build still observed this attempt. Only a complete trace closes it.
+    async fn discarded(&mut self, index: usize, mut miss: Miss) {
+        if miss.trace.is_some()
+            && crate::sys::tracer::traced()
+            && let Err(errors) = self.exec.trace(self.cx, index, &mut miss, &[]).await
+        {
+            self.fail(index, errors);
+        }
+    }
+
     async fn ran(&mut self, index: usize, miss: Miss, ran: Ran) {
         if let Some(pending) = self.preparing_metadata.get_mut(&index) {
             *pending = Some((miss, ran));
@@ -2224,6 +2234,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             if let Err(error) = ended {
                 self.fail(index, [error]);
             }
+            self.discarded(index, miss).await;
             self.retire(index, token);
             self.schedule.follow(index);
             return;
@@ -2241,10 +2252,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.schedule.nodes[index].memory = rt::capacity().unwrap_or_else(|| estimate.max(peak).saturating_mul(2));
             self.schedule.nodes[index].oom_retried = true;
             self.again(index);
-            drop((miss, token, emitted));
+            drop((token, emitted));
+            self.discarded(index, miss).await;
             return;
         }
         if self.owns(index, &refused) {
+            self.discarded(index, miss).await;
             return;
         }
         // The directives of a script name more variables, so the lane decides for a script ([`Exec::failed_run`]).
@@ -2263,6 +2276,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         };
         if !run && (lacks(&missing) || lacks(table.as_slice())) {
             self.again(index);
+            self.discarded(index, miss).await;
             return;
         }
         // A successful compile without an unused dependency report cannot confirm the prediction.
@@ -2276,6 +2290,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             && emitted.rendered.iter().all(Reported::renders)
         {
             self.schedule.reset(std::iter::once(index));
+            self.discarded(index, miss).await;
             return;
         }
         if emitted.artifacts.is_empty() {

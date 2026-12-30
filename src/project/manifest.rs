@@ -4172,6 +4172,7 @@ pub(crate) fn schema() -> String {
                 _ => false,
             })
         }),
+        "tasks" => map(w, |w| object(w, TASK, |_, _| false)),
         "target" => map(w, |w| object(w, TARGET, |_, _| false)),
         "toolchain" => object(w, TOOLCHAIN, |_, _| false),
         "toolchains" => map(w, |w| {

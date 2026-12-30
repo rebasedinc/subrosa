@@ -704,7 +704,7 @@ impl Facts {
                         let edition = project::syntax(self.edition(&item.place.file));
                         let headed = self.headed(runtime, open, &mut changes, (item, saved.clone())).await;
                         let names = headed.ok().and_then(|(text, _, head)| {
-                            let source = format!("{};", text.get(head)?);
+                            let source = format!("{};", text.utf8()?.get(head)?);
                             let tree = rsc_syntax::parse(source.as_bytes(), edition);
                             let item = tree.root().child_nodes().find(|node| node.kind() == NodeKind::Item);
                             item.map(parameters)

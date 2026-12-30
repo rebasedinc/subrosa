@@ -37,7 +37,8 @@ impl Facts {
             }
         }
         for (path, (collected, file, names)) in headers {
-            let Some(text) = text(runtime, &[], &path).await else {
+            let saved = text(runtime, &[], &path).await;
+            let Some(text) = saved.as_ref().and_then(super::Text::utf8) else {
                 continue;
             };
             let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&path)));

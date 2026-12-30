@@ -48,7 +48,7 @@ use crate::{
     toolchain::Toolchain,
 };
 use message::{Call, Fault, object, string};
-use text::{Encoding, Lines};
+use text::{Encoding, Index};
 
 pub(super) use transport::serve;
 
@@ -190,10 +190,15 @@ impl Coded {
         facts: &mut Facts,
         open: &[facts::Open<'_>],
         (file, text, document): (&Path, &str, Option<&Document<'_>>),
-        encoding: Encoding,
+        index: &Index,
     ) -> Result<facts::Answer, Diagnostic> {
         let outside = || Diagnostic::error("SR0004", "the position is outside the file");
-        let offset = |(line, column)| (Lines::new(text, encoding).offset(line, column)).ok_or_else(outside);
+        let lines = || {
+            index
+                .lines(text)
+                .map_err(|_| Diagnostic::error("SR8301", "limit for editor bytes"))
+        };
+        let offset = |(line, column)| lines()?.offset(line, column).ok_or_else(outside);
         match self {
             Self::Symbols(query) => Ok(facts.symbols(runtime, open, &query).await),
             Self::At(asked, position) => facts.answer(runtime, open, (file, offset(position)?), asked).await,
@@ -206,7 +211,7 @@ impl Coded {
                 facts.signature(runtime, open, (file, text, document), at).await
             }
             Self::Hints(points) => {
-                let range = Lines::new(text, encoding).bytes(points).ok_or_else(outside)?;
+                let range = lines()?.bytes(points).ok_or_else(outside)?;
                 Ok(facts.hints(runtime, open, (file, text), range, document).await)
             }
             Self::Runs => facts.runs(runtime, open, file).await,
@@ -233,6 +238,7 @@ fn dirs(open: &BTreeMap<String, Buffer<'_>>) -> Vec<PathBuf> {
 struct Buffer<'s> {
     path: PathBuf,
     text: String,
+    index: Index,
     version: i32,
     /// The number of the text among the texts of the connection. A document that opens again can give other bytes to
     /// a version.
@@ -442,6 +448,7 @@ impl<'s> Client<'s> {
         Ok(Buffer {
             path,
             text,
+            index: Index::new(self.encoding, self.runtime.buffers()),
             version,
             number: 0,
             document,
@@ -665,7 +672,8 @@ impl<'s> Client<'s> {
                 None => (message::uri(file)?, None),
             };
             let bytes = B3::of(text.as_bytes());
-            let lines = Lines::new(text, self.encoding);
+            let saved = Index::new(self.encoding, self.runtime.buffers());
+            let lines = open.map_or(&saved, |(_, doc)| &doc.index).lines(text).ok()?;
             let items = render::listed(&lines, (file, version, bytes), (spans, errors, notes)).ok()?;
             Some((uri, version, bytes, items))
         };
@@ -779,7 +787,7 @@ impl<'s> Client<'s> {
     async fn fixes(&mut self, call: &Call) -> Result<String, Fault> {
         let uri = call.uri().ok_or(Fault::PARAMS)?;
         let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
-        let lines = Lines::new(&buffer.text, self.encoding);
+        let lines = buffer.index.lines(&buffer.text)?;
         let range = lines.bytes(points(call)?).ok_or(Fault::PARAMS)?;
         let context = object(&call.params, ["context"]).ok_or(Fault::PARAMS)?[0];
         // A client can ask for other kinds only, such as those that it applies at each save. The empty kind is each kind.
@@ -891,7 +899,7 @@ impl<'s> Client<'s> {
             let changes = object(&call.params, ["contentChanges"])
                 .and_then(|v| v[0])
                 .ok_or(Fault::PARAMS)?;
-            text::change(&mut buffer.text, self.encoding, changes).ok_or(Fault::PARAMS)?;
+            text::change(&mut buffer.text, &mut buffer.index, changes)?;
             buffer
                 .charge
                 .resize(buffer.text.capacity())
@@ -926,7 +934,7 @@ impl<'s> Client<'s> {
             .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
             .collect();
         if let (Coded::Complete(at), Some(facts)) = (&coded, &mut self.facts)
-            && let Some(at) = Lines::new(&buffer.text, self.encoding).offset(at.0, at.1)
+            && let Some(at) = buffer.index.lines(&buffer.text)?.offset(at.0, at.1)
         {
             facts
                 .ahead(&open, (&buffer.path, &buffer.text, Some(&buffer.document)), at)
@@ -939,9 +947,15 @@ impl<'s> Client<'s> {
         if let Some(uri) = item {
             file = message::path(uri).ok_or(Fault::PARAMS)?;
             saved = facts::text(self.runtime, &open, &file).await;
-            document = (&file, saved.as_deref().ok_or(Fault::STALE)?, None);
+            document = (
+                &file,
+                saved.as_ref().and_then(facts::Text::utf8).ok_or(Fault::STALE)?,
+                None,
+            );
         }
-        let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
+        let other = Index::new(self.encoding, self.runtime.buffers());
+        let index = if item.is_some() { &other } else { &buffer.index };
+        let answer = coded.answer(self.runtime, facts, &open, document, index).await;
         let answer = answer.map_err(|error| self.declined(error))?;
         render::coded(&answer, self.encoding, self.offsets)
     }
@@ -954,7 +968,7 @@ impl<'s> Client<'s> {
         let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
         let [position, new] = object(&call.params, ["position", "newName"]).ok_or(Fault::PARAMS)?;
         let (line, column) = position.and_then(text::position).ok_or(Fault::PARAMS)?;
-        let at = Lines::new(&buffer.text, self.encoding).offset(line, column);
+        let at = buffer.index.lines(&buffer.text)?.offset(line, column);
         let document = (buffer.path.as_path(), at.ok_or(Fault::PARAMS)?);
         // The result of a pending check replaces the facts, and a rename reads the facts of the saved bytes.
         if !self.saved.is_empty() {
@@ -1117,10 +1131,13 @@ impl Buffer<'_> {
             _ if !direct && matches!(method, Method::Diagnostics) => fs::operation_id(),
             _ => String::new(),
         };
-        // An unchanged or empty pull needs no position index.
-        let indexed = !matches!(&report.result, ResultKind::Unchanged)
-            && !matches!(&report.result, ResultKind::Lint(findings) if findings.hits.is_empty() && report.tree.diagnostics().is_empty());
-        let lines = Lines::new(if indexed { &self.text } else { "" }, encoding);
+        let lines = match &report.result {
+            ResultKind::Unchanged => text::Lines::empty(),
+            ResultKind::Lint(findings) if findings.hits.is_empty() && report.tree.diagnostics().is_empty() => {
+                text::Lines::empty()
+            }
+            _ => self.index.lines(&self.text)?,
+        };
         let result = render::result(method, &lines, source, &report, &id)?;
         if Instant::now() >= deadline {
             return Err(Fault::CANCELED);
@@ -1261,7 +1278,13 @@ pub(super) async fn code(
             facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
         }
         let answer = coded
-            .answer(runtime, &mut facts, &[(&path, 0, text)], (&path, text, None), encoding)
+            .answer(
+                runtime,
+                &mut facts,
+                &[(&path, 0, text)],
+                (&path, text, None),
+                &Index::new(encoding, runtime.buffers()),
+            )
             .await
             .map_err(|error| vec![error])?;
         let rendered =

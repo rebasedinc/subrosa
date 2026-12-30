@@ -594,14 +594,15 @@ impl Facts {
         runtime: &rt::Context,
         open: &[Open<'t>],
         defined: &Defined,
-    ) -> Option<(Cow<'t, str>, Located)> {
+    ) -> Option<(super::Text<'t>, Located)> {
         let thread = self.thread.as_mut()?;
         let spot = defined.place.as_ref()?;
         let (file, at) = match spot {
             Spot::Crate(file, at) => (thread.code.file(&self.root, file), *at),
             Spot::Record(name, row) => thread.places.find(runtime, &self.store, name, *row).await?,
         };
-        let text = super::text(runtime, open, &file).await?;
+        let source = super::text(runtime, open, &file).await?;
+        let text = source.utf8()?;
         let range = match spot {
             Spot::Crate(..) => {
                 let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
@@ -610,17 +611,17 @@ impl Facts {
             }
             // A record gives a byte in the saved source, before any edit of an open document.
             Spot::Record(..) => {
-                if matches!(text, Cow::Borrowed(_)) && super::text(runtime, &[], &file).await? != text {
+                if matches!(source, super::Text::Open(_)) && super::text(runtime, &[], &file).await?.utf8()? != text {
                     return None;
                 }
-                self.library_token(&file, &text, at)?
+                self.library_token(&file, text, at)?
             }
         };
         let name = text.get(range.clone())?.trim_start_matches("r#");
         // The file can have new bytes since the thread read it.
         let same = defined.path.rsplit("::").next() == Some(name);
-        let place = Located::of(file, range, &Lines::of(&text)?).filter(|_| same)?;
-        Some((text, place))
+        let place = Located::of(file, range, &Lines::of(text)?).filter(|_| same)?;
+        Some((source, place))
     }
 
     /// The definition that has the path `path` in the engine and a kind of `kinds`, in the public names or in the facts.
@@ -684,12 +685,13 @@ impl Facts {
                     return Some(Answer::Places(place.into_iter().collect()));
                 }
                 let own = self.written(runtime, open, &defined).await;
-                if let Some((text, place)) = own.filter(|_| what != What::Generic) {
+                if let Some((source, place)) = own.filter(|_| what != What::Generic) {
+                    let text = source.utf8()?;
                     let edition = self.edition(&place.file);
                     let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
                     let head = head(&tree, &place.range)?.0;
                     let path = self.thread.as_ref()?.path(&defined.path);
-                    shown((kinds[0], &path), Some((&text, head)), edition)
+                    shown((kinds[0], &path), Some((text, head)), edition)
                 } else {
                     let (collected, index) = self.known(&defined.path, &kinds)?;
                     let item = Target::Definition(index);

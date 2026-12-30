@@ -3,7 +3,7 @@
 //! facts give the item, if no edit can change what the name means. The text of a signature always comes from the current
 //! file of its item, so no signature is that of an earlier text.
 
-use std::{borrow::Cow, ops::Range, path::Path};
+use std::{ops::Range, path::Path};
 
 use rsc_analysis::draft::{Called, Drafts};
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxTree};
@@ -162,13 +162,15 @@ impl Facts {
             Some(callee) => self.written(runtime, open, callee).await,
             None => None,
         };
-        let signature = if let (Some(callee), Some((text, place))) = (&callee, own) {
+        let signature = if let (Some(callee), Some((source, place))) = (&callee, own)
+            && let Some(text) = source.utf8()
+        {
             let edition = self.edition(&place.file);
             let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
             let of = callee.path.rsplit("::").nth(1).unwrap_or_default();
             head(&tree, &place.range).and_then(|(head, variant)| {
                 let kind = if variant { "variant" } else { "" };
-                Signature::of(&text, (place.range.start, head), (kind, of), edition)
+                Signature::of(text, (place.range.start, head), (kind, of), edition)
             })
         } else {
             let known = match &callee {
@@ -227,7 +229,9 @@ impl Facts {
         let edition = self.edition(&item.place.file);
         let (text, name, head) = self.headed(runtime, open, &mut changes, (&item, saved)).await?;
         let parent = item.container.rsplit("::").next().unwrap_or_default();
-        Ok(Signature::of(&text, (name, head), (item.kind, parent), edition))
+        Ok(text
+            .utf8()
+            .and_then(|text| Signature::of(text, (name, head), (item.kind, parent), edition)))
     }
 
     /// The current text of the file of `item`, with the first byte of the name of the item and the bytes of its head
@@ -242,17 +246,19 @@ impl Facts {
         open: &[Open<'o>],
         changes: &mut Changes,
         (item, mut saved): (&Symbol, Range<usize>),
-    ) -> Result<(Cow<'o, str>, usize, Range<usize>), Diagnostic> {
+    ) -> Result<(super::Text<'o>, usize, Range<usize>), Diagnostic> {
         let (file, mut name) = (&item.place.file, item.place.range.clone());
         let edition = self.edition(file);
         self.changes(runtime, open, &[file], changes).await;
-        let Some(text) = super::text(runtime, open, file).await else {
-            return Err(declined(&format!("this host has no source of `{}`", item.name))
-                .help("add the `rust-src` component to the toolchain"));
+        let missing = || {
+            declined(&format!("this host has no source of `{}`", item.name))
+                .help("add the `rust-src` component to the toolchain")
         };
+        let source = super::text(runtime, open, file).await.ok_or_else(missing)?;
+        let text = source.utf8().ok_or_else(missing)?;
         match changes.get(file) {
             None | Some(Change::Same) if matches!(item.kind, "struct" | "variant") => {
-                saved.end = fields(&text, saved.end, item.kind, edition).unwrap_or(saved.end);
+                saved.end = fields(text, saved.end, item.kind, edition).unwrap_or(saved.end);
             }
             None | Some(Change::Same) => {}
             Some(Change::Edited(edit)) => {
@@ -263,6 +269,6 @@ impl Facts {
             }
             Some(Change::Other(reason)) => return Err(declined(reason).help("save it, then ask again")),
         }
-        Ok((text, name.start, saved))
+        Ok((source, name.start, saved))
     }
 }

@@ -95,10 +95,11 @@ impl Facts {
     pub(super) async fn whole(&self, runtime: &rt::Context, open: &[Open<'_>], calls: &mut [Call]) {
         for calls in calls.chunk_by_mut(|a, b| a.symbol.place.file == b.symbol.place.file) {
             let file = calls[0].symbol.place.file.clone();
-            let Some(text) = super::text(runtime, open, &file).await else {
+            let source = super::text(runtime, open, &file).await;
+            let Some(text) = source.as_ref().and_then(super::Text::utf8) else {
                 continue;
             };
-            let Some(lines) = File::of(&text) else { continue };
+            let Some(lines) = File::of(text) else { continue };
             let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
             for call in calls {
                 if let Some(item) = edit::item(&tree, &call.symbol.place.range)

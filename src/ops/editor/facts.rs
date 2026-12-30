@@ -7,7 +7,6 @@
 //! definition and its hover ([`drafts`]). A rename gives its edit after a compiler check of it ([`rename`]).
 
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -305,13 +304,26 @@ fn opened<'a>(open: &[Open<'a>], file: &Path) -> &'a str {
         .map_or("", |&(.., text)| text)
 }
 
-/// The text of `file`: that of its document of `open`, else that of the saved file.
-pub(crate) async fn text<'a>(runtime: &rt::Context, open: &[Open<'a>], file: &Path) -> Option<Cow<'a, str>> {
-    if let Some(&(.., text)) = open.iter().find(|(path, ..)| *path == file) {
-        return Some(Cow::Borrowed(text));
+/// A document borrows the open revision or retains the charged read for the life of the answer.
+pub(crate) enum Text<'a> {
+    Open(&'a str),
+    Saved(rt::Bytes),
+}
+
+impl Text<'_> {
+    pub(crate) fn utf8(&self) -> Option<&str> {
+        match self {
+            Self::Open(text) => Some(text),
+            Self::Saved(bytes) => str::from_utf8(bytes).ok(),
+        }
     }
-    let (_, read) = runtime.read(file.to_owned()).await;
-    Some(Cow::Owned(String::from_utf8(read.ok()?.1?.to_vec()).ok()?))
+}
+
+pub(crate) async fn text<'a>(runtime: &rt::Context, open: &[Open<'a>], file: &Path) -> Option<Text<'a>> {
+    if let Some(&(.., text)) = open.iter().find(|(path, ..)| *path == file) {
+        return Some(Text::Open(text));
+    }
+    Some(Text::Saved(runtime.read(file.to_owned()).await.1.ok()?.1?))
 }
 
 /// SR5001 for a machine with no store.
@@ -664,12 +676,13 @@ impl Facts {
         let (holder, definition) = self.best(collected, collected.definitions().at(index));
         let place = self.located(holder, definition.name_place?);
         if place.file.starts_with(&self.store) {
-            let source = text(runtime, &[], &place.file).await?;
-            let range = self.library_token(&place.file, &source, place.range.start)?;
+            let saved = text(runtime, &[], &place.file).await?;
+            let source = saved.utf8()?;
+            let range = self.library_token(&place.file, source, place.range.start)?;
             if source.get(range.clone())?.trim_start_matches("r#") != definition.name {
                 return None;
             }
-            return Located::of(place.file, range, &collected::File::of(&source)?);
+            return Located::of(place.file, range, &collected::File::of(source)?);
         }
         if !self.files.contains_key(&place.file) {
             // A member can use a type whose name never occurs in its sources.
@@ -1235,7 +1248,7 @@ impl Facts {
                 let binding = collected.bindings().at(index);
                 let place = self.located(collected, binding.place);
                 let name = (self::text(runtime, &[], &place.file).await)
-                    .and_then(|text| Some(text.get(place.range)?.to_owned()));
+                    .and_then(|text| Some(text.utf8()?.get(place.range)?.to_owned()));
                 return Ok(self::binding(&name.unwrap_or_default(), binding.ty));
             }
             Target::Definition(index) => collected.definitions().at(index),
@@ -1253,7 +1266,7 @@ impl Facts {
                 return Err(declined("the edit changes this definition").help("save the file, then ask again"));
             };
             let text = self::text(runtime, open, &place.file).await;
-            let source = text.as_deref().map(|text| (text, start..end));
+            let source = text.as_ref().and_then(Text::utf8).map(|text| (text, start..end));
             return Ok(shown(item, source, self.edition(&place.file)));
         }
         Ok(shown(item, None, Edition::E2024))

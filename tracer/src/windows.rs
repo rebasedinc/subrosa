@@ -370,6 +370,8 @@ struct State {
     /// The variables of the shell and of the root `[env]` that the run of a build script lacks, each with a line break, or
     /// nothing.
     lacked: Text<PATH>,
+    /// The optional compiler result settings of a build script.
+    programs: Text<PATH>,
     document: Option<Identity>,
     reader: Option<super::metadata::DraftReader>,
     token: Text<TOKEN>,
@@ -396,6 +398,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     serve: Text::new(),
     keep: Text::new(),
     lacked: Text::new(),
+    programs: Text::new(),
     document: None,
     reader: None,
     token: Text::new(),
@@ -3321,9 +3324,18 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
         let len = state().library.iter().position(|&unit| unit == 0).unwrap_or(PATH - 1);
         let mut version = Text::<21>::new();
         version.number(record::VERSION.load(Relaxed));
-        let settings = [
+        // The compiler must report reads and writes in the store. Its parent excludes the store.
+        let programs = &state().programs;
+        let mut skip = state().skip.event();
+        if record::OWN.load(Relaxed)
+            && compiler_dir(program.as_bytes()).is_some()
+            && let Some(at) = programs.as_bytes().windows(2).position(|pair| pair == b"\n\n")
+        {
+            skip = &programs.event()[at + 2..];
+        }
+        let settings: [&[u8]; inject::FIELDS] = [
             state().prefix.event(),
-            state().skip.event(),
+            skip,
             state().source.event(),
             state().serve.event(),
             token.event(),
@@ -3332,6 +3344,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
             state().keep.event(),
             state().lacked.event(),
             version.event(),
+            programs.event(),
         ];
         let injected = Injection::new(
             process.process,
@@ -3362,6 +3375,54 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
     }
 }
 
+/// The directory of the Microsoft compiler, including its last slash. A bare program name has an empty directory.
+fn compiler_dir(program: &[u8]) -> Option<&[u8]> {
+    let at = program.iter().rposition(|&b| b == b'/').map_or(0, |at| at + 1);
+    let (dir, name) = program.split_at(at);
+    name.eq_ignore_ascii_case(b"cl.exe").then_some(dir)
+}
+
+/// Send a direct MSVC object compile to the running Subrosa executable. Keep the original command line intact.
+/// A missing application path, a long command or an unrecognized invocation keeps the ordinary launch.
+fn compile(app: &[u16], line: &[u16], command: &[u8]) -> Option<(Heap<u16>, Heap<u16>)> {
+    if record::OWN.load(Relaxed) || state().programs.as_bytes().is_empty() || state().own.as_bytes().is_empty() {
+        return None;
+    }
+    let mut program = Text::new();
+    if !path(&mut program, app) || program.as_bytes().get(1..3) != Some(b":/") {
+        return None;
+    }
+    compiler_dir(program.as_bytes())?;
+    if !command
+        .split(u8::is_ascii_whitespace)
+        .any(|word| matches!(word, b"/c" | b"-c"))
+    {
+        return None;
+    }
+    let sr = core::str::from_utf8(state().own.as_bytes()).ok()?;
+    let mut image = Heap::new(sr.len() + 1)?;
+    for (slot, unit) in image.iter_mut().zip(sr.encode_utf16()) {
+        *slot = if unit == u16::from(b'/') {
+            u16::from(b'\\')
+        } else {
+            unit
+        };
+    }
+    let head = "sr --sr-program \""
+        .encode_utf16()
+        .chain(app.iter().copied())
+        .chain("\" ".encode_utf16());
+    let len = head.clone().count().checked_add(line.len() + 1)?;
+    if len > COMMAND {
+        return None;
+    }
+    let mut args = Heap::new(len)?;
+    for (slot, unit) in args.iter_mut().zip(head.chain(line.iter().copied())) {
+        *slot = unit;
+    }
+    Some((image, args))
+}
+
 unsafe extern "system" fn create_process_w(
     app: *const u16,
     command: *mut u16,
@@ -3376,12 +3437,18 @@ unsafe extern "system" fn create_process_w(
 ) -> i32 {
     let starting = Starting::of(flags);
     // SAFETY: the original ABI requires the command line through the call. Copy it before CreateProcess can change it.
-    let saved = starting
-        .as_ref()
-        .and_then(|_| unsafe { wide(command, COMMAND) })
-        .and_then(command_text);
+    let line = starting.as_ref().and_then(|_| unsafe { wide(command, COMMAND) });
+    let saved = line.and_then(command_text);
+    let mut route = saved.as_deref().and_then(|text| {
+        // SAFETY: CreateProcessW requires a terminated application name when it supplies one.
+        compile(unsafe { wide(app, PATH) }?, line?, text)
+    });
+    let (app, command) = match &mut route {
+        Some((image, args)) => (image.as_ptr(), args.as_mut_ptr()),
+        None => (app, command),
+    };
     let suspended = if starting.is_some() { flags | 4 } else { flags };
-    // SAFETY: preserve each argument except the temporary suspension, which `created` restores.
+    // SAFETY: the selected buffers stay live through the call. The remaining arguments retain their original ABI.
     let result = unsafe {
         CreateProcessW(
             app,
@@ -4563,7 +4630,7 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     let mut out = Text::new();
     // SAFETY: the notification carries a live counted path.
     let named = unsafe { unicode(data.full_name) }.is_some_and(|units| path(&mut out, units));
-    let later = !(named && system_image(out.as_bytes()));
+    let later = !(named && (system_image(out.as_bytes()) || compiler_pass(out.as_bytes())));
     // SAFETY: the loader owns the image. The patch uses only ntdll's leaf memory-protection system call.
     match unsafe { patch_image(data.base, data.size as usize, later) } {
         Some(true) if named => event(b'j', out.as_bytes()),
@@ -4573,6 +4640,19 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     }
     // A full event buffer uses only NtWriteFile.
     loaded_image(named.then(|| out.as_bytes()));
+}
+
+/// MSVC loads its front end, database support, back end and disassembler on demand. Their imports belong to the compiler.
+/// `loaded_image` still records each pass as an input. A plugin or a pass from another directory keeps the late hooks.
+fn compiler_pass(path: &[u8]) -> bool {
+    if state().programs.as_bytes().is_empty() {
+        return false;
+    }
+    let Some(dir) = compiler_dir(state().program.as_bytes()).filter(|dir| !dir.is_empty()) else {
+        return false;
+    };
+    let passes: &[&[u8]] = &[b"c1.dll", b"c1xx.dll", b"c2.dll", b"mspdbcore.dll", b"msvcdis140.dll"];
+    case::strip_prefix(path, dir).is_some_and(|name| passes.iter().any(|pass| name.eq_ignore_ascii_case(pass)))
 }
 
 /// Whether the library at `path` is one of the system: it lies below the directory of Windows, or it is the setup
@@ -4926,7 +5006,7 @@ unsafe fn initialize(
     let init = || -> Option<()> {
         let mut source = settings.cast_const().cast::<u8>();
         // SAFETY: the injector supplies these terminated UTF-8 fields and keeps them live through this call.
-        let (prefix, skip, package, serve, token, own, entropy, keep, lacked, version) = unsafe {
+        let (prefix, skip, package, serve, token, own, entropy, keep, lacked, version, programs) = unsafe {
             (
                 field(&mut source)?,
                 field(&mut source)?,
@@ -4938,6 +5018,7 @@ unsafe fn initialize(
                 field(&mut source)?,
                 field(&mut source)?,
                 field::<21>(&mut source)?,
+                field(&mut source)?,
             )
         };
         if !record::versioned(version.as_bytes()) {
@@ -4952,6 +5033,7 @@ unsafe fn initialize(
         state.serve = serve;
         state.keep = keep;
         state.lacked = lacked;
+        state.programs = programs;
         state.document = document;
         state.reader = reader;
         if state.reader.is_some() {

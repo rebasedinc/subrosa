@@ -52,14 +52,12 @@ use tokio::{
     io::{AsyncRead, ReadBuf},
     time::{Instant, Sleep, sleep, sleep_until},
 };
-#[cfg(unix)]
-pub(crate) use unix::direct;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::exclude_start;
-#[cfg(target_os = "linux")]
-pub(crate) use unix::prepare;
 #[cfg(unix)]
 use unix::{Tree, spool};
+#[cfg(unix)]
+pub(crate) use unix::{direct, prepare};
 #[cfg(windows)]
 use windows::{Tree, spool};
 

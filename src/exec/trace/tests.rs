@@ -176,7 +176,7 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
                 (&root, None),
                 std::slice::from_ref(&saved),
                 (None, None, Some(&served)),
-                (0, super::Scope::Action((&[], Path::new("/none")))),
+                (0, super::Scope::Action((&[], Path::new("/none"), None))),
             )
         });
         let mut expected = vec![(logical.into(), crate::store::Look::Served)];
@@ -487,7 +487,7 @@ fn a_socket_stays_inside_its_tree_only_with_its_peer_in_the_trace() {
     ];
     for (case, records, expected) in cases {
         assert_eq!(
-            traced(&records, false, super::Scope::Action((&[], Path::new("/none")))).purity,
+            traced(&records, false, super::Scope::Action((&[], Path::new("/none"), None))).purity,
             expected,
             "{case}"
         );
@@ -572,7 +572,7 @@ fn only_a_program_of_macos_that_the_key_covers_leaves_no_gap_in_a_build_script()
         ["--sdk", "macosx", "--show-sdk-path"],
     ] {
         assert_eq!(
-            asked(host, &query, true, Scope::Action((&[], Path::new("/none")))),
+            asked(host, &query, true, Scope::Action((&[], Path::new("/none"), None))),
             kept,
             "{query:?}"
         );
@@ -602,7 +602,7 @@ fn only_a_program_of_macos_that_the_key_covers_leaves_no_gap_in_a_build_script()
     };
     for (program, args, sdk) in gaps {
         assert_eq!(
-            asked(program, args, sdk, Scope::Action((&[], Path::new("/none")))),
+            asked(program, args, sdk, Scope::Action((&[], Path::new("/none"), None))),
             missing(program),
             "{program} {args:?}"
         );
@@ -613,7 +613,7 @@ fn only_a_program_of_macos_that_the_key_covers_leaves_no_gap_in_a_build_script()
             program,
             &["configure"],
             true,
-            Scope::Action((&[], Path::new("/store/leaf"))),
+            Scope::Action((&[], Path::new("/store/leaf"), None)),
         )
     };
     let state = |dir| (dir, Look::Metadata(Call::Stat));

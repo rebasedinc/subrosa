@@ -9,8 +9,8 @@ Build a program and the crate that embeds or starts it with one command.
    guest = { artifact = "bin:guest" }
    ```
 
-   In a `Cargo.toml`, write `guest = { path = "../guest", artifact = "bin:guest" }` below `[dependencies]`.
-   Cargo itself accepts such an entry only on nightly with `-Z bindeps`.
+   For stable Cargo, [check the exported build script](check-cargo-export.md#if-a-crate-embeds-a-program).
+   On nightly Cargo, use `-Z bindeps` for an `artifact` entry in `Cargo.toml`.
 
 2. Read the path of the program in the code of the crate:
 
@@ -150,6 +150,26 @@ If a package of `subrosa.lock` needs a newer Rust than the archive holds, `SR402
 On a host with no archive, a build of the program gives `SR2001` before it compiles a crate. Each other build works there.
 `sr check` runs no Clippy on a crate of this compiler.
 
+## Embed a second build of the same library
+
+A host library can embed its own WebAssembly module. For example, the host uses `std` and the module needs only `core`.
+Give the library both kinds in its `subrosa.toml`. Keep the dependency out of the WebAssembly build to prevent a cycle.
+
+```toml
+[crates.runtime]
+kind = ["lib", "cdylib"]
+
+[deps]
+module = { package = "runtime", artifact = "cdylib", target = "wasm32v1-none", default-features = false, when = 'cfg(not(target_family = "wasm"))' }
+```
+
+For a file of the same package, `default-features = false` stops the file from inheriting the host features.
+List any features that the module needs in the entry. In the host code, read `include_bytes!(env!("CARGO_CDYLIB_FILE_MODULE_runtime"))`.
+If the builder uses the release profile, set `profile = "release"` under `[target.wasm32v1-none]` in the root `subrosa.toml`.
+This setting applies to all crates for that target.
+Compare the profile settings, such as `lto` and `panic`, with the manifest from the nested Cargo command.
+Check the module's bytes, exports and memory settings before you remove the builder.
+
 ## Test the file that you ship
 
 A plugin is a library that a host program loads. Its tests run on your machine, and they load the file for the target.
@@ -170,6 +190,7 @@ const PLUGIN: &str = env!("CARGO_CDYLIB_FILE_PLUGIN");
 ```
 
 `sr test` builds the plugin first, so a test never loads an old file. No feature of `[test-deps]` reaches the plugin.
+The [stable Cargo export](check-cargo-export.md#if-a-crate-embeds-a-program) rejects this test dependency with `SR3014`.
 
 Give the target one profile in the root `subrosa.toml`. Each command then makes the same file for it:
 

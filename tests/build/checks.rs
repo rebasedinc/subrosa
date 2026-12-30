@@ -334,8 +334,8 @@ fn a_nested_build_needs_no_index_of_a_registry() {
 }
 
 /// Contract: a generated wasm runtime uses its builder's actual dependency name.
-/// The help puts the artifact in `[deps]` and excludes wasm consumers from the self-package edge.
-/// Catches alias-based recipe matching, the script table used for a crate consumer, and a missing cycle guard.
+/// The recipe keeps the host library and builds a cdylib without its host defaults.
+/// Catches alias-based recipe matching, a missing cycle guard and a runtime that inherits host defaults or its profile.
 /// Oracle: the recipe of substrate-wasm-builder, with the declaration and variable by hand.
 #[test]
 fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
@@ -357,18 +357,66 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
         "[package]\nname = \"util\"\n\n[build-deps]\nrenamed = { package = \"substrate-wasm-builder\" }\n",
     );
     scratch.write("util/build.rs", "fn main() { renamed::build(); }\n");
-    let output = scratch.sr(&["build", "-p", "util"]);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-    for text in [
-        "warning[SR5011]: the build script of `util` runs a nested build of Cargo",
-        "it builds the `cdylib` of `util` for `wasm32v1-none`",
-        "[deps]",
-        "util-cdylib = { package = \"util\", artifact = \"cdylib\", target = \"wasm32v1-none\", when = \"cfg(not(target_family = \\\"wasm\\\"))\" }",
-        "env!(\"CARGO_CDYLIB_FILE_UTIL_CDYLIB_util\")",
-    ] {
-        assert!(stderr.contains(text), "missing {text:?}: {stderr}");
-    }
+    let output = scratch.sr(&["--format", "json", "build", "-p", "util"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let record = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .find(|row| row.get("message").get("code").get("code").text() == "SR5011")
+        .unwrap();
+    let warning = record.get("message");
+    assert_eq!(warning.get("level").text(), "warning");
+    assert_eq!(
+        warning.get("message").text(),
+        "the build script of `util` runs a nested build of Cargo"
+    );
+    assert!(
+        warning
+            .get("notes")
+            .texts()
+            .contains(&"it builds the `cdylib` of `util` for `wasm32v1-none`")
+    );
+    let kinds = "[crates.util]\nkind = [\"lib\", \"cdylib\"]";
+    let profile = "[target.wasm32v1-none]\nprofile = \"release\"";
+    let entry = r#"[deps]
+util-cdylib = { package = "util", artifact = "cdylib", target = "wasm32v1-none", default-features = false, when = "cfg(not(target_family = \"wasm\"))" }"#;
+    let help = warning.get("help").texts();
+    assert_eq!(
+        help,
+        [
+            format!("set the library kinds in `util/subrosa.toml`:\n{kinds}"),
+            format!("declare the file in `util/subrosa.toml`:\n{entry}"),
+            r#"read its path with `env!("CARGO_CDYLIB_FILE_UTIL_CDYLIB_util")`"#.to_owned(),
+            format!("set the profile for all crates of this target in the root `subrosa.toml`:\n{profile}"),
+        ]
+    );
+    assert!(!warning.get("notes").texts().iter().any(|line| line.contains("bindeps")));
+    let kinds = help[0].split_once('\n').unwrap().1;
+    let entry = help[1].split_once('\n').unwrap().1;
+    let profile = help[3].split_once('\n').unwrap().1;
+    scratch.write("subrosa.toml", &format!("{root}\n{profile}\n"));
+    fs::remove_file(scratch.0.join("util/build.rs")).unwrap();
+    scratch.write(
+        "util/subrosa.toml",
+        &format!("[package]\nname = \"util\"\n\n[features]\ndefault = [\"std\"]\nstd = []\n\n{kinds}\n\n{entry}\n"),
+    );
+    let linked = scratch.0.parent().unwrap().join("linked");
+    let host = super::support::linked(&linked, pinned::sysroot(), &["wasm32v1-none"]);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let output = scratch.sr(&["--set", &key, "build", "--plan", "-p", "app"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan = String::from_utf8(output.stdout).unwrap();
+    assert!(plan.contains("util/util cdylib target wasm32v1-none []"), "{plan}");
+    assert!(
+        plan.contains(&format!("util/util lib target {host} [default, std]")),
+        "{plan}"
+    );
 }
 
 /// Contract: a read-only evidence query validates each unit's current inputs and retains independent results.

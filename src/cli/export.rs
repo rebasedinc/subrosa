@@ -198,6 +198,9 @@ fn note(file: &str, status: &Status) -> Option<String> {
             format!("`{file}`, line {at}: {}, the export has {}", line(held), line(export))
         }
         Status::Missing => format!("`{file}` is missing"),
-        Status::Untracked => format!("git does not track `{file}`, which the root `Cargo.toml` names"),
+        Status::Untracked => match file.strip_suffix(crate::view::cargo::export::script::NAME) {
+            Some(dir) => format!("git does not track `{file}`, which `{dir}Cargo.toml` names"),
+            None => format!("git does not track `{file}`, which the root `Cargo.toml` names"),
+        },
     })
 }

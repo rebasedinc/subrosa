@@ -145,6 +145,16 @@ fn launched(launcher: &Path, args: &[OsString]) -> Option<Command> {
     Some(command)
 }
 
+/// Resolve the selected developer tool, or leave a request that needs the launcher to the launcher.
+#[cfg(target_os = "macos")]
+pub(super) fn launch(launcher: &OsStr, args: &[OsString]) -> Command {
+    launched(Path::new(launcher), args).unwrap_or_else(|| {
+        let mut own = Command::new(launcher);
+        own.args(args);
+        own
+    })
+}
+
 /// Handles a private native link, and the start of a developer tool in place of its launcher. A normal start registers
 /// the program for later compiler calls.
 #[cfg(any(target_os = "macos", windows))]
@@ -169,11 +179,7 @@ pub fn linker_entry(program: &Path, args: &[OsString]) -> Option<ExitCode> {
     {
         // The first argument of the caller is the name that the launcher does not use.
         let given = given.get(1..).unwrap_or_default();
-        let command = launched(Path::new(launcher), given).unwrap_or_else(|| {
-            let mut own = Command::new(launcher);
-            own.args(given);
-            own
-        });
+        let command = launch(launcher, given);
         let message = format!("cannot start the developer tool `{}`", launcher.display());
         let failed = Diagnostic::error("SR5016", message).note(process::replace(command).to_string());
         return Some(cli::error(args, &failed));

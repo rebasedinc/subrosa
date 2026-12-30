@@ -1733,7 +1733,6 @@ impl Exec<'_> {
             slot: None,
             relative_out: None,
             trace: None,
-            #[cfg(target_os = "linux")]
             programs: None,
             rule: Default::default(),
             #[cfg(windows)]

@@ -1,7 +1,7 @@
-//! The saved result of each compiler that a build script starts, on Linux.
+//! The saved results of compilers that a build script starts.
 //!
 //! A script starts with an empty output directory, so one edit would run each of its compilers again. The tracer starts
-//! subrosa in the place of each one (`compiles` in `tracer/src/unix.rs`). This process looks for the result of the same
+//! subrosa in the place of each one. This process looks for the result of the same
 //! command in the last run of the script, and checks each input of it. When each one is as it was, it takes the outputs
 //! from the output directory of that run, says what the compiler said, and ends. Else it runs the compiler under a trace
 //! of its own, which holds each input. In both cases it notes the result for the next run (`keep`).
@@ -16,28 +16,31 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Write as _},
-    os::{
-        fd::AsFd,
-        unix::{
-            ffi::{OsStrExt as _, OsStringExt as _},
-            fs::{MetadataExt as _, OpenOptionsExt as _},
-            process::{CommandExt as _, ExitStatusExt as _},
-        },
-    },
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use crate::sys::tracer::PRELOAD;
+#[cfg(unix)]
+use std::os::{
+    fd::AsFd,
+    unix::{
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+        process::{CommandExt as _, ExitStatusExt as _},
+    },
 };
 
 use super::trace::{self, Trace, Tracer};
 use crate::{
     digest::B3,
     format::{
-        log::elf,
+        native,
         state::{Decoder, Persist, Writer},
     },
     store::{Look, Observed, Purity},
-    sys::{fs::changes_from, tracer::PRELOAD},
+    sys::fs::changes_from,
 };
 
 /// The first argument of subrosa in the place of a compiler. The settings ([`settings`]), the library of the tracer, the
@@ -52,16 +55,41 @@ const BOUND: usize = 16 << 20;
 const LEAST: Duration = Duration::from_millis(20);
 /// What stands for each name of a run ([`Compile::names`]) in a note, a key and a digest.
 const TOKENS: [&str; 3] = ["\x01", "\x02", "\x03"];
-/// What the C library and the loader read with no call that the trace shows. Each one is a part of the key.
-const UNSEEN: [&str; 7] = [
-    "LANG",
-    "LANGUAGE",
-    "LC_ALL",
-    "LC_CTYPE",
-    "LC_MESSAGES",
-    "LD_LIBRARY_PATH",
-    "PATH",
-];
+/// Variables that can affect a compiler without a named lookup. MSVC passes can read the whole block.
+/// The private operation paths and job handles change on each launch. The compiler does not consume them.
+fn unseen(name: &OsStr) -> bool {
+    #[cfg(windows)]
+    return name.to_str().is_none_or(|name| {
+        name.eq_ignore_ascii_case("PATH")
+            || trace::keyed(name)
+                && ![
+                    super::BUILD_FACTS,
+                    super::CARGO_REPORT,
+                    crate::format::trace::JOBSERVER_VARIABLE,
+                    "CARGO_MAKEFLAGS",
+                    "MAKEFLAGS",
+                ]
+                .iter()
+                .any(|private| name.eq_ignore_ascii_case(private))
+    });
+    #[cfg(unix)]
+    [
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        #[cfg(target_os = "linux")]
+        "LD_LIBRARY_PATH",
+        #[cfg(target_os = "macos")]
+        "DYLD_LIBRARY_PATH",
+        #[cfg(target_os = "macos")]
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "PATH",
+    ]
+    .into_iter()
+    .any(|variable| name == variable)
+}
 
 /// The settings of the tracer for the script with the output directory `own`: `c` when a C compiler counts too, that
 /// directory, the notes of the last run `kept`, and the place of those of this run. Then each directory of the store and
@@ -78,13 +106,13 @@ pub(super) fn settings(c: bool, [own, kept, new]: [&Path; 3], (apart, outside): 
 pub(super) fn notes(store: &Path, package: &Path, env: &[(OsString, OsString)]) -> PathBuf {
     const DECIDE: [&str; 5] = ["DEBUG", "HOST", "OPT_LEVEL", "PROFILE", "TARGET"];
     let decides =
-        |name: &OsStr| name.as_bytes().starts_with(b"CARGO_FEATURE_") || DECIDE.iter().any(|one| name == *one);
+        |name: &OsStr| name.as_encoded_bytes().starts_with(b"CARGO_FEATURE_") || DECIDE.iter().any(|one| name == *one);
     let mut env: Vec<_> = env.iter().filter(|(name, _)| decides(name)).collect();
     env.sort();
-    let mut text = package.as_os_str().as_bytes().to_vec();
+    let mut text = native::bytes(package.as_os_str()).into_owned();
     for part in env.into_iter().flat_map(|(name, value)| [name, value]) {
         text.push(0);
-        text.extend_from_slice(part.as_bytes());
+        text.extend_from_slice(&native::bytes(part));
     }
     store.join(crate::store::PROGRAMS).join(B3::of(&text).hex().digits(32))
 }
@@ -99,33 +127,69 @@ pub(super) fn keep(new: &Path, kept: &Path) {
     }
 }
 
-/// Ends as the compiler that `args` name when the tracer started subrosa in its place.
-pub fn serve(args: &[OsString]) -> Option<ExitCode> {
-    let [role, settings, library, link, program, name, rest @ ..] = args else {
-        return None;
-    };
-    if role != ROLE {
-        return None;
+/// Each attempt writes its own notes. Only a restart of this action can read the private ones.
+pub(super) fn pending(reports: &Path, index: usize, restart: bool) -> PathBuf {
+    reports
+        .join(format!("programs-{index}"))
+        .join(if restart { "next" } else { "first" })
+}
+
+/// A script that lacked an input gets an empty `OUT_DIR` again. Keep its completed compiler results private until then.
+/// A missing note or file costs one compile. The operation removes the private directory even on cancellation.
+pub(super) fn restart(new: &Path, store: &Path, out: &Path) {
+    if !new.is_dir() {
+        return;
     }
-    let command = || {
-        let mut command = Command::new(program);
-        command.arg0(name).args(rest);
-        command
+    let Ok(relative) = out.strip_prefix(store) else { return };
+    let previous = new.with_file_name("previous");
+    let saved = previous.join(relative);
+    let Some(parent) = saved.parent() else { return };
+    drop(fs::remove_dir_all(&previous));
+    drop(
+        fs::rename(new, &previous)
+            .and_then(|()| fs::create_dir_all(parent))
+            .and_then(|()| fs::rename(out, saved)),
+    );
+}
+
+/// Ends as the compiler that `args` name when the tracer started subrosa in its place.
+pub fn serve(args: &[OsString], #[cfg(windows)] observer: Option<[OsString; 4]>) -> Option<ExitCode> {
+    #[cfg(unix)]
+    let [role, settings, library, link, program, words @ ..] = args else {
+        return None;
     };
+    #[cfg(windows)]
+    let [role, program, words @ ..] = args else {
+        return None;
+    };
+    let (_, rest) = words.split_first()?;
+    let command = || match role.to_str()? {
+        ROLE => {
+            let mut command = Command::new(program);
+            #[cfg(unix)]
+            command.arg0(&words[0]);
+            command.args(rest);
+            Some(command)
+        }
+        #[cfg(target_os = "macos")]
+        "--sr-launch-program" => Some(super::link::launch(program, rest)),
+        _ => None,
+    };
+    let mut selected = command()?;
+    let tool = selected.get_program().to_owned();
     let compile = (|| {
+        #[cfg(windows)]
+        let [settings, library, link, token] = observer.as_ref()?;
         let (settings, outside) = settings.to_str()?.split_once("\n\n")?;
         let mut settings = settings.lines().skip(1);
         let [own, kept, new] = [settings.next()?, settings.next()?, settings.next()?].map(Path::new);
         let store = kept.parent()?.parent()?;
-        let run: PathBuf = own.strip_prefix(store).ok()?.iter().take(2).collect();
+        let out = store.join("out");
+        let run = own.strip_prefix(&out).ok()?.iter().next()?.to_str()?;
         let unit = own.parent()?.file_name()?.to_str()?;
         Some(Compile {
-            top: store.join(&run),
-            names: [
-                run.to_str()?.to_owned(),
-                unit.to_owned(),
-                object(rest).unwrap_or(unit).to_owned(),
-            ],
+            top: out.join(run),
+            names: [run.to_owned(), unit.to_owned(), object(rest).unwrap_or(unit).to_owned()],
             store,
             kept,
             new,
@@ -133,23 +197,26 @@ pub fn serve(args: &[OsString]) -> Option<ExitCode> {
             outside,
             library: Path::new(library),
             link,
-            program: Path::new(program),
-            words: &args[5..],
+            program: Path::new(&tool),
+            words,
+            #[cfg(windows)]
+            token,
         })
     })();
     if let Some(compile) = compile
-        && let Some(key) = compile.key()
+        && let Some(key) = compile.key(&selected)
     {
         if let Some(said) = compile.saved(&key) {
             say(&said);
             return Some(ExitCode::SUCCESS);
         }
         // An error comes before the start of the compiler, so the compiler still starts one time.
-        if let Ok(code) = compile.run(command(), &key) {
+        if let Ok(code) = compile.run(selected, &key) {
             return Some(code);
         }
+        selected = command()?;
     }
-    let error = crate::sys::process::replace(command());
+    let error = crate::sys::process::replace(selected);
     writeln!(io::stderr(), "error: cannot start `{}`: {error}", program.display()).unwrap_or_default();
     Some(ExitCode::from(127))
 }
@@ -165,9 +232,8 @@ fn object(args: &[OsString]) -> Option<&str> {
 struct Compile<'a> {
     /// The output directory of the run, which holds `OUT_DIR` and the private copy of a package of the store.
     top: PathBuf,
-    /// The names that differ between two runs of one script: that of `top` below the store, that of the unit in it, and
-    /// that of [`object`]. A compiler gives the names in its output without the store (`--remap-path-prefix`), so no
-    /// other form of `top` shows in each output.
+    /// The directory name of this run, the unit name and the prefix of [`object`].
+    /// Keep separators out of each name. MSVC can write `out\` in an object for an argument that uses `out/`.
     names: [String; 3],
     store: &'a Path,
     /// The notes of the last run of the script, and the place of those of this run.
@@ -178,6 +244,8 @@ struct Compile<'a> {
     outside: &'a str,
     library: &'a Path,
     link: &'a OsStr,
+    #[cfg(windows)]
+    token: &'a OsStr,
     program: &'a Path,
     /// The name and the arguments of the program.
     words: &'a [OsString],
@@ -199,7 +267,23 @@ impl Compile<'_> {
     /// The key of the command, or `None` when it has no saved result. A script reads its environment with no call that
     /// the trace shows. An argument can name the standard input, or a file of more arguments. The directory for temporary
     /// files has another name in each run.
-    fn key(&self) -> Option<String> {
+    fn key(&self, command: &Command) -> Option<String> {
+        // MSVC can take implicit options, use a shared program database or read a precompiled header.
+        #[cfg(windows)]
+        if env::var_os("CL").is_some()
+            || env::var_os("_CL_").is_some()
+            || !self.words.iter().any(|word| matches!(word.to_str(), Some("/c" | "-c")))
+            || self.words.iter().any(|word| {
+                let Some(option) = word.to_str().and_then(|w| w.strip_prefix(['/', '-'])) else {
+                    return false;
+                };
+                ["Zi", "ZI", "Fd", "FS", "GL", "MP", "Y"]
+                    .iter()
+                    .any(|flag| option.starts_with(*flag))
+            })
+        {
+            return None;
+        }
         let (cwd, temporary) = (env::current_dir().ok()?, env::temp_dir());
         let names = [
             b"/dev/stdin",
@@ -223,10 +307,12 @@ impl Compile<'_> {
             return None;
         }
         // This read of the whole environment is no event, so no variable of it becomes an input of the script.
-        let mut unseen: Vec<_> = (env::vars_os())
-            .filter(|(name, _)| UNSEEN.iter().any(|unseen| name == unseen))
-            .collect();
+        let mut unseen: Vec<_> = env::vars_os().filter(|(name, _)| unseen(name)).collect();
         unseen.sort();
+        // The Mac launcher selects the SDK and can add header and library search paths.
+        for (name, value) in command.get_envs() {
+            unseen.push((name.to_owned(), value?.to_owned()));
+        }
         for (name, value) in unseen {
             text.extend_from_slice(name.as_encoded_bytes());
             text.push(b'=');
@@ -242,26 +328,39 @@ impl Compile<'_> {
 
     /// Puts the outputs of the result of `key` in place, when each input is as it was. Gives what the compiler said.
     fn saved(&self, key: &str) -> Option<[Vec<u8>; 2]> {
-        let note = crate::sys::fs::read_fetched(self.kept, key, BOUND).ok()?;
-        let mut saved = Saved::decode(&mut Decoder::new(&note))?;
+        if self.new.ends_with("next") {
+            let previous = self.new.with_file_name("previous");
+            if let Some(note) = crate::sys::fs::fetched(&previous, key, BOUND) {
+                return self.restore(key, &note, &previous);
+            }
+        }
+        let note = crate::sys::fs::fetched(self.kept, key, BOUND)?;
+        self.restore(key, &note, self.store)
+    }
+
+    /// Checks the inputs and each output of `note` below `store` before it restores a file.
+    fn restore(&self, key: &str, note: &[u8], store: &Path) -> Option<[Vec<u8>; 2]> {
+        let mut saved = Saved::decode(&mut Decoder::new(note))?;
         let last = std::mem::replace(&mut saved.names, self.names.clone());
         let [old, new] = [&last, &self.names].map(|names| names.each_ref().map(String::as_str));
-        let place_of = |names, name: &OsStr| OsString::from_vec(exchanged(name.as_bytes(), TOKENS, names).into_owned());
+        let place_of =
+            |names, name: &OsStr| native::name(&exchanged(&native::bytes(name), TOKENS, names)).map(Cow::into_owned);
         let held = (saved.observed.env.iter()).all(|(name, value)| self.variable(name) == *value)
-            && (saved.observed.paths.iter())
-                .all(|(name, look, value)| self.state(&place_of(new, name), *look, i64::MAX) == Some(*value));
+            && saved.observed.paths.iter().all(|(name, look, value)| {
+                place_of(new, name).is_some_and(|path| self.state(&path, *look, i64::MAX) == Some(*value))
+            });
         if !held {
             return None;
         }
         let mut outputs = Vec::with_capacity(saved.outputs.len());
         for (name, file) in &mut saved.outputs {
-            let path = self.top.join(place_of(new, name));
+            let path = self.top.join(place_of(new, name)?);
             let Some((mode, digest)) = file else {
                 outputs.push((path, None));
                 continue;
             };
             // A file of the last run that is damaged or gone gives no result.
-            let bytes = fs::read(self.store.join(old[0]).join(place_of(old, name))).ok()?;
+            let bytes = fs::read(store.join("out").join(old[0]).join(place_of(old, name)?)).ok()?;
             let bytes = Some(bytes).filter(|bytes| B3::of(bytes) == *digest)?;
             let given = exchanged(&bytes, old, new).into_owned();
             // Each place of an object is a count of bytes, so a name of another length would move the rest.
@@ -291,61 +390,98 @@ impl Compile<'_> {
     /// Runs `command` under a trace of its own, and saves its result for `key`.
     fn run(&self, mut command: Command, key: &str) -> io::Result<ExitCode> {
         let mut prefix = self.link.to_owned();
+        #[cfg(windows)]
+        prefix.push(self.token);
         prefix.push("-");
         let at = |name: &str| {
             let mut path = prefix.clone();
             path.push(name);
             PathBuf::from(path)
         };
-        let prefix = PathBuf::from(prefix.clone());
-        let tracer = Tracer::nested(self.library, self.outside, &prefix);
+        #[cfg(unix)]
+        let prefix = Path::new(&prefix);
+        #[cfg(windows)]
+        let prefix = Path::new(self.link);
+        let tracer = Tracer::nested(self.library, self.outside, prefix);
         // The driver of a compiler leaves its own files there. No argument names the directory ([`Compile::key`]).
         let temporary = env::temp_dir();
-        let observation = tracer.observation(&prefix, (None, Some(&temporary), None), None);
-        let preload = crate::sys::process::prepare(&observation, env::var_os(PRELOAD).as_deref())?
-            .ok_or_else(|| io::Error::other("the loader cannot name the tracer"))?;
+        #[cfg(unix)]
+        {
+            let observation = tracer.observation(prefix, (None, Some(&temporary), None), None);
+            let preload = crate::sys::process::prepare(&observation, env::var_os(PRELOAD).as_deref())?
+                .ok_or_else(|| io::Error::other("the loader cannot name the tracer"))?;
+            command.env(PRELOAD, preload);
+        }
         // A file keeps what the compiler says, and no process that it leaves behind can hold this one open.
         let files = [at("out"), at("err")];
         let out = File::create_new(&files[0])?;
-        let same = |one: &fs::Metadata, other: &fs::Metadata| (one.dev(), one.ino()) == (other.dev(), other.ino());
-        let [one, other] = [
-            io::stdout().as_fd().try_clone_to_owned()?,
-            io::stderr().as_fd().try_clone_to_owned()?,
-        ]
-        .map(|stream| File::from(stream).metadata());
+        #[cfg(unix)]
+        let same = {
+            let [one, other] = [
+                io::stdout().as_fd().try_clone_to_owned()?,
+                io::stderr().as_fd().try_clone_to_owned()?,
+            ]
+            .map(|stream| File::from(stream).metadata());
+            let (one, other) = (one?, other?);
+            (one.dev(), one.ino()) == (other.dev(), other.ino())
+        };
+        #[cfg(windows)]
+        let same = {
+            use std::os::windows::io::AsRawHandle;
+            io::stdout().as_raw_handle() == io::stderr().as_raw_handle()
+        };
         // One pipe can take both, and then holds their order.
-        let error = match same(&one?, &other?) {
+        let error = match same {
             true => out.try_clone()?,
             false => File::create_new(&files[1])?,
         };
-        command.env(PRELOAD, preload).stdout(out).stderr(error);
+        command.stdout(out).stderr(error);
         let (started, time) = (changes_from(), Instant::now());
-        let status = command.status()?;
+        #[cfg(windows)]
+        crate::sys::rt::pass_interrupts();
+        let mut child = command.spawn()?;
+        let status = match child.wait() {
+            Ok(status) => status,
+            // A second start after a failed wait could repeat effects.
+            Err(error) => {
+                writeln!(io::stderr(), "cannot wait for the compiler: {error}").unwrap_or_default();
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         let time = time.elapsed();
         let said = files.map(|file| fs::read(file).unwrap_or_default());
         say(&said);
         // The trace of the script takes each event here, also of a run with no saved result.
         let skip = (None, Some(temporary.as_path()), None);
+        #[cfg(unix)]
+        let token = b"0";
+        #[cfg(windows)]
+        let token = self.token.as_encoded_bytes();
         let trace = trace::read(
             &tracer,
-            &prefix,
+            prefix,
             (&self.top, None),
             &[],
             skip,
-            (started, trace::Scope::Program),
+            (started, trace::Scope::Program(token)),
         );
         // The trace of the script now holds each input of the run, so it needs no check that is for the note alone.
+        #[cfg(unix)]
         // SAFETY: this process has one thread.
         #[expect(unsafe_code, reason = "the entry point of the tracer")]
         unsafe {
             crate::sys::tracer::Leave::find().leave(None);
         }
         if status.success()
+            && (!cfg!(windows) || trace.process == Some(child.id()))
             && time >= LEAST
             && let Some(saved) = self.result(&trace, started, said)
         {
             self.note(key, &saved);
         }
+        #[cfg(windows)]
+        std::process::exit(status.code().unwrap_or(1));
+        #[cfg(unix)]
         Ok(ExitCode::from(status.code().map_or_else(
             || u8::try_from(128 + status.signal().unwrap_or(0)).unwrap_or(1),
             |code| u8::try_from(code).unwrap_or(1),
@@ -367,8 +503,10 @@ impl Compile<'_> {
         if trace.drifted(&paths).is_some() {
             return None;
         }
-        let token = |name: &OsStr| OsString::from_vec(self.taken(name.as_bytes()).into_owned());
-        paths.iter_mut().for_each(|(name, ..)| *name = token(name));
+        let token = |name: &OsStr| native::name(&self.taken(&native::bytes(name))).map(Cow::into_owned);
+        for (name, ..) in &mut paths {
+            *name = token(name)?;
+        }
         let names: BTreeSet<&str> = trace.variables.iter().map(String::as_str).collect();
         if names.contains("") || names.contains(trace::TABLE) {
             return None;
@@ -381,15 +519,22 @@ impl Compile<'_> {
         for name in &trace.written {
             let path = self.top.join(name);
             match fs::symlink_metadata(&path) {
-                Ok(file) if path.starts_with(&self.top) && file.is_dir() => outputs.push((token(name), None)),
+                Ok(file) if path.starts_with(&self.top) && file.is_dir() => outputs.push((token(name)?, None)),
                 Ok(file) if path.starts_with(&self.top) && file.is_file() => {
                     let bytes = fs::read(&path).ok().filter(|bytes| plain(bytes))?;
-                    outputs.push((token(name), Some((file.mode() & 0o777, B3::of(&bytes)))));
+                    let mode = crate::sys::fs::Metadata::of(&file).stat().2 & 0o777;
+                    outputs.push((token(name)?, Some((mode, B3::of(&bytes)))));
                 }
                 // The compiler took its own temporary file away.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 _ => return None,
             }
+        }
+        // An unobserved write, a shared database or a second output cannot supply a private object.
+        #[cfg(windows)]
+        if !matches!(outputs.as_slice(), [(name, Some(_))] if Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("obj")))
+        {
+            return None;
         }
         outputs.sort_by(|(one, _), (other, _)| one.cmp(other));
         Some(Saved {
@@ -405,12 +550,7 @@ impl Compile<'_> {
     fn state(&self, name: &OsStr, look: Look, before: i64) -> Option<Option<B3>> {
         let path = self.top.join(name);
         let own = !Path::new(name).is_absolute();
-        let changed = |file: &fs::Metadata| {
-            file.ctime()
-                .saturating_mul(1_000_000_000)
-                .saturating_add(file.ctime_nsec())
-        };
-        let found = |path: &Path| match fs::metadata(path) {
+        let found = |path: &Path| match crate::sys::fs::metadata(path) {
             Ok(file) => Some(Some(file)),
             Err(error) if crate::engine::inputs::nameless(&error) => Some(None),
             Err(_) => None,
@@ -419,7 +559,7 @@ impl Compile<'_> {
             // A script can write a file in the tick of the clock in which the compiler starts, which then reads it.
             Look::Content if own => {
                 let bytes = fs::read(&path).ok()?;
-                (changed(&found(&path)??) <= before).then(|| Some(B3::of(&self.taken(&bytes))))
+                (found(&path)??.changed() <= before).then(|| Some(B3::of(&self.taken(&bytes))))
             }
             Look::Content | Look::Entries if !own => {
                 // The trace of the script takes the bytes of a file, or the names of a directory, only from these calls.
@@ -428,14 +568,20 @@ impl Compile<'_> {
                     _ => drop(fs::read_dir(&path).ok()?),
                 }
                 let file = found(&path)??;
+                #[cfg(windows)]
+                if file.tuple.1 == 0 {
+                    return None;
+                }
                 let identity = [
-                    file.ino().to_le_bytes(),
-                    file.size().to_le_bytes(),
-                    changed(&file).to_le_bytes(),
+                    file.tuple.1.to_le_bytes(),
+                    file.tuple.2.to_le_bytes(),
+                    file.changed().to_le_bytes(),
                 ];
-                (changed(&file) < before).then(|| Some(B3::of(&identity.concat())))
+                (file.changed() < before).then(|| Some(B3::of(&identity.concat())))
             }
-            Look::Kind => Some(found(&path)?.map(|file| B3::of(&[u8::from(file.is_dir())]))),
+            Look::Kind => {
+                Some(found(&path)?.map(|file| B3::of(&[u8::from(file.kind == crate::sys::fs::EntryKind::Dir)])))
+            }
             Look::Search => {
                 let (_, dirs) = env::vars_os().find(|(name, _)| name == "PATH")?;
                 let place = env::split_paths(&dirs)
@@ -522,9 +668,25 @@ fn find(text: &[u8], name: &[u8]) -> Option<usize> {
 /// Whether each name of a run in `bytes` shows ([`exchanged`]): a text, or an object with no part that a
 /// compiler compressed. A precompiled header is neither. It holds the times of its inputs, so no copy of it serves.
 fn plain(bytes: &[u8]) -> bool {
-    match elf::compressed(&mut io::Cursor::new(bytes)) {
-        Ok(compressed) => !compressed && find(bytes, b".gnu.lto_").is_none(),
-        Err(_) => !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok(),
+    #[cfg(target_os = "linux")]
+    if let Ok(compressed) = crate::format::log::elf::compressed(&mut io::Cursor::new(bytes)) {
+        return !compressed && find(bytes, b".gnu.lto_").is_none();
+    }
+    // A 64-bit little-endian Mach-O object (MH_OBJECT) can hold compressed debug information or embedded bitcode.
+    #[cfg(target_os = "macos")]
+    if matches!(
+        bytes,
+        [0xcf, 0xfa, 0xed, 0xfe, 7 | 12, 0, 0, 1, _, _, _, _, 1, 0, 0, 0, ..]
+    ) {
+        return find(bytes, b"__zdebug_").is_none() && find(bytes, b"__LLVM").is_none();
+    }
+    #[cfg(windows)]
+    {
+        crate::format::coff::compiler_object(bytes)
+    }
+    #[cfg(unix)]
+    {
+        !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
     }
 }
 
@@ -537,12 +699,14 @@ fn place(path: &Path, file: Option<&(u32, Vec<u8>)>) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(*mode)
-        .open(path)?
-        .write_all(bytes)
+    let mut options = File::options();
+    #[cfg(unix)]
+    options.mode(*mode);
+    #[cfg(windows)]
+    if *mode != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    options.write(true).create_new(true).open(path)?.write_all(bytes)
 }
 
 /// Says the text of a compiler. A script that closed a stream needs none of it.

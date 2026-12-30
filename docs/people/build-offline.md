@@ -16,6 +16,9 @@ Confirm that the machine can build your project offline.
 
 3. Confirm that the build succeeds. On `SR7007`, fetch the named input online and repeat the offline build.
 
+After you update Subrosa, repeat these steps before you disconnect.
+A new index format can require fresh registry data. Keep the source archives in the store.
+
 Subrosa also fetches locked tool sources from Git and registries.
 Before you disconnect, run the [tool](lock-a-tool.md) offline.
 If you declared ripgrep, run `sr tool run ripgrep --locked --offline -- --version`.

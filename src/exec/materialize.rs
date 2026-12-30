@@ -229,6 +229,58 @@ impl Query for Materialized {
                 crates.push((placed, files));
             }
         }
+        let mut products = Vec::new();
+        if units
+            .generators
+            .iter()
+            .any(|(_, _, task)| task.outputs.iter().any(|file| file.starts_with("target/")))
+        {
+            let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
+            let out = root.out_of(&real);
+            let names = cx.names().read();
+            for (run, (_, package, task)) in units.generators.iter().enumerate() {
+                // A dependency can supply private Rust without publishing its other products.
+                if package.is_some_and(|name| !units.roots.iter().any(|id| units.units[id.index()].package == name)) {
+                    continue;
+                }
+                let action = units.units.len() + run;
+                let Some(done) = &outcome.actions[action] else {
+                    continue;
+                };
+                let mut dir = store.path(&done.dir);
+                lowering.out_dir(&units, &names, u32::try_from(action).unwrap_or(u32::MAX), |parts| {
+                    dir.push(parts.concat().trim_start_matches('/'));
+                });
+                for file in &task.outputs {
+                    let Some(name) = file.strip_prefix("target/") else {
+                        continue;
+                    };
+                    let path = out.join(name);
+                    let fold = sys::fs::folded(&path);
+                    let conflicts = |other: &Path| {
+                        let bytes = sys::fs::folded(other);
+                        bytes == fold || path.starts_with(other) || other.starts_with(&path)
+                    };
+                    if crates
+                        .iter()
+                        .flat_map(|(_, files)| files)
+                        .any(|(other, ..)| conflicts(other))
+                    {
+                        return Err(vec![Diagnostic::error(
+                            "SR1003",
+                            format!("task `{}` conflicts with a build output at `{file}`", task.name),
+                        )]);
+                    }
+                    products.push(Product {
+                        path,
+                        source: dir.join(file),
+                        owner: B3::of(
+                            format!("{}\0{}", package.map_or("", |name| names.text(name)), task.name).as_bytes(),
+                        ),
+                    });
+                }
+            }
+        }
         if let Some(scratch) = scratch {
             let made = scratch.clone();
             (cx.runtime().blocking(0, move || std::fs::create_dir_all(made)).await)
@@ -352,6 +404,17 @@ impl Query for Materialized {
             }
             pending = later;
         }
+        if !products.is_empty() {
+            cx.wrote(&root.out())?;
+            let out = root.out_of(&real);
+            cx.wrote(&out)?;
+            let receipts = store
+                .root()
+                .join("state")
+                .join(crate::store::workspace(&real))
+                .join("products");
+            publish(cx, out, receipts, products).await?;
+        }
         let placed = (crates.into_iter().zip(slots))
             .map(|((mut each, _), slots)| {
                 each.files = slots.into_iter().flatten().collect();
@@ -360,6 +423,106 @@ impl Query for Materialized {
             .collect();
         Ok(placed)
     }
+}
+
+struct Product {
+    path: PathBuf,
+    source: PathBuf,
+    owner: B3,
+}
+
+/// The receipt holds two 32-byte digests, first the package and task, then the published bytes.
+/// Only the same owner can replace a file. Even equal bytes without a receipt can belong to the user.
+fn receipt(product: &Product, dir: &Path, bytes: &[u8]) -> io::Result<(Option<B3>, sys::fs::Edit)> {
+    let key = B3::of(product.path.as_os_str().as_encoded_bytes());
+    let path = dir.join(key.hex().digits(64));
+    let invalid = || io::Error::new(io::ErrorKind::AlreadyExists, "invalid output receipt");
+    let previous = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            let raw = crate::store::read_document(&path, 64, invalid)?;
+            Some(<[u8; 64]>::try_from(raw).map_err(|_| invalid())?)
+        }
+        Ok(_) => return Err(invalid()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let base = match std::fs::symlink_metadata(&product.path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+        Ok(meta) if meta.is_file() => {
+            let raw = previous.as_ref().ok_or_else(invalid)?;
+            let content = raw.strip_prefix(product.owner.as_bytes()).ok_or_else(invalid)?;
+            Some(B3::from_bytes(content.try_into().map_err(|_| invalid())?))
+        }
+        Ok(_) => return Err(invalid()),
+    };
+    let mut record = product.owner.as_bytes().to_vec();
+    record.extend_from_slice(B3::of(bytes).as_bytes());
+    Ok((
+        base,
+        sys::fs::Edit {
+            path,
+            base: previous.as_ref().map(|raw| B3::of(raw)),
+            bytes: Some(record),
+        },
+    ))
+}
+
+/// A peer can finish before its graph reaches disk. Check the receipts and publish both files under one workspace lock.
+async fn publish(cx: &mut Cx<'_>, out: PathBuf, receipts: PathBuf, products: Vec<Product>) -> Result<(), Failure> {
+    let refused = |path: &Path, error: &io::Error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return vec![
+                Diagnostic::error(
+                    "SR5013",
+                    format!("cannot replace `{}` with a task output", path.display()),
+                )
+                .help("move the existing file or choose a different output path"),
+            ];
+        }
+        vec![unwritten(path, error)]
+    };
+    let paths = cx
+        .runtime()
+        .blocking(0, move || {
+            let mut remaining = crate::format::MAX_BYTES;
+            let mut ready = Vec::with_capacity(products.len());
+            for product in products {
+                let bytes = crate::store::read_document(&product.source, remaining, || {
+                    io::Error::other("invalid or oversized task output")
+                })
+                .map_err(|error| refused(&product.path, &error))?;
+                remaining -= bytes.len();
+                ready.push((product, bytes));
+            }
+            let _guard = sys::fs::workspace_lock(&receipts, sys::fs::wait_workspace)
+                .map_err(|error| vec![unwritten(&receipts, &error)])?;
+            let mut changes = Vec::with_capacity(2 * ready.len());
+            for (product, bytes) in ready {
+                let parent = out.parent().unwrap_or(&out);
+                sys::fs::confined(parent, parent, &product.path).map_err(|error| refused(&product.path, &error))?;
+                let (base, record) =
+                    receipt(&product, &receipts, &bytes).map_err(|error| refused(&product.path, &error))?;
+                changes.push(sys::fs::Edit {
+                    path: product.path,
+                    base,
+                    bytes: Some(bytes),
+                });
+                changes.push(record);
+            }
+            for change in &changes {
+                let parent = change.path.parent().unwrap_or(&out);
+                std::fs::create_dir_all(parent).map_err(|error| vec![unwritten(parent, &error)])?;
+            }
+            sys::fs::tag(&out).map_err(|error| vec![unwritten(&out, &error)])?;
+            sys::fs::apply(&changes, None).map_err(|(at, error)| refused(&changes[at].path, &error))?;
+            Ok::<_, Failure>(changes.into_iter().map(|edit| edit.path).collect::<Vec<_>>())
+        })
+        .await?;
+    for path in paths {
+        cx.renew::<Written>(&path).await?;
+    }
+    Ok(())
 }
 
 /// Checks the stored bytes before repair or execution. A missing file can be acquired again.

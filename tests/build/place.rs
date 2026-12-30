@@ -1898,3 +1898,122 @@ fn finds_greet(scratch: &Scratch) {
         "{found}"
     );
 }
+
+/// A task cannot replace the cache tag, use the link directory, or publish Rust with another spelling.
+#[test]
+fn declared_products_leave_private_paths_to_the_build() {
+    let scratch = Scratch::new("reserved-products");
+    for output in [
+        "target/CACHEDIR.TAG/child",
+        "target/.Subrosa/links/x",
+        "target/idl/table.RS",
+    ] {
+        let task = format!("\n[tasks.emit]\nrun = [\"app\"]\noutputs = [\"{output}\"]\n");
+        scratch.root(&["app", "util"], &task);
+        let rejected = scratch.sr(&["build", "--workspace", "--plan"]);
+        let error = String::from_utf8(rejected.stderr).unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(error.contains("SR1003") && error.contains(output), "{error}");
+    }
+}
+
+/// An explicit package needs only its private table. A workspace build also publishes the interface.
+/// The next build must retain an edited interface, even when the generator result is still available.
+/// An export that omits the private producer breaks the Cargo build or keeps the old table after an edit.
+/// A link from a failed producer must not send the next write outside Cargo's private directory.
+#[test]
+fn a_workspace_generator_protects_user_edits_and_keeps_rust_private() {
+    let scratch = Scratch::new("generated-files");
+    let task = "\n[tasks.idl]\nrun = [\"emit\", \"public\"]\noutputs = [\"target/idl/app.json\"]\n";
+    scratch.root(&["app", "emit"], task);
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[tasks.table]\nrun = [\"emit\", \"table\"]\noutputs = [\"table.rs\"]\n",
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() { print!(\"{}\", include!(concat!(env!(\"OUT_DIR\"), \"/table.rs\"))); }\n",
+    );
+    scratch.write("app/value", "41");
+    scratch.write("emit/subrosa.toml", "[package]\nname = \"emit\"\n");
+    scratch.write(
+        "emit/src/main.rs",
+        r#"use std::{env, fs, io, path::PathBuf};
+fn main() -> io::Result<()> {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if env::args().nth(1).unwrap() == "table" {
+        let value = fs::read_to_string("value")?;
+        #[cfg(unix)]
+        if value == "link" {
+            return std::os::unix::fs::symlink(env::current_dir()?.join("foreign.rs"), out.join("table.rs"));
+        }
+        if !value.is_empty() {
+            fs::write(out.join("table.rs"), value.trim())?;
+        }
+        return Ok(());
+    }
+    fs::create_dir_all(out.join("target/idl"))?;
+    fs::write(out.join("target/idl/app.json"), "{\"version\":1}")
+}
+"#,
+    );
+    let product = scratch.0.join("target/idl/app.json");
+    let binary = scratch.0.join("target/debug").join(exe("app"));
+    let app = ["--format", "json", "build", "-p", "app"];
+    assert_eq!(scratch.sr(&app).status.code(), Some(0));
+    assert_eq!(run(&binary), b"41");
+    assert!(!scratch.0.join("app/table.rs").try_exists().unwrap());
+    assert!(!product.try_exists().unwrap());
+
+    scratch.write("app/value", "41\n");
+    let equal = scratch.sr(&app);
+    assert_eq!(equal.status.code(), Some(0));
+    assert_eq!(compiled(&String::from_utf8(equal.stdout).unwrap()), ["emit"]);
+    assert_eq!(run(&binary), b"41");
+
+    let build = ["build", "--workspace"];
+    let expected = br#"{"version":1}"#;
+    fs::create_dir_all(product.parent().unwrap()).unwrap();
+    // The first file has matching bytes but belongs to the user. The second is an edit of a generated file.
+    for bytes in [expected.as_slice(), b"edited"] {
+        fs::write(&product, bytes).unwrap();
+        let refused = scratch.sr(&build);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("SR5013"));
+        assert_eq!(fs::read(&product).unwrap(), bytes);
+        fs::remove_file(&product).unwrap();
+        assert_eq!(scratch.sr(&build).status.code(), Some(0));
+        assert_eq!(fs::read(&product).unwrap(), expected);
+    }
+    let exported = scratch.sr(&["export", "--locked"]);
+    assert_eq!(exported.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&exported.stderr).contains("cargo run --locked -p emit --bin emit"));
+    let run = |value: &str| {
+        scratch.write("app/value", value);
+        super::cargo::consumer(&scratch.0, &scratch.0.join("home"))
+            .args(["run", "--offline", "--locked", "-p", "app", "--target-dir", "stock"])
+            .output()
+            .unwrap()
+    };
+    for value in ["41", "53", ""] {
+        let built = run(value);
+        if value.is_empty() {
+            assert_eq!(built.status.code(), Some(101), "{built:?}");
+            assert!(String::from_utf8_lossy(&built.stderr).contains("the generator did not write table.rs"));
+        } else {
+            assert_eq!(built.status.code(), Some(0), "{built:?}");
+            assert_eq!(built.stdout, value.as_bytes());
+        }
+        assert!(!scratch.0.join("app/table.rs").try_exists().unwrap());
+    }
+    #[cfg(unix)]
+    {
+        let linked = run("link");
+        assert_eq!(linked.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&linked.stderr).contains("the generator did not write table.rs"));
+        let refused = run("67");
+        assert_eq!(refused.status.code(), Some(101));
+        assert!(!scratch.0.join("app/foreign.rs").try_exists().unwrap());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("table.rs uses a symbolic link in OUT_DIR"));
+    }
+}

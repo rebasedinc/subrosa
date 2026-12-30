@@ -9,6 +9,8 @@ Use `sr --format json editor project [PATH]` for agents.
 Require exit 0 and a `project` record. Match `buildfile` to the expected manifest.
 Inspect `project.crates`, `sysroot` and `sysroot_src` inside the project object.
 The project holds the crates of one compiler, that of the package at the path.
+Project discovery runs build scripts and builds procedural macros. It omits paths to programs that only a test request places.
+Use [sr test](test.md) to prepare and run those tests.
 
 Keep `rustc` and `diagnostic` records. A usable graph can contain failed actions.
 Use [sr editor check](editor-check.md) to check the file.

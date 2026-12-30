@@ -459,13 +459,14 @@ fn nested() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("subrosa.toml"), MANIFEST).unwrap();
     std::fs::write(dir.join("build.rs"), "fn main() {\n    println!(\"cargo::rustc-env=RUN=one\");\n}\n").unwrap();
-    std::fs::write(dir.join("src/lib.rs"), "pub const RUN: &str = env!(\"RUN\");\n").unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub const RUN: &str = concat!(env!(\"RUN\"), env!(\"INNER_RUN\"));\n").unwrap();
     let store = std::env::temp_dir().join("store");
     let built = std::process::Command::new(SR)
         .arg("--set")
         .arg(format!("store={}", store.display()))
         .args(ARGS)
         .arg("build")
+        .env("INNER_RUN", "two")
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -479,6 +480,7 @@ fn nested() {
 /// own, then gives the tracer of the case what each of its runs did (`sr_observe`), which closes the gap of each run. Its
 /// detached helpers, such as its admission custody, leave the run of the case. Catches a gap that no nested subrosa
 /// closes, a helper that outlives the case inside its trace, and a nested build whose observations the case misses.
+/// The compiler first asks for INNER_RUN. A discarded attempt that gives the caller no trace prevents reuse.
 /// Catches also a nightly `rustc` that reads the time of day at its start, because the case got no `RUSTC_ICE`.
 /// The first run traces the case. The second reuses its clean pass and reports its origin.
 #[test]

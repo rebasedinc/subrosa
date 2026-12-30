@@ -750,7 +750,7 @@ fn a_lock_replays_and_moves_only_what_changed() {
     assert_eq!(scratch.read("project/subrosa.lock"), locked("", false));
     // Each file that the resolve read has its index record: `beta`, and `alpha` that its edge names. A
     // record serves in place of a parse: with the two swapped, `beta` has the versions of `alpha`, and `^0.3` takes none.
-    let records: Vec<PathBuf> = (fs::read_dir(scratch.0.join("store/index-v1"))
+    let records: Vec<PathBuf> = (fs::read_dir(scratch.0.join("store/index-v2"))
         .into_iter()
         .flatten()
         .flatten())
@@ -1024,6 +1024,7 @@ fn an_offline_resolve_reads_the_copies_in_the_store_and_sends_no_request() {
 /// versions, and non-sparse indexes treated as empty packages. Oracle: fixture, directory-index lock, origin log, and
 /// hand-read Cargo sparse-protocol statuses. The optional trace names each metadata wait, fetch, and cold
 /// preparation. Literal stage names catch missing or misattributed spans.
+/// The first request must ignore an older index format's validator and preserve it for that reader.
 #[test]
 fn a_resolve_fetches_each_file_of_a_sparse_index_once() {
     let scratch = Scratch::new("sparse", "beta = \"0.3\"\n");
@@ -1034,11 +1035,22 @@ fn a_resolve_fetches_each_file_of_a_sparse_index_once() {
         fs::remove_dir_all(scratch.0.join("store/state")).unwrap_or_default();
         scratch.sr(index, &["lock"])
     };
+    // Seed a sealed v1 validator. Its URL is still current, but its parsed record cannot answer a 304.
+    let key = format!("index-v1 {url}/be/ta/beta");
+    let notes = scratch.0.join("store/fetches-v1");
+    fs::create_dir_all(&notes).unwrap();
+    let old = notes.join(subrosa::digest::B3::of(key.as_bytes()).hex().digits(32));
+    let mut note = key.into_bytes();
+    note.extend_from_slice(&[0; 32]);
+    note.extend_from_slice(br#"t"previous""#);
+    note.extend_from_slice(subrosa::digest::B3::of(&note).as_bytes());
+    fs::write(&old, &note).unwrap();
     let trace = scratch.0.join("metadata.json");
     let first = scratch.sr(&url, &["--trace", trace.to_str().unwrap(), "lock"]);
     assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
     assert_eq!(scratch.read("project/subrosa.lock"), locked("", false));
     assert_eq!(requests(), ["/al/ph/alpha 200", "/be/ta/beta 200", "/config.json 200"]);
+    assert_eq!(fs::read(old).unwrap(), note);
     // The trace identifies both waits and both network reads. Each cold read prepares its parsed cache record.
     // The literal names below catch an absent stage or a stage attributed to the wrong package.
     let bytes = fs::read(&trace).unwrap();
@@ -1666,7 +1678,7 @@ fn a_resolve_waits_only_for_the_index_files_that_its_solves_read() {
     assert_eq!(scratch.read("project/subrosa.lock"), msrv);
 
     // The records go to a directory that cannot exist: the lock is the same, and the next resolve writes each record.
-    let records = scratch.0.join("store/index-v1");
+    let records = scratch.0.join("store/index-v2");
     fs::remove_dir_all(&records).unwrap();
     fs::write(&records, "").unwrap();
     let fresh = |what: &str| {

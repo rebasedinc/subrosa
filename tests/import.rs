@@ -3162,6 +3162,118 @@ fn an_export_takes_the_locked_release_and_reads_no_installed_toolchain() {
     );
 }
 
+/// A stable Cargo checkout must select the target profile before the domain profile. A missing script, a stale transitive
+/// input or a failed guest build can otherwise leave a working host that still runs the old program.
+/// The export check must name the manifest that selects an untracked script.
+/// Building the Rust library beside the requested cdylib can disable link-time optimization and change the embedded bytes.
+#[test]
+fn a_stable_export_rebuilds_the_embedded_program() {
+    let dir = scratch::Scratch::new("export-guest").unwrap();
+    let ws = dir.join("ws");
+    let app = r#"[package]
+name = "app"
+
+[workspace]
+members = ["guest", "leaf"]
+
+[domains.vm]
+members = ["guest", "leaf"]
+target = "TRIPLE"
+profile = "dev"
+
+[target.TRIPLE]
+profile = "release"
+
+[deps]
+guest = { artifact = "bin:guest" }
+leaf = { artifact = "cdylib" }
+"#;
+    let app = app.replace("TRIPLE", &support::host());
+    let host = r#"fn main() {
+    let library = std::path::Path::new(env!("CARGO_CDYLIB_FILE_LEAF"));
+    assert!(library.is_file());
+    assert!(!library.with_file_name("libleaf.rlib").exists());
+    let program = env!("CARGO_BIN_FILE_GUEST");
+    assert_eq!(program, env!("CARGO_BIN_FILE_GUEST_guest"));
+    assert!(std::process::Command::new(program).status().unwrap().success());
+}
+"#;
+    write_files(
+        &ws,
+        &[
+            ("subrosa.toml", app.as_str()),
+            ("src/main.rs", host),
+            (
+                "guest/subrosa.toml",
+                "[package]\nname = \"guest\"\n\n[deps]\nleaf = {}\n",
+            ),
+            (
+                "guest/src/main.rs",
+                "fn main() { assert!(!cfg!(debug_assertions)); print!(\"{}\", leaf::N); }\n",
+            ),
+            (
+                "leaf/subrosa.toml",
+                "[package]\nname = \"leaf\"\n\n[crates.leaf]\nkind = [\"lib\", \"cdylib\"]\n",
+            ),
+            ("leaf/src/lib.rs", "pub const N: u8 = 13;\n"),
+        ],
+    );
+    let fixture = format!("dist={}", fixture_dist().display());
+    let (code, err) = bare(&dir, &[&fixture], &["lock"]);
+    assert_eq!(code, Some(0), "{err}");
+    let export = || bare(&dir, &[], &["export", "--locked"]);
+    let script = ws.join("subrosa-build.rs");
+    fs::write(&script, "// owned by the team\n").unwrap();
+    let (code, err) = export();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("SR3014") && err.contains("subrosa-build.rs"), "{err}");
+    assert_eq!(fs::read_to_string(&script).unwrap(), "// owned by the team\n");
+    assert!(!ws.join("Cargo.toml").exists());
+    fs::remove_file(&script).unwrap();
+    let (code, err) = export();
+    assert_eq!(code, Some(0), "{err}");
+    let checkout = dir.join("checkout");
+    copy(&ws, &checkout);
+    git::run(&ws, &["init", "-q"]);
+    git::run(&ws, &["add", "--", "Cargo.toml", "guest/Cargo.toml", "leaf/Cargo.toml"]);
+    let check = || bare(&dir, &[], &["export", "--check"]);
+    let (code, err) = check();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("SR3013") && err.contains("git does not track `subrosa-build.rs`, which `Cargo.toml` names"),
+        "{err}"
+    );
+    git::run(&ws, &["add", "--", "subrosa-build.rs"]);
+    let (code, err) = check();
+    assert_eq!(code, Some(0), "{err}");
+    let run = || {
+        cargo::consumer(&checkout, &dir.join("home"))
+            .args(["run", "--offline", "--locked", "-p", "app"])
+            .output()
+            .unwrap()
+    };
+    let value = |expected: &[u8]| {
+        let output = run();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected);
+    };
+    value(b"13");
+    let leaf = checkout.join("leaf/src/lib.rs");
+    fs::write(&leaf, "pub const N: u8 = 234;\n").unwrap();
+    value(b"234");
+    fs::write(&leaf, "pub const N: u8 = false;\n").unwrap();
+    let bad = run();
+    assert_eq!(bad.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("E0308"), "{bad:?}");
+    fs::write(&leaf, "pub const N: u8 = 13;\n").unwrap();
+    value(b"13");
+}
+
 /// Contract: `rust-toolchain.toml` names the target of a built file only when the locked channel manifest has a standard
 /// library for it, because rustup refuses a toolchain with another target. An export that cannot read the manifest keeps
 /// the targets that the file names, so the check of the right file passes with no network. With no such file, it names

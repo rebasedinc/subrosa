@@ -11,7 +11,7 @@ use std::{
     hash::BuildHasher,
     ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::Arc,
 };
 
 use rsc_analysis::{
@@ -20,6 +20,7 @@ use rsc_analysis::{
     store::Kind as Of,
 };
 use rsc_syntax::{Kind, SyntaxTree};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::{
     Answer, Asked, Changes, Definition, Facts, Known, Located, Open, Target, binding, edit, edit_of, name_start,
@@ -42,7 +43,7 @@ use crate::{
 
 /// The stack of the thread, as that of each other thread that reads source.
 const STACK: usize = 8 * 1024 * 1024;
-/// The thread rebuilds its definitions after at most this many questions.
+/// The thread rebuilds its definitions after this many iterations, including the first read, saves and retries.
 const QUESTIONS: usize = 4096;
 
 /// The number of times that each name follows a `.` or a `::`, and that of each `Type::name`, by the hash of the text.
@@ -73,6 +74,7 @@ pub(super) struct Thread {
     places: record::Places,
     /// The root of the project and the store. Two checkouts of one project have the same `code`.
     place: (PathBuf, PathBuf),
+    /// One question can wait while the worker answers another.
     questions: mpsc::Sender<Question>,
     /// The number of the last text of each open document that the thread has, or 0 for the text of a draft.
     sent: BTreeMap<PathBuf, u64>,
@@ -92,6 +94,8 @@ struct Files {
     /// The text of each open document but that of the draft.
     open: BTreeMap<PathBuf, String>,
     read: BTreeMap<PathBuf, Option<File>>,
+    /// Only paths that the next read requests can return to `read`. This includes missing module candidates.
+    previous: BTreeMap<PathBuf, Option<File>>,
     /// The last file that no `mod` item of the crate named, and the files that got such an item for it.
     shown: (PathBuf, Vec<PathBuf>),
 }
@@ -162,7 +166,9 @@ fn parents(file: &Path) -> impl Iterator<Item = (PathBuf, &str)> {
 impl Files {
     /// The outline of the file at `path`.
     fn load(&mut self, path: PathBuf) -> Option<Arc<Vec<u8>>> {
-        if !self.read.contains_key(&path) {
+        if let Some(file) = self.previous.remove(&path) {
+            self.read.insert(path.clone(), file);
+        } else if !self.read.contains_key(&path) {
             self.read.insert(path.clone(), None);
             self.take(&path);
         }
@@ -263,7 +269,10 @@ impl Files {
             };
             held.digest = None;
             Arc::make_mut(&mut held.outline).extend_from_slice(item.as_bytes());
-            self.shown.1.push(path);
+            // The same hidden module can need the same parent again after an edit of that parent.
+            if !self.shown.1.contains(&path) {
+                self.shown.1.push(path);
+            }
             true
         })
     }
@@ -271,20 +280,23 @@ impl Files {
 
 /// Answers the questions about the crate `code` of the project at `root`. It reads the crate before the first one, and again
 /// for a question whose draft has other definitions. While the user writes one item, the definitions before it answer.
-fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<Question>) {
+fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Receiver<Question>) {
     let (types, _) = code.linked(store);
     let edition = code.syntax();
-    let files = RefCell::new(Files {
+    let mut files = RefCell::new(Files {
         edition,
         open: BTreeMap::new(),
         read: BTreeMap::new(),
+        previous: BTreeMap::new(),
         shown: (PathBuf::new(), Vec::new()),
     });
     let mut next = Some(Question::default());
-    while next.is_some() {
+    while next.is_some() && !questions.is_closed() {
+        files.get_mut().previous = std::mem::take(&mut files.get_mut().read);
         let load = |path: &Path| files.borrow_mut().load(normal(&root.join(path)));
         code.read(store, types.clone(), load, |_, source, types| {
             let files = &mut *files.borrow_mut();
+            files.previous.clear();
             let names = source.files().map(|name| (code.file(root, name), name));
             let names: BTreeMap<PathBuf, &str> = names.collect();
             let mut all = Counts::default();
@@ -317,7 +329,8 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mpsc::Receiver<
                 }
                 // The end of a question without an answer tells its host that nothing comes.
                 drop(question);
-                next = questions.recv().ok();
+                // The connection deadline drops the sender. Discard outstanding drafts on disconnect.
+                next = questions.blocking_recv().filter(|_| !questions.is_closed());
             }
         });
     }
@@ -363,9 +376,8 @@ impl Facts {
     }
 
     /// The thread with the definitions of the crate that holds `file`, which this call starts when another crate has it.
-    /// `None` for a file that no unit can have ([`Self::units`]), and without the record of the standard library of the
-    /// toolchain.
-    pub(super) async fn thread(&mut self, runtime: &rt::Context, file: &Path) -> Option<&mut Thread> {
+    /// `None` when no unit can have that file, when the standard record is absent, or when a save cannot start a worker.
+    pub(super) async fn thread(&mut self, runtime: &rt::Context, file: &Path, wait: bool) -> Option<&mut Thread> {
         let held = self
             .thread
             .as_ref()
@@ -402,7 +414,7 @@ impl Facts {
                 ..Question::default()
             };
             let kept = (self.thread.take()).filter(|thread| {
-                Some(&thread.code) == code.as_ref() && thread.place == place && thread.questions.send(saved).is_ok()
+                Some(&thread.code) == code.as_ref() && thread.place == place && thread.questions.try_send(saved).is_ok()
             });
             self.thread = match (kept, code) {
                 (Some(thread), _) => Some(Thread {
@@ -410,7 +422,7 @@ impl Facts {
                     places: records.places,
                     ..thread
                 }),
-                (None, Some(code)) => Thread::start(unit, code, place, records.places),
+                (None, Some(code)) => Thread::start(unit, code, place, records.places, wait).await,
                 (None, None) => None,
             };
         }
@@ -427,8 +439,9 @@ impl Facts {
         cursor: Range<usize>,
         ask: impl FnMut(&mut Drafts<'_>, Drawn<'_>) -> Option<T> + Send + 'static,
     ) -> Option<T> {
-        let thread = self.thread(runtime, document.0).await?;
-        thread.ask(open, document, cursor, ask)?.next().await
+        let thread = self.thread(runtime, document.0, true).await?;
+        let answer = thread.ask(open, document, cursor, ask).await?;
+        answer.await.ok()
     }
 }
 
@@ -439,13 +452,18 @@ impl Thread {
     }
 
     /// Sends the question of [`Facts::drafted`]. `None` when the thread ended, and the next question starts a new one.
-    pub(super) fn ask<T: Send + 'static>(
+    pub(super) async fn ask<T: Send + 'static>(
         &mut self,
         open: &[Open<'_>],
         (file, text): (&Path, &str),
         cursor: Range<usize>,
         mut ask: impl FnMut(&mut Drafts<'_>, Drawn<'_>) -> Option<T> + Send + 'static,
-    ) -> Option<rt::Receiver<T>> {
+    ) -> Option<oneshot::Receiver<T>> {
+        // Admission precedes the copies and every change to `sent`. A cancelled wait leaves the last revision intact.
+        let Ok(slot) = self.questions.reserve().await else {
+            self.unit = None;
+            return None;
+        };
         let mut texts = Vec::new();
         self.sent.retain(|path, _| {
             let held = open.iter().any(|(open, ..)| open == path);
@@ -458,21 +476,24 @@ impl Thread {
             }
         }
         self.sent.insert(file.to_owned(), 0);
-        let (sent, answer) = rt::channel();
+        let (sent, answer) = oneshot::channel();
+        let mut reply = Some(sent);
         let ask: Ask = Box::new(move |drafts, drawn| {
-            let answer = ask(drafts, drawn).map(|answer| sent.send(answer));
-            answer.is_some()
+            if reply.as_ref().is_none_or(oneshot::Sender::is_closed) {
+                return true;
+            }
+            let Some(value) = ask(drafts, drawn) else { return false };
+            // Cancellation during analysis discards this answer.
+            drop(reply.take().map(|sent| sent.send(value)));
+            true
         });
         let question = Question {
             texts,
             saved: false,
             draft: Some((file.to_owned(), text.to_owned(), cursor, ask)),
         };
-        let sent = self.questions.send(question);
-        if sent.is_err() {
-            self.unit = None;
-        }
-        sent.ok().map(|()| answer)
+        slot.send(question);
+        Some(answer)
     }
 
     /// The path in the facts of the definition that has the path `path` in the engine.
@@ -483,14 +504,34 @@ impl Thread {
         }
     }
 
-    fn start(unit: usize, code: Code, place: (PathBuf, PathBuf), places: record::Places) -> Option<Self> {
-        let (questions, next) = mpsc::channel();
+    async fn start(
+        unit: usize,
+        code: Code,
+        place: (PathBuf, PathBuf),
+        places: record::Places,
+        wait: bool,
+    ) -> Option<Self> {
+        // Each server owns a process. A cancelled request can drop its facts while its worker still reads a crate.
+        // Start the replacement only after that worker releases its records and any queued draft.
+        static WORKER: Mutex<()> = Mutex::const_new(());
+        // A save only prepares the next request. A request can wait up to its own deadline.
+        let worker = if wait {
+            WORKER.lock().await
+        } else {
+            WORKER.try_lock().ok()?
+        };
+        let (questions, mut next) = mpsc::channel(1);
         let (own, (root, store)) = (code.clone(), place.clone());
         let thread = std::thread::Builder::new()
             .name("sr-types".to_owned())
             .stack_size(STACK);
         // Without a thread, the lists have no types.
-        thread.spawn(move || serve(&own, (&root, &store), &next)).ok()?;
+        thread
+            .spawn(move || {
+                serve(&own, (&root, &store), &mut next);
+                drop((next, own, root, store, worker));
+            })
+            .ok()?;
         Some(Self {
             unit: Some(unit),
             code,

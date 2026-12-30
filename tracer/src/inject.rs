@@ -7,6 +7,8 @@ use core::{ffi::c_void, fmt::NumBuffer, mem, ptr};
 
 pub(crate) type Handle = *mut c_void;
 const PATH: usize = 4096;
+/// Each sender supplies one NUL-terminated value for each field that `sr_trace` reads.
+pub(crate) const FIELDS: usize = 11;
 
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
@@ -253,8 +255,8 @@ pub(crate) struct Injection {
 unsafe impl Send for Injection {}
 
 impl Injection {
-    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the ten terminated
-    /// fields that `sr_trace` reads. `first` is the suspended first thread of `process`. It initializes the process,
+    /// Copies the DLL path and the parts of the settings, then starts the loader.
+    /// `first` is the suspended first thread of `process`. It initializes the process,
     /// because a runtime can keep the thread that does so as the main thread: `fork` of MSYS hangs without that thread.
     /// The program does not start before the caller resumes `first` after the drop of this value.
     pub(crate) fn new(
@@ -271,7 +273,7 @@ impl Injection {
         if path.last() != Some(&0)
             || path.len() > PATH
             || settings.last().and_then(|part| part.last()) != Some(&0)
-            || terminators != 10
+            || terminators != FIELDS
         {
             return Err(87);
         }

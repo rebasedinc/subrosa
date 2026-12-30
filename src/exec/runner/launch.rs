@@ -110,23 +110,25 @@ impl FinalFile {
         ]
     }
 
-    /// Places the file from `store`. SR5073 when a write through a hard link changed it there.
-    pub(in crate::exec) fn place(&self, store: &Store) -> Result<(), Diagnostic> {
-        let Self { source, path, .. } = self;
+    /// Gives the path that received the file, or `None` when the linker made no such file beside the program.
+    /// SR5073 when a write through a hard link changed the file in `store`.
+    pub(in crate::exec) fn place(self, store: &Store) -> Result<Option<PathBuf>, Diagnostic> {
+        let Self { source, path, .. } = &self;
         let unplaced =
             |error| crate::exec::bundle::unwritten(path, &error).note(format!("the stored artifact is `{source}`"));
         if let Some(held) = self.held {
             return match store.share(source, path, held).map_err(unplaced)? {
-                true => Ok(()),
+                true => Ok(Some(self.path)),
                 false => Err(materialize::changed(path)),
             };
         }
         let placed = match std::fs::symlink_metadata(store.path(source)) {
-            Err(error) if !self.program && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) if !self.program && error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Ok(entry) if entry.is_dir() => store.materialize_directory(source, path),
             _ => store.materialize(source, path),
         };
-        placed.map_err(unplaced)
+        placed.map_err(unplaced)?;
+        Ok(Some(self.path))
     }
 }
 
@@ -790,9 +792,9 @@ impl<'r> Launch<'r> {
         let fixtures = std::mem::take(&mut self.fixtures);
         let place = move || {
             for (program, file) in fixtures {
-                program.placed.get_or_init(|| file.place(&store)).clone()?;
+                program.placed.get_or_init(|| file.place(&store).map(drop)).clone()?;
             }
-            places.iter().try_for_each(|file| file.place(&store))?;
+            places.into_iter().try_for_each(|file| file.place(&store).map(drop))?;
             let prepare = || {
                 if let Some(project) = project {
                     crate::exec::cases::create(&project)?;

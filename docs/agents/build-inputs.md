@@ -32,8 +32,13 @@ As with Cargo, Subrosa shows no `cargo::warning` of such a script.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.
-On Linux, a build script that runs again compiles only what changed. Each other compile of C++ or CUDA that it starts with `-c`, or with `nvcc --ptx`, takes its result from the last run, also below `make`, CMake or `$CARGO`.
-In the script of a member, this includes C. The compile must have equal arguments, input files and variables. `--verify-reuse` starts each compiler.
+On Linux and macOS, a script can reuse a C++ compile with `-c` from its last run.
+This also applies to C in a workspace member and to CUDA with `-c` or `nvcc --ptx` on Linux.
+On Windows, Subrosa can reuse a `cl.exe` compile with `/c` or `-c` and a private object file.
+It runs the compiler again for response files, precompiled headers, shared program databases or options from `CL` or `_CL_`.
+The arguments, input files and variables must match. Subrosa needs a complete trace and the original output files.
+On macOS, a protected program such as `/bin/sh` can hide a compiler that it starts.
+`--verify-reuse` starts each compiler.
 A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
 A build script can start `sr` directly. Subrosa handles its arguments.
 For a nested Cargo build, use `$CARGO`. The locked toolchain runs that build. An edit to a file it read runs the script again.
@@ -55,10 +60,33 @@ An invalid declaration gives `SR1003`. Two active dependencies that supply the s
 If the file is missing or outside the package, `SR5009` identifies the input. Correct the name or the selected package.
 Cargo does not set these variables. Check the [export](export.md) before you depend on them.
 
+### Generated files
+
+Declare a generator in `subrosa.toml`. The first item in `run` names one workspace binary. The other items are its arguments.
+
+```toml
+[tasks.idl]
+run = ["emit", "public"]
+outputs = ["target/idl/counter.json"]
+```
+
+The binary runs on the host. Write each declared file below `OUT_DIR`, including the `target/` part of the path.
+A workspace build publishes its `target/` files. An explicit package build selects that package and its required inputs.
+Use a package task for private files. Omit `target/` from their names. Read them from `OUT_DIR` with `include!` or `include_bytes!`.
+Keep generated Rust private. Use one task for the private files of a package that has no build script.
+
+Give each path one owner. `SR1003` can indicate a path conflict. `SR4003` can indicate an absent or ambiguous program.
+A missing output gives `SR5003`. A failed generator gives `SR5009`.
+If `SR5013` names a file that you changed, preserve your changes before you move the file or select another path.
+
 ### Shell variables
 
 Subrosa reads no variable of Cargo or rustup. A build script and a compile get host variables such as `HOME` and `PATH`, the root `[env]`, and each shell variable that their code asks for by name.
 Such a name is an input, also when the shell does not set it. A shell script or `make` asks for no name, so its build script must name the variable with `cargo::rerun-if-env-changed`.
+The loader gets `LD_LIBRARY_PATH` on Linux and both `DYLD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` on macOS at startup.
+A directly linked library must load before a script can run.
+On Linux and macOS, a linked or loaded tool cannot request a missing session variable such as `PWD` for the script.
+If the script itself reads `PWD`, a change to its value runs the script again.
 An entry of `[env]` is a string, `{ path = "DIR" }` below the root, or `{ git = "revision" }`. The last one is the commit of `HEAD`, which only a compile gets.
 The build script and the library compile of a registry or git package get an entry only after their code asks for the name, or when they start a program such as `sh` or `make`. So a new value repeats only these. A new name also repeats each such compile whose macros start a program or list their variables. Code that lists its variables and asks for no name does not see the entry.
 

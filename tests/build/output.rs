@@ -1321,6 +1321,39 @@ fn sr_editor_project_names_what_each_compile_gets() {
     assert_eq!(project(&["editor", "project", &argument]), (Some(0), stdout, 0));
 }
 
+/// Project discovery gives the editor no path to a test program that it did not place.
+/// Catches a missing file or an old binary that rust-analyzer could read through `include_bytes!`.
+#[test]
+fn the_editor_omits_programs_that_only_a_test_places() {
+    let scratch = Scratch::new("editor-programs");
+    scratch.write("util/src/main.rs", "fn main() {}\n");
+    scratch.write("app/src/main.rs", "fn main() {}\n");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n[test-deps]\nutil = { artifact = \"bin\" }\n\n\
+         [crates.read]\nkind = \"test\"\npath = \"tests/read.rs\"\n",
+    );
+    scratch.write(
+        "app/tests/read.rs",
+        "const TOOL: &[u8] = include_bytes!(env!(\"CARGO_BIN_FILE_UTIL\"));\n",
+    );
+    let output = scratch.sr(&["editor", "project", "app/tests/read.rs"]);
+    assert_eq!(output.status.code(), Some(0));
+    let reply = Json::parse(&String::from_utf8(output.stdout).unwrap());
+    let crates = reply.get("project").get("crates").items();
+    let test = crates.iter().find(|c| c.get("display_name").text() == "read").unwrap();
+    let env = test.get("env");
+    assert_eq!(env.get("CARGO_PKG_NAME").text(), "app");
+    for key in [
+        "CARGO_BIN_EXE_app",
+        "CARGO_BIN_DIR_UTIL",
+        "CARGO_BIN_FILE_UTIL",
+        "CARGO_BIN_FILE_UTIL_util",
+    ] {
+        assert_eq!(env.get(key), &Json::Null, "{key}");
+    }
+}
+
 /// Contract: an error in the code of a member leaves the project file, because the
 /// project runs only the build-script runs and the proc-macro compiles. A build script that fails leaves its crate
 /// without its `OUT_DIR`, with SR5009 on standard error, and the next call runs it again. A path that no package holds

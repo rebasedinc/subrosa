@@ -126,7 +126,6 @@ impl Tracer {
 
     /// The lines of the store and of the sysroots, and the other prefixes. The trace of a compiler that a build script
     /// starts leaves out only the others (`programs.rs`).
-    #[cfg(target_os = "linux")]
     pub(super) fn parts(&self) -> (&str, &str) {
         let own = |line: &String| line.strip_suffix(RUSTLIB).unwrap_or(line).len() + 1;
         self.prefixes.split_at(self.embedded.iter().map(own).sum())
@@ -134,7 +133,6 @@ impl Tracer {
 
     /// The tracer of a compiler that a build script starts, with the library and the prefixes `outside` of the tracer of
     /// the script. The records at `prefix`, and the other files beside them, are no input.
-    #[cfg(target_os = "linux")]
     pub(super) fn nested(library: &Path, outside: &str, prefix: &Path) -> Self {
         Self {
             library: library.to_owned(),
@@ -490,7 +488,7 @@ impl Probing {
             (&self.dir, None),
             &[],
             (None, None, None),
-            (self.started, Scope::Action((&[], &self.dir))),
+            (self.started, Scope::Action((&[], &self.dir, None))),
         );
         // A directory that stays is below the temporary directory, which its owner removes.
         drop(std::fs::remove_dir_all(&self.dir));
@@ -874,8 +872,8 @@ impl Trace {
 pub(super) enum Scope<'a> {
     /// A build script, with the prefix of the records of each other build script of the workspace, and the real directory
     /// of its package. An entry that such a script writes moves the times of its directory at each moment, so they show
-    /// no second writer of the project.
-    Action((&'a [PathBuf], &'a Path)),
+    /// no second writer of the project. A generator also names the output tree where its children build.
+    Action((&'a [PathBuf], &'a Path, Option<&'a Path>)),
     /// A compile, or a check of rustfmt. Its compiler states each input in dep-info, and the trace adds the bytes, the
     /// kinds, and the listings that the tools of the toolchain read. So a native metadata reply that the tools received
     /// keys only the kind of its path, as for a compile with no trace. A proc macro gets each field of a reply, so a
@@ -896,8 +894,7 @@ pub(super) enum Scope<'a> {
     Test(bool),
     /// A compiler that a build script starts (`programs.rs`). It keys as a compile does. Each path that it wrote is a
     /// part of its result, so no write keeps the result in the workspace.
-    #[cfg(target_os = "linux")]
-    Program,
+    Program(&'a [u8]),
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
@@ -948,10 +945,7 @@ impl Scope<'_> {
 
     /// Whether the run is one of a compiler that a build script starts.
     fn program(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return matches!(self, Self::Program);
-        #[cfg(not(target_os = "linux"))]
-        false
+        matches!(self, Self::Program(_))
     }
 }
 
@@ -970,7 +964,8 @@ pub(super) fn read(
     // Under the trace of an outer subrosa, this subrosa gives that tracer what the run did ([`delegate`]).
     let mut seen = Seen {
         started,
-        delegated: crate::sys::tracer::traced().then(Vec::new),
+        // Windows already records the compiler as a child of this process in the outer trace.
+        delegated: (crate::sys::tracer::traced() && !(cfg!(windows) && scope.program())).then(Vec::new),
         ..Seen::default()
     };
     let (sources, skipped) = (
@@ -995,7 +990,11 @@ pub(super) fn read(
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
     // subrosa gave, and each image that became the program of such a run with no end in its record.
     let (mut opened, mut closed, mut handed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut pending = vec![(b"0".to_vec(), None, !matches!(scope, Scope::Test(true)))];
+    let root_token = match scope {
+        Scope::Program(token) => token,
+        _ => b"0",
+    };
+    let mut pending = vec![(root_token.to_vec(), None, !matches!(scope, Scope::Test(true)))];
     while let Some((token, start, own)) = pending.pop() {
         let Some(token_name) = native::name(&token) else {
             seen.missed("a record of its trace does not read".to_owned());
@@ -1019,7 +1018,7 @@ pub(super) fn read(
             continue;
         };
         // A reason names a program by its file name, and a path as an observed set names it.
-        if token == b"0" {
+        if token == root_token {
             seen.process = Some(record.process.0);
         }
         let program = (native::name(record.program).as_deref().map(Path::new))
@@ -1036,10 +1035,9 @@ pub(super) fn read(
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
                     Scope::Action(_) | Scope::Test(_) => None,
-                    #[cfg(target_os = "linux")]
-                    Scope::Program => None,
+                    Scope::Program(_) => None,
                 };
-                !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
+                !(token == root_token && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
         if scope.compiles() && !compile {
             seen.asked.loaded = true;
@@ -1150,7 +1148,7 @@ pub(super) fn read(
                 }
                 Event::Metadata(call, validation, later, value, path) => {
                     #[cfg(windows)]
-                    if token != b"0" && draft.is_some_and(|source| source.names(path)) {
+                    if token != root_token && draft.is_some_and(|source| source.names(path)) {
                         seen.missed("a child queried the projected source outside its compiler".to_owned());
                     }
                     if call == trace::Call::Listing {
@@ -1192,7 +1190,7 @@ pub(super) fn read(
                     id,
                     changed,
                     path,
-                } if token == b"0"
+                } if token == root_token
                     && draft.is_some_and(|source| source.matches(record.process, path, volume, id, changed)) =>
                 {
                     seen.projected = Some(path.as_bytes().to_vec());
@@ -1285,7 +1283,7 @@ pub(super) fn read(
                         if !seen.variables.contains(name) {
                             seen.variables.insert(name.to_owned());
                         }
-                        if asks(scope.compiles(), (token == b"0", &program), (name, late)) {
+                        if asks(scope.compiles(), (token == root_token, &program), (name, late)) {
                             match seen.asked_by_code.get_mut(name) {
                                 Some(only) => *only &= late,
                                 None => {
@@ -1447,6 +1445,17 @@ fn delegate(prefix: &Path, trace: &Trace, events: &[u8], case: bool) {
         | trace.asked.flags();
     let prefix = native::bytes(prefix.as_os_str());
     crate::sys::tracer::observe(trace::OBSERVATION, &prefix, events, flags);
+}
+
+/// The caller's tracer observes this open in its own Cargo view. It can stand for the nested read only for equal bytes.
+fn read_for_caller(requested: &Path, served: &Path) -> io::Result<bool> {
+    let Some((file, _)) = fs::open_regular(requested)? else {
+        return Ok(false);
+    };
+    let Some((source, metadata)) = fs::open_regular(served)? else {
+        return Ok(false);
+    };
+    fs::equal_bytes(&source, &file, metadata.len())
 }
 
 /// Adds to `events` the event `tag` of `field`, in the form of a record.
@@ -2047,7 +2056,7 @@ impl Seen {
         let image = interpreter.as_deref().and_then(native::name);
         let image = image.as_deref().map_or(&*program, Path::new);
         let locked = tracer.sdk
-            && matches!(scope, Scope::Action((_, package)) if tracer.skips(package, &[]))
+            && matches!(scope, Scope::Action((_, package, _)) if tracer.skips(package, &[]))
             && ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"]
                 .iter()
                 .any(|dir| image.starts_with(dir));
@@ -2282,31 +2291,49 @@ impl Seen {
                 put(events, b'R', &native::bytes(file.as_os_str()));
             }
         }
+        // A tool can resolve the link to a private output directory before it opens a file.
+        // Match its writes and name its inputs in that directory. Keep the observed spelling for the caller.
+        let real = if scope.program() {
+            fs::real(place.0).ok().filter(|root| root != place.0)
+        } else {
+            None
+        };
         for (path, look) in std::mem::take(&mut self.paths) {
             let path = normal(&path);
             let kind = look == Look::Kind;
             if in_view(&path) {
                 let entry = !kind || self.found[Found::Entry as usize].contains(&path);
                 if let Some(logical) = crate::view::cargo::logical(&path).filter(|_| entry) {
-                    paths.insert((logical.into(), Look::Served));
-                    if let Some(events) = &mut self.delegated {
+                    if let Some(events) = &mut self.delegated
+                        && read_for_caller(&place.0.join(&logical), &path).ok() != Some(true)
+                    {
+                        // The caller rejects a physical path from another view.
                         put(events, if kind { b'S' } else { b'R' }, &fs::slashed_bytes(&path));
                     }
+                    paths.insert((logical.into(), Look::Served));
                 } else {
                     self.missed(format!("its Cargo view does not identify `{}`", path.display()));
                 }
                 continue;
             }
+            let private = real.as_ref().and_then(|root| {
+                let relative = path.strip_prefix(root).ok()?;
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    .then(|| place.0.join(relative))
+            });
+            let local = private.as_ref().unwrap_or(&path);
             // The root, and each directory above it, is a directory while a command runs in the root.
             if skips(&path)
                 || checked(&path)
-                || self.written.contains_key(&path)
+                || self.written.contains_key(local)
                 || (kind
                     && (read.contains(&path) || tracer.leads_to_skipped(&path, skipped) || place.0.starts_with(&path)))
             {
                 continue;
             }
-            let logical = name(place, &path);
+            let logical = name(place, local);
             // The loader of Windows searches `PATH` for a library.
             let library =
                 || look == Look::Content && path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("dll"));
@@ -2454,7 +2481,7 @@ impl Seen {
                 // with clean Cargo there.
                 let made = |state| self.unsampled || self.made.contains(&(call, state));
                 let beside = std::cell::LazyCell::new(|| match &scope {
-                    Scope::Action((scripts, _)) => wrote(scripts, changed, &tracer.budget),
+                    Scope::Action((scripts, ..)) => wrote(scripts, changed, &tracer.budget),
                     _ => false,
                 });
                 let change = match reply.settle(&path, call, further, made, || *beside) {
@@ -2597,7 +2624,12 @@ impl Seen {
             // A build script can leave a source in the checkout or in its package, and no output directory holds it. So
             // what it left there is an input: a build takes the saved run only while the place holds the same.
             let at = Path::new(&name);
-            if matches!(scope, Scope::Action((_, package)) if !at.is_absolute() || at.starts_with(package)) {
+            // A generator publishes only its declared files from OUT_DIR. The files that a child build wrote
+            // under target are not checkout sources. Keep the writes for invalidation and all reads of other files.
+            if let Scope::Action((_, package, products)) = scope
+                && (!at.is_absolute() || at.starts_with(package))
+                && products.is_none_or(|out| !path.starts_with(out))
+            {
                 if path.is_file() {
                     paths.insert((name.clone(), Look::Content));
                 } else if !path.is_symlink() && !place.0.starts_with(&path) {

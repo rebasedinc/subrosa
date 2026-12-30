@@ -1695,7 +1695,10 @@ impl Exec<'_> {
         // The operation comes first, so no directory stays that no node holds.
         self.begun(cx).await?;
         let (store, prediction) = (self.store.clone(), keyed.prediction);
-        let dir = (cx.runtime().blocking(0, move || store.create_out(&prediction)).await)
+        let dir = (cx
+            .runtime()
+            .blocking(0, move || store.create_out(&prediction, false))
+            .await)
             .map_err(|error| vec![store_error(&error)])?;
         let mut miss = self.run_in(cx, dir, keyed.invocation, declared).await?;
         (miss.consumed, miss.lines, miss.sets) = (consumed, lines, keyed.sets);

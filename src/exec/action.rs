@@ -1444,7 +1444,7 @@ impl Exec<'_> {
         let store = self.store.clone();
         let dir = cx
             .runtime()
-            .blocking(0, move || store.create_out(&prediction))
+            .blocking(0, move || store.create_out(&prediction, run))
             .await
             .map_err(|error| vec![store_error(&error)])?;
         // A result that holds a variable of the shell stays local.

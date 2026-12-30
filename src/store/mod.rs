@@ -606,19 +606,24 @@ impl Store {
         })
     }
 
-    /// Creates the output directory that `prediction` names, relative to the store. A taken name takes the suffix
-    /// `-1`, `-2`, and so on. Windows refuses a name while another process removes it, so a refused name counts as
-    /// taken, up to `REFUSED` times. Do not put the ACE in the security descriptor of the creation: Windows then gives
-    /// the directory no inherited ACE, so its user cannot write in it.
-    pub(crate) fn create_out(&self, prediction: &B3) -> io::Result<String> {
+    /// Creates the output directory for `prediction`. A collision adds a numeric suffix.
+    /// For a build script (`run`), keep the width of the name so a saved object can take the new path.
+    /// A Rust compile keeps the full prefix so APFS can find the preceding objects.
+    /// Windows can refuse a name during removal. Treat up to `REFUSED` such names as taken.
+    /// Grant access after creation so the directory inherits the permissions that let its user write to it.
+    pub(crate) fn create_out(&self, prediction: &B3, run: bool) -> io::Result<String> {
         const REFUSED: u32 = 8;
         let hex = prediction.hex();
         let name = hex.digits(NAME);
         let parent = self.root.join("out");
         let mut refused = 0;
-        for suffix in 0u32.. {
+        for suffix in 0..=u32::MAX {
             let dir = match suffix {
                 0 => name.to_owned(),
+                _ if run => {
+                    let tail = format!("-{suffix}");
+                    format!("{}{tail}", hex.digits(NAME - tail.len()))
+                }
                 _ => format!("{name}-{suffix}"),
             };
             let path = parent.join(&dir);

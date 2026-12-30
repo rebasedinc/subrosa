@@ -538,7 +538,7 @@ async fn write(
     let publish = move || {
         let store = shared;
         std::fs::write(&private, bytes).at(&private)?;
-        let dir = store.create_out(&key)?;
+        let dir = store.create_out(&key, false)?;
         let path = store.path(&dir).join(library);
         std::fs::rename(&private, &path).at(&path)?;
         let sealed = operation.seal(&store, &dir, (&tokens, &budget), (None, None), (false, None))?;

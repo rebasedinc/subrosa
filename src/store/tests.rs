@@ -148,7 +148,7 @@ fn a_sealed_work_product_shares_its_file_with_the_slot_only_where_no_write_reach
     let scratch = crate::scratch::Scratch::new("sealed-work-products").unwrap();
     let store = Store::new(scratch.join("store"));
     let operation = store.begin("compile").unwrap();
-    let dir = store.create_out(&B3::of(b"compile")).unwrap();
+    let dir = store.create_out(&B3::of(b"compile"), false).unwrap();
     let output = store.path(&dir);
     let time = SystemTime::UNIX_EPOCH + Duration::from_secs(123_456_789);
     let files = [("cached.o", "app.rcgu.o"), ("metadata.rmeta", "libapp.rmeta")];
@@ -207,7 +207,7 @@ fn a_released_output_keeps_its_file_when_its_slot_links_it_before_the_seal() {
     let scratch = crate::scratch::Scratch::new("released-output").unwrap();
     let store = Store::new(scratch.join("store"));
     let operation = store.begin("compile").unwrap();
-    let dir = store.create_out(&B3::of(b"compile")).unwrap();
+    let dir = store.create_out(&B3::of(b"compile"), false).unwrap();
     let released = store.path(&dir).join("libapp.rmeta");
     fs::write(&released, b"metadata").unwrap();
     // The release protects the metadata, and a consumer opens it.
@@ -260,7 +260,7 @@ fn a_reused_split_debug_file_keeps_its_first_name_while_a_later_output_holds_it(
     let bytes = vec![42; 1_048_577];
     let [(first, _), (later, state)] = names.map(|name| {
         let key = B3::of(name.as_bytes());
-        let dir = store.create_out(&key).unwrap();
+        let dir = store.create_out(&key, false).unwrap();
         let out = store.path(&dir);
         let slot = operation
             .slot(
@@ -399,7 +399,7 @@ fn windows_outputs_are_durable_before_they_are_published() {
     let root = crate::scratch::Scratch::new("store-images").unwrap();
     let store = Store::new(root.clone());
     let operation = store.begin("images").unwrap();
-    let dir = store.create_out(&B3::of(b"images")).unwrap();
+    let dir = store.create_out(&B3::of(b"images"), false).unwrap();
     let output = store.path(&dir);
     fs::create_dir(output.join("nested")).unwrap();
     let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
@@ -470,7 +470,7 @@ fn a_seal_preserves_the_inode_of_released_metadata() {
     let scratch = crate::scratch::Scratch::new("released-inode").unwrap();
     let store = super::Store::new(scratch.join("store"));
     let operation = store.begin("producer").unwrap();
-    let dir = store.create_out(&B3::of(b"compile")).unwrap();
+    let dir = store.create_out(&B3::of(b"compile"), false).unwrap();
     let out = store.path(&dir);
     let metadata = out.join("liba.rmeta");
     let mut bytes = vec![0x35; 128 * 1024];
@@ -519,7 +519,7 @@ fn a_final_link_names_each_object_and_each_file_of_more_than_one_leaf() {
     let (key, leaf) = (B3::of(b"link"), usize::try_from(LEAF).unwrap());
     let mut named = Vec::new();
     for fill in *b"ab" {
-        let dir = store.create_out(&B3::of(&[fill])).unwrap();
+        let dir = store.create_out(&B3::of(&[fill]), false).unwrap();
         let output = store.path(&dir);
         let files = [
             ("large", vec![fill; leaf + 1]),
@@ -842,6 +842,24 @@ fn a_pending_mark_keeps_its_lock_until_the_flush_ends() {
     assert!(!mark.exists(), "the flush ends and removes the mark");
 }
 
+/// A compiler object can contain its output path before a table of byte offsets.
+/// A collision must keep that path as long as the first one, or a later build must compile the file again.
+#[test]
+fn a_taken_output_name_keeps_the_width_of_a_path_in_an_object() {
+    use crate::{digest::B3, store::Store};
+
+    let root = crate::scratch::Scratch::new("output-width").unwrap();
+    let store = Store::new(root.join("store"));
+    let prediction = B3::from_bytes([0xab; 32]);
+    let first = store.create_out(&prediction, true).unwrap();
+    assert_eq!(first, "out/abababababababababababababababab");
+    for suffix in 1..=10 {
+        let next = store.create_out(&prediction, true).unwrap();
+        assert_eq!(next.len(), first.len(), "{next}");
+        assert!(next.ends_with(&format!("-{suffix}")), "{next}");
+    }
+}
+
 /// Contract: an output directory takes a free name while another process removes the name
 /// of its prediction, as a failed holder does after its claim goes. Catches a Windows refusal of a name
 /// in removal, which failed the next holder with a store error. Oracle: a second thread creates and removes the
@@ -868,7 +886,7 @@ fn an_output_directory_takes_a_free_name_beside_a_removal() {
         });
         let mut failed = Vec::new();
         for _ in 0..5000 {
-            match store.create_out(&prediction) {
+            match store.create_out(&prediction, false) {
                 Ok(dir) if dir != predicted => drop(std::fs::remove_dir(store.path(&dir))),
                 Ok(_) => {}
                 Err(error) => failed.push(error.to_string()),
@@ -2410,9 +2428,9 @@ fn successive_seals_share_only_identical_object_data() {
     let store = Store::new(scratch.join("store"));
     let operation = store.begin("compile").unwrap();
     let key = B3::of(b"prediction");
-    let first = store.create_out(&key).unwrap();
-    let second = store.create_out(&key).unwrap();
-    let later = store.create_out(&key).unwrap();
+    let first = store.create_out(&key, false).unwrap();
+    let second = store.create_out(&key, false).unwrap();
+    let later = store.create_out(&key, false).unwrap();
     let (older, newer) = (store.path(&first), store.path(&second));
     let racing = store.path(&later).join("racing.o");
     let length = 64 * 1024;
@@ -2534,7 +2552,7 @@ fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (Stri
     use crate::digest::B3;
     use std::path::Path;
 
-    let dir = store.create_out(&B3::of(key)).unwrap();
+    let dir = store.create_out(&B3::of(key), false).unwrap();
     let slot = op
         .slot(
             store.clone(),

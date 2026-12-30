@@ -252,6 +252,7 @@ fn check(
             crates: &inputs.code.crates(),
             macros: &macros,
             library: inputs.library.then_some(&inputs.code.name),
+            harness: false,
         };
         let mut partial = (facts.partial()).map(|cause| format!("rsc cannot decide each {cause} of the crate"));
         let paths: Vec<&str> = facts.files().map(|(path, _)| path).collect();

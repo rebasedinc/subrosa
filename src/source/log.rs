@@ -89,7 +89,7 @@ pub(super) async fn lookup(
     let copies = store.map(|store| (store, Notes::RawFetch));
     let mut copy = Held::Checked;
     loop {
-        let bytes = match sparse::file(runtime, net, copies, None, (&url, None), (class, copy)).await? {
+        let bytes = match sparse::file::<Vec<u8>>(runtime, net, copies, None, (&url, None), (class, copy)).await? {
             Fetched::Absent => return Ok(None),
             Fetched::Same(digest) => {
                 let (store, key) = (store.cloned(), held(&digest));
@@ -259,11 +259,12 @@ pub(super) async fn prove(
         }));
     }
     let url = format!("{}/checkpoint", log.url);
-    let text = match sparse::file(runtime, net, None, None, (&url, None), (Class::Wait, Held::Unused)).await? {
-        Fetched::File(bytes, _) if bytes.len() <= LARGEST => String::from_utf8(bytes).unwrap_or_default(),
-        Fetched::File(..) => return Err(broken(&url, "a checkpoint is larger than 1 MiB")),
-        Fetched::Absent | Fetched::Same(_) => return Err(sparse::answered(&url, 404)),
-    };
+    let text =
+        match sparse::file::<Vec<u8>>(runtime, net, None, None, (&url, None), (Class::Wait, Held::Unused)).await? {
+            Fetched::File(bytes, _) if bytes.len() <= LARGEST => String::from_utf8(bytes).unwrap_or_default(),
+            Fetched::File(..) => return Err(broken(&url, "a checkpoint is larger than 1 MiB")),
+            Fetched::Absent | Fetched::Same(_) => return Err(sparse::answered(&url, 404)),
+        };
     let fetched = log
         .verify_checkpoint(text.as_bytes())
         .map_err(|rule| broken(&url, rule.0))?;
@@ -365,7 +366,7 @@ pub(super) async fn prove(
 async fn tile(runtime: &Context, net: &Net, log: &Log, tile: Tile) -> Result<Vec<Sha256>, Diagnostic> {
     for asked in [tile, tile.full()] {
         let url = format!("{}/{}", log.url, asked.path());
-        match sparse::file(runtime, net, None, None, (&url, None), (Class::Wait, Held::Unused)).await? {
+        match sparse::file::<Vec<u8>>(runtime, net, None, None, (&url, None), (Class::Wait, Held::Unused)).await? {
             Fetched::File(bytes, _) => return tile.hashes(&bytes).map_err(|rule| broken(&url, rule.0)),
             Fetched::Absent if asked != tile.full() => {}
             Fetched::Absent | Fetched::Same(_) => return Err(sparse::answered(&url, 404)),

@@ -62,7 +62,7 @@ use crate::{
     },
     vcs,
 };
-use sparse::{Fetched, Held};
+use sparse::{Fetched, Held, Rows};
 
 /// The registry whose index the `index` key names.
 pub(crate) const CRATES_IO: &str = "crates-io";
@@ -1362,7 +1362,7 @@ async fn fetch(
             runtime,
             net,
             copies,
-            cargo.as_ref(),
+            cargo.as_ref().map(|home| (home, Rows::Cargo as fn(_, _) -> _)),
             (&url, token.as_deref()),
             (urgency, held),
         )
@@ -1402,12 +1402,30 @@ async fn fetch(
                     .map(|trace| (Arc::clone(trace), url.clone(), trace.now()));
                 let parse = move || {
                     let start = observed.as_ref().map(|(trace, _, _)| trace.now());
-                    let digest = digest.unwrap_or_else(|| B3::of(&bytes));
-                    let parsed = parsed(&bytes, digest, &registry, &names, store.as_ref(), &budget);
+                    let (parsed, digest, size) = match &bytes {
+                        Rows::Http(body) => {
+                            let digest = digest.unwrap_or_else(|| B3::of(body));
+                            let lines = body.split(|&byte| byte == b'\n');
+                            (
+                                parsed(lines, digest, &registry, &names, store.as_ref(), &budget),
+                                digest,
+                                body.len(),
+                            )
+                        }
+                        Rows::Cargo(cache, size) => {
+                            let digest = digest.expect("a Cargo cache has a verified validator");
+                            let lines = cache.rows().flat_map(|row| row.split(|&byte| byte == b'\n'));
+                            (
+                                parsed(lines, digest, &registry, &names, store.as_ref(), &budget),
+                                digest,
+                                *size,
+                            )
+                        }
+                    };
                     if let (Some((trace, url, queued)), Some(start)) = (observed, start) {
                         trace.span("metadata parse", &url, start, |w| {
                             w.key("bytes");
-                            w.u64(bytes.len() as u64);
+                            w.u64(size as u64);
                             w.key("queue_ns");
                             w.u64(start.saturating_sub(queued));
                         });
@@ -1604,7 +1622,14 @@ fn read(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Versions::new(Vec::new()), None)),
         Err(error) => return Err(error),
     };
-    parsed(&bytes, B3::of(&bytes), registry, names, store, budget)
+    parsed(
+        bytes.split(|&byte| byte == b'\n'),
+        B3::of(&bytes),
+        registry,
+        names,
+        store,
+        budget,
+    )
 }
 
 /// The key of the store record of the index file of `registry` whose bytes have `digest`.
@@ -1638,10 +1663,10 @@ fn decoded(mut d: Decoder<'_>) -> io::Result<Option<Versions>> {
     d.exhausted.map_or(Ok(versions), Err)
 }
 
-/// The record for index-file `bytes`, retrieved from the store by byte digest. Otherwise, parses it and gives the
+/// The record for index-file `lines`, retrieved from the store by byte digest. Otherwise, parses it and gives the
 /// store record's key and body to write. An error is a refusal of the names.
-fn parsed(
-    bytes: &[u8],
+fn parsed<'a>(
+    lines: impl Iterator<Item = &'a [u8]>,
     digest: B3,
     registry: &str,
     names: &Names,
@@ -1652,7 +1677,7 @@ fn parsed(
         return Ok((versions, None));
     }
     let joining = Joining::new(names);
-    let candidates = (bytes.split(|&byte| byte == b'\n'))
+    let candidates = lines
         .filter_map(|line| Candidate::read(&joining, registry, line).transpose())
         .collect::<io::Result<_>>()?;
     let versions = Versions::new(candidates);

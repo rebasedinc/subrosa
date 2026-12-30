@@ -11,7 +11,7 @@ use std::{
 use super::{CargoHome, Credentials};
 use crate::{
     diagnostic::Diagnostic,
-    digest::B3,
+    digest::{B3, B3Stream},
     format::{credential::Operation, gzip, index},
     store::{Notes, Store},
     sys::{
@@ -20,7 +20,7 @@ use crate::{
             client::{self as net, Class, Method, Net, Part, Request},
             tls,
         },
-        rt::Context,
+        rt::{Bytes, Context},
     },
 };
 
@@ -36,9 +36,9 @@ pub(super) struct Note {
 
 /// What a request of an index file gave.
 #[derive(Debug)]
-pub(super) enum Fetched {
+pub(super) enum Fetched<T> {
     /// The bytes of the file (200), and the note to keep for it when the response has a validator.
-    File(Vec<u8>, Option<Note>),
+    File(T, Option<Note>),
     /// The bytes of the file are those of the note, whose digest this is (304).
     Same(B3),
     /// The registry has no such file (404, 410, or 451): a package with no version.
@@ -56,33 +56,55 @@ pub(super) enum Held<'a> {
     Unused,
 }
 
+/// A registry response or a charged Cargo cache. A checksum log only receives HTTP bytes.
+pub(super) enum Rows {
+    Http(Vec<u8>),
+    Cargo(index::Kept<Bytes>, usize),
+}
+
+impl From<Vec<u8>> for Rows {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Http(bytes)
+    }
+}
+
+type Cache<'a, T> = (&'a CargoHome, fn(index::Kept<Bytes>, usize) -> T);
+
 /// GETs `url`'s index file as `class`, with the registry token, if present. `held` says how the read uses the held copy.
 /// Offline, that copy answers, and a file with no copy is SR7007.
-pub(super) async fn file(
+pub(super) async fn file<T: From<Vec<u8>> + Send + 'static>(
     runtime: &Context,
     net: &Net,
     store: Option<(&Store, Notes)>,
-    cargo: Option<&CargoHome>,
+    cargo: Option<Cache<'_, T>>,
     (url, token): (&str, Option<&str>),
     (class, held): (Class, Held<'_>),
-) -> Result<Fetched, Diagnostic> {
+) -> Result<Fetched<T>, Diagnostic> {
     let (note, lines) = match store {
         Some((store, notes)) if !matches!(held, Held::Unused) => {
-            let (store, cargo, at) = (store.clone(), cargo.cloned(), url.to_owned());
+            let (store, cargo, at) = (
+                store.clone(),
+                cargo.map(|(home, wrap)| (home.clone(), wrap)),
+                url.to_owned(),
+            );
             let budget = runtime.buffers().clone();
             let copy = move || match store.note(notes, &at) {
                 // An empty note says that the registry has no such package.
                 Some(note) => (note, None),
-                None => {
-                    cargo
-                        .and_then(|cargo| cargo.index(&at, &budget))
-                        .map_or_else(Default::default, |(etag, lines)| {
-                            (
-                                [B3::of(&lines).as_bytes(), &b"t"[..], etag.as_bytes()].concat(),
-                                Some(lines),
-                            )
-                        })
-                }
+                None => cargo
+                    .and_then(|(home, wrap)| {
+                        let (etag, rows) = home.index(&at, &budget)?;
+                        let mut hash = B3Stream::default();
+                        let mut size = 0;
+                        for row in rows.rows() {
+                            hash.update(row);
+                            hash.update(b"\n");
+                            size += row.len() + 1;
+                        }
+                        let note = [hash.digest().as_bytes(), &b"t"[..], etag.as_bytes()].concat();
+                        Some((note, Some(wrap(rows, size))))
+                    })
+                    .unwrap_or_default(),
             };
             runtime.blocking(0, copy).await
         }
@@ -134,7 +156,7 @@ pub(super) async fn file(
                 let bytes = [digest.as_bytes().as_slice(), &[kind], value].concat();
                 Note { digest, bytes }
             });
-            Ok(Fetched::File(body, note))
+            Ok(Fetched::File(body.into(), note))
         }
         304 => match condition {
             Some(digest) => Ok(same(digest)),
@@ -262,6 +284,7 @@ pub(crate) async fn exchange(url: &str, mut response: net::Response) -> Result<(
                         };
                         reader.read(&bytes, &mut inflated).map_err(broken)?;
                     }
+                    None if body.is_empty() => body = bytes,
                     None => body.extend_from_slice(&bytes),
                 }
                 if body.len() > LARGEST {

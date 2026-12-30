@@ -185,20 +185,37 @@ fn prefix(name: &str) -> String {
     }
 }
 
-/// The ETag and the lines of a file that Cargo keeps of a sparse index: the version of its format, the newest schema of a
-/// line in four bytes, the ETag and a NUL, then for each version its number, a NUL, its line and a NUL. The lines equal the
-/// bytes of the registry. `None` for another format, for a file that ends early, and for a file with no version.
-#[must_use]
-pub fn kept(bytes: &[u8]) -> Option<(&str, Vec<u8>)> {
-    let rest = bytes.strip_prefix(&[3, 2, 0, 0, 0])?.strip_suffix(&[0])?;
-    let mut parts = rest.split(|&byte| byte == 0);
-    let etag = std::str::from_utf8(parts.next()?).ok()?.strip_prefix("etag: ")?;
-    let mut lines = Vec::with_capacity(rest.len());
-    while parts.next().is_some() {
-        lines.extend_from_slice(parts.next()?);
-        lines.push(b'\n');
+/// The complete cache file with the offset of its first version. Keep the read allocation while a reader uses its rows.
+#[derive(Debug)]
+pub struct Kept<B> {
+    bytes: B,
+    start: usize,
+}
+
+impl<B: AsRef<[u8]>> Kept<B> {
+    /// Each row follows its version. Neither field includes the NUL separator.
+    pub fn rows(&self) -> impl Iterator<Item = &[u8]> {
+        let bytes = self.bytes.as_ref();
+        bytes[self.start..bytes.len() - 1]
+            .split(|&byte| byte == 0)
+            .skip(1)
+            .step_by(2)
     }
-    (!lines.is_empty()).then_some((etag, lines))
+}
+
+/// Read Cargo's sparse cache header and check every version and row before accepting the ETag.
+#[must_use]
+pub fn kept<B: AsRef<[u8]>>(bytes: B) -> Option<(String, Kept<B>)> {
+    let raw = bytes.as_ref();
+    let rest = raw.strip_prefix(&[3, 2, 0, 0, 0])?.strip_suffix(&[0])?;
+    let end = rest.iter().position(|&byte| byte == 0)?;
+    let etag = str::from_utf8(&rest[..end]).ok()?.strip_prefix("etag: ")?;
+    let fields = rest[end + 1..].split(|&byte| byte == 0).count();
+    if !fields.is_multiple_of(2) {
+        return None;
+    }
+    let start = raw.len() - rest.len() + end;
+    Some((etag.to_owned(), Kept { bytes, start }))
 }
 
 /// The record of one line of an index file, or `None` when the line is no record of the format.

@@ -45,8 +45,13 @@ fn index_lines_read_like_cargo() {
 #[test]
 fn a_file_that_cargo_keeps_gives_whole_lines() {
     let file = b"\x03\x02\0\0\0etag: \"a1\"\x000.1.0\0{\"vers\":\"0.1.0\"}\x000.1.1\0{\"vers\":\"0.1.1\"}\0";
-    let lines = b"{\"vers\":\"0.1.0\"}\n{\"vers\":\"0.1.1\"}\n";
-    assert_eq!(index::kept(file), Some(("\"a1\"", lines.to_vec())));
+    let (tag, cached) = index::kept(file).unwrap();
+    assert_eq!(tag, "\"a1\"");
+    assert!(
+        cached
+            .rows()
+            .eq([br#"{"vers":"0.1.0"}"#.as_slice(), br#"{"vers":"0.1.1"}"#])
+    );
     let whole: Vec<usize> = (0..file.len())
         .filter(|&end| index::kept(&file[..end]).is_some())
         .collect();
@@ -54,7 +59,7 @@ fn a_file_that_cargo_keeps_gives_whole_lines() {
     for at in [0, 1] {
         let mut newer = file.to_vec();
         newer[at] += 1;
-        assert_eq!(index::kept(&newer), None);
+        assert!(index::kept(&newer).is_none());
     }
 }
 

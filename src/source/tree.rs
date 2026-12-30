@@ -468,13 +468,13 @@ impl CargoHome {
 
     /// The ETag and the lines of the index file of crates.io at `url`. `None` while a Cargo changes these files: it
     /// writes each one in place, under this lock.
-    pub(super) fn index(&self, url: &str, budget: &rt::Budget) -> Option<(String, Vec<u8>)> {
+    pub(super) fn index(&self, url: &str, budget: &rt::Budget) -> Option<(String, index::Kept<rt::Bytes>)> {
         let path = url.strip_prefix(super::CRATES_IO_SPARSE)?.strip_prefix('/')?;
         let lock = std::fs::File::open(self.0.join(".package-cache")).ok()?;
         lock.try_lock_shared().ok()?;
         let dir = self.0.join("registry/index/index.crates.io-1949cf8c6b5b557f/.cache");
         let bytes = crate::sys::fs::read(&dir.join(path), budget).ok()?.1?;
-        index::kept(&bytes).map(|(etag, lines)| (etag.to_owned(), lines))
+        index::kept(bytes)
     }
 }
 

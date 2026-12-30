@@ -1449,6 +1449,17 @@ fn delegate(prefix: &Path, trace: &Trace, events: &[u8], case: bool) {
     crate::sys::tracer::observe(trace::OBSERVATION, &prefix, events, flags);
 }
 
+/// The caller's tracer observes this open in its own Cargo view. It can stand for the nested read only for equal bytes.
+fn read_for_caller(requested: &Path, served: &Path) -> io::Result<bool> {
+    let Some((file, _)) = fs::open_regular(requested)? else {
+        return Ok(false);
+    };
+    let Some((source, metadata)) = fs::open_regular(served)? else {
+        return Ok(false);
+    };
+    fs::equal_bytes(&source, &file, metadata.len())
+}
+
 /// Adds to `events` the event `tag` of `field`, in the form of a record.
 fn put(events: &mut Vec<u8>, tag: u8, field: &[u8]) {
     events.push(tag);
@@ -2288,10 +2299,13 @@ impl Seen {
             if in_view(&path) {
                 let entry = !kind || self.found[Found::Entry as usize].contains(&path);
                 if let Some(logical) = crate::view::cargo::logical(&path).filter(|_| entry) {
-                    paths.insert((logical.into(), Look::Served));
-                    if let Some(events) = &mut self.delegated {
+                    if let Some(events) = &mut self.delegated
+                        && read_for_caller(&place.0.join(&logical), &path).ok() != Some(true)
+                    {
+                        // The caller rejects a physical path from another view.
                         put(events, if kind { b'S' } else { b'R' }, &fs::slashed_bytes(&path));
                     }
+                    paths.insert((logical.into(), Look::Served));
                 } else {
                     self.missed(format!("its Cargo view does not identify `{}`", path.display()));
                 }

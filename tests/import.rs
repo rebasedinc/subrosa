@@ -17,12 +17,14 @@ fn write_files(dir: &Path, files: &[(&str, impl AsRef<[u8]>)]) {
 }
 
 /// An unattended import edits task files only with explicit consent. Literal commands change and shell data stays.
+/// A Make recipe can supply a guest program outside the Cargo graph. Import must report it and preserve the recipe.
 #[test]
 fn an_import_applies_only_literal_commands_with_consent() {
     let dir = scratch::Scratch::new("import-recipes").unwrap();
     let cargo = "[package]\nname = \"recipe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let just = "build:\r\n    @cargo build --release\r\ncheck:\r\n    cargo check\r\nexample:\r\n    echo 'cargo test'\r\nscript:\r\n    #!/bin/sh\r\n    cargo build\r\ncustom:\r\n    cargo unknown\r\n";
     let make = "[tasks.test]\ncommand = 'cargo' # keep\nargs = ['test', '--locked']\n[tasks.example]\ncommand = 'echo'\nargs = ['cargo']\n[tasks.other]\ncommand = 'cargo'\nargs = ['+nightly', 'build']\n";
+    let guest = "program:\n\t@SBF_OUT_DIR=$(PWD)/target/deploy cargo build-sbf --manifest-path program/Cargo.toml\n";
     for apply in [false, true] {
         let root = dir.join(if apply { "apply" } else { "default" });
         write_files(
@@ -32,6 +34,7 @@ fn an_import_applies_only_literal_commands_with_consent() {
                 ("src/lib.rs", ""),
                 ("justfile", just),
                 ("Makefile.toml", make),
+                ("Makefile", guest),
             ],
         );
         let mut command = support::sr(&root);
@@ -61,6 +64,16 @@ fn an_import_applies_only_literal_commands_with_consent() {
         };
         assert_eq!(fs::read(root.join("Makefile.toml")).unwrap(), expected.as_bytes());
         let stdout = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(fs::read(root.join("Makefile")).unwrap(), guest.as_bytes());
+        let notice = stdout
+            .lines()
+            .map(json::Json::parse)
+            .find(|row| row.get("type").text() == "diagnostic" && row.get("message").text().starts_with("`Makefile`"));
+        assert_eq!(
+            notice.as_ref().map(|row| row.get("code").text()),
+            Some("SR3011"),
+            "{stdout}"
+        );
         for file in ["justfile", "Makefile.toml"] {
             let record = format!(r#"{{"type":"import","file":"{file}"}}"#);
             assert_eq!(stdout.lines().any(|line| line == record), apply, "{stdout}");

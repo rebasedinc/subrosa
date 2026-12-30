@@ -18,6 +18,10 @@ Import one Cargo workspace. Start with a trusted checkout, its Cargo build and n
 5. Require `written=true` after import. Compare `import.file` records, `manifests`, `locks`, `cargo` and `exported` with the actual changes.
 6. Repeat the baseline scope with Subrosa. Compare artifacts and individual outcomes. Check the export with stock Cargo before accepting the migration.
 
+`SR3011` identifies a `Makefile` at the workspace root or in a member when a tab starts a direct Cargo recipe.
+Import preserves the recipes, including with `--apply-fixes`. Check included files, wrappers and variable expansions separately.
+Record the compiler, target, output path and consumer of each program outside the Cargo graph.
+
 Keep dependencies under conditions that never hold, such as `cfg(any())`. They still contribute to the lock.
 An inactive entry can name a different package from the same source. All entries that can build must agree on the package.
 

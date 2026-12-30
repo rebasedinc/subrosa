@@ -1417,6 +1417,10 @@ fn the_import_report_gives_each_line_its_class() {
              [dev-dependencies]\ntb = { package = \"trybuild\", version = \"1\" }\n\n\
              [package.metadata.leptos]\nsite-root = \"site\"\n",
         ),
+        (
+            "app/Makefile",
+            "example:\n\t#MODE=debug cargo test\n\tHELP=\"try cargo build\" echo hello\n",
+        ),
         ("app/src/main.rs", ""),
         ("app/rustfmt.toml", "max_width = 100\n"),
         ("app/clippy.toml", "disallowed-names = [\"bar\"]\n"),

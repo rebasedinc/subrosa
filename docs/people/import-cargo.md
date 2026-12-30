@@ -14,6 +14,7 @@ Use the same features, profiles and targets throughout.
 
 2. Run `sr import --check`. Subrosa builds a private copy, but build scripts still run.
    Resolve unsupported settings and [compare the trial](try-cargo.md) with Cargo.
+   If `SR3011` names a `Makefile`, keep its recipes. Check which programs they build and which tests load those programs.
 3. The import can rewrite Cargo files. If you accept the differences, run `sr import`.
    Inspect the new `subrosa.toml` files and `subrosa.lock`. Review tracked changes with `git diff`.
    An audit exception with no date ends 90 days after the import. `SR3003` names each one. Set its reason and date.

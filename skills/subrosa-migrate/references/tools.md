@@ -63,6 +63,15 @@ Check the options of the installed release and compare the old and new results b
 | maturin, Tauri, trunk, wasm-pack, cargo-leptos, cargo-component, cargo-lambda, cbindgen, UniFFI | Check the tool's Cargo calls and the import report. | Keep Cargo for unsupported invocations, packaging, bindings, and post-build steps. |
 | rust-analyzer and editors | Use `sr editor project`, `sr editor check`, and `sr fmt --stdin <path>` where the editor supports them. | Verify project loading and a diagnostic through the team's editor settings. |
 
+## Check programs built by Make
+
+1. Inspect each `Makefile`, included file and wrapper. Follow each recipe from its caller to the build command.
+   `SR3011` can identify a direct Cargo recipe. Import leaves Make recipes unchanged.
+2. Record the compiler, target, features, output path and variables that select the program.
+   A test or client can load a file that Cargo metadata omits.
+3. Start with an empty output directory in a clean checkout. Verify each program with its original tests and clients.
+   Keep the recipe and its Cargo inputs until the native build and the [Cargo export](improve.md#embed-a-program) pass those checks.
+
 ## Map test programs
 
 1. Inspect Nextest setup scripts, wrappers and test helpers. Follow each fallback to its build command.

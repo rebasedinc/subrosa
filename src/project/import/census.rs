@@ -113,6 +113,12 @@ const TOOLS: &[(Found, &str, &[&str], &str)] = &[
         KEEP,
     ),
     (
+        Found::Named("Makefile", make_uses_cargo),
+        "Make",
+        &["the import leaves Make recipes unchanged. They can build programs outside the Cargo graph"],
+        "keep the Makefile and its Cargo inputs until you verify each program with its consumers",
+    ),
+    (
         Found::File("Makefile.toml"),
         "cargo-make",
         &["its tasks run commands of Cargo"],
@@ -188,6 +194,22 @@ const DRIVERS: &[(&str, &str, &str)] = &[
         "read the facts of the workspace from `sr query --view resolved --format json`",
     ),
 ];
+
+/// A recipe that names Cargo directly can build a program that the manifests do not declare.
+fn make_uses_cargo(text: &str) -> bool {
+    text.lines().filter_map(|line| line.strip_prefix('\t')).any(|recipe| {
+        let command = recipe.trim_start_matches([' ', '\t', '@', '-', '+']);
+        // Skip plain assignments only. A quoted value or a comment can contain the word `cargo`.
+        let program = command.split_ascii_whitespace().find(|word| {
+            !word.split_once('=').is_some_and(|(key, value)| {
+                !key.is_empty()
+                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !value.contains(['"', '\'', '\\', '`'])
+            })
+        });
+        matches!(program, Some("cargo" | "$(CARGO)" | "${CARGO}"))
+    })
+}
 
 /// Whether the text of a `pyproject.toml` builds through maturin: its `build-backend` names it.
 fn maturin(text: &str) -> bool {

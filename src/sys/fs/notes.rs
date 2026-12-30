@@ -37,6 +37,15 @@ pub(crate) fn note_fetched(notes: &Path, key: &str, payload: &[u8]) {
     drop(keep_fetched(notes, key, payload));
 }
 
+/// Write the two parts of a library record into the final note allocation.
+#[cfg(feature = "editor")]
+pub(crate) fn note_types(notes: &Path, key: &str, [line, types]: &[Vec<u8>; 2]) {
+    let mut body = Vec::with_capacity(key.len() + line.len() + types.len() + 32);
+    body.extend_from_slice(key.as_bytes());
+    body.extend_from_slice(line);
+    write_note(notes, B3::of(key.as_bytes()).hex().digits(32), body, types);
+}
+
 pub(crate) fn keep_fetched(notes: &Path, key: &str, payload: &[u8]) -> io::Result<crate::digest::Hex> {
     let name = B3::of(key.as_bytes()).hex();
     put_note(notes, name.digits(32), key.as_bytes().to_vec(), payload)?;

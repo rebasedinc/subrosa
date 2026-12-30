@@ -199,7 +199,7 @@ fn check(
     (types, macros): (Store, Vec<String>),
     load: &mut dyn FnMut(&Path) -> File,
     last: Option<&Report>,
-) -> Result<(Report, Option<Vec<u8>>), Failure> {
+) -> Result<(Report, Option<record::Payload>), Failure> {
     let (levels, cap) = levels(inputs)?;
     let known = last.iter().flat_map(|last| &last.files);
     let known: BTreeMap<&Path, &Checked> = known.map(|file| (&*file.path, file)).collect();

@@ -59,7 +59,7 @@ pub(crate) use notes::{
 };
 use notes::{digest_note, note, write_note};
 #[cfg(feature = "editor")]
-pub(crate) use notes::{fetched_at, type_payload};
+pub(crate) use notes::{fetched_at, note_types, type_payload};
 pub(crate) use sharing::rename_unheld;
 #[cfg(windows)]
 pub(crate) use sharing::{Sharing, replace_readonly, unheld};

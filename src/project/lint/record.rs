@@ -22,7 +22,7 @@ use rsc_lint::{
 use super::krate::{self, CrateLint};
 use super::{Cx, Edition, Failure, Query, Root, normal, slashed, syntax};
 use crate::{
-    digest::B3,
+    digest::{B3, B3Stream},
     engine::{Reads, inputs::FileDigest},
     evidence::collected,
     format::{
@@ -34,7 +34,7 @@ use crate::{
     project::{CrateKind, cfgs},
     store::Store,
     sys::{
-        fs::{TYPE_NOTES, fetched, fetched_at, note_fetched, type_payload},
+        fs::{TYPE_NOTES, fetched, fetched_at, note_fetched, note_types, type_payload},
         rt,
     },
     toolchain::{Lowering, lower},
@@ -322,7 +322,7 @@ impl Code {
     }
 
     /// The record of the crate, from its sources alone.
-    fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> (Vec<u8>, Vec<u8>) {
+    fn record<B: AsRef<[u8]>>(&self, store: &Path, load: impl FnMut(&Path) -> Option<Arc<B>>) -> (Payload, Vec<u8>) {
         self.read(store, self.linked(store).0, load, |facts, code, types| {
             let mut record = typed::record(&self.name, code, types).ok();
             let places = record.as_mut().map(|record| std::mem::take(&mut record.places));
@@ -362,19 +362,19 @@ fn bundled() -> store::Store {
     store::Store::default()
 }
 
+/// The macro line and the encoded types stay separate until the store writes the note.
+pub(super) type Payload = [Vec<u8>; 2];
+
 /// The record of a library: a line with the names of its macros that Clippy reads as calls of `format_args!`, then its
 /// types. A type with too many levels leaves the crate without its types.
-pub(super) fn recorded(facts: &Crate<'_>, types: Option<store::Record>) -> Vec<u8> {
+pub(super) fn recorded(facts: &Crate<'_>, types: Option<store::Record>) -> Payload {
     let macros: BTreeSet<String> = facts
         .files()
         .flat_map(|(_, tree)| format_macros(tree.source()))
         .collect();
-    let mut record = macros.into_iter().collect::<Vec<_>>().join(" ").into_bytes();
-    let types = types.map(|types| types.types).unwrap_or_default();
-    record.reserve_exact(1 + types.len());
-    record.push(b'\n');
-    record.extend(types);
-    record
+    let mut line = macros.into_iter().collect::<Vec<_>>().join(" ").into_bytes();
+    line.push(b'\n');
+    [line, types.map(|types| types.types).unwrap_or_default()]
 }
 
 /// The key of the note of a record, and the name by which another record names it.
@@ -413,11 +413,16 @@ pub(super) async fn files<T: Send + 'static>(
 }
 
 /// Gives the store a record of a library of the project. The result names the record.
-pub(super) async fn save(cx: &mut Cx<'_>, root: &Path, record: Vec<u8>) -> Result<B3, Failure> {
-    let (name, area) = (B3::of(&record), shared(cx, root).join(TYPE_NOTES));
+pub(super) async fn save(cx: &mut Cx<'_>, root: &Path, record: Payload) -> Result<B3, Failure> {
+    let mut hash = B3Stream::default();
+    for bytes in &record {
+        hash.update(bytes);
+    }
+    let name = hash.digest();
+    let (area, key) = (shared(cx, root).join(TYPE_NOTES), key(&name));
     // A sweep of the store can remove the note.
-    let note = fetched_at(&area, &key(&name));
-    let write = move || note_fetched(&area, &key(&name), &record);
+    let note = fetched_at(&area, &key);
+    let write = move || note_types(&area, &key, &record);
     cx.runtime().blocking(usize::MAX, write).await;
     cx.renew::<FileDigest>(&note).await?;
     Ok(name)
@@ -525,7 +530,7 @@ pub(crate) async fn records(
                 jobs.push(Box::new(move || {
                     let (text, locations) = code.record(&base, |path| fs::read(base.join(path)).ok().map(Arc::new));
                     note_fetched(&notes, &spots, &locations);
-                    note_fetched(&notes, &name, &text);
+                    note_types(&notes, &name, &text);
                 }));
             }
             records.places.0.insert(name, library);

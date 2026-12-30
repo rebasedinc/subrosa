@@ -184,15 +184,12 @@ pub fn serve(args: &[OsString], #[cfg(windows)] observer: Option<[OsString; 4]>)
         let mut settings = settings.lines().skip(1);
         let [own, kept, new] = [settings.next()?, settings.next()?, settings.next()?].map(Path::new);
         let store = kept.parent()?.parent()?;
-        let run: PathBuf = own.strip_prefix(store).ok()?.iter().take(2).collect();
+        let out = store.join("out");
+        let run = own.strip_prefix(&out).ok()?.iter().next()?.to_str()?;
         let unit = own.parent()?.file_name()?.to_str()?;
         Some(Compile {
-            top: store.join(&run),
-            names: [
-                run.to_str()?.to_owned(),
-                unit.to_owned(),
-                object(rest).unwrap_or(unit).to_owned(),
-            ],
+            top: out.join(run),
+            names: [run.to_owned(), unit.to_owned(), object(rest).unwrap_or(unit).to_owned()],
             store,
             kept,
             new,
@@ -235,9 +232,8 @@ fn object(args: &[OsString]) -> Option<&str> {
 struct Compile<'a> {
     /// The output directory of the run, which holds `OUT_DIR` and the private copy of a package of the store.
     top: PathBuf,
-    /// The names that differ between two runs of one script: that of `top` below the store, that of the unit in it, and
-    /// that of [`object`]. A compiler gives the names in its output without the store (`--remap-path-prefix`), so no
-    /// other form of `top` shows in each output.
+    /// The directory name of this run, the unit name and the prefix of [`object`].
+    /// Keep separators out of each name. MSVC can write `out\` in an object for an argument that uses `out/`.
     names: [String; 3],
     store: &'a Path,
     /// The notes of the last run of the script, and the place of those of this run.
@@ -364,7 +360,7 @@ impl Compile<'_> {
                 continue;
             };
             // A file of the last run that is damaged or gone gives no result.
-            let bytes = fs::read(store.join(old[0]).join(place_of(old, name)?)).ok()?;
+            let bytes = fs::read(store.join("out").join(old[0]).join(place_of(old, name)?)).ok()?;
             let bytes = Some(bytes).filter(|bytes| B3::of(bytes) == *digest)?;
             let given = exchanged(&bytes, old, new).into_owned();
             // Each place of an object is a count of bytes, so a name of another length would move the rest.

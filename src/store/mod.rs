@@ -1690,6 +1690,8 @@ impl Operation {
                 store,
                 &path,
                 &listed,
+                // A final link names objects by action. Only content digests can rule out a match.
+                if named.is_none() { &files } else { &[] },
                 slot.and_then(|s| s.previous.as_deref()),
                 budget,
             )

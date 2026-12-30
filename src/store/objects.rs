@@ -26,6 +26,7 @@ pub(super) fn share(
     store: &Store,
     dir: &Path,
     files: &[(OsString, fs::FileType)],
+    contents: &[(String, crate::digest::B3)],
     previous: Option<&Path>,
     budget: &Budget,
 ) -> Option<u64> {
@@ -65,17 +66,22 @@ pub(super) fn share(
             {
                 names.grow(name.capacity()).ok()?;
                 objects.try_reserve(1).ok()?;
-                objects.push((stat.len(), name));
+                objects.push((stat.len(), name, None));
             }
         }
     }
     objects.sort_unstable();
     let mut remaining = READ_BYTES;
     let mut saved = 0u64;
+    let mut contents = contents.iter();
     for (name, kind) in files {
         if !kind.is_file() {
             continue;
         }
+        // The seal records regular files in listing order. Keep byte comparisons for a name without a digest.
+        let digest = contents
+            .next()
+            .and_then(|(file, digest)| (name == file.as_str()).then_some(digest));
         let filename = Path::new(name);
         let linked = filename.extension().is_none();
         if !linked && (!object(filename) || objects.is_empty()) {
@@ -101,19 +107,21 @@ pub(super) fn share(
             }
             continue;
         }
-        let first = objects.partition_point(|(length, _)| *length < stat.len());
-        // Trying more than two same-size objects can spend the budget comparing unrelated bytes.
-        for (_, candidate) in objects[first..]
-            .iter()
-            .take_while(|(length, _)| *length == stat.len())
+        let first = objects.partition_point(|(length, ..)| *length < stat.len());
+        // Check at most the first two names. A prior byte match can rule one out without another clone.
+        for (_, candidate, matched) in objects[first..]
+            .iter_mut()
+            .take_while(|(length, ..)| *length == stat.len())
             .take(2)
+            .filter(|(_, _, known)| known.is_none() || digest.is_none() || *known == digest)
         {
             if let Some(bytes) = replace(
                 operation,
                 (&path, &mut fresh, &stat),
-                &previous.join(candidate),
+                &previous.join(candidate.as_os_str()),
                 &mut remaining,
             ) {
+                *matched = digest;
                 saved = saved.saturating_add(bytes);
                 break;
             }
@@ -150,7 +158,11 @@ fn replace(
 ) -> Option<u64> {
     let (older, before) = plain(previous)?;
     // A clone inherits native flags. An immutable clone would prevent cleanup of this operation.
-    if before.st_flags() != 0 || before.len() != stat.len() || before.dev() != stat.dev() {
+    if before.st_flags() != 0
+        || before.len() != stat.len()
+        || before.dev() != stat.dev()
+        || before.mode() != stat.mode()
+    {
         return None;
     }
     let (group, extra, _, _) = attributes(fresh)?;

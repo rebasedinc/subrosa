@@ -227,17 +227,28 @@ impl Team {
                 .map_err(|_| invalid())?;
             let body = read_note(&item.path())?;
             let manifest = Manifest::parse(&body, self.namespace(), &action)?;
-            for output in &manifest.files {
-                if let Some(length) = uploaded.insert(output.digest, output.length) {
-                    if length != output.length {
-                        return Err(invalid());
+            // Four stream windows fit one connection window. The manifest bounds the bytes of the whole batch.
+            for group in manifest.files.chunks(4) {
+                let mut sends = Vec::new();
+                for output in group {
+                    if let Some(length) = uploaded.insert(output.digest, output.length) {
+                        if length != output.length {
+                            return Err(invalid());
+                        }
+                        continue;
                     }
-                } else {
                     if uploaded.len() > 65536 {
                         return Err(io::Error::other("team publication exceeds 65536 blobs"));
                     }
                     let file = blobs.join(output.digest.hex().digits(64));
-                    self.put_blob(runtime, file, output.digest, output.length).await?;
+                    sends.push(self.put_blob(runtime, file, output.digest, output.length));
+                }
+                if sends.len() == 1 {
+                    sends.pop().expect("one transfer").await?;
+                } else {
+                    for result in rt::all(sends).await {
+                        result?;
+                    }
                 }
             }
             let note = format!("{body}\n{}", public.line(&key.sign(body.as_bytes()).to_bytes()));

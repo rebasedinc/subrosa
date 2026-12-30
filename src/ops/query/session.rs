@@ -220,7 +220,7 @@ impl Session {
             }
             // No operation held the store while the worker started, so a sweep can have taken what its command found.
             if moved.is_some() {
-                session.engine.compare_stored(runtime).await;
+                session.engine.compare_stored(runtime).await?;
             }
         }
         Ok((session, start))

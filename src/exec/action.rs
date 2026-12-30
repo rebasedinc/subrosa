@@ -3874,7 +3874,7 @@ impl Exec<'_> {
             // With no trace, the script can have written each source.
             miss.left.hidden = run && !self.others(index);
             if run {
-                cx.compare_written(miss.left.hidden, &[]).await;
+                cx.compare_written(&miss.left, &[]).await?;
             }
             return Ok(None);
         };
@@ -3980,10 +3980,9 @@ impl Exec<'_> {
         for name in &trace.linked {
             cx.linked(&trace::path(&self.root, name))?;
         }
-        cx.renew_written(&miss.left).await?;
         // Keying read an input before the run left it, so the key of the run and each later reader take it again.
         if miss.left.hidden || run && !trace.written.is_empty() {
-            cx.compare_written(miss.left.hidden, &declared).await;
+            cx.compare_written(&miss.left, &declared).await?;
         }
         Ok(Some(trace))
     }

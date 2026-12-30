@@ -1022,11 +1022,6 @@ impl Cx<'_> {
         self.engine.wrote(path)
     }
 
-    /// Makes each later read of this run see what a process of it left ([`Engine::compare_written`]).
-    pub(crate) async fn compare_written(&mut self, hidden: bool, declared: &[PathBuf]) {
-        self.engine.compare_written(self.runtime, hidden, declared).await;
-    }
-
     /// Each key at which the engine holds a value of `Q` ([`Engine::keys`]).
     pub(crate) fn keys<Q: Query>(&self) -> Vec<Q::Key> {
         self.engine.keys::<Q>()
@@ -1394,8 +1389,22 @@ impl Engine {
 
     /// Compares each of `inputs`, which this revision read, with the host again. A changed one takes its value of now, and
     /// each reader of it counts as verified one revision earlier, so its next read sees the change.
-    async fn compare(&mut self, runtime: &rt::Context, inputs: &[NodeId]) {
+    async fn compare(
+        &mut self,
+        runtime: &rt::Context,
+        inputs: &[NodeId],
+        renew: &[(NodeId, PathBuf)],
+    ) -> Result<(), Failure> {
+        let current = self.revision;
         let before = self.look_again(runtime, inputs).await;
+        // A written digest in this revision is one of the inputs below. Read it even if its stamp matches.
+        // Verification takes that result and includes each affected reader in the same walk.
+        let mut result = Ok(());
+        for (id, path) in renew {
+            if self.records[*id].verified_at == current {
+                result = result.and(execute::<inputs::Digest>(self, runtime, *id, Some(path)).await);
+            }
+        }
         let mut changed = Vec::new();
         for &id in inputs {
             // The next reader of an input that does not read now gets its failure.
@@ -1406,12 +1415,19 @@ impl Engine {
         }
         self.go_back(before, inputs);
         self.unverify_readers(&changed);
+        result
     }
 
     /// Compares each input that a process of this run can have changed after its read ([`Engine::compare`]). The process
     /// can have changed each input at a path that it wrote, or beside one. With a `hidden` write, which no record names,
     /// it can have changed each input. A listing at or below a directory of `declared` stays as the process found it.
-    async fn compare_written(&mut self, runtime: &rt::Context, hidden: bool, declared: &[PathBuf]) {
+    async fn compare_written(
+        &mut self,
+        runtime: &rt::Context,
+        hidden: bool,
+        declared: &[PathBuf],
+        renew: &[(NodeId, PathBuf)],
+    ) -> Result<(), Failure> {
         let mut inputs = self.inputs_read();
         inputs.retain(|&id| {
             let record = &self.records[id];
@@ -1419,15 +1435,15 @@ impl Engine {
             let kept = |path: PathBuf| declared.iter().any(|dir| path.starts_with(dir));
             (hidden || self.rewrote(id)) && !(listing && self.path_of(record).is_some_and(kept))
         });
-        self.compare(runtime, &inputs).await;
+        self.compare(runtime, &inputs, renew).await
     }
 
     /// Compares each input in the store ([`Engine::compare`]), which a sweep can have removed after its read.
-    pub(crate) async fn compare_stored(&mut self, runtime: &rt::Context) {
+    pub(crate) async fn compare_stored(&mut self, runtime: &rt::Context) -> Result<(), Failure> {
         let mut inputs = self.inputs_read();
         let stored = |path: PathBuf| self.ownership().0.iter().any(|dir| path.starts_with(dir));
         inputs.retain(|&id| self.path_of(&self.records[id]).is_some_and(stored));
-        self.compare(runtime, &inputs).await;
+        self.compare(runtime, &inputs, &[]).await
     }
 
     /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`
@@ -2266,6 +2282,9 @@ impl Engine {
     /// record, as verified one revision earlier. A renew changes the input after these records read it. Their next read
     /// compares against the new value. A plan thus sees a resolved lock again in the same run.
     fn unverify_readers(&mut self, inputs: &[NodeId]) {
+        if inputs.is_empty() {
+            return;
+        }
         let revision = self.revision;
         let mut stale = model::BitSet::new(self.records.len());
         for &input in inputs {

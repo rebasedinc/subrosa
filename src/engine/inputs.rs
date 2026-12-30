@@ -415,30 +415,30 @@ impl Cx<'_> {
         self.engine.ahead_dirs.insert(key, listed);
     }
 
-    /// Reads each held file of `left` again, at each of its names. A process of the run wrote it, and a compile beside
-    /// that process can have read the earlier text ([`Cx::changed`]).
-    ///
-    /// # Errors
-    ///
-    /// The failure of a file that does not read now.
-    pub(crate) async fn renew_written(&mut self, left: &Writes) -> Result<(), Failure> {
-        let mut held = match left.names.is_empty() {
-            true => Vec::new(),
-            false => self.keys::<Digest>(),
-        }
-        .into_iter();
-        loop {
-            let stats = self.runtime.metadata_many(&mut held).await;
-            if stats.is_empty() {
-                return Ok(());
-            }
-            for (path, stat) in stats {
-                // The source of a hard link shares the identity of the link, and the process did not write it.
-                if left.holds(&path, &stat) && !self.engine.linked.contains(&path) {
-                    self.renew::<Digest>(&path).await?;
+    /// Compare a process's writes together. A concurrent compile can have read an earlier file through another name.
+    /// Renew those digests in the comparison so one walk invalidates all readers of changed files.
+    pub(crate) async fn compare_written(&mut self, left: &Writes, declared: &[PathBuf]) -> Result<(), Failure> {
+        let mut files = Vec::new();
+        if !left.names.is_empty() {
+            let mut held = self.keys::<Digest>().into_iter();
+            while !held.as_slice().is_empty() {
+                for (path, stat) in self.runtime.metadata_many(&mut held).await {
+                    // A hard link shares the identity of its source. The process did not write the source.
+                    if left.holds(&path, &stat) && !self.engine.linked.contains(&path) {
+                        self.wrote(&path)?;
+                        files.push((self.dependency::<Digest>(&path)?, path));
+                    }
                 }
             }
         }
+        self.engine
+            .compare_written(self.runtime, left.hidden, declared, &files)
+            .await?;
+        // An older input can still need its first read of this revision.
+        for (id, path) in files {
+            self.engine.fetch::<Digest>(self.runtime, id, &path).await?;
+        }
+        Ok(())
     }
 
     /// The first input of `Q` values at `keys` that changes while a process runs since `start`, or that cannot show that

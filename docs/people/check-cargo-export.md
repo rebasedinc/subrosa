@@ -20,7 +20,8 @@ A matching export confirms only the file contents.
 
 ## If a crate embeds a program
 
-For export to stable Cargo, list the program as a required dependency in `[deps]` without conditions.
+For export to stable Cargo, list the program as a required dependency in `[deps]`.
+Use `when` only to exclude the target of a [second build of the same package](embed-a-program.md#embed-a-second-build-of-the-same-library).
 For an `artifact` in `[test-deps]`, the export stops with `SR3014` before it writes any files.
 Track the generated `subrosa-build.rs` beside the consumer's `Cargo.toml`.
 This script builds the program and sets the path that the crate reads.

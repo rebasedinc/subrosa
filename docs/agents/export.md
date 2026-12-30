@@ -32,7 +32,10 @@ The entry can override the domain target. The target profile takes priority over
 For a different target, the script clears the caller's `CARGO_ENCODED_RUSTFLAGS`.
 Keep the flags for that target in the workspace Cargo configuration.
 A dependency with `lib = true` keeps its library.
-Stable and beta exports accept programs only as required dependencies in `[deps]` without conditions.
+Stable and beta exports accept only required programs in `[deps]`.
+Omit `when` for another workspace member.
+For a second build of the same package, name the target and disable default features.
+Use `when` with one negated platform condition to exclude that target.
 They reject an `artifact` in `[test-deps]` or `[build-deps]`.
 A separate compiler or an existing build script can also prevent this export.
 On `SR3014`, the export writes nothing. Keep the original script until you verify the Cargo build in a clean checkout.

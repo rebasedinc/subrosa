@@ -1629,7 +1629,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.requested();
             let mut finished = std::mem::take(&mut self.finished);
             for work in finished.drain(..) {
-                self.finished(work);
+                self.finished(work).await;
             }
             self.finished = finished;
             self.resumed();
@@ -1997,7 +1997,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     }
 
     /// Takes a piece of work beside the lane that ended.
-    fn finished(&mut self, work: Finished) {
+    async fn finished(&mut self, work: Finished) {
         match work {
             Finished::Claimed(index, _) | Finished::Offered(index, ..) if self.schedule.aborted(index) => {}
             Finished::Claimed(index, Err(error)) => self.fail(index, [store_error(&error)]),
@@ -2028,7 +2028,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.discard(index);
             }
             Finished::Ready(index, miss, token, Ok(())) => self.ready(index, miss, token),
-            Finished::Ran(index, miss, ran) => self.ran(index, miss, ran),
+            Finished::Ran(index, miss, ran) => self.ran(index, miss, ran).await,
             Finished::Documented(index, miss, ran, messages) => {
                 // A step that a failure skipped gives nothing.
                 if self.schedule.aborted(index) {
@@ -2068,7 +2068,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 }
                 // A failed early read leaves the consumers waiting for the complete result.
                 if let Some(Some((miss, ran))) = self.preparing_metadata.remove(&index) {
-                    self.ran(index, miss, ran);
+                    self.ran(index, miss, ran).await;
                 }
             }
             Finished::Removed => {}
@@ -2209,7 +2209,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         self.schedule.reset(affected.into_iter());
     }
 
-    fn ran(&mut self, index: usize, miss: Miss, ran: Ran) {
+    async fn ran(&mut self, index: usize, miss: Miss, ran: Ran) {
         if let Some(pending) = self.preparing_metadata.get_mut(&index) {
             *pending = Some((miss, ran));
             return;

@@ -300,6 +300,14 @@ impl Code {
             let line = types.as_slice().iter().position(|byte| *byte == b'\n')?;
             if line != 0 {
                 let macros = str::from_utf8(&types.as_slice()[..line]).ok()?;
+                // A missing separator can expose a newline in the binary record.
+                if !macros.split(' ').all(|name| {
+                    let mut chars = name.strip_prefix("r#").unwrap_or(name).chars();
+                    chars.next().is_some_and(rsc_syntax::is_identifier_start)
+                        && chars.all(rsc_syntax::is_identifier_continue)
+                }) {
+                    return None;
+                }
                 marked.insert(name.to_owned(), macros.to_owned());
             }
             types.nth(line)?;
@@ -562,5 +570,38 @@ async fn make(runtime: &rt::Context, jobs: Vec<Job>) {
         if let Some(Err(panic)) = ended.next().await {
             resume_unwind(panic);
         }
+    }
+}
+
+/// A missing macro separator must not turn binary types into names for the format lint.
+#[test]
+fn library_note_identity() {
+    let dir = crate::scratch::Scratch::new("library-note").unwrap();
+    let store = dir.join("store");
+    let notes = store.join(TYPE_NOTES);
+    let mut code = Code {
+        name: "dep".to_owned(),
+        dir: PathBuf::new(),
+        path: "lib.rs".into(),
+        edition: Edition::E2021,
+        externs: Vec::new(),
+        cfg: Vec::new(),
+        custom: false,
+        out: None,
+        features: false,
+        standard: None,
+    };
+    let ([line, types], _) = code.record(&store, |_| Some(Arc::new(b"pub struct Widget;".to_vec())));
+    assert_eq!(line, b"\n");
+    for (header, expected) in [
+        ("r#type 通知\n".as_bytes(), vec!["dep::r#type", "dep::通知"]),
+        (b"missing", vec![]),
+        (b"\xff\n", vec![]),
+    ] {
+        let payload = [header, &types].concat();
+        let name = B3::of(&payload);
+        note_types(&notes, &key(&name), &[header.to_vec(), types.clone()]);
+        code.externs = vec![("dep".to_owned(), Some(name))];
+        assert_eq!(code.linked(&store).1, expected);
     }
 }

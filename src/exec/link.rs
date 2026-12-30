@@ -200,8 +200,8 @@ pub fn linker_entry(program: &Path, args: &[OsString]) -> Option<ExitCode> {
 }
 
 /// Gives the compiler the same output spelling in each workspace: a link in `links`, the directory of the links of the
-/// root relative to it ([`crate::project::Root::links`]). Each link points to that workspace's slot.
-pub(super) fn relative_output(root: &Path, links: &Path, store: &Path, out: &Path) -> io::Result<PathBuf> {
+/// root relative to it ([`crate::project::Root::links`]). The flag says whether this call made the link.
+pub(super) fn relative_output(root: &Path, links: &Path, store: &Path, out: &Path) -> io::Result<(PathBuf, bool)> {
     let name = out
         .file_name()
         .ok_or_else(|| io::Error::other("the compiler output link has no name"))?;
@@ -217,7 +217,7 @@ pub(super) fn relative_output(root: &Path, links: &Path, store: &Path, out: &Pat
         }
     };
     match existing() {
-        Ok(()) => return Ok(relative),
+        Ok(()) => return Ok((relative, false)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -241,10 +241,9 @@ pub(super) fn relative_output(root: &Path, links: &Path, store: &Path, out: &Pat
     }
     crate::sys::fs::confined(root, root, &parent)?;
     match crate::sys::fs::relink(out, &absolute, true) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => existing()?,
-        linked => linked?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => existing().map(|()| (relative, false)),
+        linked => linked.map(|()| (relative, true)),
     }
-    Ok(relative)
 }
 
 /// The original clang invocation, with immutable paths for files in this compile's output directory.
@@ -527,12 +526,13 @@ fn the_compiler_output_link_needs_an_existing_target_directory() {
         io::ErrorKind::NotFound
     );
     fs::create_dir(root.join("target")).unwrap();
-    let link = relative_output(&root, links, store, &out).unwrap();
+    let (link, created) = relative_output(&root, links, store, &out).unwrap();
+    assert!(created);
     assert_eq!(
         crate::sys::fs::real(&root.join(&link)).unwrap(),
         crate::sys::fs::real(&out).unwrap()
     );
-    assert_eq!(relative_output(&root, links, store, &out).unwrap(), link);
+    assert_eq!(relative_output(&root, links, store, &out).unwrap(), (link, false));
 }
 
 #[cfg(all(test, target_os = "macos"))]

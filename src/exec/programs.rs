@@ -242,12 +242,13 @@ pub fn serve(args: &[OsString], #[cfg(windows)] observer: Option<[OsString; 4]>)
     if let Some(compile) = compile
         && let Some(key) = compile.key(&selected)
     {
-        if let Some(said) = compile.saved(&key) {
+        let save = !compile.new.ends_with(super::verify::AGAIN);
+        if save && let Some(said) = compile.saved(&key) {
             say(&said);
             return Some(ExitCode::SUCCESS);
         }
         // An error comes before the start of the compiler, so the compiler still starts one time.
-        if let Ok(code) = compile.run(selected, &key) {
+        if let Ok(code) = compile.run(selected, save.then_some(&key)) {
             return Some(code);
         }
         selected = command()?;
@@ -390,7 +391,14 @@ impl Compile<'_> {
             |names, name: &OsStr| native::name(&exchanged(&native::bytes(name), TOKENS, names)).map(Cow::into_owned);
         let held = (saved.observed.env.iter()).all(|(name, value)| self.variable(name) == *value)
             && saved.observed.paths.iter().all(|(name, look, value)| {
-                place_of(new, name).is_some_and(|path| self.state(&path, *look, i64::MAX) == Some(*value))
+                let Some(path) = place_of(new, name) else { return false };
+                // A stat of a missing file adds a metadata input that the compiler never requested.
+                #[cfg(unix)]
+                if *look == Look::Kind && value.is_none() {
+                    return crate::sys::fs::access(&self.top.join(path))
+                        .is_err_and(|error| crate::engine::inputs::nameless(&error));
+                }
+                self.state(&path, *look, i64::MAX) == Some(*value)
             });
         if !held {
             return None;
@@ -430,8 +438,8 @@ impl Compile<'_> {
         crate::sys::fs::note_fetched(self.new, key, &w.finish());
     }
 
-    /// Runs `command` under a trace of its own, and saves its result for `key`.
-    fn run(&self, mut command: Command, key: &str) -> io::Result<ExitCode> {
+    /// Runs `command` under a trace of its own, and saves its result when it has a `key`.
+    fn run(&self, mut command: Command, key: Option<&str>) -> io::Result<ExitCode> {
         let mut prefix = self.link.to_owned();
         #[cfg(windows)]
         prefix.push(self.token);
@@ -515,7 +523,8 @@ impl Compile<'_> {
         unsafe {
             crate::sys::tracer::Leave::find().leave(None);
         }
-        if status.success()
+        if let Some(key) = key
+            && status.success()
             && (!cfg!(windows) || trace.process == Some(child.id()))
             && time >= LEAST
             && let Some(saved) = self.result(&trace, started, said)

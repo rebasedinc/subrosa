@@ -100,6 +100,20 @@ impl<T> At<T> for io::Result<T> {
     }
 }
 
+/// Check presence without reading metadata. The tracer records the kind of lookup that the caller makes.
+#[cfg(unix)]
+pub(crate) fn access(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: the path ends with a NUL byte.
+    #[expect(unsafe_code, reason = "check existence with F_OK")]
+    if unsafe { libc::access(path.as_ptr(), libc::F_OK) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Opens a regular file once, with its metadata. A link or another file kind gives `None`.
 pub(crate) fn open_regular(path: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
     let mut options = fs::File::options();

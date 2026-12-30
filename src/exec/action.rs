@@ -1558,7 +1558,7 @@ impl Exec<'_> {
             let taken = token
                 .prepare(runtime, move || {
                     let out = plan.through.then_some(dir.as_str());
-                    let slot = operation.slot(
+                    let mut slot = operation.slot(
                         store,
                         (&place, plan.mode, plan.seed && plan.mode != super::verify::AGAIN),
                         (out, plan.split),
@@ -1568,7 +1568,14 @@ impl Exec<'_> {
                     )?;
                     let relative_out = match (relative, &slot.out) {
                         (Some((root, links)), Some(out)) => {
-                            super::link::relative_output(&root, &links, slot.store.root(), out).ok()
+                            super::link::relative_output(&root, &links, slot.store.root(), out)
+                                .ok()
+                                .map(|(path, created)| {
+                                    if created && plan.mode == super::verify::AGAIN {
+                                        slot.temporary_link = Some((root, path.clone()));
+                                    }
+                                    path
+                                })
                         }
                         _ => None,
                     };
@@ -3129,19 +3136,25 @@ impl Exec<'_> {
             if let Some((_, own)) = &made {
                 // An empty setting still identifies a script. Its linked tools cannot request session variables.
                 let mut programs = OsString::new();
-                if self.candidate.is_none() && !self.again.contains_key(&index) {
+                if self.candidate.is_none() {
                     let package = self.package_at(&names, unit, None, &out);
                     let dir = super::programs::notes(&self.store.path(""), &package, &env);
                     let kept = self
                         .before
                         .get(&self.identity(index))
                         .map_or_else(|| dir.join("latest"), |&result| super::programs::records(&dir, result));
-                    let new =
-                        super::programs::pending(&miss.operation.reports(), index, self.spent.contains_key(&index));
+                    // Verification needs the same compiler observations. It reads and saves no compiler record.
+                    let verify = self.again.contains_key(&index);
+                    let reports = miss.operation.reports();
+                    let new = if verify {
+                        reports.join(super::verify::AGAIN)
+                    } else {
+                        super::programs::pending(&reports, index, self.spent.contains_key(&index))
+                    };
                     let member = self.units.units[unit].member();
                     if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
                         programs = value;
-                        miss.programs = Some([new, dir]);
+                        miss.programs = (!verify).then_some([new, dir]);
                     }
                 }
                 settings.push(("SUBROSA_TRACE_PROGRAMS".into(), programs));

@@ -1,7 +1,9 @@
 //! The saved results of the compilers that a build script starts.
 
 use super::Scratch;
+use super::json::Json;
 use super::pinned;
+use super::records;
 use super::sources::{registry_line, registry_tree};
 use std::fs;
 use std::process::Command;
@@ -91,6 +93,8 @@ fn made(app: &std::path::Path, texts: [&str; 2]) -> (String, [String; 2]) {
 /// with other bytes than its compiler wrote. Oracle: the compiler of the fixture writes the ID of its process and what it
 /// read, so the ID of an object changes only when the compiler ran again.
 /// Two changes to an optional header catch reuse of the wrong compiler records on the first edit after undo.
+/// Verification must start both compilers. Only their objects and the list of objects can differ.
+/// This catches a second run that skips the recorder and reports different inputs for the same commands.
 #[test]
 fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
     let scratch = Scratch::new("programs");
@@ -121,6 +125,22 @@ fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
     let (_, [a3, b3]) = build(&[("b.c", "b2")], ["a2h1", "b2h1"]);
     assert_eq!(a3, a2);
     assert_ne!(b3, b2);
+    let verified = scratch.sr(&["build", "--verify-reuse", "--format", "json"]);
+    let stdout = String::from_utf8(verified.stdout).unwrap();
+    let run = records(&stdout, "verified")
+        .into_iter()
+        .map(Json::parse)
+        .find(|unit| *unit.get("run") == Json::Bool(true))
+        .unwrap();
+    assert_eq!(verified.status.code(), Some(1), "{stdout}");
+    let differences = run.get("differences").texts();
+    let [a, b, list] = differences[..] else {
+        panic!("{stdout}")
+    };
+    assert!(
+        a.contains("-a.o` differs") && b.contains("-b.o` differs") && list.contains("/objects` differs"),
+        "{stdout}"
+    );
     let (out, [a4, b4]) = build(&[("shared.h", "h2")], ["a2h2", "b2h2"]);
     assert!(a4 != a3 && b4 != b3, "{a4} {b4}");
     // The objects of the last run are the source of the next one.

@@ -1011,6 +1011,7 @@ fn a_case_whose_socket_reaches_past_its_tree_is_never_reused() {
 /// or of a compiler session that counts as a difference, a reused unit that the answer leaves out, a second run that
 /// replaces a saved result, and a missing record that reads as a match. Oracle: the units of the fixture, by hand. On
 /// Windows a PDB names the root of its worktree, so a linked file stays unverified in the second one.
+/// A second run must also preserve the output links. It used to leave a link to its private slot.
 #[test]
 fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
     let scratch = Scratch::new("verify-build");
@@ -1084,8 +1085,14 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
         [linked.as_slice(), &other].concat()
     };
     let reused = "profile=dev · 0 compiled, 5 reused\n".to_owned();
+    fs::create_dir_all(scratch.0.join("target")).unwrap();
     run("", &["build"]);
+    let [links]: [_; 1] = super::entries(&scratch.0.join("target/.subrosa/links"))
+        .try_into()
+        .unwrap();
+    let outputs = super::entries(&links);
     assert_eq!(verify("", &["build"]), (built("matched", "matched"), reused.clone()));
+    assert_eq!(super::entries(&links), outputs);
     // A build script runs once in each worktree, so its run in the second one is no reuse.
     let mut second = built(if cfg!(windows) { "unverified" } else { "matched" }, "matched");
     second.retain(|unit| !unit.starts_with("run of "));

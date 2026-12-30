@@ -50,6 +50,8 @@ pub(crate) struct Slot {
     published: AtomicBool,
     /// The link beside the slot that names the output directory of the compile, when the compile writes through it.
     pub(crate) out: Option<PathBuf>,
+    /// The root and relative link that verification created. Keep it until the compiler releases its slot.
+    pub(crate) temporary_link: Option<(PathBuf, PathBuf)>,
     /// The last output of this slot supplies blocks for the next compile on APFS.
     #[cfg(target_os = "macos")]
     pub(super) previous: Option<PathBuf>,
@@ -303,6 +305,7 @@ impl Operation {
                 published: AtomicBool::new(false),
                 lock,
                 out: None,
+                temporary_link: None,
                 #[cfg(target_os = "macos")]
                 previous: None,
                 libraries: None,
@@ -511,6 +514,19 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        if let (Some((root, link)), Some(out)) = (&self.temporary_link, &self.out)
+            && let Some(parent) = link.parent()
+            && crate::sys::fs::confined(root, root, parent).is_ok()
+        {
+            let path = root.join(link);
+            if fs::read_link(&path).is_ok_and(|target| crate::sys::fs::plain(target) == *out) {
+                // A failed removal leaves a private link. The next use checks its target again.
+                #[cfg(unix)]
+                drop(fs::remove_file(path));
+                #[cfg(windows)]
+                drop(fs::remove_dir(path));
+            }
+        }
         if let Some(paid) = self.paid
             && !*self.published.get_mut()
             && let Ok(charge) = self.store.snapshot_charge(&self.state, paid)

@@ -490,7 +490,7 @@ impl Probing {
             (&self.dir, None),
             &[],
             (None, None, None),
-            (self.started, Scope::Action((&[], &self.dir))),
+            (self.started, Scope::Action((&[], &self.dir, None))),
         );
         // A directory that stays is below the temporary directory, which its owner removes.
         drop(std::fs::remove_dir_all(&self.dir));
@@ -874,8 +874,8 @@ impl Trace {
 pub(super) enum Scope<'a> {
     /// A build script, with the prefix of the records of each other build script of the workspace, and the real directory
     /// of its package. An entry that such a script writes moves the times of its directory at each moment, so they show
-    /// no second writer of the project.
-    Action((&'a [PathBuf], &'a Path)),
+    /// no second writer of the project. A generator also names the output tree where its children build.
+    Action((&'a [PathBuf], &'a Path, Option<&'a Path>)),
     /// A compile, or a check of rustfmt. Its compiler states each input in dep-info, and the trace adds the bytes, the
     /// kinds, and the listings that the tools of the toolchain read. So a native metadata reply that the tools received
     /// keys only the kind of its path, as for a compile with no trace. A proc macro gets each field of a reply, so a
@@ -2047,7 +2047,7 @@ impl Seen {
         let image = interpreter.as_deref().and_then(native::name);
         let image = image.as_deref().map_or(&*program, Path::new);
         let locked = tracer.sdk
-            && matches!(scope, Scope::Action((_, package)) if tracer.skips(package, &[]))
+            && matches!(scope, Scope::Action((_, package, _)) if tracer.skips(package, &[]))
             && ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"]
                 .iter()
                 .any(|dir| image.starts_with(dir));
@@ -2454,7 +2454,7 @@ impl Seen {
                 // with clean Cargo there.
                 let made = |state| self.unsampled || self.made.contains(&(call, state));
                 let beside = std::cell::LazyCell::new(|| match &scope {
-                    Scope::Action((scripts, _)) => wrote(scripts, changed, &tracer.budget),
+                    Scope::Action((scripts, ..)) => wrote(scripts, changed, &tracer.budget),
                     _ => false,
                 });
                 let change = match reply.settle(&path, call, further, made, || *beside) {
@@ -2597,7 +2597,12 @@ impl Seen {
             // A build script can leave a source in the checkout or in its package, and no output directory holds it. So
             // what it left there is an input: a build takes the saved run only while the place holds the same.
             let at = Path::new(&name);
-            if matches!(scope, Scope::Action((_, package)) if !at.is_absolute() || at.starts_with(package)) {
+            // A generator publishes only its declared files from OUT_DIR. The files that a child build wrote
+            // under target are not checkout sources. Keep the writes for invalidation and all reads of other files.
+            if let Scope::Action((_, package, products)) = scope
+                && (!at.is_absolute() || at.starts_with(package))
+                && products.is_none_or(|out| !path.starts_with(out))
+            {
                 if path.is_file() {
                     paths.insert((name.clone(), Look::Content));
                 } else if !path.is_symlink() && !place.0.starts_with(&path) {

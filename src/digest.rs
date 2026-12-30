@@ -132,18 +132,29 @@ impl Leaves {
     ///
     /// # Errors
     ///
-    /// The first read error, or a leaf with no bytes: the input ends before its length.
+    /// A read fails or the input length differs from its declared length.
     pub fn hash(&self, input: &mut (impl Read + Seek)) -> io::Result<()> {
+        let mut position = None;
         loop {
             let start = self.next.fetch_add(1, Ordering::Relaxed).saturating_mul(LEAF);
             if start >= self.len {
                 return Ok(());
             }
-            input.seek(SeekFrom::Start(start))?;
+            if position != Some(start) {
+                input.seek(SeekFrom::Start(start))?;
+            }
             let mut leaf = self.tree.subtree(start).map_err(io::Error::other)?;
-            absorb(&mut input.by_ref().take(LEAF), |bytes| {
-                leaf.update(bytes).map_err(io::Error::other)
-            })?;
+            let size = (self.len - start).min(LEAF);
+            let probe = u64::from(start + size == self.len);
+            let mut part = input.by_ref().take(size + probe);
+            absorb(&mut part, |bytes| leaf.update(bytes).map_err(io::Error::other))?;
+            if part.limit() > probe {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if part.limit() < probe {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            position = Some(start + size);
             let hashed = leaf.finalize().map_err(io::Error::other)?;
             self.hashed.lock().push(hashed);
         }
@@ -157,13 +168,20 @@ impl Leaves {
     /// A leaf is missing or short: the input ended before its length.
     pub fn finish(&self) -> io::Result<B3> {
         let mut level = std::mem::take(&mut *self.hashed.lock());
-        level.sort_by_key(Blake3ChainingValue::input_offset);
+        if level.len() != self.count() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        level.sort_unstable_by_key(Blake3ChainingValue::input_offset);
+        let mut parents = Vec::new();
         while level.len() > 2 {
+            if parents.is_empty() {
+                parents.reserve_exact(level.len().div_ceil(2));
+            }
             let carried = if level.len() % 2 == 1 { level.pop() } else { None };
-            let mut parents = level[..level.len() / 2].to_vec();
+            parents.resize_with(level.len() / 2, || level[0].clone());
             self.tree.merge_level(&level, &mut parents).map_err(io::Error::other)?;
             parents.extend(carried);
-            level = parents;
+            std::mem::swap(&mut parents, &mut level);
         }
         match &level[..] {
             [left, right] => self.tree.merge_root(left, right).map(B3).map_err(io::Error::other),

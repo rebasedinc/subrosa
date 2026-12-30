@@ -74,6 +74,17 @@ fn leaves_hash_to_the_digest_of_the_whole_input() {
     }
 }
 
+/// A change in file length during a parallel read invalidates the digest, even inside the last leaf.
+#[test]
+fn a_changed_final_leaf_length_refuses_the_file() {
+    for (size, error) in [(1, io::ErrorKind::UnexpectedEof), (3, io::ErrorKind::InvalidData)] {
+        let leaves = Leaves::of(LEAF + 2).unwrap();
+        let mut input = io::Cursor::new(pattern(usize::try_from(LEAF).unwrap() + size));
+        assert_eq!(leaves.hash(&mut input).unwrap_err().kind(), error);
+        assert_eq!(leaves.finish().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+}
+
 /// Contract: a record is BLAKE3 derive-key under the context of its domain, in the canonical encoding (overview §5),
 /// streamed or from kept bytes. Catches a wrong context, plain or keyed mode, a big-endian integer, a `u32` length,
 /// and a lost length, count, or option tag. Oracle: bytes derived by hand from the encoding rules, and

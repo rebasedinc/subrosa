@@ -6,7 +6,7 @@ use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use rsc_lint::{
@@ -345,20 +345,31 @@ fn written(store: &Path, key: &B3) -> PathBuf {
 }
 
 /// The types of the standard library that the collector `key` wrote, else those of rsc. A file that rsc cannot read
-/// gives none. The last ones stay in memory, because each crate of a plan needs them.
+/// gives none. Each crate of a plan shares the load for its compiler.
 fn standard(key: Option<B3>, store: &Path) -> store::Store {
-    static LAST: rt::Mutex<Option<(B3, store::Store)>> = rt::Mutex::new(None);
+    type Load = Arc<OnceLock<store::Store>>;
+    static LOADS: rt::Mutex<Vec<(B3, Load)>> = rt::Mutex::new(Vec::new());
     let Some(key) = key else { return bundled() };
-    let mut last = LAST.lock();
-    if let Some((_, types)) = last.as_ref().filter(|(held, _)| *held == key) {
-        return types.clone();
-    }
-    let read = fs::read(written(store, &key)).ok();
-    let types = read
-        .and_then(|bytes| store::Store::read(&bytes).ok())
-        .unwrap_or_default();
-    *last = Some((key, types.clone()));
-    types
+    // Keep this record and any loads still in progress. An unrelated compiler never waits for file I/O.
+    let load = {
+        let mut loads = LOADS.lock();
+        loads.retain(|(held, load)| *held == key || load.get().is_none());
+        match loads.iter().find(|(held, _)| *held == key) {
+            Some((_, load)) => Arc::clone(load),
+            None => {
+                let load = Arc::new(OnceLock::new());
+                loads.push((key, Arc::clone(&load)));
+                load
+            }
+        }
+    };
+    load.get_or_init(|| {
+        fs::read(written(store, &key))
+            .ok()
+            .and_then(|bytes| store::Store::read(&bytes).ok())
+            .unwrap_or_default()
+    })
+    .clone()
 }
 
 /// The types of the standard library of the pin of rsc. An editor has those of the toolchain of its project, so no

@@ -12,11 +12,7 @@ use super::{
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
-    format::{
-        lock::Lock,
-        semver::{Bucket, Version},
-        toml,
-    },
+    format::{lock::Lock, semver::Version, toml},
     model::{
         Interner, Names,
         hash::{FastMap, FastSet},
@@ -208,7 +204,7 @@ pub(crate) fn profiles(names: &Names, settings: &Settings) -> io::Result<Vec<Res
 /// # Errors
 ///
 /// SR3014 for each item with no Cargo form: a package with two library crates, two domains that bind two versions of
-/// one compatibility line, and two entries of one dependency of a package that differ.
+/// one compatibility line from the same source, and two entries of one dependency of a package that differ.
 pub(crate) fn export(
     view: &View,
     inputs: &Inputs<'_>,
@@ -626,7 +622,7 @@ impl<'v> Form<'v> {
 }
 
 /// SR3014 for each member with two library crates, and for two domains that bind two versions of one compatibility line
-/// of a package.
+/// of a package from the same source.
 fn no_form(view: &View) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     for package in view.packages.iter().filter(|package| package.member) {
@@ -646,30 +642,13 @@ fn no_form(view: &View) -> Vec<Diagnostic> {
             errors.push(no_cargo_form(message).help("make each other library crate a member package"));
         }
     }
-    let mut bound: Vec<(&str, Bucket, &str, &str)> = (view.records.iter())
-        .filter_map(|record| {
-            let version = Version::parse(&record.version).ok()?;
-            let line = version.compat_bucket();
-            Some((
-                record.name.as_str(),
-                line,
-                record.version.as_str(),
-                record.domain.as_str(),
-            ))
-        })
+    // The lock identity includes the source. Cargo can bind a registry release beside a Git fork.
+    let mut bound: Vec<_> = (view.records.iter())
+        .map(|record| (&record.id, &record.version, &record.domain, &record.name))
         .collect();
     bound.sort_unstable();
-    bound.dedup();
-    /// The name and the compatibility line of a binding.
-    fn line<'b>(binding: &(&'b str, Bucket, &str, &str)) -> (&'b str, Bucket) {
-        (binding.0, binding.1)
-    }
-    for pair in bound.windows(2) {
-        let [a, b] = pair else {
-            continue;
-        };
-        let ((name, _, one, first), (_, _, two, second)) = (a, b);
-        if line(a) == line(b) && one != two && first != second {
+    for [(id, one, first, name), (other, two, second, _)] in bound.array_windows() {
+        if id == other && one != two && first != second {
             let message = format!(
                 "`{}`: the domains `{first}` and `{second}` bind `{name}` {one} and {two}, two versions of one \
                  compatibility line, and one resolve of Cargo holds one",

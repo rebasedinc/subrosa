@@ -464,7 +464,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
 /// Contract: a project with no Cargo form gives SR3014 and no file: a package
 /// with two library crates, two domains that bind two versions of one compatibility line, and two entries of one
 /// dependency of a package that differ. Catches an export that writes a manifest that Cargo refuses, or a lock that one
-/// resolve of Cargo cannot hold. Oracle: the three cases above, by hand.
+/// resolve of Cargo cannot hold. A Git fork between two registry versions must leave the registry conflict intact.
 #[test]
 fn a_project_with_no_cargo_form_gives_sr3014_and_no_file() {
     let settings = Settings::default();
@@ -518,6 +518,7 @@ fn a_project_with_no_cargo_form_gives_sr3014_and_no_file() {
         r#""deps":[]}"#,
         r#""deps":[]}
 {"type":"record","domain":"default","id":"q 1","name":"q","version":"1.2.0","source":{"registry":"crates-io"},"checksum":null,"deps":[]}
+{"type":"record","domain":"guest","id":"q 1 (git https://example.org/q tag guest)","name":"q","version":"1.2.5","source":{"git":"https://example.org/q","tag":"guest"},"revision":"sha1:1111111111111111111111111111111111111111","deps":[]}
 {"type":"record","domain":"tools","id":"q 1","name":"q","version":"1.3.0","source":{"registry":"crates-io"},"checksum":null,"deps":[]}"#,
     );
     assert_eq!(

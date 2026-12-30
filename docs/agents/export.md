@@ -15,6 +15,8 @@ Regenerate Cargo files from the native project. Use `--check` first to detect dr
 
 Each `Cargo.toml` has the `include` and `exclude` that make `cargo package` take the files of [sr package](package.md).
 An `exclude` pattern with `!` beside `include` has no Cargo form (`SR3014`).
+If two domains lock different versions of one compatibility line from the same source, expect `SR3014`.
+Check the source in both locks. A Git fork and a registry release have separate identities.
 
 For `files` on a library dependency, `SR3012` names each input. Cargo does not set `RUST_DEP_FILE_NAME`.
 Keep a build script that works in a fresh Cargo checkout. The export leaves the script unchanged.

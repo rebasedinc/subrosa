@@ -189,6 +189,7 @@ const PLUGIN: &str = env!("CARGO_CDYLIB_FILE_PLUGIN");
 ```
 
 `sr test` builds the plugin first, so a test never loads an old file. No feature of `[test-deps]` reaches the plugin.
+The [stable Cargo export](check-cargo-export.md#if-a-crate-embeds-a-program) rejects this test dependency with `SR3014`.
 
 Give the target one profile in the root `subrosa.toml`. Each command then makes the same file for it:
 

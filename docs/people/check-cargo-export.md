@@ -20,7 +20,9 @@ A matching export confirms only the file contents.
 
 ## If a crate embeds a program
 
-On stable Cargo, track the generated `subrosa-build.rs` beside the consumer's `Cargo.toml`.
+For export to stable Cargo, list the program as a required dependency in `[deps]` without conditions.
+For an `artifact` in `[test-deps]`, the export stops with `SR3014` before it writes any files.
+Track the generated `subrosa-build.rs` beside the consumer's `Cargo.toml`.
 This script builds the program and sets the path that the crate reads.
 It uses a separate target directory under Cargo's `OUT_DIR`.
 

@@ -52,7 +52,8 @@ let output = Command::new(server).arg("ping").output().unwrap();
    guest = { artifact = "bin:guest" }
    ```
 
-3. Match the target, profile and features of the original build. For a release build, use the root `subrosa.toml`.
+3. Match the target, features and profile settings of the nested build. Check `lto` and `panic` in its manifest.
+   For a release build, use the root `subrosa.toml`.
 
    ```toml
    [domains.guest]
@@ -63,7 +64,7 @@ let output = Command::new(server).arg("ping").output().unwrap();
    For a library that builds itself, follow the `SR5011` recipe for the second target.
    Check each crate of that target before you set its profile. Keep the host defaults out of the module.
 4. Read the file with `include_bytes!(env!("CARGO_BIN_FILE_GUEST"))`.
-   For a library, use the variable from the recipe. Check the module's imports, exports and memory settings.
+   For a library, use the variable from the recipe. Compare the module's bytes, imports, exports and memory settings.
    Run `sr lock`, `sr ci --locked` and `sr export --locked`. Keep the original build if export gives SR3014.
 5. For stable Cargo, include the generated `subrosa-build.rs` beside the consumer manifest.
    Keep the target flags in the workspace Cargo configuration.

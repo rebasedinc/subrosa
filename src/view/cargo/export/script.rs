@@ -127,7 +127,7 @@ fn script<'v>(
         let profile = settings
             .and_then(|entry| entry.profile.as_deref())
             .or_else(|| domain.and_then(|domain| domain.profile.as_deref()));
-        let mut args = vec!["build", "--locked", "--package", package.name.as_str()];
+        let mut args = vec!["--locked", "--package", package.name.as_str()];
         if !dep.default_features {
             args.push("--no-default-features");
         }
@@ -213,12 +213,13 @@ fn write_build(
     (target, profile): (&str, &str),
 ) {
     let file = super::super::target_name(kind, krate);
-    let mut command = args.to_owned();
-    if kind == CrateKind::Bin {
-        command.extend(["--bin", krate]);
+    let mut command = if kind == CrateKind::Bin {
+        vec!["build", "--bin", krate]
     } else {
-        command.push("--lib");
-    }
+        // Building a Rust library beside the artifact can disable link-time optimization.
+        vec!["rustc", "--lib", "--crate-type", kind.as_str()]
+    };
+    command.extend_from_slice(args);
     writeln!(
         text,
         "    let path = build(&{command:?}, {target}, {profile}, {:?}, {file:?})?;",

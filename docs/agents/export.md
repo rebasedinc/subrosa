@@ -24,10 +24,11 @@ The locked toolchain selects the form of an `artifact` dependency.
 | Toolchain | Cargo files |
 | --- | --- |
 | Nightly | Cargo reads `artifact`, `target` and `lib`. Set `bindeps = true` under `[unstable]` in each Cargo project's `.cargo/config.toml` (`SR3004`). |
-| Stable or beta | The consumer manifest names `subrosa-build.rs`. The script runs `$CARGO build --locked` for the program and sets its file variables (`SR3004`). |
+| Stable or beta | The consumer manifest names `subrosa-build.rs`. The script builds the program and sets its file variables (`SR3004`). |
 
 Track the generated script with the manifest. Subrosa continues to use the native entry.
-The script builds binaries, `cdylib` and `staticlib` files of workspace members.
+The script runs `$CARGO build --locked` for a workspace binary.
+For a workspace library, it runs `$CARGO rustc --locked --lib --crate-type <kind>` for the requested `cdylib` or `staticlib`.
 The entry can override the domain target. The target profile takes priority over the domain profile.
 For a different target, the script clears the caller's `CARGO_ENCODED_RUSTFLAGS`.
 Keep the flags for that target in the workspace Cargo configuration.

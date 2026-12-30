@@ -1488,19 +1488,24 @@ impl Engine {
             }
             self.files.remove(path);
         }
-        if self.written.get(path) == Some(&true) {
-            return Ok(());
-        }
-        // The path and its directory, each with its slot of the map.
-        let bytes = 2 * (path.as_os_str().len() + 2 * size_of::<PathBuf>());
-        (self.metadata.as_mut())
-            .map_or(Ok(()), |metadata| metadata.grow(bytes))
-            .map_err(resource)?;
+        // Charge each name once. A directory can become a direct write after a child named it.
+        let mut mark = |name: &Path, direct| -> Result<(), Failure> {
+            if let Some(written) = self.written.get_mut(name) {
+                *written |= direct;
+            } else {
+                if let Some(metadata) = &mut self.metadata {
+                    metadata
+                        .grow(name.as_os_str().len() + 2 * size_of::<PathBuf>())
+                        .map_err(resource)?;
+                }
+                self.written.insert(name.to_path_buf(), direct);
+            }
+            Ok(())
+        };
         if let Some(dir) = path.parent() {
-            self.written.entry(dir.to_path_buf()).or_insert(false);
+            mark(dir, false)?;
         }
-        self.written.insert(path.to_path_buf(), true);
-        Ok(())
+        mark(path, true)
     }
 
     /// Takes each of `dirs` as a directory of outputs, as the store is: no path below one is a source. Another build of

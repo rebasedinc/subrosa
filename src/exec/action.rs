@@ -44,7 +44,7 @@ use crate::{
     project::{CrateKind, Root},
     store::{self, Look, Observed, Operation, PathSet, Purity, Recorded, Sealed, Slot, Store},
     sys::{
-        fs::{At, EntryKind, slashed},
+        fs::{self, At, EntryKind, slashed},
         process::{self, ProcessResult, ProcessSpec},
         rt::{self, Budget, Listing, Token, Tokens},
     },
@@ -3944,22 +3944,36 @@ impl Exec<'_> {
         // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.
         // So the real path of the entry, or of its directory when the entry is gone, names the file that it wrote.
         // The plan names a file of a linked member through the link.
-        for name in &trace.written {
-            let path = trace::path(&self.root, name);
-            let real = match cx.runtime().real_path(path.clone()).await {
-                Ok(real) => real,
-                Err(_) => match (path.parent(), path.file_name()) {
-                    (Some(dir), Some(file)) => (cx.runtime().real_path(dir.to_path_buf()).await)
-                        .map_or_else(|_| path.clone(), |dir| dir.join(file)),
-                    _ => path.clone(),
-                },
-            };
-            let member = (real.strip_prefix(&home)).map_or_else(|_| path.clone(), |rest| package.join(rest));
-            cx.wrote(&real)?;
-            cx.wrote(&member)?;
-            cx.wrote(&self.project.dir.join(name))?;
-            if run && let (_, Ok(stat)) = cx.runtime().metadata(real.clone()).await {
-                miss.left.insert([path, real, member], &stat);
+        let mut paths = trace
+            .written
+            .iter()
+            .map(|name| trace::path(&self.root, name))
+            .enumerate();
+        while paths.len() != 0 {
+            let batch = cx
+                .runtime()
+                .start_batch("written paths", rt::BATCH, &mut paths, move |(at, path)| {
+                    let real = fs::real_name(&path).unwrap_or_else(|| path.clone());
+                    // An entry without a stat has no identity that can vouch for a later read.
+                    let stat = if run { fs::metadata(&real).ok() } else { None };
+                    (at, path, real, stat)
+                })
+                .await;
+            for (at, path, real, stat) in batch.finish().await {
+                let member = real
+                    .strip_prefix(&home)
+                    .map_or_else(|_| path.clone(), |rest| package.join(rest));
+                let request = self.project.dir.join(&trace.written[at]);
+                cx.wrote(&real)?;
+                if member != real {
+                    cx.wrote(&member)?;
+                }
+                if request != real && request != member {
+                    cx.wrote(&request)?;
+                }
+                if let Some(stat) = stat {
+                    miss.left.insert([path, real, member], &stat);
+                }
             }
         }
         // An input that a process linked, at the path that the check of its run takes.

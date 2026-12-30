@@ -94,7 +94,6 @@ fn main() {
 fn build() -> Result<(), String> {
     println!("cargo::rerun-if-changed=tracer/src");
     let out = PathBuf::from(variable("OUT_DIR")?);
-    let library = out.join("tracer");
     let arch = variable("CARGO_CFG_TARGET_ARCH")?;
     let os = variable("CARGO_CFG_TARGET_OS")?;
     let abi = variable("CARGO_CFG_TARGET_ENV")?;
@@ -107,6 +106,7 @@ fn build() -> Result<(), String> {
     println!("cargo::rustc-env=SUBROSA_TRACER_HOST={target}");
     println!("cargo::rerun-if-env-changed={LINKS}");
     if target.is_empty() {
+        let library = out.join("tracer");
         return fs::write(&library, b"").map_err(|error| format!("cannot write `{}`: {error}", library.display()));
     }
     if let Some(option) = report(&target, "sr") {
@@ -114,34 +114,79 @@ fn build() -> Result<(), String> {
         let driver = if abi == "gnu" { "-Wl," } else { "" };
         println!("cargo::rustc-link-arg-bin=sr={driver}{option}");
     }
-    if os == "linux" {
-        tracer(&target, &arch, &out, &out.join("tracer-musl"), true)?;
-    }
     if os == "windows" {
         // Only the start of a restricted compiler calls this library. Its load takes 1 ms of each other command.
         for option in ["/DELAYLOAD:user32.dll", "delayimp.lib"] {
             println!("cargo::rustc-link-arg-bin=sr={option}");
         }
     }
-    tracer(&target, &arch, &out, &library, false)
+    let rustc = variable("RUSTC")?;
+    let linker = (os != "macos").then(|| lld(&rustc)).transpose()?;
+    let compile = |musl| tracer(&target, &arch, &out, &rustc, linker.as_deref(), musl);
+    if os == "linux" {
+        compile(true)?;
+    }
+    compile(false)
 }
 
-/// Compiles the tracer for one target with the pinned toolchain.
-fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> Result<(), String> {
-    let rustc = variable("RUSTC")?;
+/// Compiles one tracer with the selected host tools. The Mac uses its compiler driver.
+fn tracer(target: &str, arch: &str, out: &Path, rustc: &str, linker: Option<&Path>, musl: bool) -> Result<(), String> {
+    let name = if musl { "tracer-musl" } else { "tracer" };
+    let library = out.join(name);
     let source = Path::new(&variable("CARGO_MANIFEST_DIR")?).join("tracer/src");
     // The library names no directory of the checkout, so each checkout gives the same bytes.
     let mut remap = OsString::from("--remap-path-prefix=");
     remap.push(&source);
     remap.push("=tracer/src");
-    let mut compile = Command::new(&rustc);
+    let mut compile = Command::new(rustc);
     compile
         .args(FLAGS)
         .args(["--target", target])
         .arg(remap)
         .arg("-o")
-        .arg(library);
-    if target.ends_with("-apple-darwin") {
+        .arg(&library);
+    if let Some(lld) = linker {
+        let mut linker = OsString::from("linker=");
+        linker.push(lld);
+        compile.args(["-C", "strip=symbols", "-C"]).arg(linker);
+        if target.ends_with("-windows-msvc") {
+            // Each import is a `raw-dylib`, so the link takes no library of MSVC. It writes no PDB, which names the
+            // directory of the build, and the time in its header is a digest of the library.
+            compile.args(["-C", "linker-flavor=lld-link", "-C", "link-arg=/NODEFAULTLIB"]);
+            compile.args(["-C", "link-arg=/DEBUG:NONE", "-C", "link-arg=/Brepro"]);
+        } else {
+            let stubs = out.join(if musl { "musl" } else { "glibc" });
+            fs::create_dir_all(&stubs).map_err(|error| format!("cannot create `{}`: {error}", stubs.display()))?;
+            let aarch64 = arch == "aarch64";
+            if musl {
+                compile.args(["--cfg", "subrosa_musl"]);
+                let mut symbols: Vec<_> = LIBC
+                    .iter()
+                    .flat_map(|(_, names)| names.iter().copied())
+                    .filter(|&name| name != "__register_atfork")
+                    .collect();
+                symbols.push("pthread_atfork");
+                stub(lld, &stubs, ("libc.so", "libc"), &[("", &symbols)], aarch64)?;
+            } else {
+                // glibc calls this initializer before the executable's preinit array and other libraries.
+                compile.args(["-C", "link-arg=-zinitfirst"]);
+                stub(lld, &stubs, ("libc.so.6", "libc"), &LIBC, aarch64)?;
+            }
+            let mut search = OsString::from("native=");
+            search.push(&stubs);
+            // Each process of a run loads this library and finds it in its own memory map. So the library needs only the C
+            // library, and has two segments: its code, and its data.
+            compile
+                .args([
+                    "-C",
+                    "linker-flavor=ld.lld",
+                    "-C",
+                    "link-args=-zdefs -znorelro --no-rosegment",
+                    "-L",
+                ])
+                .arg(search);
+        }
+    } else {
         // Use the target linker or the compiler path that the build runner resolved for this target.
         // A nested rustc otherwise runs the system cc, which can require arm64e on an Arm64 host.
         let cc = format!("CC_{target}");
@@ -164,50 +209,7 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
             "-C",
             "link-arg=-Wl,-install_name,@rpath/libsr_tracer.dylib",
         ]);
-    } else {
-        let lld = lld(&rustc)?;
-        let mut linker = OsString::from("linker=");
-        linker.push(&lld);
-        compile.args(["-C", "strip=symbols", "-C"]).arg(linker);
-        if target.ends_with("-windows-msvc") {
-            // Each import is a `raw-dylib`, so the link takes no library of MSVC. It writes no PDB, which names the
-            // directory of the build, and the time in its header is a digest of the library.
-            compile.args(["-C", "linker-flavor=lld-link", "-C", "link-arg=/NODEFAULTLIB"]);
-            compile.args(["-C", "link-arg=/DEBUG:NONE", "-C", "link-arg=/Brepro"]);
-        } else {
-            let stubs = out.join(if musl { "musl" } else { "glibc" });
-            fs::create_dir_all(&stubs).map_err(|error| format!("cannot create `{}`: {error}", stubs.display()))?;
-            let aarch64 = arch == "aarch64";
-            if musl {
-                compile.args(["--cfg", "subrosa_musl"]);
-                let mut symbols: Vec<_> = LIBC
-                    .iter()
-                    .flat_map(|(_, names)| names.iter().copied())
-                    .filter(|&name| name != "__register_atfork")
-                    .collect();
-                symbols.push("pthread_atfork");
-                stub(&lld, &stubs, ("libc.so", "libc"), &[("", &symbols)], aarch64)?;
-            } else {
-                // glibc calls this initializer before the executable's preinit array and other libraries.
-                compile.args(["-C", "link-arg=-zinitfirst"]);
-                stub(&lld, &stubs, ("libc.so.6", "libc"), &LIBC, aarch64)?;
-            }
-            let mut search = OsString::from("native=");
-            search.push(&stubs);
-            // Each process of a run loads this library and finds it in its own memory map. So the library needs only the C
-            // library, and has two segments: its code, and its data.
-            compile
-                .args([
-                    "-C",
-                    "linker-flavor=ld.lld",
-                    "-C",
-                    "link-args=-zdefs -znorelro --no-rosegment",
-                    "-L",
-                ])
-                .arg(search);
-        }
     }
-    let name = if musl { "tracer-musl" } else { "tracer" };
     let report = report(target, name);
     if let Some(option) = &report {
         compile.args(["-C", &format!("link-arg={option}")]);
@@ -215,7 +217,7 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
     run(compile.arg(source.join("lib.rs")))?;
     if report.is_some() {
         let copy = Path::new(&variable(LINKS)?).join(name);
-        fs::copy(library, &copy).map_err(|error| format!("cannot write `{}`: {error}", copy.display()))?;
+        fs::copy(&library, &copy).map_err(|error| format!("cannot write `{}`: {error}", copy.display()))?;
     }
     Ok(())
 }

@@ -1329,8 +1329,23 @@ async fn copy_base(exec: &Exec<'_>, cx: &mut Cx<'_>) -> Result<(), Failed> {
 /// Whether an entry at the top of the doc directory is a shared entry: each entry but `.subrosa`, `src`, and the
 /// directory of a crate of `crates`, the crates of the tree of the group and the local crates. The base holds only
 /// shared entries.
-fn shared_entry(crates: Vec<String>) -> impl Fn(&std::ffi::OsStr) -> bool + Send + 'static {
-    move |name| name != ".subrosa" && name != "src" && !crates.iter().any(|krate| name == krate.as_str())
+fn shared_entry(mut crates: Vec<String>) -> impl Fn(&std::ffi::OsStr) -> bool + Send + 'static {
+    // A short list costs less to scan than to sort and search for every directory entry.
+    let indexed = crates.len() >= 64;
+    if indexed {
+        crates.sort_unstable();
+    }
+    move |name| {
+        name != ".subrosa"
+            && name != "src"
+            && if indexed {
+                crates
+                    .binary_search_by(|krate| std::ffi::OsStr::new(krate).cmp(name))
+                    .is_err()
+            } else {
+                !crates.iter().any(|krate| name == krate.as_str())
+            }
+    }
 }
 
 /// The seal of the group, once each shared step ended. After a hit of the key, it has nothing to record. After a miss,

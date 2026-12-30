@@ -55,19 +55,16 @@ impl Declaration {
         {
             return None;
         }
-        if source != self.spec.source {
-            let Source::Registry(registry) = &self.spec.source else {
-                return None;
-            };
-            if !outline.settings.patches.iter().any(|patch| {
+        if source != self.spec.source
+            && !outline.settings.patches.iter().any(|patch| {
                 patch.name == self.name
                     && patch.source == source
                     && patch.covers(&outline.domains[0].name)
-                    && patch.from.as_deref().is_none_or(|from| from == &**registry)
+                    && patch.applies_to(&self.spec.source)
                     && patch.accepts(self.spec.version.as_ref(), Some(version))
-            }) {
-                return None;
-            }
+            })
+        {
+            return None;
         }
         Some(version)
     }

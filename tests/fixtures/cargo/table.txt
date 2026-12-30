@@ -295,7 +295,7 @@ manifest package.resolver SR3004 package.resolver = "2"
 manifest package.rust-version - package.rust-version = "1.80" => rust-version = "1.80"
 manifest package.version - package.version = "2.0.0" => version = "2.0.0"
 manifest package.workspace SR3008 package.workspace = "."
-manifest patch.<source>.<name> SR3003 patch."https://example.com/r".b = { path = "b" }
+manifest patch.<source>.<name> SR3003 patch."https://example.com/r".b = { git = "https://example.com/fork" }
 manifest patch.crates-io.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b", from = "crates-io", domain = "default" }
 manifest profile.<name>.build-override - profile.release.build-override = { opt-level = 2 } => [profile.release.host]\nopt-level = 2
 manifest profile.<name>.codegen-backend - profile.dev.codegen-backend = "cranelift" => [profile.dev]\nrustflags = ["-Zcodegen-backend=cranelift"]

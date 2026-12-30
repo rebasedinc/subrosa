@@ -2644,6 +2644,92 @@ fn the_env_of_cargo_imports_into_the_root_env() {
     );
 }
 
+/// Neither a member's manifest nor a parent configuration can supply a project patch.
+#[test]
+fn import_preserves_git_patches_outside_the_workspace_root() {
+    let patch = "[patch.'https://example.org/editor']\nloader = { path = '../loader' }\n";
+    let app = "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2021'\n";
+    for (parent, member) in [(patch, app.to_owned()), ("", format!("{app}{patch}"))] {
+        let outer = crate::scratch::Scratch::new("git-patch-scope").unwrap();
+        let root = outer.join("project");
+        write_files(
+            &outer,
+            &[
+                (".cargo/config.toml", parent),
+                ("project/.cargo/config.toml", "[build]\njobs = 2\n"),
+                ("project/Cargo.toml", "[workspace]\nmembers = ['app']\nresolver = '2'\n"),
+                ("project/app/Cargo.toml", &member),
+                ("project/app/src/lib.rs", ""),
+            ],
+        );
+        let errors = import_at(&root).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "SR3003"), "{errors:?}");
+        assert!(!root.join("subrosa.toml").exists());
+        assert_eq!(fs::read_to_string(root.join("app/Cargo.toml")).unwrap(), member);
+        assert_eq!(fs::read_to_string(outer.join(".cargo/config.toml")).unwrap(), parent);
+    }
+}
+
+/// Git patches occupy both `loader` and `crates-io-loader`. The registry patch still binds the same member.
+#[test]
+fn git_patches_bind_a_member_without_rewriting_git_dependencies() {
+    let root = crate::scratch::Scratch::new("git-patch-member").unwrap();
+    let workspace = "[workspace]\nmembers = ['app', 'client', 'loader', 'tool']\nresolver = '2'\n\
+                     [workspace.dependencies]\nloader = { git = 'https://example.org/editor', branch = 'main' }\n\
+                     [patch.'https://github.com/Example/Editor.git/']\ncrates-io-loader = { package = 'loader', path = 'loader' }\n\
+                     [patch.crates-io]\nloader = { path = 'loader' }\n";
+    let config = "[patch.'https://example.org/editor']\nloader = { path = 'loader' }\n";
+    // Import only updates an existing Cargo.lock.
+    let lock = "version = 4\n[[package]]\nname = 'loader'\nversion = '1.0.0'\n";
+    write_files(
+        &root,
+        &[
+            ("Cargo.toml", workspace),
+            (".cargo/config.toml", config),
+            ("Cargo.lock", lock),
+        ],
+    );
+    for (member, deps) in [
+        (
+            "app",
+            "loader = { git = 'https://github.com/example/editor', tag = 'one' }",
+        ),
+        ("client", "loader.workspace = true"),
+        ("loader", ""),
+        ("tool", "loader = '1'"),
+    ] {
+        let manifest = format!("[package]\nname='{member}'\nversion='1.0.0'\nedition='2021'\n[dependencies]\n{deps}\n");
+        write_files(
+            &root.join(member),
+            &[("Cargo.toml", manifest.as_str()), ("src/lib.rs", "")],
+        );
+    }
+    let set = [("offline", "true"), ("dist", "")].map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let (imported, _) = proposals(&root, &Default::default(), &set).unwrap();
+    let locked = crate::format::lock::cargo::read(&fs::read(root.join("Cargo.lock")).unwrap()).unwrap();
+    assert_eq!(locked.len(), 4, "{:?}", imported.report);
+    assert!(locked.iter().any(|p| p.name == "loader" && p.source.is_none()));
+    assert_eq!(
+        locked.iter().find(|p| p.name == "tool").unwrap().dependencies,
+        ["loader"]
+    );
+    for (member, url, kind, reference) in [
+        ("app", "https://github.com/example/editor", "tag", "one"),
+        ("client", "https://example.org/editor", "branch", "main"),
+    ] {
+        assert_eq!(
+            locked.iter().find(|p| p.name == member).unwrap().dependencies,
+            ["loader"]
+        );
+        let bytes = fs::read(root.join(member).join("Cargo.toml")).unwrap();
+        let doc = crate::format::toml::parse(&bytes).unwrap();
+        let deps = doc.table(doc.root(), "dependencies").unwrap().unwrap();
+        let loader = doc.table(deps, "loader").unwrap().unwrap();
+        assert_eq!(doc.string(loader, "git").unwrap(), Some(url));
+        assert_eq!(doc.string(loader, kind).unwrap(), Some(reference));
+    }
+}
+
 /// Cargo configuration overrides the matching registry and key. A crates.io patch of the same package stays distinct.
 /// The unused Git replacement must stop publication without dropping the supported entries from the plan.
 #[test]

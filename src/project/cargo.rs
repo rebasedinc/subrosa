@@ -8,8 +8,8 @@ use std::{
 };
 
 use super::{
-    Artifacts, Cfg, Crate, CrateKind, Dep, DepClass, DepSpec, Edition, Feature, GitRef, Package, Requirement, Source,
-    Target,
+    Artifacts, Cfg, Crate, CrateKind, Dep, DepClass, DepSpec, Edition, Feature, GitRef, Package, PatchFrom,
+    Requirement, Source, Target,
     discover::{BUILD_SCRIPT, Conventions, display, layout, parse, text},
     manifest::{between, rooted, texts},
     read::{Reader, feature_name, json},
@@ -220,6 +220,15 @@ pub(super) struct CargoDep {
 }
 
 impl CargoDep {
+    fn patched_by(&self, source: &str) -> bool {
+        let selector = PatchFrom::named(source);
+        match (&self.git, &self.registry) {
+            (Some((url, _)), _) => selector.matches_git(url),
+            (None, Some(name)) => selector == PatchFrom::Registry(name),
+            (None, None) => selector.is_crates_io(),
+        }
+    }
+
     /// Keeps the written member requirement when the native Cargo export would change it.
     pub(super) fn member_version<'a>(&'a self, shared: Option<&'a Self>, version: &Version) -> Option<&'a str> {
         let written = shared.unwrap_or(self).version.as_deref().unwrap_or("*");
@@ -328,8 +337,9 @@ pub(super) struct CargoManifest {
     pub(super) workspace: Option<CargoWorkspace>,
     /// Path and git entries in `[patch.<key>]`, with each source and alias as written.
     pub(super) patches: Vec<CargoPatch>,
-    /// A nonempty patch scoped to a source URL. Native patches select registry packages by name.
-    pub(super) url_patch: Option<String>,
+    /// Save the first unsupported URL for import. The shared reader also loads dependency manifests,
+    /// where Cargo ignores `[patch]`.
+    pub(super) unsupported_url_patch: Option<String>,
     /// Registry index URLs of the root configuration, for source-qualified replacement selectors.
     pub(super) registries: Vec<(String, String)>,
     /// The path of each key outside the schema, such as `package.metadata` or `badges`.
@@ -347,6 +357,53 @@ pub(super) struct CargoPatch {
     pub(super) key: String,
     pub(super) replace: Option<Version>,
     pub(super) dep: CargoDep,
+}
+
+impl CargoPatch {
+    pub(super) fn manifest_key(&self) -> String {
+        format!("patch.{}.{}", self.source, self.key)
+    }
+
+    pub(super) fn registry(&self) -> Option<&str> {
+        match PatchFrom::named(&self.source) {
+            PatchFrom::Registry(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn needs_registry_config(&self) -> bool {
+        let source = PatchFrom::named(&self.source);
+        matches!(source, PatchFrom::Registry(_)) && !source.is_crates_io()
+    }
+
+    /// Cargo scopes aliases by source. Native `[patch]` has one key space for all sources and domains.
+    pub(super) fn reserve_native_key(&self, domain: Option<&str>, used: &mut FastSet<String>) -> String {
+        let key = if self.replace.is_some() {
+            &self.dep.name
+        } else {
+            &self.key
+        };
+        let alias = domain.map_or_else(|| key.clone(), |domain| format!("{domain}-{key}"));
+        if used.insert(alias.clone()) {
+            return alias;
+        }
+        let registry = self.registry();
+        if let Some(name) = registry {
+            let candidate = format!("{name}-{alias}");
+            if used.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
+        let prefix = registry.unwrap_or("git");
+        let mut n = 1;
+        loop {
+            let candidate = format!("{prefix}-{n}-{alias}");
+            if used.insert(candidate.clone()) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
 }
 
 /// A Cargo package selector, with its optional version and source as written.
@@ -532,32 +589,117 @@ pub(crate) fn package_paths(document: &toml::Document<'_>, config: bool, mut vis
     }
 }
 
-/// The first source URL whose replacements an export would lose.
-pub(super) fn url_patch<'d>(document: &'d toml::Document<'_>) -> Option<&'d str> {
-    let patches = document.table(document.root(), "patch").ok()??;
-    document.entries(patches).find_map(|(source, node)| {
-        (source.name.contains(':')
-            && matches!(&node.value, Value::Table(entries) if document.entries(entries).next().is_some()))
-        .then_some(source.name.as_ref())
-    })
+/// Cargo allows different aliases for the same package. Compare what each entry selects, ignoring its alias.
+#[derive(PartialEq, Eq)]
+struct PathPatch<'a> {
+    package: &'a str,
+    path: String,
+    version: Option<VersionReq>,
 }
 
-/// Reports a patch that the native manifest cannot carry through a return to Cargo.
-pub(super) fn patch_error(file: &str, source: &str) -> Failure {
-    let message = format!("`{file}` contains a source patch for `{source}` that the native manifest cannot represent");
-    vec![
-        Diagnostic::error("SR3003", message)
-            .help("keep the Cargo files, or point each affected dependency at its replacement before migration"),
-    ]
+impl<'a> PathPatch<'a> {
+    fn parse(document: &'a toml::Document<'_>, key: &'a str, entry: &'a Node<'_>) -> Option<Self> {
+        let Value::Table(fields) = &entry.value else {
+            return None;
+        };
+        if document
+            .entries(fields)
+            .any(|(key, _)| !matches!(&*key.name, "path" | "package" | "version"))
+        {
+            return None;
+        }
+        let package = document.string(fields, "package").ok()?.unwrap_or(key);
+        let path = document.string(fields, "path").ok()??;
+        let version = document
+            .string(fields, "version")
+            .ok()?
+            .map(VersionReq::parse)
+            .transpose()
+            .ok()?;
+        Some(Self {
+            package,
+            path: rooted(Path::new(""), path),
+            version,
+        })
+    }
 }
 
-/// Protects URL-scoped patches in an existing Cargo manifest before export replaces its bytes.
-pub(crate) fn guard_export(file: &str, bytes: &[u8]) -> Result<(), Failure> {
-    // Export can repair a malformed manifest. Only a valid Cargo table can select a replacement source.
-    if let Ok(document) = toml::parse(bytes)
-        && let Some(source) = url_patch(&document)
-    {
-        return Err(patch_error(file, source));
+/// Empty `[patch."<url>"]` tables select no replacement and can be omitted on export.
+pub(super) fn url_patches<'d, 'a>(document: &'d toml::Document<'a>) -> impl Iterator<Item = (&'d str, &'d Table<'a>)> {
+    let patches = document.table(document.root(), "patch").ok().flatten();
+    patches
+        .into_iter()
+        .flat_map(|patches| document.entries(patches))
+        .filter_map(|(source, node)| {
+            let Value::Table(entries) = &node.value else {
+                return None;
+            };
+            let PatchFrom::Git(url) = PatchFrom::named(&source.name) else {
+                return None;
+            };
+            document.entries(entries).next().map(|_| (url, entries))
+        })
+}
+
+fn path_patches<'d, 'a>(
+    document: &'d toml::Document<'a>,
+    url: &str,
+    entries: &'d Table<'a>,
+) -> Option<Vec<PathPatch<'d>>> {
+    crate::vcs::Origin::parse(url, crate::vcs::Author::User).ok()?;
+    document
+        .entries(entries)
+        .map(|(key, entry)| PathPatch::parse(document, &key.name, entry))
+        .collect()
+}
+
+impl CargoManifest {
+    pub(super) fn check_patches(&self, file: &str) -> Result<(), Failure> {
+        if let Some(url) = &self.unsupported_url_patch {
+            return Err(unsupported_patch(file, url));
+        }
+        Ok(())
+    }
+}
+
+fn unsupported_patch(file: &str, url: &str) -> Failure {
+    let message = format!("subrosa cannot represent `[patch.\"{url}\"]` in `{file}`");
+    vec![Diagnostic::error("SR3003", message)
+        .help("use a supported git URL and a local `path` for each replacement. Only `package` and `version` may accompany `path`")]
+}
+
+pub(crate) fn guard_export(file: &str, existing: &[u8], rendered: &str) -> Result<(), Failure> {
+    // Export can repair a malformed manifest.
+    let Ok(document) = toml::parse(existing) else {
+        return Ok(());
+    };
+    let mut patches = url_patches(&document).peekable();
+    if patches.peek().is_none() {
+        return Ok(());
+    }
+    let output = toml::parse(rendered.as_bytes()).ok();
+    for (url, entries) in patches {
+        let mut required = path_patches(&document, url, entries).ok_or_else(|| unsupported_patch(file, url))?;
+        let changed = || {
+            let message = format!("exporting `{file}` would remove or change a replacement in `[patch.\"{url}\"]`");
+            vec![Diagnostic::error("SR3003", message)
+                .help("in `subrosa.toml`, set `from` to this URL and `path` to the original directory. Keep the package and version requirement")]
+        };
+        let output = output.as_ref().ok_or_else(changed)?;
+        let (_, table) = url_patches(output)
+            .find(|(source, _)| *source == url)
+            .ok_or_else(changed)?;
+        // Each exported entry can account for only one original alias.
+        for (key, entry) in output.entries(table) {
+            if let Some(target) = PathPatch::parse(output, &key.name, entry)
+                && let Some(at) = required.iter().position(|patch| *patch == target)
+            {
+                required.swap_remove(at);
+            }
+        }
+        if !required.is_empty() {
+            return Err(changed());
+        }
     }
     Ok(())
 }
@@ -578,10 +720,7 @@ pub(super) fn read(relative: &Path, bytes: &[u8]) -> Result<CargoManifest, Failu
         text,
         errors: Vec::new(),
     };
-    let mut manifest = CargoManifest {
-        url_patch: url_patch(&document).map(str::to_owned),
-        ..CargoManifest::default()
-    };
+    let mut manifest = CargoManifest::default();
     let mut allowed = vec![
         "cargo-features",
         "package",
@@ -1159,8 +1298,12 @@ impl<'d, 'a> Read<'_, 'd, 'a> {
         }
     }
 
-    /// The path and git entries of `[patch.<key>]`. The import checks each source against the root registries.
+    /// The path and git entries of `[patch.<key>]`. The import checks registry names against the root configuration.
     fn patches(&mut self, node: &'d Node<'a>) {
+        let document = self.reader.document;
+        self.manifest.unsupported_url_patch = url_patches(document)
+            .find(|(url, entries)| path_patches(document, url, entries).is_none())
+            .map(|(url, _)| url.to_owned());
         let Some(table) = self.reader.table(node, "patch") else {
             return;
         };
@@ -1173,19 +1316,21 @@ impl<'d, 'a> Read<'_, 'd, 'a> {
                 let Some(mut patch) = self.patch_entry(&name.name, entry, &what) else {
                     continue;
                 };
-                let imported = key.name == "crates-io" && (patch.path.is_some() || patch.git.is_some());
-                if !imported {
+                if patch.path.is_none() && patch.git.is_none() {
+                    self.manifest.facts.push(what);
+                    continue;
+                }
+                patch.name = patch.package.take().unwrap_or(patch.name);
+                let patch = CargoPatch {
+                    source: key.name.to_string(),
+                    key: name.name.to_string(),
+                    replace: None,
+                    dep: patch,
+                };
+                if patch.needs_registry_config() {
                     self.manifest.facts.push(what);
                 }
-                if patch.path.is_some() || patch.git.is_some() {
-                    patch.name = patch.package.take().unwrap_or(patch.name);
-                    self.manifest.patches.push(CargoPatch {
-                        source: key.name.to_string(),
-                        key: name.name.to_string(),
-                        replace: None,
-                        dep: patch,
-                    });
-                }
+                self.manifest.patches.push(patch);
             }
         }
     }
@@ -1778,7 +1923,7 @@ fn deps(
         let shared = shared(dep, context.workspace);
         let source = shared.unwrap_or(dep);
         let package = source.package.as_deref().unwrap_or(&dep.name);
-        let member = member_of(dep, shared, relative, context);
+        let member = context.declared_member(dep, shared, relative);
         // A dependency of a package on itself is one on its library.
         let own = crates.iter().position(|krate| krate.kind.is_library());
         let target = match (member, own) {
@@ -1868,103 +2013,119 @@ pub(super) fn path_of(
     Some(rooted(if shared.is_some() { workspace } else { relative }, path))
 }
 
-/// The member that a dependency names: by its path, or by a path that the root `[patch]` gives its package and source.
-pub(super) fn member_of<'c>(
-    dep: &CargoDep,
-    shared: Option<&CargoDep>,
-    relative: &Path,
-    context: &Context<'c>,
-) -> Option<&'c Member> {
-    let source = shared.unwrap_or(dep);
-    let package = source.package.as_deref().unwrap_or(&dep.name);
-    let path = path_of(dep, shared, (relative, &context.workspace_dir));
-    let patch = context
-        .patches
-        .get(package)
-        .into_iter()
-        .flatten()
-        .find_map(|&(origin, patch)| {
-            let applies = match &patch.replace {
-                None => path.is_none() && patched(&patch.source, source),
-                Some(version) => {
-                    let selected = source
-                        .version
-                        .as_ref()
-                        .is_none_or(|text| VersionReq::parse(text).is_ok_and(|wanted| wanted.matches(version)));
-                    let original = match (&path, &source.git) {
-                        (Some(path), _) => Source::Path(path.clone()),
-                        (_, Some((url, reference))) => Source::Git {
-                            url: url.clone(),
-                            reference: reference.clone().unwrap_or_else(|| GitRef::Branch("HEAD".to_owned())),
-                        },
-                        _ => Source::Registry(
-                            source
-                                .registry_index
-                                .as_deref()
-                                .unwrap_or_else(|| source.registry.as_deref().unwrap_or(CRATES_IO))
-                                .into(),
-                        ),
-                    };
-                    selected
-                        && CargoId::parse(&patch.key).is_some_and(|id| {
-                            id.matches_source(
-                                &original,
-                                context.registries,
-                                context.root.unwrap_or_else(|| Path::new("")),
-                            )
-                        })
-                }
-            };
-            applies.then_some((origin, patch))
-        });
-    let path = patch
-        .and_then(|(origin, patch)| {
-            let dir = if origin == 0 {
-                Path::new("")
-            } else {
-                &context.workspace_dir
-            };
-            patch.dep.path.as_deref().map(|path| rooted(dir, path))
-        })
-        .or(path)?;
-    let path = match super::lexical(context.root?, &path) {
-        Ok(name) => name,
-        Err(dir) => match context.spelled.binary_search_by(|(at, _)| at.cmp(&dir)) {
-            Ok(at) => context.spelled[at].1.clone(),
-            // Each context with a root names each such directory of its manifests. A directory with no name stays outside.
-            Err(_) => crate::sys::fs::slashed(&dir),
-        },
-    };
-    let at = context.members.binary_search_by(|member| member.dir.cmp(&path)).ok()?;
-    let member = &context.members[at];
-    if !context.workspace_dir.as_os_str().is_empty() && !Path::new(&member.dir).starts_with(&context.workspace_dir) {
-        return None;
-    }
-    if let Some((_, patch)) = patch {
-        if patch.replace.is_some()
-            && !CargoId::parse(&patch.key).is_some_and(|id| id.selects(&member.name, &member.version))
-        {
-            return None;
-        }
-        let mut requirements = source.version.iter().chain(&patch.dep.version);
-        if !requirements.all(|text| VersionReq::parse(text).is_ok_and(|wanted| wanted.matches(&member.version))) {
-            return None;
-        }
-    }
-    Some(member)
+enum GitPatches {
+    KeepDeclaration,
+    Apply,
 }
 
-/// Whether `[patch.<key>]` applies to `dep`, as in Cargo. `crates-io` or the name of a registry patches a dependency
-/// from that registry, and a URL patches a git dependency from that URL. A URL compares without a trailing `/` and
-/// `.git`, as in Cargo. Cargo also ignores the case of a GitHub URL, and this compare does not.
-fn patched(key: &str, dep: &CargoDep) -> bool {
-    fn canonical(url: &str) -> &str {
-        let url = url.strip_suffix('/').unwrap_or(url);
-        url.strip_suffix(".git").unwrap_or(url)
+impl<'w> Context<'w> {
+    /// Keep the git URL and reference in the declaration so Cargo export can reproduce the dependency.
+    pub(super) fn declared_member(
+        &self,
+        dep: &CargoDep,
+        shared: Option<&CargoDep>,
+        relative: &Path,
+    ) -> Option<&'w Member> {
+        self.member(dep, shared, relative, GitPatches::KeepDeclaration)
     }
-    match &dep.git {
-        Some((url, _)) => canonical(url) == canonical(key),
-        None => key == dep.registry.as_deref().unwrap_or("crates-io"),
+
+    pub(super) fn resolved_member(
+        &self,
+        dep: &CargoDep,
+        shared: Option<&CargoDep>,
+        relative: &Path,
+    ) -> Option<&'w Member> {
+        self.member(dep, shared, relative, GitPatches::Apply)
+    }
+
+    fn member(
+        &self,
+        dep: &CargoDep,
+        shared: Option<&CargoDep>,
+        relative: &Path,
+        git: GitPatches,
+    ) -> Option<&'w Member> {
+        let source = shared.unwrap_or(dep);
+        let package = source.package.as_deref().unwrap_or(&dep.name);
+        let path = path_of(dep, shared, (relative, &self.workspace_dir));
+        let patch = self
+            .patches
+            .get(package)
+            .into_iter()
+            .flatten()
+            .find_map(|&(origin, patch)| {
+                let applies = match &patch.replace {
+                    None => {
+                        path.is_none()
+                            && (source.git.is_none() || matches!(git, GitPatches::Apply))
+                            && source.patched_by(&patch.source)
+                    }
+                    Some(version) => {
+                        let selected = source
+                            .version
+                            .as_ref()
+                            .is_none_or(|text| VersionReq::parse(text).is_ok_and(|wanted| wanted.matches(version)));
+                        let original = match (&path, &source.git) {
+                            (Some(path), _) => Source::Path(path.clone()),
+                            (_, Some((url, reference))) => Source::Git {
+                                url: url.clone(),
+                                reference: reference.clone().unwrap_or_else(|| GitRef::Branch("HEAD".to_owned())),
+                            },
+                            _ => Source::Registry(
+                                source
+                                    .registry_index
+                                    .as_deref()
+                                    .unwrap_or_else(|| source.registry.as_deref().unwrap_or(CRATES_IO))
+                                    .into(),
+                            ),
+                        };
+                        selected
+                            && CargoId::parse(&patch.key).is_some_and(|id| {
+                                id.matches_source(
+                                    &original,
+                                    self.registries,
+                                    self.root.unwrap_or_else(|| Path::new("")),
+                                )
+                            })
+                    }
+                };
+                applies.then_some((origin, patch))
+            });
+        let path = patch
+            .and_then(|(origin, patch)| {
+                let dir = if origin == 0 {
+                    Path::new("")
+                } else {
+                    &self.workspace_dir
+                };
+                patch.dep.path.as_deref().map(|path| rooted(dir, path))
+            })
+            .or(path)?;
+        let path = match super::lexical(self.root?, &path) {
+            Ok(name) => name,
+            Err(dir) => match self.spelled.binary_search_by(|(at, _)| at.cmp(&dir)) {
+                Ok(at) => self.spelled[at].1.clone(),
+                // Each context with a root names each such directory of its manifests. A directory with no name stays outside.
+                Err(_) => crate::sys::fs::slashed(&dir),
+            },
+        };
+        let at = self.members.binary_search_by(|member| member.dir.cmp(&path)).ok()?;
+        let member = &self.members[at];
+        if !self.workspace_dir.as_os_str().is_empty() && !Path::new(&member.dir).starts_with(&self.workspace_dir) {
+            return None;
+        }
+        if let Some((_, patch)) = patch {
+            if patch.replace.is_some()
+                && !CargoId::parse(&patch.key).is_some_and(|id| id.selects(&member.name, &member.version))
+            {
+                return None;
+            }
+            let mut requirements = source.version.iter().chain(&patch.dep.version);
+            if !requirements.all(|text| VersionReq::parse(text).is_ok_and(|wanted| wanted.matches(&member.version))) {
+                return None;
+            }
+        }
+        Some(member)
     }
 }
 

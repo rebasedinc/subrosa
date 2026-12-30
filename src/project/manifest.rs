@@ -8,8 +8,8 @@ use std::{io, path::Path};
 
 use super::{
     Allowance, Artifacts, Cfg, Cores, CrateKind, DepClass, DepSpec, Edition, EnvValue, Feature, FeaturePolicy, GitRef,
-    Lint, Patch, Process, Profile, ProfileSettings, Requirement, Scope, Selector, Settings, Source, TargetFlags,
-    TestGroup, TestSettings, Toolchain, discover,
+    Lint, Patch, PatchFrom, Process, Profile, ProfileSettings, Requirement, Scope, Selector, Settings, Source,
+    TargetFlags, TestGroup, TestSettings, Toolchain, discover,
     read::{self, Reader, feature_name, is_name, target_name},
     rustflags::{self, Home, Misplaced},
 };
@@ -523,7 +523,10 @@ const PATCH: &[ManifestKey] = &[
     PATH,
     key("package", "The package to replace. The default is the entry key."),
     key("domain", "The resolution domain to patch. The default is all domains."),
-    key("from", "The registry to patch. The default is all registries."),
+    key(
+        "from",
+        "The registry name or git URL to patch. A git URL requires a path replacement. The default is all registries.",
+    ),
 ];
 const VERSION_FROM: ManifestKey = key("version-from", "The locked library whose exact version the tool takes.");
 const TOOL_REQUIREMENT: &[ManifestKey] = &[
@@ -3475,6 +3478,28 @@ impl<'d, 'a> Cx<'d, 'a> {
         registries
     }
 
+    fn patch_from(&mut self, value: &'d Node<'a>, replacement: &Source) -> Option<String> {
+        let text = self.read.string(value, "from")?;
+        if matches!(PatchFrom::named(text), PatchFrom::Git(_)) {
+            if !matches!(replacement, Source::Path(_)) {
+                self.read.push(self.read.error(
+                    "SR1003",
+                    value.span,
+                    "a git source patch requires a path replacement".to_owned(),
+                    "expected a path",
+                ));
+                return None;
+            }
+            if let Err(error) = crate::vcs::Origin::parse(text, crate::vcs::Author::User) {
+                self.read.push(error);
+                return None;
+            }
+        } else if !self.read.name(text, value.span) {
+            return None;
+        }
+        Some(text.to_owned())
+    }
+
     fn patches(&mut self, node: &'d Node<'a>) -> Vec<Patch> {
         let mut patches = Vec::new();
         let Some(table) = self.read.table(node, "patch") else {
@@ -3491,16 +3516,20 @@ impl<'d, 'a> Cx<'d, 'a> {
                 continue;
             };
             if let Some(requirement) = self.requirement(&key.name, node, PATCH) {
-                let mut scope = |field| {
-                    let value = self.read.document.get(fields, field)?;
-                    let text = self.read.string(value, field)?;
-                    self.read.name(text, value.span).then(|| text.to_owned())
-                };
+                let domain = self.read.document.get(fields, "domain").and_then(|value| {
+                    let name = self.read.string(value, "domain")?;
+                    self.read.name(name, value.span).then(|| name.to_owned())
+                });
+                let from = self
+                    .read
+                    .document
+                    .get(fields, "from")
+                    .and_then(|value| self.patch_from(value, &requirement.source));
                 let name = self.names.text(requirement.name).to_owned();
                 patches.push(Patch {
                     alias: (name != key.name).then(|| key.name.to_string()),
-                    domain: scope("domain"),
-                    from: scope("from"),
+                    domain,
+                    from,
                     name,
                     version: requirement.version,
                     source: requirement.source,

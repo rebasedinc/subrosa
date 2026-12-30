@@ -87,12 +87,7 @@ impl Query for Request {
             roots: Vec::with_capacity(packages.len()),
             requirements: Vec::new(),
             removed: Vec::new(),
-            patches: settings
-                .patches
-                .iter()
-                .filter(|patch| patch.covers(&outline.domains[*domain].name))
-                .cloned()
-                .collect(),
+            patches: domain_patches(&settings.patches, &outline.domains[*domain].name)?,
             policy: Policy {
                 denied,
                 features,
@@ -260,24 +255,34 @@ impl Query for Request {
         for list in [&mut request.requirements, &mut request.removed] {
             order(list);
         }
-        request
-            .patches
-            .sort_by(|a, b| (&a.name, &a.from).cmp(&(&b.name, &b.from)));
-        for pair in request.patches.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            if a.name == b.name && (a.from.is_none() || a.from == b.from) {
-                let message = format!(
-                    "the patch entries {} and {} both replace {} in domain {}",
-                    a.key(),
-                    b.key(),
-                    a.name,
-                    outline.domains[*domain].name
-                );
-                return Err(vec![crate::diagnostic::Diagnostic::error("SR1003", message)]);
-            }
-        }
         Ok(request)
     }
+}
+
+/// Canonicalize only the domain's copy. Cargo export needs the URLs as written in the manifest.
+fn domain_patches(all: &[project::Patch], domain: &str) -> Result<Vec<project::Patch>, Failure> {
+    let mut patches: Vec<_> = all.iter().filter(|patch| patch.covers(domain)).cloned().collect();
+    for patch in &mut patches {
+        if let project::PatchFrom::Git(url) = patch.selector() {
+            let origin = crate::vcs::Origin::parse(url, crate::vcs::Author::User).map_err(|error| vec![error])?;
+            patch.from = Some(origin.canonical().to_owned());
+        }
+    }
+    patches.sort_by(|a, b| (&a.name, a.selector()).cmp(&(&b.name, b.selector())));
+    for pair in patches.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.name == b.name && a.selector().overlaps(b.selector()) {
+            let message = format!(
+                "the patch entries {} and {} both replace {} in domain {}",
+                a.key(),
+                b.key(),
+                a.name,
+                domain
+            );
+            return Err(vec![Diagnostic::error("SR1003", message)]);
+        }
+    }
+    Ok(patches)
 }
 
 /// Sorts `requirements` by the key that wrote each one, then by its member and its table.

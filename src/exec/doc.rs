@@ -421,10 +421,10 @@ pub(super) async fn wanted(
     }
     let starts: Vec<usize> = (0..steps.len())
         .filter(|&at| runs[at])
-        .flat_map(|at| exec.lowering.needs(exec.units, steps[at].unit.index()))
+        .flat_map(|at| exec.dependencies.get(steps[at].unit.index()))
         .map(|need| need.action as usize)
         .collect();
-    let mut wanted = exec.lowering.wanted(exec.units, starts);
+    let mut wanted = exec.dependencies.wanted(starts);
     wanted.extend(&runs);
     wanted.extend([!shared.is_empty(), !shared.is_empty(), true]);
     let count = steps.len();
@@ -506,7 +506,7 @@ pub(super) fn needs(exec: &Exec<'_>, node: Node) -> Vec<Need> {
         artifact: Artifact::Run,
     };
     let check = |at: usize| {
-        (exec.lowering.needs(exec.units, steps[at].unit.index()).into_iter()).map(|need| Need {
+        (exec.dependencies.get(steps[at].unit.index()).iter().copied()).map(|need| Need {
             artifact: match need.artifact {
                 Artifact::Metadata => Artifact::Library,
                 artifact => artifact,

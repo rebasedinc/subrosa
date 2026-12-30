@@ -20,23 +20,31 @@ impl<T> Csr<T> {
     /// Panics if an edge names a node at or beyond `node_count`, or if there
     /// are more than `u32::MAX` edges.
     pub fn from_edges(node_count: usize, edges: &[(Id<T>, Id<T>)]) -> Self {
-        assert!(
-            u32::try_from(edges.len()).is_ok(),
-            "a graph holds at most u32::MAX edges"
-        );
+        Self::collect(node_count, edges.iter().copied())
+    }
+
+    /// Count and place edges directly from the producer. Reversed unit inputs already arrive in target order.
+    pub(crate) fn collect(node_count: usize, edges: impl Iterator<Item = (Id<T>, Id<T>)> + Clone) -> Self {
         let mut counts = vec![0u32; node_count + 1];
-        for &(source, target) in edges {
+        let mut previous = 0;
+        let mut ordered = true;
+        for (source, target) in edges.clone() {
+            ordered &= previous <= target.raw();
+            previous = target.raw();
             assert!(
                 source.index() < node_count && target.index() < node_count,
                 "edge {source:?} -> {target:?} is outside a graph of {node_count} nodes"
             );
-            counts[source.index() + 1] += 1;
+            let count = &mut counts[source.index() + 1];
+            *count = count.checked_add(1).expect("a graph holds at most u32::MAX edges");
         }
         for index in 1..counts.len() {
-            counts[index] += counts[index - 1];
+            counts[index] = counts[index]
+                .checked_add(counts[index - 1])
+                .expect("a graph holds at most u32::MAX edges");
         }
-        let mut targets = vec![Id::from_raw(0); edges.len()];
-        for &(source, target) in edges {
+        let mut targets = vec![Id::from_raw(0); counts[node_count] as usize];
+        for (source, target) in edges {
             let slot = &mut counts[source.index()];
             targets[*slot as usize] = target;
             *slot += 1;
@@ -46,7 +54,9 @@ impl<T> Csr<T> {
         for count in &mut counts[..node_count] {
             let end = *count as usize;
             *count = write;
-            targets[start..end].sort_unstable();
+            if !ordered {
+                targets[start..end].sort_unstable();
+            }
             let mut previous = None;
             for read in start..end {
                 if previous != Some(targets[read]) {
@@ -83,17 +93,16 @@ impl<T> Csr<T> {
     }
 
     /// Every node ID in order.
-    pub fn nodes(&self) -> impl ExactSizeIterator<Item = Id<T>> + use<T> {
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = Id<T>> + Clone + use<T> {
         Id::range(self.node_count())
     }
 
     /// The same graph with every edge reversed.
     pub fn transpose(&self) -> Self {
-        let mut edges = Vec::with_capacity(self.targets.len());
-        for source in self.nodes() {
-            edges.extend(self.targets(source).iter().map(|&target| (target, source)));
-        }
-        Self::from_edges(self.node_count(), &edges)
+        let edges = self
+            .nodes()
+            .flat_map(|source| self.targets(source).iter().map(move |&target| (target, source)));
+        Self::collect(self.node_count(), edges)
     }
 
     /// Every node reachable from `roots` by following edges, roots included.

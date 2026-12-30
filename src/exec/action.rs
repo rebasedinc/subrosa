@@ -3,7 +3,7 @@
 //! engine lane takes another step.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, RefCell},
     collections::{BTreeMap, BTreeSet, hash_map::Entry},
     ffi::{OsStr, OsString},
     future::{Future, poll_fn},
@@ -67,6 +67,7 @@ pub(super) struct Exec<'p> {
     /// Rust dynamic libraries in this plan, in stable unit ID order.
     pub(super) dylibs: Vec<Id<Unit>>,
     pub(super) lowering: &'p Lowering,
+    pub(super) dependencies: crate::plan::Dependencies,
     pub(super) names: Arc<Names>,
     pub(super) store: Store,
     pub(super) result_index: Arc<store::ResultIndex>,
@@ -1278,14 +1279,12 @@ impl Exec<'_> {
     /// worker looks it up again, so no diagnostic goes out before the end, and the worker reports an error of the
     /// lookup.
     pub(super) async fn saved_scripts(&mut self, cx: &mut Cx<'_>) -> bool {
-        let (units, lowering) = (self.units, self.lowering);
-        let wanted = lowering.wanted(units, units.units.len()..lowering.len());
-        let needs: Vec<_> = (0..lowering.len()).map(|index| lowering.needs(units, index)).collect();
+        let wanted = self.dependencies.wanted(self.units.units.len()..self.lowering.len());
         // The schedule reports a cycle.
-        let order = crate::plan::dependency_order(&needs, |need| need.action as usize).unwrap_or_default();
+        let order = self.dependencies.order().unwrap_or_default();
         self.speculative.fill(1);
         for index in order.into_iter().filter(|&index| wanted[index]) {
-            let mut needs = needs[index].iter();
+            let mut needs = self.dependencies.get(index).iter();
             if needs.any(|need| self.done[need.action as usize].is_none()) {
                 return false;
             }
@@ -3026,7 +3025,7 @@ impl Exec<'_> {
         // The debug data of C code names no output directory, because each run gets another one. A compiler takes the last
         // prefix that matches, so these prefixes come after that of the store.
         if run && let Some((_, remap)) = env.iter_mut().find(|(name, _)| name == "CARGO_TRIM_PATHS_REMAP") {
-            let needs = self.lowering.needs(self.units, index).into_iter();
+            let needs = self.dependencies.get(index).iter();
             let runs = needs.filter(|need| need.artifact == Artifact::Run);
             let dirs = runs.filter_map(|need| self.dir(need.action as usize));
             for dir in dirs.chain([&*miss.dir]) {
@@ -3667,21 +3666,30 @@ impl Exec<'_> {
                 // `--since` names.
                 let order = |name: &OsString| rank.get(fixed.get(name).unwrap_or(name)).copied();
                 // The invocation holds the root of a linker argument as a symbol, so each worktree names its own file.
+                let links = LazyCell::new(|| {
+                    miss.lines
+                        .iter()
+                        .filter_map(|line| line.strip_prefix("-C link-arg="))
+                        .map(|arg| arg.replace('\\', "/"))
+                        .collect::<Vec<_>>()
+                });
                 let linked = |name: &OsString| {
+                    if links.is_empty() {
+                        return false;
+                    }
                     let file = format!("{{root}}/{}", name.display());
-                    (miss.lines.iter())
-                        .any(|line| line.starts_with("-C link-arg=") && line.replace('\\', "/").ends_with(&file))
+                    links.iter().any(|arg| arg.ends_with(&file))
                 };
                 // rustc reads the source of a library again to find a format string or an unused `mut` of its macro. Only
                 // the dep-info of the library names that source.
+                let libraries = LazyCell::new(|| self.units.libraries(self.lowering.unit(index).0));
                 let defines = |name: &OsString| {
                     let path = self.root.join(name);
                     let below = |library: Id<Unit>| {
                         let source = self.source(library.index());
                         source.parent().is_some_and(|dir| path.starts_with(dir))
                     };
-                    let unit = self.lowering.unit(index).0;
-                    path.extension() == Some(OsStr::new("rs")) && self.units.libraries(unit).iter().any(below)
+                    path.extension() == Some(OsStr::new("rs")) && libraries.iter().any(below)
                 };
                 // A search names a program, and no file.
                 undeclared = (names.iter()).any(|(name, look)| {

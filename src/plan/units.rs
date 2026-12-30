@@ -520,6 +520,11 @@ impl Input {
             Self::Link { unit, .. } | Self::File { unit, .. } | Self::Run(unit) | Self::Exe(unit) => unit,
         }
     }
+
+    fn remap(&mut self, at: &[Option<Id<Unit>>]) {
+        let (Self::Link { unit, .. } | Self::File { unit, .. } | Self::Run(unit) | Self::Exe(unit)) = self;
+        *unit = at[unit.index()].expect("a selected unit follows all its inputs");
+    }
 }
 
 /// Where the sources of a package are, which its directory is relative to.
@@ -735,23 +740,18 @@ impl Units {
         let mut at: Vec<Option<Id<Unit>>> = vec![None; self.units.len()];
         let mut units = Vec::new();
         for (index, unit) in self.units.iter().enumerate() {
-            let moved = |&input: &Input| {
-                let mut input = input;
-                let (Input::Link { unit, .. } | Input::File { unit, .. } | Input::Run(unit) | Input::Exe(unit)) =
-                    &mut input;
-                *unit = at[unit.index()]?;
-                Some(input)
-            };
             // A third-party unit that needs a first-party unit waits for the source of the later build.
-            let stored = matches!(unit.place, Place::Store { .. } | Place::Git { .. });
-            let Some(inputs) = stored
-                .then(|| unit.inputs.iter().map(moved).collect::<Option<Vec<_>>>())
-                .flatten()
-            else {
+            if !matches!(unit.place, Place::Store { .. } | Place::Git { .. })
+                || unit.inputs.iter().any(|input| at[input.unit().index()].is_none())
+            {
                 continue;
-            };
+            }
+            let mut unit = unit.clone();
+            for input in &mut unit.inputs {
+                input.remap(&at);
+            }
             at[index] = Some(id(units.len()));
-            units.push(Unit { inputs, ..unit.clone() });
+            units.push(unit);
         }
         Self {
             codegen: self.codegen.clone(),
@@ -900,10 +900,9 @@ impl Units {
     /// The dependents of each unit: its inputs, reversed.
     #[must_use]
     pub fn dependents(&self) -> Csr<Unit> {
-        let edges: Vec<(Id<Unit>, Id<Unit>)> = (self.units.iter().enumerate())
-            .flat_map(|(index, unit)| unit.inputs.iter().map(move |input| (input.unit(), id(index))))
-            .collect();
-        Csr::from_edges(self.units.len(), &edges)
+        let edges = (self.units.iter().enumerate())
+            .flat_map(|(index, unit)| unit.inputs.iter().map(move |input| (input.unit(), id(index))));
+        Csr::collect(self.units.len(), edges)
     }
 
     /// Each root and every unit it needs. The plan places each input before its consumer.
@@ -912,6 +911,11 @@ impl Units {
         for root in roots {
             needed.insert(root);
         }
+        self.include_inputs(&mut needed);
+        needed
+    }
+
+    fn include_inputs(&self, needed: &mut BitSet<Unit>) {
         for (at, unit) in self.units.iter().enumerate().rev() {
             if needed.contains(id(at)) {
                 for input in &unit.inputs {
@@ -919,7 +923,6 @@ impl Units {
                 }
             }
         }
-        needed
     }
 
     /// The units that the roots whose IDs `kept` holds need: each such root and its input closure, in plan order, with
@@ -927,38 +930,45 @@ impl Units {
     #[must_use]
     fn pruned(&self, kept: &[B3], fixtures: bool) -> Self {
         let kept: FastSet<B3> = kept.iter().copied().collect();
-        let roots: Vec<Id<Unit>> = (self.roots.iter().copied())
+        let mut needed = BitSet::new(self.units.len());
+        let roots: Vec<_> = self
+            .roots
+            .iter()
+            .copied()
             .filter(|root| {
                 let u = &self.units[root.index()];
-                kept.contains(&u.id) || fixtures && u.kind == CrateKind::Bin && !u.harness
+                let keep = kept.contains(&u.id) || fixtures && u.kind == CrateKind::Bin && !u.harness;
+                if keep {
+                    needed.insert(*root);
+                }
+                keep
             })
             .collect();
-        // The doctests of a kept library stay, with their inputs.
-        let doctests: Vec<_> = (self.doctests.iter()).filter(|(lib, _)| roots.contains(lib)).collect();
-        let linked = (doctests.iter()).flat_map(|(_, inputs)| inputs.iter().map(Input::unit));
-        let seeds = roots.iter().copied().chain(linked);
-        let needed = self.needed(seeds);
+        // Select doctests before adding their inputs. Only a retained root supplies its doctests.
+        let doctests: Vec<_> = self.doctests.iter().filter(|(lib, _)| needed.contains(*lib)).collect();
+        for (_, inputs) in &doctests {
+            for input in inputs {
+                needed.insert(input.unit());
+            }
+        }
+        self.include_inputs(&mut needed);
         let mut at = vec![None; self.units.len()];
         let mut units = Vec::with_capacity(needed.len());
-        for (index, unit) in self.units.iter().enumerate() {
-            if needed.contains(id(index)) {
-                at[index] = Some(id(units.len()));
-                units.push(unit.clone());
+        for index in &needed {
+            let mut unit = self.units[index.index()].clone();
+            for input in &mut unit.inputs {
+                input.remap(&at);
             }
+            at[index.index()] = Some(id(units.len()));
+            units.push(unit);
         }
-        let moved = |unit: Id<Unit>| at[unit.index()].expect("a needed unit needs only needed units");
-        let shift = |input: &mut Input| match input {
-            Input::Link { unit, .. } | Input::File { unit, .. } | Input::Run(unit) | Input::Exe(unit) => {
-                *unit = moved(*unit);
-            }
-        };
-        for unit in &mut units {
-            unit.inputs.iter_mut().for_each(shift);
-        }
+        let moved = |unit: Id<Unit>| at[unit.index()].expect("a selected root is needed");
         let doctests = (doctests.into_iter())
             .map(|(lib, inputs)| {
                 let mut inputs = inputs.clone();
-                inputs.iter_mut().for_each(shift);
+                for input in &mut inputs {
+                    input.remap(&at);
+                }
                 (moved(*lib), inputs)
             })
             .collect();
@@ -3901,26 +3911,27 @@ impl Walk {
         if !conflicts.is_empty() {
             return Err(conflicts);
         }
-        let mut order = super::dependency_order(&inputs, |&(_, input)| input).map_err(|cycle| {
-            // Only a build with several targets names them. There, an entry that holds for each target is the reason.
-            let mixed = triples.iter().any(|&triple| triple != triples[0]);
-            let units: Vec<String> = (cycle.iter())
-                .map(|&index| {
-                    let (node, krate, _) = slots[variants[index].0];
-                    let state = &self.nodes[node];
-                    let krate = &self.pkgs[state.package].package.crates[krate];
-                    let triple = triples[state.target.for_crate(krate.kind).facts];
-                    match mixed {
-                        true => format!("`{}` for `{}`", names.text(krate.name), names.text(triple)),
-                        false => format!("`{}`", names.text(krate.name)),
-                    }
-                })
-                .collect();
-            vec![Diagnostic::error(
-                "SR4002",
-                format!("the inputs of units form a cycle: {}", units.join(" → ")),
-            )]
-        })?;
+        let mut order =
+            super::dependency_order(inputs.len(), |at| &inputs[at], |&(_, input)| input).map_err(|cycle| {
+                // Only a build with several targets names them. There, an entry that holds for each target is the reason.
+                let mixed = triples.iter().any(|&triple| triple != triples[0]);
+                let units: Vec<String> = (cycle.iter())
+                    .map(|&index| {
+                        let (node, krate, _) = slots[variants[index].0];
+                        let state = &self.nodes[node];
+                        let krate = &self.pkgs[state.package].package.crates[krate];
+                        let triple = triples[state.target.for_crate(krate.kind).facts];
+                        match mixed {
+                            true => format!("`{}` for `{}`", names.text(krate.name), names.text(triple)),
+                            false => format!("`{}`", names.text(krate.name)),
+                        }
+                    })
+                    .collect();
+                vec![Diagnostic::error(
+                    "SR4002",
+                    format!("the inputs of units form a cycle: {}", units.join(" → ")),
+                )]
+            })?;
         // A crate of an independent workspace, such as a fuzz crate, links a member of another workspace by its path. The
         // member and such a library are one unit when all else is equal, and that unit has the lints and the manifest
         // of the member. trybuild names the files of a path package by a rule of their own, so a library that a

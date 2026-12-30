@@ -10,10 +10,10 @@ pub(crate) mod profile;
 pub(crate) mod shell;
 mod units;
 
-pub(crate) use actions::Lowered;
 #[cfg(feature = "toolchain")]
 pub(crate) use actions::clippy_config;
 pub use actions::{Artifact, Contract, Key, Need};
+pub(crate) use actions::{Dependencies, Lowered};
 pub(crate) use contexts::{Compiler, KINDS, declared, enabled, paged, unread_edition};
 pub use contexts::{
     Context, Features, Promise, borrowed, contexts, feature_requests, features, minimums, promises, targets,
@@ -27,12 +27,16 @@ pub(crate) use units::{Ahead, DomainFeatures, FeatureNames, KeptIds, Lto, Plan, 
 pub use units::{Cause, Docs, Input, Kept, Listed, Place, ReplacedTest, Request, Role, Unit, Units};
 
 /// Each node after its dependencies, or the nodes of a cycle in path order.
-pub(crate) fn dependency_order<E>(inputs: &[Vec<E>], target: impl Fn(&E) -> usize) -> Result<Vec<usize>, Vec<usize>> {
+pub(crate) fn dependency_order<'a, E: 'a>(
+    count: usize,
+    inputs: impl Fn(usize) -> &'a [E],
+    target: impl Fn(&E) -> usize,
+) -> Result<Vec<usize>, Vec<usize>> {
     // 0: not seen, 1: on the path, 2: placed.
-    let mut state = vec![0u8; inputs.len()];
-    let mut order = Vec::with_capacity(inputs.len());
+    let mut state = vec![0u8; count];
+    let mut order = Vec::with_capacity(count);
     let mut path = Vec::new();
-    for start in 0..inputs.len() {
+    for start in 0..count {
         if state[start] != 0 {
             continue;
         }
@@ -40,7 +44,7 @@ pub(crate) fn dependency_order<E>(inputs: &[Vec<E>], target: impl Fn(&E) -> usiz
         state[start] = 1;
         while let Some(top) = path.last_mut() {
             let slot = top.0;
-            if let Some(edge) = inputs[slot].get(top.1) {
+            if let Some(edge) = inputs(slot).get(top.1) {
                 let input = target(edge);
                 top.1 += 1;
                 match state[input] {

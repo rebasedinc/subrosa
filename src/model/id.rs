@@ -40,7 +40,7 @@ impl<T> Id<T> {
     /// # Panics
     ///
     /// Panics if `count` exceeds `u32::MAX`.
-    pub fn range(count: usize) -> impl ExactSizeIterator<Item = Self> + use<T> {
+    pub fn range(count: usize) -> impl ExactSizeIterator<Item = Self> + Clone + use<T> {
         let count = u32::try_from(count).expect("IDs are u32");
         (0..count).map(Self::from_raw)
     }

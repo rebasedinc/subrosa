@@ -2,6 +2,7 @@
 //! tokens. The engine lane takes one step at a time, while each process and each publication runs beside it.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{BinaryHeap, VecDeque},
@@ -351,7 +352,7 @@ fn two_standard_libraries(exec: &Exec<'_>, index: usize, emitted: &Emitted) -> O
 /// The longest remaining path from each action. A metadata edge takes only the time before the producer releases its metadata.
 /// Visit each consumer before its producers. A chain can cross any number of build-script runs.
 fn priorities(weights: &[u64], fronts: &[u64], dependents: &[Vec<(usize, bool)>]) -> Result<Vec<u64>, Vec<usize>> {
-    let order = crate::plan::dependency_order(dependents, |&(next, _)| next)?;
+    let order = crate::plan::dependency_order(dependents.len(), |at| &dependents[at], |&(next, _)| next)?;
     let mut priority = weights.to_vec();
     for index in order {
         let paths = dependents[index].iter().map(|&(next, metadata)| {
@@ -594,13 +595,13 @@ struct Schedule<'p> {
 
 impl<'p> Schedule<'p> {
     /// The production needs of an action or run unit. Exclusive run units also wait for the previous run unit.
-    fn needs(exec: &Exec<'_>, index: usize, exclusive: bool) -> Vec<Need> {
+    fn needs<'a>(exec: &'a Exec<'_>, index: usize, exclusive: bool) -> Cow<'a, [Need]> {
         match exec.runs(index) {
             Runs::Test(test) => {
-                let mut needs = exec.scheduled[test].needs.clone();
+                let mut needs = Cow::Borrowed(exec.scheduled[test].needs.as_slice());
                 if test > 0 && exclusive {
                     let action = u32::try_from(index - 1).unwrap_or(u32::MAX);
-                    needs.push(Need {
+                    needs.to_mut().push(Need {
                         action,
                         artifact: Artifact::Run,
                     });
@@ -608,9 +609,9 @@ impl<'p> Schedule<'p> {
                 needs
             }
             Runs::Action => {
-                let mut needs = exec.lowering.needs(exec.units, index);
+                let mut needs = Cow::Borrowed(exec.dependencies.get(index));
                 if let Some(library) = exec.test_library(index) {
-                    for need in &mut needs {
+                    for need in needs.to_mut() {
                         if need.action as usize == library && need.artifact == Artifact::Library {
                             need.artifact = Artifact::Metadata;
                         }
@@ -618,7 +619,7 @@ impl<'p> Schedule<'p> {
                 }
                 needs
             }
-            Runs::Doc(node) => doc::needs(exec, node),
+            Runs::Doc(node) => Cow::Owned(doc::needs(exec, node)),
         }
     }
 
@@ -656,7 +657,7 @@ impl<'p> Schedule<'p> {
         for index in 0..count {
             let needs = Self::needs(exec, index, exclusive);
             let mut open = 0;
-            for need in &needs {
+            for need in needs.iter() {
                 if exec.done.get(need.action as usize).is_none_or(Option::is_none) {
                     open += 1;
                     // No producer wakes an action that does not run.
@@ -1115,7 +1116,7 @@ impl<'p> Schedule<'p> {
             }
             let mut waiting = 0;
             let mut ahead = 0;
-            for need in Self::needs(exec, index, exclusive) {
+            for need in Self::needs(exec, index, exclusive).iter() {
                 let producer = need.action as usize;
                 if matches!(self.nodes[producer].phase, Phase::Done) {
                     continue;

@@ -1005,6 +1005,7 @@ async fn scope<'p>(
         dylibs,
         team: None,
         lowering,
+        dependencies: crate::plan::Dependencies::new(lowering, units),
         names: Arc::clone(cx.names()),
         store: Store::new(store.to_path_buf()),
         result_index: Arc::default(),

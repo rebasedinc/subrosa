@@ -49,8 +49,7 @@ impl Query for Retained {
         let mut exec = scope(cx, (root, request, store), (&units, &lowering), compilers).await?;
         let mut records = records(&units, &exec.names.read());
         // Each producer comes before its consumers, and each build-script run after its compile.
-        let inputs: Vec<_> = (0..lowering.len()).map(|index| lowering.needs(&units, index)).collect();
-        let order = crate::plan::dependency_order(&inputs, |need| need.action as usize).map_err(|cycle| {
+        let order = exec.dependencies.order().map_err(|cycle| {
             let names = exec.names.read();
             let crates: Vec<_> = (cycle.into_iter())
                 .map(|index| names.text(units.units[lowering.unit(index).0].krate))
@@ -66,7 +65,7 @@ impl Query for Retained {
                 records[unit].missing = Some("backend".to_owned());
                 continue;
             }
-            let needs: Vec<_> = (inputs[index].iter())
+            let needs: Vec<_> = (exec.dependencies.get(index).iter())
                 .filter(|need| exec.done[need.action as usize].is_none())
                 .map(|need| {
                     let (producer, run) = lowering.unit(need.action as usize);

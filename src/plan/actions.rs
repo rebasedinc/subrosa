@@ -354,6 +354,46 @@ pub struct Need {
     pub artifact: Artifact,
 }
 
+/// The ordered inputs of all actions in one execution. Scheduling adds only its own dependencies.
+pub(crate) struct Dependencies {
+    offsets: Vec<usize>,
+    edges: Vec<Need>,
+}
+
+impl Dependencies {
+    pub(crate) fn new(lowering: &Lowering, units: &Units) -> Self {
+        let mut offsets = Vec::with_capacity(lowering.len() + 1);
+        let mut edges = Vec::with_capacity(lowering.len());
+        offsets.push(0);
+        for index in 0..lowering.len() {
+            lowering.append_needs(units, index, &mut edges);
+            offsets.push(edges.len());
+        }
+        Self { offsets, edges }
+    }
+
+    pub(crate) fn get(&self, index: usize) -> &[Need] {
+        &self.edges[self.offsets[index]..self.offsets[index + 1]]
+    }
+
+    pub(crate) fn order(&self) -> Result<Vec<usize>, Vec<usize>> {
+        super::dependency_order(self.offsets.len() - 1, |at| self.get(at), |need| need.action as usize)
+    }
+
+    /// Whether each action is one of `starts` or one that such an action needs, also through another action.
+    #[must_use]
+    pub(crate) fn wanted(&self, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        let mut wanted = vec![false; self.offsets.len() - 1];
+        let mut stack: Vec<usize> = starts.into_iter().collect();
+        while let Some(index) = stack.pop() {
+            if !std::mem::replace(&mut wanted[index], true) {
+                stack.extend(self.get(index).iter().map(|need| need.action as usize));
+            }
+        }
+        wanted
+    }
+}
+
 /// The fields of the execution contract of an action. An action writes only `Out`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
@@ -548,14 +588,21 @@ impl Lowering {
     /// or of its twin. A host library and its twin thus share the run of their build script.
     fn runs(&mut self, units: &Units) -> Result<(), Failure> {
         self.run_of = vec![None; units.units.len()];
+        let mut members = FastMap::default();
+        if !units.generators.is_empty() {
+            for (id, unit) in Id::range(units.units.len()).zip(&units.units) {
+                if unit.member() && unit.kind != CrateKind::Build {
+                    members.entry(unit.package).or_insert_with(Vec::new).push(id);
+                }
+            }
+        }
         for (program, owner, task) in &units.generators {
             let action = u32::try_from(units.units.len() + self.runs.len()).unwrap_or(u32::MAX);
-            let mut context = None;
-            for (id, unit) in Id::range(units.units.len()).zip(&units.units) {
-                if !unit.member() || Some(unit.package) != *owner || unit.kind == CrateKind::Build {
-                    continue;
-                }
-                context.get_or_insert(id);
+            let consumers = owner
+                .and_then(|package| members.get(&package))
+                .map_or(&[][..], Vec::as_slice);
+            for &id in consumers {
+                let unit = &units.units[id.index()];
                 if task.private()
                     && unit
                         .inputs
@@ -569,7 +616,8 @@ impl Lowering {
                     )]);
                 }
             }
-            self.runs.push((*program, context.unwrap_or(*program)));
+            self.runs
+                .push((*program, consumers.first().copied().unwrap_or(*program)));
         }
         let mut contexts = FastMap::default();
         for (consumer, unit) in Id::range(units.units.len()).zip(&units.units) {
@@ -638,25 +686,17 @@ impl Lowering {
         Ok(())
     }
 
-    /// Whether each action is one of `starts` or one that such an action needs, also through another action.
-    #[must_use]
-    pub(crate) fn wanted(&self, units: &Units, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {
-        let mut wanted = vec![false; self.len()];
-        let mut stack: Vec<usize> = starts.into_iter().collect();
-        while let Some(index) = stack.pop() {
-            if !std::mem::replace(&mut wanted[index], true) {
-                stack.extend(self.needs(units, index).iter().map(|need| need.action as usize));
-            }
-        }
-        wanted
-    }
-
     /// What action `index` needs before it starts.
     #[must_use]
     pub fn needs(&self, units: &Units, index: usize) -> Vec<Need> {
+        let mut needs = Vec::new();
+        self.append_needs(units, index, &mut needs);
+        needs
+    }
+
+    fn append_needs(&self, units: &Units, index: usize, needs: &mut Vec<Need>) {
         let (unit, run) = self.unit(index);
         let u = &units.units[unit];
-        let mut needs = Vec::new();
         if run {
             needs.push(Need {
                 action: u32::try_from(unit).unwrap_or(u32::MAX),
@@ -683,7 +723,7 @@ impl Lowering {
                     });
                 }
             }
-            return needs;
+            return;
         }
         for input in &u.inputs {
             match *input {
@@ -719,7 +759,6 @@ impl Lowering {
                 artifact: Artifact::Library,
             });
         }
-        needs
     }
 
     /// The symbolic key of an action with no pending artifact inputs.

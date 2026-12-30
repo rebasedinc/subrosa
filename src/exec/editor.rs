@@ -12,7 +12,7 @@ use crate::{
     model::{Interner, Sym, hash::FastMap},
     plan::{Input, Lowered, Plan, Request, Role, Unit, Units},
     project::{CrateKind, Rebase, Root},
-    toolchain::{self, Lowering, Mode, Tool, lower::Compiler},
+    toolchain::{self, Mode, Tool, lower::Compiler},
 };
 
 /// The crates of `rust-src` that rust-analyzer stitches when it runs no cargo (`crates/project-model/src/sysroot.rs`),
@@ -85,7 +85,7 @@ impl Query for Editor {
             }
         }
         let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
-        let wanted = wanted(&units, &lowering, compiler.name);
+        let wanted = wanted(&exec, compiler.name);
         let weights = weights(cx.runtime(), &exec, None).await;
         let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
         let errors = execute(cx, &mut exec, weights, (false, Some(&wanted))).await?;
@@ -113,13 +113,14 @@ async fn sysroot(cx: &mut Cx<'_>, compiler: &Compiler) -> Result<PathBuf, Failur
 
 /// Each action that the project file of the crates of `compiler` reads, and each action that it needs: each run of a
 /// build script and each compile of a proc macro that is no test harness.
-fn wanted(units: &Units, lowering: &Lowering, compiler: usize) -> Vec<bool> {
+fn wanted(exec: &Exec<'_>, compiler: usize) -> Vec<bool> {
+    let (units, lowering) = (exec.units, exec.lowering);
     let starts = (0..lowering.len()).filter(|&index| {
         let (unit, run) = lowering.unit(index);
         let unit = &units.units[unit];
         unit.compiler == compiler && (run || dylib(unit))
     });
-    lowering.wanted(units, starts)
+    exec.dependencies.wanted(starts)
 }
 
 /// Whether `unit` is the compile of a proc macro into its dynamic library.

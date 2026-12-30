@@ -4385,15 +4385,18 @@ impl Sink for Compiling<'_> {
     }
 
     fn var(&mut self, name: &str, value: Arg<'_>) {
-        if let Arg::At {
-            at: Symbol::Output(action) | Symbol::Link(action) | Symbol::Taken(action),
-            ..
-        } = value
-            && self.resolved.exec.dir(action as usize).is_none()
-        {
-            return;
+        match value {
+            // Only a test request places these programs. A previous test can leave a different file at the same path.
+            Arg::At {
+                at: Symbol::Exe(_) | Symbol::File(_),
+                ..
+            } => {}
+            Arg::At {
+                at: Symbol::Output(action) | Symbol::Link(action) | Symbol::Taken(action),
+                ..
+            } if self.resolved.exec.dir(action as usize).is_none() => {}
+            _ => self.resolved.var(name, value),
         }
-        self.resolved.var(name, value);
     }
 
     fn found(&self, run: u32) -> Option<Arc<Found>> {

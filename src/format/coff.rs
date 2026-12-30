@@ -60,6 +60,13 @@ pub(super) fn object(bytes: &mut [u8]) -> Option<Vec<Range<usize>>> {
 /// The place of each debug section of the x64 object `bytes`, with the place of its checksum, which holds. `None` for
 /// other bytes.
 pub(crate) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+    let mut found = Vec::new();
+    inspect(bytes, &mut found)?;
+    Some(found)
+}
+
+/// Checks the object and collects each debug section with its checksum.
+fn inspect(bytes: &[u8], found: &mut Vec<(Range<usize>, Range<usize>)>) -> Option<()> {
     let big = bytes.starts_with(b"\0\0\xff\xff");
     let (header, sections, symbols, count, width) = if big {
         if word(bytes, 4)? < 2
@@ -90,7 +97,6 @@ pub(crate) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>
         return None;
     }
     bytes.get(table_end..table_end.checked_add(strings)?)?;
-    let mut found = Vec::new();
     let mut index = 0;
     while index < count {
         let at = symbols + index * width;
@@ -126,7 +132,7 @@ pub(crate) fn sections(bytes: &[u8]) -> Option<Vec<(Range<usize>, Range<usize>)>
         }
         index = next;
     }
-    Some(found)
+    Some(())
 }
 
 /// Replaces the invocation suffix of each `S_OBJNAME` record of the debug section `bytes`. Returns the range of each.

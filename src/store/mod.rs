@@ -102,7 +102,8 @@ use crate::{
 
 const RESULT: (Kind, u8) = (Kind::Result, 15);
 const INVOCATION: (Kind, u8) = (Kind::Invocation, 4);
-pub(crate) const INDEX: (Kind, u8) = (Kind::Index, 1);
+/// Version 2 records the files of each dependency specification.
+pub(crate) const INDEX: (Kind, u8) = (Kind::Index, 2);
 const CHECKED: (Kind, u8) = (Kind::Checked, 1);
 const RECEIPT: (Kind, u8) = (Kind::Receipt, 1);
 const COMPONENT: (Kind, u8) = (Kind::Component, 1);
@@ -1199,9 +1200,10 @@ fn head(path: &Path) -> Option<(B3, String, B3)> {
 pub(crate) enum Notes {
     /// Cargo translations and locked withdrawal facts under their inputs and index digests.
     CargoLock,
-    /// The payload of each index file that subrosa fetched, under its URL, and the `.sha256` file of each channel manifest
-    /// that does not change. The key of a note names the format of the index records, so a new format starts with no note.
+    /// A registry validator and digest. Its key names the format of the parsed index record.
     Fetch,
+    /// A checksum log validator or the checksum of a fixed channel manifest. Neither needs a parsed index.
+    RawFetch,
     /// The notes of each checksum log: the latest accepted checkpoint, a lookup by byte digest, or a proven-entry mark.
     Log,
     /// The list of each test binary.
@@ -1219,7 +1221,7 @@ impl Notes {
     fn area(self) -> (&'static str, usize) {
         match self {
             Self::CargoLock => ("locks-v1", 64 << 20),
-            Self::Fetch => (FETCH_NOTES, usize::MAX),
+            Self::Fetch | Self::RawFetch => (FETCH_NOTES, usize::MAX),
             Self::Log => (LOG_NOTES, usize::MAX),
             Self::List => (LIST_NOTES, crate::format::MAX_BYTES),
             Self::History => (HISTORY_NOTES, HISTORY_BOUND),
@@ -1232,6 +1234,7 @@ impl Notes {
     fn key(self, key: &str) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Fetch => format!("index-v{} {key}", INDEX.1).into(),
+            Self::RawFetch => format!("index-v1 {key}").into(),
             Self::Program => format!("program {key}").into(),
             Self::CargoLock | Self::Log | Self::List | Self::History | Self::Launch | Self::Environment => key.into(),
         }

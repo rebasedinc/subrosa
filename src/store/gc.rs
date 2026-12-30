@@ -1666,9 +1666,10 @@ impl Scanning<'_> {
 
     fn notes(&mut self) {
         let receipts = self.store.area("receipts", super::RECEIPT);
+        let index = area_name(&self.store.area("index", super::INDEX));
         for (area, class) in [
             (super::GIT, Class::Sources),
-            ("index-v1", Class::Sources),
+            (index.as_str(), Class::Sources),
             (super::FETCH_NOTES, Class::Sources),
             ("locks-v1", Class::Sources),
             (crate::sys::fs::DIGEST_NOTES, Class::Outputs),
@@ -1953,13 +1954,13 @@ impl Scanning<'_> {
             self.store.area("formats", super::FORMAT),
             self.store.area("receipts", super::RECEIPT),
         );
-        let scanned = [&results, &invoked, &formats, &receipts].map(|dir| area_name(dir));
+        let index = self.store.area("index", super::INDEX);
+        let scanned = [&results, &invoked, &formats, &receipts, &index].map(|dir| area_name(dir));
         let known = [
             "out",
             "tmp",
             "state",
             "src-v1",
-            "index-v1",
             "locks-v1",
             super::VIEWS,
             super::GIT,

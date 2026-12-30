@@ -30,8 +30,23 @@ pub(super) const AREA: &str = "incr-v1";
 /// Each verified snapshot pins its split debug files here, each by the name that its object holds.
 const DEBUG_NAMES: &str = ".subrosa-names";
 
-/// The name, the file, and the digest of a pinned debug file.
-type Pin = (OsString, Settled);
+/// The walk and the publication use the same index. Keep all names when several pins share a file.
+#[derive(Debug, Default)]
+struct Pins {
+    names: Vec<(OsString, Settled)>,
+    files: FastMap<(u64, u64), usize>,
+}
+
+impl Pins {
+    fn find(&self, file: &fs::Metadata) -> Option<(Tuple, Settled)> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let tuple = Metadata::of(file).tuple;
+        let &index = self.files.get(&(tuple.0, tuple.1))?;
+        Some((tuple, self.names[index].1))
+    }
+}
 
 /// An incremental slot: the private directory of rustc for one worktree, unit, and mode, held through its
 /// crash-released lock. A collection removes no held slot, and its scan accepts files that move. So a compile takes,
@@ -63,7 +78,7 @@ pub(crate) struct Slot {
     /// Each file that the take or private copy settled ([`Known`]).
     settled: Vec<Settled>,
     /// Each debug file that the last snapshot pins.
-    pins: Vec<Pin>,
+    pins: Pins,
     /// Only a verified take by rename can return its previous snapshot.
     original: Option<Original>,
     lock: crate::sys::fs::Lock,
@@ -117,7 +132,7 @@ pub(super) struct Known<'a> {
     files: &'a [Settled],
     kind: WalkKind<'a>,
     /// A split snapshot keeps immutable debug links outside the writable compiler state. The walk adds each one.
-    pins: Option<&'a mut Vec<Pin>>,
+    pins: Option<&'a mut Pins>,
     /// The change time that the volume gave a change before this walk ([`change_now`]). A walk with none settles no
     /// file, and a later walk then reads each one.
     floor: Option<i64>,
@@ -224,7 +239,7 @@ impl Operation {
             let saved = Snapshot::read(bytes);
             let restore = saved.filter(|s| eligible(s.operation, false));
             let mut paid = None;
-            let (mut settled, mut pins) = (Vec::new(), Vec::new());
+            let (mut settled, mut pins) = (Vec::new(), Pins::default());
             let mut copied = false;
             let mut original = None;
             if let Ok(old) = store.sealed_charge(&dir, saved) {
@@ -263,7 +278,7 @@ impl Operation {
                         }
                         _ => {
                             discard(&state)?;
-                            pins.clear();
+                            pins = Pins::default();
                             copied = false;
                             store.refund_snapshot(old)?;
                             false
@@ -286,7 +301,7 @@ impl Operation {
                         Ok(None) => {}
                         Err(_) => {
                             discard(&state)?;
-                            pins.clear();
+                            pins = Pins::default();
                         }
                     }
                 }
@@ -359,7 +374,7 @@ impl Operation {
         let limit = slot.store.snapshot_room(slot.disk, current.bytes())?;
         let mut physical = 0;
         let sealed = change_now(&slot.lock).ok();
-        let mut pins = Vec::new();
+        let mut pins = Pins::default();
         let known = Known {
             files: &slot.settled,
             kind: WalkKind::Seal(FastMap::default()),
@@ -448,10 +463,9 @@ impl Slot {
 
     /// The digest of an output that is the file of a pin: rustc links the debug file of an unchanged unit.
     pub(super) fn known(&self, output: &fs::Metadata) -> Option<B3> {
-        let (device, file, len, modified, ..) = Metadata::of(output).tuple;
-        (self.pins.iter())
-            .find(|(_, (tuple, _))| (tuple.0, tuple.1, tuple.2, tuple.3) == (device, file, len, modified))
-            .map(|&(_, (_, digest))| digest)
+        let (file, (pin, digest)) = self.pins.find(output)?;
+        // A new hard link changes the inode time. Length and modification time must still match.
+        ((pin.2, pin.3) == (file.2, file.3)).then_some(digest)
     }
 
     /// Restores the debug name embedded in each reused object. Each retained name also goes into the next snapshot.
@@ -473,7 +487,7 @@ impl Slot {
             .at(&next)?;
             names = next;
         }
-        let mut pins: FastMap<_, _> = (self.pins.iter())
+        let mut pins: FastMap<_, _> = (self.pins.names.iter())
             .filter_map(|(name, pin)| Some((unit(name.to_str()?), (name, pin))))
             .collect();
         for (name, digest) in files.iter().filter(|(name, _)| name.ends_with(".dwo")) {
@@ -570,7 +584,7 @@ fn seed(
     state: &Path,
     ready: impl Fn(&str) -> bool,
     (store, disk): (&Store, Budgets),
-    pins: Option<&mut Vec<Pin>>,
+    pins: Option<&mut Pins>,
     tokens: Option<&Tokens>,
 ) -> io::Result<Option<(Charge, Vec<Settled>)>> {
     let lock = dir.with_extension("lock");
@@ -721,7 +735,6 @@ pub(super) fn contents(
         slot,
         to,
         pins: known.pins.map(|pins| (dir.join(DEBUG_NAMES), pins)),
-        shared: FastMap::default(),
         floor: known.floor,
         tokens: known.tokens,
         settled: Vec::new(),
@@ -747,9 +760,7 @@ struct Walk<'a> {
     /// The private directory that a seed fills.
     to: Option<&'a Path>,
     /// The directory of the pins, and each pin that the walk visited.
-    pins: Option<(PathBuf, &'a mut Vec<Pin>)>,
-    /// The file of each pin, by device and file number. The sorted walk visits the pins before the compiler sessions.
-    shared: FastMap<(u64, u64), Settled>,
+    pins: Option<(PathBuf, &'a mut Pins)>,
     floor: Option<i64>,
     tokens: Option<&'a Tokens>,
     settled: Vec<Settled>,
@@ -959,11 +970,13 @@ impl Walk<'_> {
 
     /// Keeps the pin `source` for its slot, and its file for the session file that shares it.
     fn pin(&mut self, source: &Path, tuple: Tuple, digest: B3) {
-        if let Some((_, pins)) = &mut self.pins {
-            pins.extend(source.file_name().map(|name| (name.to_owned(), (tuple, digest))));
-        }
-        if cfg!(unix) {
-            self.shared.insert((tuple.0, tuple.1), (tuple, digest));
+        if let Some((_, pins)) = &mut self.pins
+            && let Some(name) = source.file_name()
+        {
+            if cfg!(unix) {
+                pins.files.insert((tuple.0, tuple.1), pins.names.len());
+            }
+            pins.names.push((name.to_owned(), (tuple, digest)));
         }
     }
 
@@ -971,11 +984,7 @@ impl Walk<'_> {
     /// read-only, and rustc links it or replaces its name, and never writes in place. A copy would cost each edit a
     /// write of the debug file of each unit.
     fn shares(&self, file: &fs::Metadata) -> Option<B3> {
-        if self.shared.is_empty() {
-            return None;
-        }
-        let tuple = Metadata::of(file).tuple;
-        let &(pin, digest) = self.shared.get(&(tuple.0, tuple.1))?;
+        let (tuple, (pin, digest)) = self.pins.as_ref()?.1.find(file)?;
         (pin == tuple).then_some(digest)
     }
 

@@ -624,48 +624,55 @@ fn seed(
     Ok(Some((charge, files)))
 }
 
-/// Keeps stable paths for the libraries that rustc links. A new set replaces the directory under the slot lock.
+/// Repair the library directory under the slot lock. Relinking an unchanged library invalidates its file stamp.
 fn link_libraries(slot: &Path, files: &[PathBuf]) -> io::Result<PathBuf> {
     let dir = slot.with_extension("libraries");
-    if metadata(&dir).is_ok_and(|meta| meta.is_dir())
-        && let Ok(mut entries) = fs::read_dir(&dir)
-    {
-        let mut wanted: FastMap<_, _> = files
-            .iter()
-            .filter_map(|file| Some((file.file_name()?, file)))
-            .collect();
-        if wanted.len() == files.len()
-            && entries.all(|entry| {
-                entry.is_ok_and(|entry| {
-                    wanted.remove(entry.file_name().as_os_str()).is_some_and(|file| {
-                        if file.extension().is_some_and(|ext| ext == "rmeta") {
-                            fs::read_link(entry.path()).is_ok_and(|target| target == *file)
-                        } else {
-                            entry.file_type().is_ok_and(|kind| kind.is_file())
-                                && crate::sys::fs::same(file, &entry.path())
-                        }
-                    })
-                })
-            })
-            && wanted.is_empty()
-        {
-            return Ok(dir);
-        }
+    let mut needed: FastMap<_, _> = files
+        .iter()
+        .filter_map(|file| Some((file.file_name()?, file)))
+        .collect();
+    if needed.len() != files.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    discard(&dir)?;
-    fs::create_dir(&dir)?;
-    for file in files {
-        if let Some(name) = file.file_name() {
-            let to = dir.join(name);
-            // A hard link would change the inode time of metadata that rustc keeps in the producer's incremental slot.
-            if file.extension().is_some_and(|ext| ext == "rmeta") {
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(file, to)?;
-                #[cfg(windows)]
-                std::os::windows::fs::symlink_file(file, to)?;
-            } else {
-                fs::hard_link(file, to)?;
+    // A hard link would change the inode time of metadata in the producer's incremental slot.
+    let symbolic = |file: &Path| file.extension().is_some_and(|ext| ext == "rmeta");
+    if metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        let mut stale = Vec::new();
+        for (index, entry) in fs::read_dir(&dir)?.enumerate() {
+            if index == ENTRIES {
+                return Err(io::ErrorKind::InvalidData.into());
             }
+            let entry = entry?;
+            let path = entry.path();
+            if let Some((name, file)) = path.file_name().and_then(|name| needed.remove_entry(name)) {
+                let correct = if symbolic(file) {
+                    fs::read_link(&path).is_ok_and(|target| target == *file)
+                } else {
+                    entry.file_type()?.is_file() && crate::sys::fs::same(file, &path)
+                };
+                if correct {
+                    continue;
+                }
+                needed.insert(name, file);
+            }
+            stale.push(path);
+        }
+        for path in stale {
+            crate::sys::fs::remove_protected(&path)?;
+        }
+    } else {
+        discard(&dir)?;
+        fs::create_dir(&dir)?;
+    }
+    for (name, file) in needed {
+        let to = dir.join(name);
+        if symbolic(file) {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(file, to)?;
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(file, to)?;
+        } else {
+            fs::hard_link(file, to)?;
         }
     }
     Ok(dir)

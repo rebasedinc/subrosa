@@ -643,6 +643,48 @@ fn a_slot_that_cannot_be_emptied_is_no_slot() {
     drop(operation);
 }
 
+/// A dependency edit must leave other libraries and their metadata links intact.
+/// Replacing the directory changes their file stamps and invalidates other readers' observations.
+/// A missing link and a stale link simulate an interrupted repair.
+#[cfg(unix)]
+#[test]
+fn a_slot_repairs_only_changed_library_links() {
+    use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
+
+    let root = crate::scratch::Scratch::new("slot-links").unwrap();
+    let store = super::Store::new(root.join("store"));
+    let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let unit = (Path::new("work/app"), "build", false);
+    let take = |files: &[_]| {
+        op.slot(store.clone(), unit, (None, false), files, Default::default(), None)
+            .unwrap()
+    };
+    let mut files = ["a.rlib", "a.rmeta", "b.rlib", "b.rmeta"].map(|name| root.join(name));
+    for file in &files {
+        fs::write(file, "original").unwrap();
+    }
+    let dir = take(&files).libraries.take().unwrap();
+    let metadata = dir.join("a.rmeta");
+    let original = fs::symlink_metadata(&metadata).unwrap().ino();
+    let stamp = || crate::sys::fs::Metadata::of(&fs::symlink_metadata(dir.join("a.rlib")).unwrap()).tuple;
+    let before = stamp();
+    fs::remove_file(dir.join("b.rmeta")).unwrap();
+    std::os::unix::fs::symlink(&root, dir.join("stale")).unwrap();
+    fs::create_dir(root.join("next")).unwrap();
+    for file in &mut files[2..] {
+        *file = root.join("next").join(file.file_name().unwrap());
+        fs::write(file, "changed").unwrap();
+    }
+    let repaired = take(&files);
+    assert_eq!(repaired.libraries.as_ref(), Some(&dir));
+    assert_eq!(fs::read_link(dir.join("b.rmeta")).unwrap(), files[3]);
+    let library = dir.join("b.rlib");
+    assert!(fs::symlink_metadata(&library).unwrap().is_file() && crate::sys::fs::same(&files[2], &library));
+    assert!(!dir.join("stale").try_exists().unwrap());
+    assert_eq!(fs::symlink_metadata(metadata).unwrap().ino(), original);
+    assert_eq!(stamp(), before);
+}
+
 /// A compiler can reuse a slot from an older installation without changing a sealed work product.
 /// Older installations kept another name for the same file in the slot.
 /// The fixture supplies hard-linked metadata from an old slot. Restoring it must leave the sealed file's

@@ -2482,6 +2482,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 schedule.follow(index);
             }
             match left {
+                // A nested caller needs the complete trace of each attempt, including one that learned a new input.
+                Phase::Running { .. }
+                    if matches!(schedule.nodes[index].phase, Phase::Resetting) && crate::sys::tracer::traced() => {}
                 Phase::Running { .. } | Phase::Claiming(_) | Phase::Checking(_) => self.shared.stops[index].set(),
                 Phase::Completing(_) => schedule.completions.retain(|&queued| queued != index),
                 Phase::Inspecting | Phase::Resetting => {}

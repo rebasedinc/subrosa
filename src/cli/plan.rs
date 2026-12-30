@@ -1956,13 +1956,8 @@ fn differed(ran: &[&Tested], dir: &Path) -> Vec<Diagnostic> {
         |path: &std::path::PathBuf| format!("`{}`", crate::sys::fs::slashed(path.strip_prefix(dir).unwrap_or(path)));
     let mut errors = Vec::new();
     for tested in ran {
-        for case in tested.reports() {
-            let Some((verified, differed)) = case
-                .verified
-                .and_then(|verified| Some((verified, verified.differed.as_ref()?)))
-            else {
-                continue;
-            };
+        for verified in &tested.verified {
+            let Some(differed) = &verified.differed else { continue };
             let named = tested.case(verified.case);
             let message = match differed.outcome {
                 Fresh::Flaky => {
@@ -1985,7 +1980,7 @@ fn differed(ran: &[&Tested], dir: &Path) -> Vec<Diagnostic> {
                 span(now.saturating_sub(verified.origin.time)),
                 duration(Duration::from_micros(verified.origin.micros))
             ));
-            if let Some(seed) = case.seed {
+            if let Some(seed) = tested.seed(verified.case) {
                 error = error.note(format!("each fresh run took the seed {seed:016x} of the record"));
             }
             error = error.note(match &differed.inputs {

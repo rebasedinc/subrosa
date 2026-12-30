@@ -609,7 +609,7 @@ pub(crate) struct Streamed {
     outcome: Case,
     alone: Option<Alone>,
     origin: Option<Origin>,
-    verified: Option<Verified>,
+    differed: Option<bool>,
     decision: Decision,
     seed: Option<u64>,
 }
@@ -621,7 +621,7 @@ impl Streamed {
             outcome: self.outcome,
             alone: self.alone.as_ref(),
             origin: self.origin.as_ref(),
-            verified: self.verified.as_ref(),
+            differed: self.differed,
             decision: &self.decision,
             seed: self.seed,
         }
@@ -634,7 +634,8 @@ pub(crate) struct CaseReport<'a> {
     pub(crate) outcome: Case,
     pub(crate) alone: Option<&'a Alone>,
     pub(crate) origin: Option<&'a Origin>,
-    pub(crate) verified: Option<&'a Verified>,
+    /// Whether a fresh run differed from its saved pass. Only the final suite holds the evidence.
+    pub(crate) differed: Option<bool>,
     pub(crate) decision: &'a Decision,
     pub(crate) seed: Option<u64>,
 }
@@ -713,7 +714,9 @@ impl Tested {
                 alone,
                 origin: pass.map(|(_, origin, _)| origin),
                 decision: self.decisions.get(at).unwrap_or(&self.decision),
-                verified: verified.next_if(|verified| verified.case == at),
+                differed: verified
+                    .next_if(|verified| verified.case == at)
+                    .map(|check| check.differed.is_some()),
                 seed: self.case_seed(*outcome, alone, pass.and_then(|(_, _, seed)| *seed)),
             }
         })

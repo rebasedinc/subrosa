@@ -247,7 +247,9 @@ pub(super) async fn each(
                 outcome,
                 alone: alone.cloned(),
                 origin: pass.map(|(_, origin, _)| origin),
-                verified: one.and_then(|one| one.verified.clone()),
+                differed: one
+                    .and_then(|one| one.verified.as_ref())
+                    .map(|check| check.differed.is_some()),
                 decision: decision.clone(),
                 seed: tested.case_seed(outcome, alone, pass.and_then(|(_, _, seed)| seed)),
             });

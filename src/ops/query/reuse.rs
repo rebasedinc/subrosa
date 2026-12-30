@@ -102,9 +102,9 @@ impl Summary {
         if case.decision.execution == Reason::Verify && case.outcome != Case::Ignored {
             self.candidates += 1;
             self.fresh += usize::from(ran);
-            if let Some(verified) = case.verified {
+            if let Some(differed) = case.differed {
                 self.verified += 1;
-                self.differed += usize::from(verified.differed.is_some());
+                self.differed += usize::from(differed);
             }
         }
         if ran {
@@ -189,9 +189,9 @@ fn write(
 }
 
 pub(crate) fn decision(w: &mut Writer, case: &CaseReport<'_>, verifying: bool, counts: &Summary) {
-    let verification = match case.verified {
-        Some(comparison) if comparison.differed.is_some() => "differed",
-        Some(_) => "matched",
+    let verification = match case.differed {
+        Some(true) => "differed",
+        Some(false) => "matched",
         None if !verifying => "not-requested",
         None if case.outcome == Case::Unstarted => "not-run",
         None if case.decision.execution == Reason::Verify && case.outcome != Case::Ignored => "unconfirmed",

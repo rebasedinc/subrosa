@@ -1208,6 +1208,7 @@ fn blocks(path: &Path, held: &mut subrosa::model::hash::FastSet<(u64, i64)>) -> 
 /// once ([`sizes`]). The reclaimable outputs are the entries that the build of a worktree `two` added to `out/`,
 /// `results-v15/`, `invocations-v4/`, and `views-v1/`, which no root holds once `two` goes.
 /// Each digest or final-file note is reclaimable output metadata.
+/// An old index directory counts as abandoned. The current one holds individual source records.
 #[test]
 fn sr_store_stats_counts_each_class() {
     let scratch = Scratch::new("stats");
@@ -1245,6 +1246,8 @@ fn sr_store_stats_counts_each_class() {
         .unwrap();
     fs::create_dir_all(store.join("blobs-v1")).unwrap();
     fs::hard_link(&rlib, store.join("blobs-v1").join("0".repeat(32))).unwrap();
+    scratch.write("store/index-v1/package", "old");
+    scratch.write("store/index-v2/package", "current");
     let stats = scratch.sr(&["store", "stats", "--format", "json"]);
     assert_eq!(stats.status.code(), Some(0));
     let stdout = String::from_utf8(stats.stdout).unwrap();
@@ -1259,7 +1262,8 @@ fn sr_store_stats_counts_each_class() {
             }
             // A claim file is a lock, which a sweep removes as staging data.
             "locks-v1" if path.extension().is_some_and(|extension| extension == "lock") => "staging",
-            "src-v1" | "receipts-v1" | "git-v1" | "index-v1" | "fetches-v1" | "locks-v1" => "sources",
+            "src-v1" | "receipts-v1" | "git-v1" | "index-v2" | "fetches-v1" | "locks-v1" => "sources",
+            "index-v1" => "abandoned",
             "blobs-v1" => "blobs",
             "state" if store.join("state").join(&relative[1]) == gone => "abandoned",
             "state" | "logs-v1" => "logs",
@@ -1325,6 +1329,10 @@ fn sr_store_stats_counts_each_class() {
         outputs.contains(&format!(",\"reclaimable\":{reclaimable},")),
         "{reclaimable}\n{outputs}"
     );
+    let swept = scratch.sr(&["store", "gc", "--set", "store-size=0"]);
+    assert_eq!(swept.status.code(), Some(0));
+    assert!(!store.join("index-v1").exists());
+    assert!(fs::read_dir(store.join("index-v2")).unwrap().next().is_none());
 }
 
 /// Contract: below `store-free` free bytes, a command sweeps the store in its process first, and

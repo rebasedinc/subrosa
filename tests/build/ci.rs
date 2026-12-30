@@ -3183,7 +3183,7 @@ fn full_lock_checks_an_unlinked_registry_version() {
         assert_eq!(code, Some(1), "{text}");
         text
     };
-    fs::remove_dir_all(store.join("index-v1")).unwrap();
+    fs::remove_dir_all(store.join("index-v2")).unwrap();
     let lock = fs::read_to_string(other.0.join("Cargo.lock")).unwrap();
     other.write("Cargo.lock", &lock.replace("1.0.4", "1.0.3"));
     let text = offline();

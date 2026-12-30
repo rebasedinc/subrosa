@@ -445,6 +445,7 @@ fn an_imported_split_layout_uses_the_compiler_of_each_target() {
 }
 
 /// An imported Mac build script gets the same C and C++ search paths as Cargo for each invocation.
+/// A failed compiler candidate must let the caller continue the search through `PATH`.
 /// Under Cargo, the launchers in `/usr/bin` supply the oracle, including when the caller sets an SDK or excludes standard
 /// headers or libraries. The driver prints its arguments even when this machine has no local header directory.
 #[cfg(target_os = "macos")]
@@ -473,6 +474,8 @@ fn a_mac_build_script_searches_the_same_headers_as_cargo() {
         .unwrap();
     assert!(sdk.status.success());
     let sdk = String::from_utf8(sdk.stdout).unwrap();
+    scratch.write("ws/blocked/c++", "no execute permission");
+    fs::create_dir_all(ws.join("folder/c++")).unwrap();
     let script = r#"use std::{env, fs, path::Path, process::Command};
 fn main() {
     let sdk = SDK;
@@ -480,12 +483,18 @@ fn main() {
     let compile = Command::new("/usr/bin/cc").args(["-fsyntax-only", "probe.c"]).output().unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     for (name, lang) in [("cc", "c"), ("c++", "c++")] {
-        for case in ["default", "by-name", "named-sdk", "explicit-env", "explicit-arg", "joined-arg", "linker-arg", "no-headers", "no-system-headers", "no-libraries"] {
+        for case in ["default", "by-name", "compile", "named-sdk", "explicit-env", "explicit-arg", "joined-arg", "linker-arg", "no-headers", "no-system-headers", "no-libraries"] {
             let mut command = Command::new(Path::new("/usr/bin").join(name));
             match case {
                 "by-name" => {
                     command = Command::new(name);
                     command.env("PATH", "/usr/bin");
+                }
+                "compile" => {
+                    let missing = Command::new(Path::new("missing").join(name)).arg("-c").output().unwrap_err();
+                    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+                    command = Command::new(name);
+                    command.env("PATH", "missing:blocked:folder:/usr/bin").arg("-c");
                 }
                 "named-sdk" => { command.env("SDKROOT", "macosx"); }
                 "explicit-env" => { command.env("SDKROOT", sdk); }

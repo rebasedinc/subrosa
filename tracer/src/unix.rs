@@ -1463,7 +1463,6 @@ fn file_type(stat: &[u64; 32]) -> u64 {
 }
 
 /// Whether the path names a regular file. Follow a link to the file that the kernel would run.
-#[cfg(target_os = "macos")]
 fn regular(program: &Text<PATH>) -> bool {
     let mut stat = [0u64; 32];
     lookup(Call::Stat, program.as_ptr(), stat.as_mut_ptr().cast()) == 0 && file_type(&stat) == S_IFREG
@@ -2828,6 +2827,8 @@ impl Start {
                 && preload.is_none_or(|(_, value)| value.is_empty())
                 && !record::OWN.load(Relaxed)
                 && compiles(state.programs.as_bytes(), program.as_bytes(), argv)
+                // A caller can try each path itself. Let the kernel reject an unusable candidate.
+                && runnable(&program)
             {
                 let role = if launch {
                     c"--sr-launch-program"
@@ -3957,6 +3958,12 @@ fn failed(token: &[u8]) {
     }
 }
 
+/// A directory can pass the execute check. Only a regular file can start a compiler.
+fn runnable(program: &Text<PATH>) -> bool {
+    // SAFETY: the program ends with a NUL byte.
+    (unsafe { real::access(program.as_ptr(), X_OK) } == 0) && regular(program)
+}
+
 /// The path of the program `file` that a start with a search runs, from `PATH` of the image, into `out`. The search is
 /// an event of its own: subrosa keys where the name leads, not the value of `PATH`.
 fn search(file: &CStr, out: &mut Text<PATH>) -> bool {
@@ -3979,8 +3986,7 @@ fn search(file: &CStr, out: &mut Text<PATH>) -> bool {
         if !absolute(AT_FDCWD, candidate, out) {
             continue;
         }
-        // SAFETY: as above.
-        if unsafe { real::access(out.as_ptr(), X_OK) } == 0 {
+        if runnable(out) {
             return true;
         }
     }

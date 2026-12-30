@@ -102,7 +102,8 @@ use crate::{
 
 const RESULT: (Kind, u8) = (Kind::Result, 15);
 const INVOCATION: (Kind, u8) = (Kind::Invocation, 4);
-pub(crate) const INDEX: (Kind, u8) = (Kind::Index, 1);
+/// Version 2 records the files of each dependency specification.
+pub(crate) const INDEX: (Kind, u8) = (Kind::Index, 2);
 const CHECKED: (Kind, u8) = (Kind::Checked, 1);
 const RECEIPT: (Kind, u8) = (Kind::Receipt, 1);
 const COMPONENT: (Kind, u8) = (Kind::Component, 1);

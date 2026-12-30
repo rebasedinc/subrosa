@@ -11,5 +11,9 @@ Without `--locked`, resolution can update locks.
 
 Require exit 0 and a `fetch` record. Keep `locks`, `sources` and `components` as counts.
 On `SR6008`, review the [lock](lock.md) before proceeding.
+
+After an upgrade, the store can hold the archives but lack registry data in the current index format.
+On `SR7007`, fetch the named input online and repeat the offline command. Keep the existing store.
+
 Verify the intended [build](build.md) with `--locked --offline`. A successful fetch alone cannot establish offline readiness.
 Check required advisory data and external programs separately.

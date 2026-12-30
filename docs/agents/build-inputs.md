@@ -34,6 +34,8 @@ This covers a written file that changes or is missing, a removed path that is ba
 It includes each file of a directory that the script created or moved there.
 On Linux and macOS, a script can reuse a C++ compile with `-c` from its last run.
 This also applies to C in a workspace member and to CUDA with `-c` or `nvcc --ptx` on Linux.
+On Windows, Subrosa can reuse a `cl.exe` compile with `/c` or `-c` and a private object file.
+It runs the compiler again for response files, precompiled headers, shared program databases or options from `CL` or `_CL_`.
 The arguments, input files and variables must match. Subrosa needs a complete trace and the original output files.
 On macOS, a protected program such as `/bin/sh` can hide a compiler that it starts.
 `--verify-reuse` starts each compiler.

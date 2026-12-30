@@ -573,7 +573,8 @@ fn seed(
     pins: Option<&mut Vec<Pin>>,
     tokens: Option<&Tokens>,
 ) -> io::Result<Option<(Charge, Vec<Settled>)>> {
-    let (Some(workspace), Some(name)) = (dir.parent(), dir.file_name()) else {
+    let lock = dir.with_extension("lock");
+    let (Some(workspace), Some(name), Some(lock)) = (dir.parent(), dir.file_name(), lock.file_name()) else {
         return Ok(None);
     };
     let Some(slots) = workspace.parent() else {
@@ -582,26 +583,28 @@ fn seed(
     let mut best: Option<(_, _, _, _, _)> = None;
     let mut frame = [0; MAX + 1];
     for entry in fs::read_dir(slots).at(slots)? {
-        let parent = entry.at(slots)?.path();
-        if parent == workspace {
+        let mut path = entry.at(slots)?.path();
+        if path == workspace {
             continue;
         }
-        let source = parent.join(name);
-        let lock = source.with_extension("lock");
-        let Ok(taken) = fs::metadata(&lock).and_then(|f| f.modified()) else {
+        path.push(lock);
+        let Ok(taken) = fs::metadata(&path).and_then(|f| f.modified()) else {
             continue;
         };
         if best.as_ref().is_some_and(|(newest, ..)| taken <= *newest) {
             continue;
         }
-        if let Ok(held) = crate::sys::fs::Lock::shared(&lock)
-            && let Ok(body) = read_frame(&held, &mut frame)
+        let Ok(held) = crate::sys::fs::Lock::shared(&path) else {
+            continue;
+        };
+        path.set_file_name(name);
+        if let Ok(body) = read_frame(&held, &mut frame)
             && let Some(saved) = Snapshot::read(body)
             && ready(saved.operation)
-            && source.is_dir()
-            && (pins.is_none() || source.join(DEBUG_NAMES).is_dir())
+            && path.is_dir()
+            && (pins.is_none() || path.join(DEBUG_NAMES).is_dir())
         {
-            best = Some((taken, source, held, saved.digest, saved.bytes));
+            best = Some((taken, path, held, saved.digest, saved.bytes));
         }
     }
     let Some((_, source, _held, digest, bytes)) = best else {
@@ -893,9 +896,8 @@ impl Walk<'_> {
         // On Windows, rustc can link already released metadata into its cache. The seal gives that name a writable
         // copy (`sys::fs::separate_names`). Before that seal, the name shares the read-only attribute and the access
         // rule of the output directory. It keeps both when the output goes first. A new file inherits the slot's rule.
-        let detach = !pinned
-            && self.shares(metadata).is_none()
-            && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
+        let shared = self.shares(metadata);
+        let detach = !pinned && shared.is_none() && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
         let open = || file.map_or_else(|| fs::File::open(source), Ok);
         if detach && let WalkKind::Take(_, copied) = &mut self.kind {
             // Remove only the private name. The open handle supplies its bytes.
@@ -906,7 +908,7 @@ impl Walk<'_> {
             **copied = true;
             return Ok(digest);
         }
-        let known = || self.shares(metadata).or_else(|| self.known(tuple, metadata.len()));
+        let known = || shared.or_else(|| self.known(tuple, metadata.len()));
         let (tuple, digest) = match read.or_else(|| known().map(|digest| (tuple, digest))) {
             Some(known) => known,
             None => {
@@ -969,6 +971,9 @@ impl Walk<'_> {
     /// read-only, and rustc links it or replaces its name, and never writes in place. A copy would cost each edit a
     /// write of the debug file of each unit.
     fn shares(&self, file: &fs::Metadata) -> Option<B3> {
+        if self.shared.is_empty() {
+            return None;
+        }
         let tuple = Metadata::of(file).tuple;
         let &(pin, digest) = self.shared.get(&(tuple.0, tuple.1))?;
         (pin == tuple).then_some(digest)

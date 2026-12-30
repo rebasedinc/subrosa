@@ -21,7 +21,10 @@ Import one Cargo workspace. Start with a trusted checkout, its Cargo build and n
 Keep dependencies under conditions that never hold, such as `cfg(any())`. They still contribute to the lock.
 An inactive entry can name a different package from the same source. All entries that can build must agree on the package.
 
-Import keeps an artifact dependency with its `artifact`, `target` and `lib` in the native manifest and in the [export](export.md).
+Import keeps `artifact`, `target` and `lib` in the native manifest. The [export](export.md) depends on the locked toolchain.
+If a manifest selects `subrosa-build.rs`, import creates the script in the same transaction.
+An existing file at that path stops the import with `SR3014`. A link stops it with `SR1025`.
+Move the file or link before importing. Include the new script in the migration and remove it on rollback.
 Compare what each consumer reads through `CARGO_BIN_FILE_*`, `CARGO_BIN_DIR_*`, `CARGO_CDYLIB_*` and `CARGO_STATICLIB_*`.
 Subrosa gives the directory of these files another name and leaves out the dep-info file (`.d`) that Cargo writes there.
 

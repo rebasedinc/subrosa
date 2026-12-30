@@ -1937,8 +1937,45 @@ fn committed_rustflags_take_their_typed_homes() {
     assert_eq!(written, [lone]);
 }
 
+/// An imported workspace must supply the script that its Cargo manifest selects.
+/// Catches a missing script or a partial import over a file that belongs to the user.
+#[test]
+fn an_import_writes_the_program_script_with_its_consumer() {
+    let root = crate::scratch::Scratch::new("import-script").unwrap();
+    let manifest = "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n[workspace]\n\
+                    [dependencies]\ntool={path='tool',artifact='bin'}\n";
+    write_files(
+        &root,
+        &[
+            ("Cargo.toml", manifest),
+            ("src/main.rs", "fn main() {}"),
+            (
+                "tool/Cargo.toml",
+                "[package]\nname='tool'\nversion='0.1.0'\nedition='2021'\n",
+            ),
+            ("tool/src/main.rs", "fn main() {}"),
+            ("subrosa-build.rs", "mine"),
+        ],
+    );
+    let script = root.join("subrosa-build.rs");
+    let errors = import_at(&root).unwrap_err();
+    assert_eq!(errors.iter().map(|e| e.code).collect::<Vec<_>>(), ["SR3014"]);
+    assert_eq!(fs::read_to_string(&script).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), manifest);
+    assert!(!root.join("subrosa.toml").exists());
+    fs::remove_file(&script).unwrap();
+    let (imported, _) = proposed(&root);
+    assert!(imported.exported.iter().any(|file| file == "subrosa-build.rs"));
+    assert!(
+        fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap()
+            .contains("build = \"subrosa-build.rs\"")
+    );
+    assert!(fs::read_to_string(script).unwrap().contains("CARGO_BIN_FILE_TOOL"));
+}
+
 /// Contract: `sr import` gives each item of Cargo the disposition of its row. For each line of
-/// the fixture of the pinned Cargo, the test imports a lone package whose root file holds the sample of the line, or
+/// the fixture of the pinned Cargo, the test imports a project whose root file holds the sample of the line, or
 /// whose environment does. Beside the lines of the package with no sample, the report has one line with the code of
 /// the fixture line, or none for `-`. The written manifest then holds the native text of the line. Catches a key that
 /// the import no longer reads, a row whose path in the import gives another code, a key that matches the wrong row,
@@ -1958,6 +1995,7 @@ fn the_import_gives_each_item_its_disposition() {
         ("gen.rs", "fn main() {}\n".to_owned()),
         ("b/Cargo.toml", manifest("b") + "features.f = []\n"),
         ("b/src/lib.rs", String::new()),
+        ("b/src/main.rs", "fn main() {}".to_owned()),
     ] {
         fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
         fs::write(root.join(path), text).unwrap();
@@ -1993,6 +2031,7 @@ fn the_import_gives_each_item_its_disposition() {
         for written in [
             "subrosa.toml",
             "subrosa.lock",
+            "subrosa-build.rs",
             "b/subrosa.toml",
             ".cargo/config.toml",
             "rust-toolchain.toml",

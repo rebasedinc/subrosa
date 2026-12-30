@@ -30,7 +30,7 @@ use crate::{
         process::{self, ProcessSpec, Status},
         rt,
     },
-    view::cargo::export::{Export, HEADER},
+    view::cargo::export::{Export, HEADER, script},
 };
 
 /// What an import did.
@@ -50,7 +50,7 @@ pub struct Imported {
     /// Each Cargo file of the root that subrosa reads no more after the import, relative to the root, with `/`: the
     /// `Cargo.toml` of each manifest, `Cargo.lock`, and the configuration files that the import takes.
     pub cargo: Vec<String>,
-    /// Each file of the export that the import wrote at the path of a Cargo file that it read, in path order.
+    /// The Cargo files that the import exports, including new build scripts, in path order.
     pub exported: Vec<String>,
     /// Each file that the import updated with the consent of the caller.
     pub fixed: Vec<String>,
@@ -62,6 +62,7 @@ pub struct Imported {
 /// # Errors
 ///
 /// SR3001 for a different native manifest or a Cargo export. SR3007 for changed inputs or a failed write.
+/// SR3014 for an occupied script path. SR1025 for a link at an output path.
 /// A failed load, resolve or export leaves the workspace intact.
 pub async fn import(
     runtime: &rt::Context,
@@ -1162,11 +1163,19 @@ async fn publish(
     // the native set.
     let checked = paths
         .iter()
-        .filter(|path| *path == "rust-toolchain.toml" || fixable(path))
+        .filter(|path| *path == "rust-toolchain.toml" || Path::new(path).ends_with(script::NAME) || fixable(path))
         .cloned()
         .chain(removed.then(|| LEGACY.to_owned()))
         .collect();
     super::export::confined(runtime, dest, checked).await?;
+    for path in paths.iter().filter(|path| Path::new(path).ends_with(script::NAME)) {
+        if engine.get::<PathKind>(runtime, &dest.join(path)).await?.is_some() {
+            return Err(vec![
+                Diagnostic::error("SR3014", format!("the file `{path}` already exists"))
+                    .help("move the file before you run `sr import`"),
+            ]);
+        }
+    }
     let changed = |path: &Path| {
         vec![unwritten(format!(
             "`{}` changed while subrosa imported the workspace, so nothing is written",
@@ -1577,7 +1586,7 @@ async fn exports(
 
 /// The edits in `dest` that write each file of `export` at the path of a Cargo file of `cargo`, on the base of its
 /// bytes in `olds`, the back edit of each, and the path of each such file. A legacy `rust-toolchain` goes, and
-/// `rust-toolchain.toml` takes its place.
+/// `rust-toolchain.toml` takes its place. A generated build script must be new.
 fn over(
     export: Vec<(String, String)>,
     (cargo, olds): (&[String], &[Option<Vec<u8>>]),
@@ -1596,6 +1605,7 @@ fn over(
         let old = match (read(&path), legacy) {
             (Some(old), _) => old,
             (None, Some(_)) => None,
+            (None, None) if Path::new(&path).ends_with(script::NAME) => None,
             (None, None) => continue,
         };
         if let Some(legacy) = legacy {

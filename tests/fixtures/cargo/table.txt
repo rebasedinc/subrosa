@@ -225,19 +225,19 @@ manifest bin.required-features - bin = [{ name = "x", path = "src/x.rs", require
 manifest bin.test - bin = [{ name = "x", path = "src/x.rs", test = false }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\ntest = false
 manifest build-dependencies.<name> - build-dependencies.b = { path = "b" } => [build-deps]\nb = { path = "b" }
 manifest cargo-features - cargo-features = ["codegen-backend"]
-manifest dependencies.<name>.artifact - dependencies.b = { path = "b", artifact = "bin" }
+manifest dependencies.<name>.artifact - workspace.members = ["b"]\ndependencies.b = { path = "b", artifact = "bin" } => [deps]\nb = { member = "b", version = "*", artifact = "bin" }
 manifest dependencies.<name>.branch - dependencies.g = { git = "https://example.com/g", branch = "main" } => g = { git = "https://example.com/g", branch = "main" }
 manifest dependencies.<name>.default-features - dependencies.b = { path = "b", default-features = false } => b = { path = "b", default-features = false }
 manifest dependencies.<name>.features - dependencies.b = { path = "b", features = ["f"] } => b = { path = "b", features = ["f"] }
 manifest dependencies.<name>.git - dependencies.g = { git = "https://example.com/g", tag = "v1" } => g = { git = "https://example.com/g", tag = "v1" }
-manifest dependencies.<name>.lib - dependencies.b = { path = "b", artifact = "bin", lib = true }
+manifest dependencies.<name>.lib - workspace.members = ["b"]\ndependencies.b = { path = "b", artifact = "bin", lib = true } => [deps]\nb = { member = "b", version = "*", artifact = "bin", lib = true }
 manifest dependencies.<name>.optional - dependencies.b = { path = "b", optional = true } => b = { path = "b", optional = true }
 manifest dependencies.<name>.package - dependencies.lg = { version = "0.4", package = "log" } => lg = { version = "0.4", package = "log" }
 manifest dependencies.<name>.path - dependencies.b = { path = "b" } => [deps]\nb = { path = "b" }
 manifest dependencies.<name>.registry - dependencies.log = { version = "0.4", registry = "corp" } => log = { version = "0.4", registry = "corp" }
 manifest dependencies.<name>.rev - dependencies.g = { git = "https://example.com/g", rev = "0123456789abcdef0123456789abcdef01234567" } => g = { git = "https://example.com/g", rev = "0123456789abcdef0123456789abcdef01234567" }
 manifest dependencies.<name>.tag - dependencies.g = { git = "https://example.com/g", tag = "v1" } => g = { git = "https://example.com/g", tag = "v1" }
-manifest dependencies.<name>.target - dependencies.b = { path = "b", artifact = "bin", target = "wasm32-unknown-unknown" }
+manifest dependencies.<name>.target - workspace.members = ["b"]\ndependencies.b = { path = "b", artifact = "bin", target = "wasm32-unknown-unknown" } => [deps]\nb = { member = "b", version = "*", artifact = "bin", target = "wasm32-unknown-unknown" }
 manifest dependencies.<name>.version - dependencies.log = { version = "0.4" } => [deps]\nlog = "0.4"
 manifest dependencies.<name>.workspace - dependencies.b.workspace = true\nworkspace.dependencies.b = { path = "b", version = "0.1.0" } => [deps]\nb = true
 manifest dev-dependencies.<name> - dev-dependencies.b = { path = "b" } => [test-deps]\nb = { path = "b" }

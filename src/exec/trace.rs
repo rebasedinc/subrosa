@@ -2291,6 +2291,13 @@ impl Seen {
                 put(events, b'R', &native::bytes(file.as_os_str()));
             }
         }
+        // A tool can resolve the link to a private output directory before it opens a file.
+        // Match its writes and name its inputs in that directory. Keep the observed spelling for the caller.
+        let real = if scope.program() {
+            fs::real(place.0).ok().filter(|root| root != place.0)
+        } else {
+            None
+        };
         for (path, look) in std::mem::take(&mut self.paths) {
             let path = normal(&path);
             let kind = look == Look::Kind;
@@ -2309,16 +2316,24 @@ impl Seen {
                 }
                 continue;
             }
+            let private = real.as_ref().and_then(|root| {
+                let relative = path.strip_prefix(root).ok()?;
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    .then(|| place.0.join(relative))
+            });
+            let local = private.as_ref().unwrap_or(&path);
             // The root, and each directory above it, is a directory while a command runs in the root.
             if skips(&path)
                 || checked(&path)
-                || self.written.contains_key(&path)
+                || self.written.contains_key(local)
                 || (kind
                     && (read.contains(&path) || tracer.leads_to_skipped(&path, skipped) || place.0.starts_with(&path)))
             {
                 continue;
             }
-            let logical = name(place, &path);
+            let logical = name(place, local);
             // The loader of Windows searches `PATH` for a library.
             let library =
                 || look == Look::Content && path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("dll"));

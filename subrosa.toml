@@ -223,7 +223,7 @@ rsc-fmt = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsc-lint = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-syntax = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false }
-rscodec = { version = "=0.4.0", features = ["std", "base64", "bzip2", "gzip", "hex", "json", "xz", "zlib"], default-features = false }
+rscodec = { version = "=0.4.1", features = ["std", "base64", "bzip2", "gzip", "hex", "json", "xz", "zlib"], default-features = false }
 rsnetwork = { git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false }
 # rscrypto and rscrypto-rustls come from one revision of the rscrypto repository, so one rscrypto links (owner,
 # 2026-10-22). rustls is the revision that rscrypto-rustls pins. Each returns to crates.io at 11.12.

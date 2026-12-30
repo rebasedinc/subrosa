@@ -928,7 +928,7 @@ impl<'s> Client<'s> {
         if let (Coded::Complete(at), Some(facts)) = (&coded, &mut self.facts)
             && let Some(at) = Lines::new(&buffer.text, self.encoding).offset(at.0, at.1)
         {
-            facts.ahead(&open, (&buffer.path, &buffer.text), at);
+            facts.ahead(&open, (&buffer.path, &buffer.text), at).await;
         }
         let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);

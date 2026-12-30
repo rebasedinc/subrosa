@@ -3418,6 +3418,24 @@ fn completion_lists_the_public_names_of_a_path() {
     server.close();
 }
 
+/// Only the current modules contribute to completion order. A removed module used to keep its uses in the list.
+/// The other module calls `beta`. Without that call, the names have alphabetical order.
+#[test]
+fn completion_forgets_the_uses_of_a_removed_module() {
+    let root = Scratch::new("lsp-forget");
+    root.write("util/src/other.rs", "pub fn run() { crate::choice::beta(); }\n");
+    let text = "pub fn run() {\n    let _ = ();\n}\n\npub mod choice { pub fn alpha() {} pub fn beta() {} }\n";
+    let both = format!("pub mod other;\n{text}");
+    let mut server = saved_util(&root, &both);
+    let file = uri(&root, "util/src/lib.rs");
+    let alpha = ("alpha".to_owned(), 3);
+    let beta = ("beta".to_owned(), 3);
+    let mut names = |version, source| completed(&mut server, &file, version, (source, "let _", "choice::"));
+    assert_eq!(names(2, &both), (vec![beta.clone(), alpha.clone()], false));
+    assert_eq!(names(3, text), (vec![alpha, beta], false));
+    server.close();
+}
+
 /// Two servers share the compiler's names of the sysroot. A draft can name a dependency item that no saved file names.
 /// Catches a compiler process per dependency, a lost definition after a function body and a second sysroot compile.
 /// The fixture defines `new` at UTF-16 columns 15 to 18 on line 14. Only the sysroot needs a metadata read.

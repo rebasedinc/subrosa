@@ -263,7 +263,7 @@ pub(crate) struct Facts {
     /// The type engine for the open text.
     thread: Option<drafts::Thread>,
     /// The answer to [`Facts::ahead`], which [`Facts::complete`] takes.
-    ahead: Option<rt::Receiver<names::Listed>>,
+    ahead: Option<tokio::sync::oneshot::Receiver<names::Listed>>,
 }
 
 /// The answer when no name holds the position.
@@ -596,7 +596,7 @@ impl Facts {
                 }
             }
         }
-        self.thread(runtime, file).await;
+        self.thread(runtime, file, false).await;
     }
 
     /// The toolchain of the package of the file, when its checks load no fact collector and [`super::collect`] can give

@@ -371,13 +371,17 @@ fn parsed<'t>(document: Option<&'t Document<'_>>, text: &'t str, edition: projec
 impl Facts {
     /// Asks for the names of [`Self::complete`] while the host still checks its inputs, when the last draft of the type
     /// thread was one of the same file. A new plan or a new check makes this answer void.
-    pub(crate) fn ahead(&mut self, open: &[Open<'_>], document: (&Path, &str), at: usize) {
+    pub(crate) async fn ahead(&mut self, open: &[Open<'_>], document: (&Path, &str), at: usize) {
         let thread = self.thread.as_mut().filter(|thread| thread.drew(document.0));
-        self.ahead = thread.and_then(|thread| {
+        self.ahead = if let Some(thread) = thread {
             let query = Query::new(document.1, at);
             let range = query.range();
-            thread.ask(open, document, range, move |drafts, drawn| query.answer(drafts, drawn))
-        });
+            thread
+                .ask(open, document, range, move |drafts, drawn| query.answer(drafts, drawn))
+                .await
+        } else {
+            None
+        };
     }
 
     /// The names that complete the one at byte `at` of `file`, whose open text is `text`, among the documents `open`. A
@@ -397,7 +401,7 @@ impl Facts {
         let edition = self.edition(file);
         let ahead = (self.ahead.take()).filter(|_| self.thread.as_ref().is_some_and(|thread| thread.drew(file)));
         let found = match ahead {
-            Some(mut answer) => answer.next().await,
+            Some(answer) => answer.await.ok(),
             None => {
                 let query = Query::new(text, at);
                 let (document, range) = ((file, text), query.range());

@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
     FILE *object = fopen(argv[4], "w");
     fprintf(object, "%d %s ", (int)getpid(), argv[4]);
     copy(argv[2], object);
-    copy("c/shared.h", object);
+    copy(access("c/overlay.h", F_OK) == 0 ? "c/overlay.h" : "c/shared.h", object);
     fprintf(object, "\n");
     usleep(30000);
     printf("made %s\n", argv[4]);
@@ -90,6 +90,7 @@ fn made(app: &std::path::Path, texts: [&str; 2]) -> (String, [String; 2]) {
 /// parts), an old object after an edit of a header, an object with the output directory of an earlier run, and an object
 /// with other bytes than its compiler wrote. Oracle: the compiler of the fixture writes the ID of its process and what it
 /// read, so the ID of an object changes only when the compiler ran again.
+/// Two changes to an optional header catch reuse of the wrong compiler records on the first edit after undo.
 #[test]
 fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
     let scratch = Scratch::new("programs");
@@ -110,6 +111,13 @@ fn an_edit_compiles_only_the_changed_part_of_a_build_script() {
     let (_, [a2, b2]) = build(&[("a.cc", "a2")], ["a2h1", "b1h1"]);
     assert_ne!(a2, a1);
     assert_eq!(b2, b1);
+    for (header, texts) in [("h3", ["a2h3", "b1h3"]), ("h4", ["a2h4", "b1h4"])] {
+        let (_, [a, b]) = build(&[("overlay.h", header)], texts);
+        assert!(a != a2 && b != b2, "{a} {b}");
+        fs::remove_file(scratch.0.join("app/c/overlay.h")).unwrap();
+        let (_, [a, b]) = build(&[], ["a2h1", "b1h1"]);
+        assert_eq!([&a, &b], [&a2, &b2]);
+    }
     let (_, [a3, b3]) = build(&[("b.c", "b2")], ["a2h1", "b2h1"]);
     assert_eq!(a3, a2);
     assert_ne!(b3, b2);

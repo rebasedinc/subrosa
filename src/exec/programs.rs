@@ -2,7 +2,7 @@
 //!
 //! A script starts with an empty output directory, so one edit would run each of its compilers again. The tracer starts
 //! subrosa in the place of each one. This process looks for the result of the same
-//! command in the last run of the script, and checks each input of it. When each one is as it was, it takes the outputs
+//! command in the previous result of the script and checks each input. When each one is as it was, it takes the outputs
 //! from the output directory of that run, says what the compiler said, and ends. Else it runs the compiler under a trace
 //! of its own, which holds each input. In both cases it notes the result for the next run (`keep`).
 //!
@@ -18,7 +18,7 @@ use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(unix)]
@@ -92,7 +92,7 @@ fn unseen(name: &OsStr) -> bool {
 }
 
 /// The settings of the tracer for the script with the output directory `own`: `c` when a C compiler counts too, that
-/// directory, the notes of the last run `kept`, and the place of those of this run. Then each directory of the store and
+/// directory, the notes of the previous result `kept`, and the place of those of this run. Then each directory of the store and
 /// of a toolchain, an empty line, and the prefixes that no trace holds ([`Tracer::parts`]). `None` when a path is no line
 /// of text.
 pub(super) fn settings(c: bool, [own, kept, new]: [&Path; 3], (apart, outside): (&str, &str)) -> Option<OsString> {
@@ -102,7 +102,8 @@ pub(super) fn settings(c: bool, [own, kept, new]: [&Path; 3], (apart, outside): 
     (text.len() < SETTINGS).then(|| text.into())
 }
 
-/// The directory in `store` of the notes of the script of `package` with the variables `env`. Another Rust keeps it.
+/// The compiler records for this package and configuration. A whole script hit can restore an older result.
+/// Keep the sets separate from the flat directory that earlier versions replace on each run.
 pub(super) fn notes(store: &Path, package: &Path, env: &[(OsString, OsString)]) -> PathBuf {
     const DECIDE: [&str; 5] = ["DEBUG", "HOST", "OPT_LEVEL", "PROFILE", "TARGET"];
     let decides =
@@ -114,17 +115,52 @@ pub(super) fn notes(store: &Path, package: &Path, env: &[(OsString, OsString)]) 
         text.push(0);
         text.extend_from_slice(&native::bytes(part));
     }
-    store.join(crate::store::PROGRAMS).join(B3::of(&text).hex().digits(32))
+    store
+        .join(crate::store::PROGRAMS)
+        .join(format!("sets-{}", B3::of(&text).hex().digits(32)))
 }
 
-/// Puts the notes `new` of a script that ended well in the place `kept` of those of its last run. A note that is lost
-/// costs one compile.
-pub(super) fn keep(new: &Path, kept: &Path) {
-    if new.is_dir() {
-        drop(fs::remove_dir_all(kept));
-        drop(kept.parent().map(fs::create_dir_all));
-        drop(fs::rename(new, kept));
+/// The action key selects one set. Each compiler still checks the exact command, inputs and output digests.
+pub(super) fn records(dir: &Path, (invocation, observed): (B3, B3)) -> PathBuf {
+    dir.join(crate::store::key(&invocation, &observed).hex().digits(32))
+}
+
+/// Keep at most eight results for a configuration. One more entry holds the lock of the publisher.
+const SETS: usize = 8;
+
+fn sets(dir: &Path) -> io::Result<Vec<(SystemTime, PathBuf)>> {
+    let mut sets = Vec::new();
+    for entry in fs::read_dir(dir)?.take(SETS + 2) {
+        let entry = entry?;
+        if entry.file_name() == "lock" {
+            continue;
+        }
+        let meta = entry.metadata()?;
+        if !meta.is_dir() || sets.len() == SETS {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        sets.push((meta.modified()?, entry.path()));
     }
+    Ok(sets)
+}
+
+/// Publish a complete set with one rename. Evict only compiler records. The store owns the objects.
+pub(super) fn keep([new, dir]: [PathBuf; 2], result: (B3, B3)) -> io::Result<()> {
+    if !new.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir)?;
+    let _lock = crate::sys::fs::lock_file(&dir.join("lock"))?;
+    let target = records(&dir, result);
+    let known = sets(&dir)?;
+    if known.iter().any(|(_, path)| *path == target) {
+        fs::remove_dir_all(&target)?;
+    } else if known.len() == SETS
+        && let Some((_, oldest)) = known.into_iter().min()
+    {
+        fs::remove_dir_all(oldest)?;
+    }
+    fs::rename(new, target)
 }
 
 /// Each attempt writes its own notes. Only a restart of this action can read the private ones.
@@ -183,7 +219,7 @@ pub fn serve(args: &[OsString], #[cfg(windows)] observer: Option<[OsString; 4]>)
         let (settings, outside) = settings.to_str()?.split_once("\n\n")?;
         let mut settings = settings.lines().skip(1);
         let [own, kept, new] = [settings.next()?, settings.next()?, settings.next()?].map(Path::new);
-        let store = kept.parent()?.parent()?;
+        let store = kept.ancestors().nth(3)?;
         let out = store.join("out");
         let run = own.strip_prefix(&out).ok()?.iter().next()?.to_str()?;
         let unit = own.parent()?.file_name()?.to_str()?;
@@ -236,7 +272,7 @@ struct Compile<'a> {
     /// Keep separators out of each name. MSVC can write `out\` in an object for an argument that uses `out/`.
     names: [String; 3],
     store: &'a Path,
-    /// The notes of the last run of the script, and the place of those of this run.
+    /// The notes of the previous script result and the place for those of this run.
     kept: &'a Path,
     new: &'a Path,
     /// Each directory of the store and of a toolchain.
@@ -334,7 +370,14 @@ impl Compile<'_> {
                 return self.restore(key, &note, &previous);
             }
         }
-        let note = crate::sys::fs::fetched(self.kept, key, BOUND)?;
+        // A different request or compiler can have no previous result. Try the newest set in that case.
+        let note = crate::sys::fs::fetched(self.kept, key, BOUND).or_else(|| {
+            let (_, latest) = sets(self.kept.parent()?).ok()?.into_iter().max()?;
+            if latest == self.kept {
+                return None;
+            }
+            crate::sys::fs::fetched(&latest, key, BOUND)
+        })?;
         self.restore(key, &note, self.store)
     }
 

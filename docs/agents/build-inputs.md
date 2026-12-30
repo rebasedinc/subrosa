@@ -32,10 +32,14 @@ As with Cargo, Subrosa shows no `cargo::warning` of such a script.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.
-On Linux and macOS, a script can reuse a C++ compile with `-c` from its last run.
+On Linux and macOS, a script can reuse a C++ compile with `-c`.
 This also applies to C in a workspace member and to CUDA with `-c` or `nvcc --ptx` on Linux.
 On Windows, Subrosa can reuse a `cl.exe` compile with `/c` or `-c` and a private object file.
 It runs the compiler again for response files, precompiled headers, shared program databases or options from `CL` or `_CL_`.
+
+Subrosa keeps compiler records for up to eight script results per package and build configuration.
+After undo, it first looks for records from the restored result. If a record is missing, it checks the newest set.
+The store can discard records to stay within its budget.
 The arguments, input files and variables must match. Subrosa needs a complete trace and the original output files.
 On macOS, a protected program such as `/bin/sh` can hide a compiler that it starts.
 `--verify-reuse` starts each compiler.

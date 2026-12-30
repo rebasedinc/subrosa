@@ -3309,6 +3309,11 @@ impl<'p> Exec<'p> {
                             return Stepped::Reject(index, Box::new(rejection));
                         }
                         let (invocation, digest) = (miss.invocation, observed.0.digest());
+                        if verified && let Some(notes) = miss.programs.take() {
+                            let keep = move || super::programs::keep(notes, (invocation, digest));
+                            // A busy publisher or a lost note costs a compile. The script result still stands.
+                            drop(runtime.blocking(0, keep).await);
+                        }
                         let released = (self.released[index].as_ref())
                             .filter(|released| released.dir == miss.dir)
                             .map(|released| (released.name.clone(), released.digest));

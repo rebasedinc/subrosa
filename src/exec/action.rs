@@ -3131,13 +3131,17 @@ impl Exec<'_> {
                 let mut programs = OsString::new();
                 if self.candidate.is_none() && !self.again.contains_key(&index) {
                     let package = self.package_at(&names, unit, None, &out);
-                    let kept = super::programs::notes(&self.store.path(""), &package, &env);
+                    let dir = super::programs::notes(&self.store.path(""), &package, &env);
+                    let kept = self
+                        .before
+                        .get(&self.identity(index))
+                        .map_or_else(|| dir.join("latest"), |&result| super::programs::records(&dir, result));
                     let new =
                         super::programs::pending(&miss.operation.reports(), index, self.spent.contains_key(&index));
                     let member = self.units.units[unit].member();
                     if let Some(value) = super::programs::settings(member, [own, &kept, &new], tracer.parts()) {
                         programs = value;
-                        miss.programs = Some([new, kept]);
+                        miss.programs = Some([new, dir]);
                     }
                 }
                 settings.push(("SUBROSA_TRACE_PROGRAMS".into(), programs));

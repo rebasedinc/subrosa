@@ -81,6 +81,10 @@ pub(crate) struct Slot {
     pins: Pins,
     /// Only a verified take by rename can return its previous snapshot.
     original: Option<Original>,
+    /// Digests of metadata work products in the verified input sessions.
+    pub(crate) metadata: Vec<B3>,
+    /// A compile that needs current source information starts beside the last successful session.
+    saved: bool,
     lock: crate::sys::fs::Lock,
 }
 
@@ -100,7 +104,7 @@ struct Original {
 enum WalkKind<'a> {
     #[default]
     Read,
-    Take(&'a mut Branches, &'a mut bool),
+    Take(&'a mut Branches, &'a mut bool, &'a mut Vec<B3>),
     /// The sorted walk visits the verified debug names before the compiler sessions.
     Seal(FastMap<(B3, bool), PathBuf>),
     Recover(&'a Branches),
@@ -242,6 +246,7 @@ impl Operation {
             let (mut settled, mut pins) = (Vec::new(), Pins::default());
             let mut copied = false;
             let mut original = None;
+            let mut metadata = Vec::new();
             if let Ok(old) = store.sealed_charge(&dir, saved) {
                 if !bytes.is_empty() {
                     lock.set_len(0).at(&held)?;
@@ -259,7 +264,7 @@ impl Operation {
                     let mut branches = Branches::default();
                     let known = Known {
                         files: &stats(&dir, saved.digest),
-                        kind: WalkKind::Take(&mut branches, &mut copied),
+                        kind: WalkKind::Take(&mut branches, &mut copied, &mut metadata),
                         pins: split.is_some().then_some(&mut pins),
                         floor: change_now(&lock).ok(),
                         tokens: None,
@@ -278,6 +283,7 @@ impl Operation {
                         }
                         _ => {
                             discard(&state)?;
+                            metadata.clear();
                             pins = Pins::default();
                             copied = false;
                             store.refund_snapshot(old)?;
@@ -328,6 +334,8 @@ impl Operation {
                 settled,
                 pins,
                 original,
+                metadata,
+                saved: false,
             };
             // A seed grants access before it copies. A take keeps the grant of the stable slot name.
             #[cfg(windows)]
@@ -409,6 +417,22 @@ impl Operation {
 }
 
 impl Slot {
+    /// Keep the verified tree available for recovery while rustc generates new source information.
+    pub(crate) fn refresh(&mut self) -> io::Result<()> {
+        if self.original.is_some() {
+            let saved = self.state.with_extension("saved");
+            rename_unheld(&self.state, &saved).at(&saved)?;
+            self.saved = true;
+            self.metadata.clear();
+            #[cfg(windows)]
+            {
+                fs::create_dir_all(&self.state)?;
+                crate::sys::fs::grant_as(&self.state, &self.dir)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Installs the private directory and its record under the exclusive slot lock.
     fn publish(&self, operation: &str, digest: B3, bytes: u64, charge: Charge) -> io::Result<()> {
         let mut frame = [0; MAX];
@@ -436,6 +460,10 @@ impl Slot {
     /// A failed attempt can return only the previous tree under its original producer.
     /// Check full file stamps. A successful seal alone can ignore the change time of a hard link.
     fn recover(&self, original: &Original) -> io::Result<()> {
+        if self.saved {
+            discard(&self.state)?;
+            rename_unheld(&self.state.with_extension("saved"), &self.state)?;
+        }
         if self.lock.metadata()?.len() != 0 || !metadata(&self.state)?.is_dir() {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -822,7 +850,7 @@ impl Walk<'_> {
             }
         }
         self.hash.count(entries.len());
-        if let WalkKind::Take(branches, _) = &mut self.kind
+        if let WalkKind::Take(branches, ..) = &mut self.kind
             && entries.iter().any(|(file, _)| file.is_dir())
         {
             branches.insert(dir.to_owned(), entries.iter().map(|(_, name)| name.clone()).collect());
@@ -846,6 +874,11 @@ impl Walk<'_> {
                 self.hash.bool(super::executable(metadata));
                 self.hash.u64(size);
                 let digest = self.file(&source, target.as_deref(), metadata, read)?;
+                if name == "metadata.rmeta"
+                    && let WalkKind::Take(_, _, prior) = &mut self.kind
+                {
+                    prior.push(digest);
+                }
                 self.hash.digest(&digest);
             } else {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -910,7 +943,7 @@ impl Walk<'_> {
         let shared = self.shares(metadata);
         let detach = !pinned && shared.is_none() && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
         let open = || file.map_or_else(|| fs::File::open(source), Ok);
-        if detach && let WalkKind::Take(_, copied) = &mut self.kind {
+        if detach && let WalkKind::Take(_, copied, _) = &mut self.kind {
             // Remove only the private name. The open handle supplies its bytes.
             let input = open()?;
             fs::remove_file(source)?;

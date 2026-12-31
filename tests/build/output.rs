@@ -2004,3 +2004,55 @@ fn a_build_after_a_replaced_worktree_or_a_stopped_build_prints_what_a_clean_buil
         assert_eq!(printed(), format!("{word}\n"));
     }
 }
+
+/// A new body or signature used to start the library twice and report a skipped caller.
+/// Count actual starts because the summary can omit a discarded attempt.
+#[test]
+fn a_changed_library_starts_once_before_its_caller() {
+    let scratch = Scratch::new("first-start");
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    for (input, code) in [
+        ("pub fn greet() -> &'static str { \"yo\" }\n", 0),
+        ("pub fn greet(_: u8) -> &'static str { \"yo\" }\n", 1),
+    ] {
+        scratch.write("util/src/lib.rs", input);
+        one_build(&scratch, code);
+    }
+}
+
+/// Each edited program needs one compiler start per crate, in dependency order.
+fn one_build(scratch: &Scratch, code: i32) -> Vec<Json> {
+    let run = scratch.sr(&["--format", "json", "build"]);
+    assert_eq!(run.status.code(), Some(code));
+    let text = String::from_utf8(run.stdout).unwrap();
+    let events: Vec<_> = text.lines().map(Json::parse).collect();
+    let starts: Vec<_> = events
+        .iter()
+        .filter(|e| e.get("event").text() == "start")
+        .map(|e| e.get("crate").text())
+        .collect();
+    assert_eq!(starts, ["util", "app"]);
+    assert!(!events.iter().any(|e| e.get("reason").text() == "skipped"));
+    events
+}
+
+/// A trailing comment changes the executable when the library includes its own text. An incremental
+/// attempt used to compile the library twice. Compare stdout to the source, including the new comment.
+#[test]
+fn a_comment_in_the_program_rebuilds_its_library_once() {
+    let scratch = Scratch::new("copied-comment");
+    let source = "pub fn greet() -> &'static str { include_str!(\"lib.rs\") }\n";
+    scratch.write("app/src/main.rs", "fn main() { print!(\"{}\", util::greet()); }\n");
+    scratch.write("util/src/lib.rs", source);
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let changed = format!("{source}// copied\n");
+    scratch.write("util/src/lib.rs", &changed);
+    let events = one_build(&scratch, 0);
+    let app = events
+        .iter()
+        .find(|row| row.get("type").text() == "artifact" && row.get("kind").text() == "bin")
+        .unwrap();
+    let run = Command::new(app.get("path").text()).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(run.stdout, changed.as_bytes());
+}

@@ -146,6 +146,10 @@ pub(super) struct Exec<'p> {
     pub(super) closures: RefCell<Vec<[Option<B3>; 2]>>,
     /// The size of each library's file and of its metadata in the store, once it has a result ([`Exec::mapped`]).
     pub(super) sizes: RefCell<Vec<[Option<u64>; 2]>>,
+    /// A prior archive can test an existing program. A compiler must never read it on this path.
+    pub(super) probe: Option<usize>,
+    /// The program needs a compiler. Repeat the lookup with a verified library.
+    pub(super) refresh: bool,
     /// The invocation and observed digests of the previous result of each unit, by whether the action runs its build
     /// script, for the reason of a rebuild.
     pub(super) before: FastMap<(B3, bool), (B3, B3)>,
@@ -574,7 +578,16 @@ pub(super) enum Stage {
         Option<Listing>,
         Option<InvocationClaim>,
         Option<(Arc<Operation>, Arc<Slot>)>,
+        B3,
     ),
+}
+
+/// Programs can use this result only after the full invocation and observed inputs match.
+fn retained_library(invocation: &B3) -> B3 {
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str("retained library");
+    key.digest(invocation);
+    key.finish()
 }
 
 /// Clippy names the configuration by its absolute path. Observation and replay use the same name
@@ -645,7 +658,7 @@ impl Publication {
     /// creates no result record. Its own result supplies the key's result.
     fn record(self: Box<Self>, store: &Store, sealed: Sealed) -> std::io::Result<Stage> {
         let Self {
-            miss,
+            mut miss,
             observed,
             artifacts,
             diagnostics,
@@ -667,6 +680,15 @@ impl Publication {
             Some(_) => vec![(String::new(), sealed.tree)],
             None => (sealed.files.into_iter()).filter(|(file, _)| named(file)).collect(),
         };
+        // A retained work product can describe earlier source bytes. Never serve it to a new compiler.
+        if let Some(slot) = &miss.slot
+            && !slot.metadata.is_empty()
+            && !artifacts
+                .iter()
+                .any(|(name, digest)| name.ends_with(".rmeta") && !slot.metadata.contains(digest))
+        {
+            miss.invocation = retained_library(&miss.invocation);
+        }
         // A final path can share a linked artifact or a companion file. Its stat identifies a later write through that path.
         let out = store.path(&dir);
         let shared = (artifacts.iter().filter(|_| shares))
@@ -731,6 +753,7 @@ impl Publication {
             listing,
             miss.claim,
             state,
+            miss.invocation,
         ))
     }
 }
@@ -880,6 +903,13 @@ impl Exec<'_> {
             && let Ok(reused) = self.find(cx, (index, shared), access).await?
         {
             return Ok(Ok(reused));
+        }
+        // A failed new caller can leave a second archive with fresh source information.
+        // On undo, try the previous program's complete inputs before switching to that archive.
+        if self.probe == Some(index)
+            && let Ok(retained) = self.find(cx, (index, retained_library(&invocation)), access).await?
+        {
+            return Ok(Ok(retained));
         }
         self.find(cx, (index, invocation), access).await
     }
@@ -1529,6 +1559,8 @@ impl Exec<'_> {
             let stable = stable || self.lowering.msvc_debug(self.units, unit);
             stable.then(|| self.root.clone()).zip(self.project.links())
         });
+        let producer = self.units.units[unit].kind == CrateKind::Lib && !self.units.units[unit].harness && !run;
+        let fresh = producer && self.probe != Some(index);
         let slot = miss
             .place
             .take()
@@ -1557,12 +1589,21 @@ impl Exec<'_> {
                     let out = plan.through.then_some(dir.as_str());
                     let mut slot = operation.slot(
                         store,
-                        (&place, plan.mode, plan.seed && plan.mode != super::verify::AGAIN),
+                        (
+                            &place,
+                            plan.mode,
+                            !producer && plan.seed && plan.mode != super::verify::AGAIN,
+                        ),
                         (out, plan.split),
                         &libraries,
                         disk,
                         Some(&tokens),
                     )?;
+                    if fresh {
+                        slot.refresh()?;
+                    } else if !producer {
+                        slot.metadata.clear();
+                    }
                     let relative_out = match (relative, &slot.out) {
                         (Some((root, links)), Some(out)) => {
                             super::link::relative_output(&root, &links, slot.store.root(), out)
@@ -1729,7 +1770,15 @@ impl Exec<'_> {
         for library in self.loaded(index) {
             key.loads(library);
         }
-        key.finish()
+        let base = key.finish();
+        if run || self.units.units[unit].kind != CrateKind::Lib || self.units.units[unit].harness {
+            return base;
+        }
+        // Keep speculative and historical records out of the compiler input lookup.
+        let mut source = Encoder::new(Domain::Fingerprint);
+        source.str("verified library");
+        source.digest(&base);
+        source.finish()
     }
 
     /// The closure digest of `library`. Uses metadata when `metadata` holds. Includes the
@@ -2385,6 +2434,13 @@ impl Exec<'_> {
         else {
             return Ok(None);
         };
+        // A record from an earlier build can omit a source quoted in an expansion or suggestion.
+        if !self
+            .missing_sources(index, &recorded.diagnostics, &recorded.observed.paths)
+            .is_empty()
+        {
+            return Ok(None);
+        }
         if recorded.dir.is_empty() {
             // The editor and agents read the facts that a failed check kept. No compile takes such a result.
             let facts = access == Access::Read && !recorded.artifacts.is_empty();
@@ -3760,6 +3816,7 @@ impl Exec<'_> {
         if let Some(team) = &miss.team {
             paths.extend(team.observed.paths.iter().cloned());
         }
+        let quoted = self.quoted(cx, index, rendered, &mut paths).await?;
         let mut verified = !self.opaque_backend(index);
         let backend = self.observed_backend(&self.names.read(), index);
         if let Some(backend) = backend {
@@ -3797,7 +3854,9 @@ impl Exec<'_> {
                 }
             }
         }
-        let purity = if !verified {
+        let purity = if !quoted {
+            Purity::Impure("a compiler diagnostic names an unverified source".to_owned())
+        } else if !verified {
             Purity::Impure("the selected backend has unverified loader inputs".to_owned())
         } else {
             purity
@@ -3826,6 +3885,93 @@ impl Exec<'_> {
         };
         self.trial_files(&mut paths);
         Ok(Some((Observed { paths, env }, purity, (drifted, opens))))
+    }
+
+    /// Files whose text a message can show without a corresponding input in the record.
+    /// Use the same location as the report for a workspace lint at line zero of the private configuration.
+    fn missing_sources(
+        &self,
+        index: usize,
+        diagnostics: &[Reported],
+        paths: &[(OsString, Look, Option<B3>)],
+    ) -> BTreeSet<PathBuf> {
+        let mut missing = BTreeSet::new();
+        for diagnostic in diagnostics.iter().filter(|d| d.renders()) {
+            let config = if super::private_config(diagnostic) {
+                super::clippy_root(diagnostic, &self.named(index), &self.root, &self.store)
+                    .and_then(|(_, root)| Some((diagnostic.primary()?.file, root)))
+            } else {
+                None
+            }
+            .or_else(|| clippy_config(diagnostic, &self.root));
+            for name in diagnostic.files() {
+                let file = match &config {
+                    Some((from, root)) if name == *from => root.as_path(),
+                    _ => Path::new(name.as_ref()),
+                };
+                // A relative span can start with `./`. Trace names omit this component.
+                let file = file.strip_prefix(".").unwrap_or(file);
+                if !paths
+                    .iter()
+                    .any(|(path, look, digest)| *look == Look::Content && digest.is_some() && Path::new(path) == file)
+                {
+                    missing.insert(file.to_owned());
+                }
+            }
+        }
+        missing
+    }
+
+    /// A diagnostic can quote a library file absent from the caller's dep-info.
+    /// Take only names that the compiler of a dependency read. Never open an arbitrary diagnostic path.
+    async fn quoted(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        diagnostics: &[Reported],
+        paths: &mut Vec<(OsString, Look, Option<B3>)>,
+    ) -> Result<bool, Failure> {
+        let mut missing = self.missing_sources(index, diagnostics, paths);
+        if missing.is_empty() {
+            return Ok(true);
+        }
+        let libraries = self.units.libraries(self.lowering.unit(index).0);
+        let inputs: Vec<_> = libraries
+            .iter()
+            .filter_map(|id| {
+                let done = self.done[id.index()].as_ref()?;
+                done.impure.is_none().then_some((done.invocation, done.observed))
+            })
+            .collect();
+        let (store, workspace) = (self.store.clone(), self.workspace.clone());
+        let found = cx
+            .runtime()
+            .blocking(0, move || {
+                let mut found = Vec::new();
+                for input in inputs {
+                    let Some(record) = super::recorded(&store, input, &workspace) else {
+                        continue;
+                    };
+                    for (name, look, digest) in record.observed.paths {
+                        if look == Look::Content && digest.is_some() && missing.remove(Path::new(&name)) {
+                            found.push((name, look, digest));
+                        }
+                    }
+                    if missing.is_empty() {
+                        return Some(found);
+                    }
+                }
+                None
+            })
+            .await;
+        let Some(found) = found else { return Ok(false) };
+        for (name, look, digest) in found {
+            if self.digest(cx, &name, look).await? != digest {
+                return Ok(false);
+            }
+            paths.push((name, look, digest));
+        }
+        Ok(true)
     }
 
     /// Queries that subrosa answers as `$CARGO` during action `index` in `miss`. Each answer has its current

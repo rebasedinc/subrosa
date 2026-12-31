@@ -4423,3 +4423,69 @@ fn an_oversized_build_script_reports_the_kernel_memory_verdict() {
     assert!(victims > 0);
     report_victims(&group, victims);
 }
+
+/// A saved caller can quote a macro in a dependency. A same-length edit must change the first warning
+/// and each replay. The source line in the primary span used to be old or empty.
+#[test]
+fn a_caller_quotes_the_current_macro_on_each_build_and_check() {
+    let scratch = Scratch::new("quoted-macro");
+    scratch.write("app/src/main.rs", "fn main() { util::read!(); }\n");
+    for word in ["metres", "inches"] {
+        let line = format!("    () => {{ $crate::old() }}; // {word}");
+        let text = format!("#[deprecated]\npub fn old() {{}}\n#[macro_export]\nmacro_rules! read {{\n{line}\n}}\n");
+        scratch.write("util/src/lib.rs", &text);
+        for action in ["build", "check"] {
+            for _ in 0..2 {
+                let output = scratch.sr(&[action, "--format", "json"]);
+                assert_eq!(output.status.code(), Some(0));
+                let stdout = String::from_utf8(output.stdout).unwrap();
+                let messages: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+                let mut quoted = messages
+                    .iter()
+                    .map(|record| record.get("message"))
+                    .filter(|message| message.get("code").get("code").text() == "deprecated");
+                let span = &quoted.next().unwrap().get("spans").items()[0];
+                assert_eq!(span.get("text").items()[0].get("text").text(), line);
+                assert_eq!(quoted.next(), None);
+            }
+        }
+    }
+}
+
+/// A program can still link to the same archive after a comment edit. A new caller needs current
+/// source information. Rustc used to report E0061 with an empty declaration line in the child note.
+/// On undo, the earlier program still has all its inputs. Selecting the refreshed archive linked it again.
+#[test]
+fn a_new_caller_sees_the_declaration_after_a_silent_edit() {
+    let scratch = Scratch::new("later-caller");
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let lib = fs::read_to_string(scratch.0.join("util/src/lib.rs")).unwrap();
+    scratch.write("util/src/lib.rs", &format!("{lib}// edited\n"));
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let caller = fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap();
+    scratch.write("app/src/main.rs", "fn main() { util::greet(23); }\n");
+    let output = scratch.sr(&["build", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let messages: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+    let error = messages
+        .iter()
+        .map(|record| record.get("message"))
+        .find(|message| message.get("code").get("code").text() == "E0061")
+        .unwrap();
+    let note = error
+        .get("children")
+        .items()
+        .iter()
+        .find(|note| note.get("message").text() == "function defined here")
+        .unwrap();
+    let span = &note.get("spans").items()[0];
+    assert_eq!(
+        span.get("text").items()[0].get("text").text(),
+        "pub fn greet() -> &'static str {"
+    );
+    scratch.write("app/src/main.rs", &caller);
+    let undo = scratch.sr(&["build"]);
+    assert_eq!(undo.status.code(), Some(0));
+    assert_eq!(super::summary(&undo), "profile=dev · 0 compiled, 2 reused\n");
+}

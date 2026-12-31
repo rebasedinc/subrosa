@@ -511,6 +511,9 @@ impl Query for Built {
             true => None,
             false => Some(doc::wanted(cx, &mut exec, previous.as_deref()).await?),
         };
+        if let Some(previous) = previous.as_deref().filter(|_| wanted.is_none()) {
+            exec.probe = program_probe(cx, &exec, previous).await?;
+        }
         let errors = execute(cx, &mut exec, weights, (previous.is_some(), wanted.as_deref())).await?;
         // A doc request ends with its doc state, and needs no action that its steps do not need.
         let docs = match lowering.steps.is_empty() {
@@ -578,6 +581,81 @@ pub(crate) async fn superseded(engine: &mut Engine, runtime: &rt::Context) -> Ve
     gone
 }
 
+/// An incremental library can test the complete keys of its last programs. Require every consumer to be a
+/// final link. No reader of provisional metadata can use this path. Check the saved programs before taking
+/// the slot. A missing program needs a compiler even when the library archive stays equal.
+async fn program_probe(cx: &mut Cx<'_>, exec: &Exec<'_>, previous: &Outcome) -> Result<Option<usize>, Failure> {
+    let count = exec.lowering.len();
+    if count < 2
+        || exec.nodes() != count
+        || previous.actions.len() != count
+        || exec.team.is_some()
+        || exec.candidate.is_some()
+        || !exec.again.is_empty()
+        || exec.lowering.tests
+    {
+        return Ok(None);
+    }
+    let Some(lib) = (0..count).find(|&index| exec.dependencies.get(index).is_empty()) else {
+        return Ok(None);
+    };
+    let (unit, run) = exec.lowering.unit(lib);
+    let producer = &exec.units.units[unit];
+    if run
+        || producer.harness
+        || producer.kind != project::CrateKind::Lib
+        || exec.lowering.checks(unit)
+        || exec.lowering.slot_unit(exec.units, &exec.names.read(), lib).is_none()
+        || producer.crate_types.0.len() > 1
+    {
+        return Ok(None);
+    }
+    for index in (0..count).filter(|&index| index != lib) {
+        let (caller, script) = exec.lowering.unit(index);
+        let [need] = exec.dependencies.get(index) else {
+            return Ok(None);
+        };
+        if script
+            || exec.units.units[caller].kind != project::CrateKind::Bin
+            || !exec.lowering.final_link(exec.units, index)
+            || need.action as usize != lib
+            || need.artifact != crate::plan::Artifact::Library
+        {
+            return Ok(None);
+        }
+    }
+    for (index, last) in previous.actions.iter().enumerate() {
+        let Some(last) = last else { return Ok(None) };
+        if (last.unit, last.run) != exec.identity(index)
+            || last.diagnostics
+            || last.impure.is_some()
+            || last.dir.is_empty()
+            || last.rejected
+        {
+            return Ok(None);
+        }
+        let key = (last.invocation, last.observed);
+        let (store, workspace) = (exec.store.clone(), exec.workspace.clone());
+        let Some(saved) = cx
+            .runtime()
+            .blocking(0, move || recorded(&store, key, &workspace))
+            .await
+        else {
+            return Ok(None);
+        };
+        let Some(result) = saved.publication_key(&last.invocation, &exec.workspace) else {
+            return Ok(None);
+        };
+        if !exec.kept(cx, &result, &saved, false).await? || exec.rewritten(cx, &saved, false).await? {
+            return Ok(None);
+        }
+        if index != lib && exec.now(cx, index, &saved.observed.path_set()).await?.digest() != last.observed {
+            return Ok(None);
+        }
+    }
+    Ok(Some(lib))
+}
+
 /// Runs each action of `exec` that `wanted` holds, each action when `None`, as `schedule::run` does. Then it ends the
 /// store operation, and makes the outcome of each run whose input changed, or that is not tracked, read `Drift`. Gives
 /// the coded errors of the run.
@@ -593,6 +671,22 @@ async fn execute(
 ) -> Result<Vec<Diagnostic>, Failure> {
     let from = runner::ran(cx);
     let mut errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
+    if exec.probe.take().is_some() {
+        if exec.refresh && errors.is_empty() {
+            // No program process started. Drop provisional diagnostics before starting the verified producer.
+            exec.refresh = false;
+            exec.deferred.borrow_mut().clear();
+            exec.done.fill(None);
+            exec.closures.borrow_mut().fill([None; 2]);
+            exec.sizes.borrow_mut().fill([None; 2]);
+            errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
+        } else {
+            // An accepted hit or a failed producer is final. Report each diagnostic exactly once.
+            for index in 0..exec.lowering.len() {
+                exec.flush_diagnostics(cx, index);
+            }
+        }
+    }
     // A case needs a program that a sweep removed. The build links it, then starts its run unit again.
     let whole = exec.done.iter().all(Option::is_some);
     let needed = exec.spared.iter().filter(|(_, digest)| digest.is_none());
@@ -1042,6 +1136,8 @@ async fn scope<'p>(
         deferred: std::cell::RefCell::default(),
         closures: std::cell::RefCell::new(vec![[None; 2]; lowering.len()]),
         sizes: std::cell::RefCell::new(vec![[None; 2]; lowering.len()]),
+        probe: None,
+        refresh: false,
         before: FastMap::default(),
         places: FastMap::default(),
         ends: lent.is_none(),
@@ -1430,7 +1526,7 @@ impl Exec<'_> {
             let again = recorded.is_none()
                 && index < self.lowering.len()
                 && (self.shares_out_dir(index) || !self.unasked(index).is_empty());
-            if again || self.provisional(index) || recorded.is_some() && self.local_doc(index) {
+            if self.probe.is_some() || again || self.provisional(index) || recorded.is_some() && self.local_doc(index) {
                 self.deferred.borrow_mut().entry(index).or_default().push(Deferred {
                     reported: diagnostics.to_vec(),
                     named,
@@ -1452,6 +1548,13 @@ impl Exec<'_> {
 
     /// Reports the saved diagnostics once the result is final.
     fn flush_diagnostics(&self, cx: &mut Cx<'_>, index: usize) {
+        if self.probe.is_none() {
+            self.deliver_diagnostics(cx, index);
+        }
+    }
+
+    /// A failed producer is final before the scheduler discards its output.
+    fn deliver_diagnostics(&self, cx: &mut Cx<'_>, index: usize) {
         if self.speculative.get(index).is_some_and(|&count| count != 0) {
             return;
         }

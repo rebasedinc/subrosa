@@ -1753,6 +1753,18 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         };
         match drive(step, side).await {
             Stepped::Unclaimed(index, _) if self.schedule.stopped => self.schedule.fail(index, End::Skipped),
+            Stepped::Unclaimed(index, _)
+                if self.exec.probe.is_some_and(|producer| {
+                    index != producer
+                        && self.exec.done[producer]
+                            .as_ref()
+                            .is_none_or(|done| done.invocation != self.exec.invocation(producer))
+                }) =>
+            {
+                // No claim or compiler start may consume a speculative library on a miss.
+                self.exec.refresh = true;
+                self.schedule.fail(index, End::Skipped);
+            }
             Stepped::Unclaimed(index, invocation) => {
                 self.schedule.nodes[index].phase = Phase::Unclaimed(invocation);
                 self.schedule.queue_action(self.exec, index);
@@ -1933,8 +1945,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                             node.front = started.map_or(0, rt::elapsed);
                             ready = true;
                         }
-                        // The metadata of a library releases each action that needs only it.
+                        // Another build can wait on the same claim. Keep the metadata private until the seal
+                        // tells us whether the compiler retained a previous work product.
                         if ready
+                            && self.exec.probe != Some(index)
                             && self.exec.released[index].is_none()
                             && (node.dependents.iter().any(|&(_, metadata)| metadata)
                                 || node.publisher.strong_count() != 0)
@@ -2110,9 +2124,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             Finished::Published(
                 index,
-                invocation,
+                _,
                 observed,
-                Ok(Stage::Recorded(winner, tree, written, listing, claim, state)),
+                Ok(Stage::Recorded(winner, tree, written, listing, claim, state, invocation)),
             ) => {
                 self.recorded(index, (invocation, observed), (winner, tree, written), listing);
                 drop(claim);
@@ -2439,7 +2453,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     self.schedule.done(index, End::Reused);
                 }
                 Parked::Failed(failure) => {
-                    self.exec.flush_diagnostics(self.cx, index);
+                    self.exec.deliver_diagnostics(self.cx, index);
                     if failure.process {
                         let exec = &*self.exec;
                         let unit = exec.lowering.unit(index).0;

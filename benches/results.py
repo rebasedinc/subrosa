@@ -94,7 +94,7 @@ def joined(one, other):
 
 
 def formats(section, out):
-    """Write each difference to `format.csv.gz`. A page shows 50 of each tool and group, and the option that fails most first."""
+    """Keep every difference in the private archive. Sample each group for the local summary."""
     groups, turns = {}, Counter()
     for row in section["differences"]:
         group = row["tool"], row["group"]
@@ -187,7 +187,7 @@ def public(report):
     result = {"schema": 2, "version": report["version"]}
     resolution = report["resolution"]
     result["resolution"] = None if resolution is None else {
-        "crates": resolution["crates"],
+        "crates": resolution["crates"], "noDependencies": resolution["noDependencies"],
         "native": fields(resolution["native"], ("graphs", "conflicts", "unsupported", "timeouts", "errors")),
         "cargo": fields(resolution["against"]["cargo"]["groups"], GROUPS),
         "reindeer": fields(resolution["against"]["buck2"]["groups"], GROUPS),
@@ -225,12 +225,15 @@ def public(report):
         if section == "format":
             result[section].update(files=item["files"], same=item["same"])
         if section == "editor":
+            result[section]["machine"] = item["machine"]
             result[section]["requests"] = [
                 fields(row, ("project", "request")) | {
                     key: fields(row[key], ("p50", "p95", "count")) if row.get(key) else None for key in tools}
                 for row in item["requests"]]
     machines = {row["machine"] for key in ("performance", "pullRequest", "format", "editor")
                 if result[key] for row in result[key]["rows"]}
+    if result["editor"]:
+        machines.add(result["editor"]["machine"])
     result["machines"] = {key: fields(report["machines"][key], ("cores", "memory")) for key in sorted(machines)}
     return result
 
@@ -361,6 +364,7 @@ if __name__ == "__main__":
         folder = Path.home() / ".local/state/subrosa/qualification/releases"
         folder.mkdir(parents=True, exist_ok=True)
         if eligible(previous):
+            Path(output).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(folder / f"{before}.json", Path(output) / "previous.json")
         main(*sys.argv[1:])
         shutil.copyfile(Path(output) / "evidence.json", folder / f"{current}.json")

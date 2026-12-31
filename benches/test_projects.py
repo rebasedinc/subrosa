@@ -2,6 +2,8 @@
 import gzip
 import io
 import json
+import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -572,6 +574,8 @@ error: 1 target failed:
             self.assertEqual(published["version"], "0.4.0")
             self.assertEqual(published["builds"]["windows-x64"], {"selected": 1, "both": 0, "sr": 0, "cargo": 1, "unavailable": 0})
             self.assertEqual(published["resolution"]["native"], {"graphs": 5, "conflicts": 1, "unsupported": 0, "timeouts": 0, "errors": 0})
+            self.assertEqual(published["resolution"]["noDependencies"], 1)
+            self.assertEqual(published["machines"][published["editor"]["machine"]], {"cores": 32, "memory": 65536})
             self.assertEqual(published["format"], {"files": 300, "same": 180, "rows": []})
             self.assertNotRegex(json.dumps(published), r'2026-|https://runs|"previous"|revision|commit|0123456789ab|o/r')
             found = json.loads((root / "out/evidence.json").read_text())
@@ -672,6 +676,21 @@ error: 1 target failed:
             passed.write_text("8 2026-12-25T12:00:00Z builds linux 1 of 2 0123456789ab\n")
             with self.assertRaisesRegex(ValueError, "Missing summary.json"):
                 publish(*args, "0.4.0", *previous)
+
+    def test_next_release_after_cleanup(self):
+        """The release command removes the output directory before each export. Its private control must survive that cleanup."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            (inputs / "passes.txt").write_text("")
+            for version, revision, last, prior in (("0.4.0", "first", "0.3.0", "old"), ("0.4.1", "second", "0.4.0", "first")):
+                out = root / revision
+                subprocess.run([sys.executable, "-B", Path(__file__).with_name("results.py"), inputs, inputs, out, version,
+                                revision, last, prior, "https://runs", "7", "now"], env=os.environ | {"HOME": tmp}, check=True)
+            self.assertEqual(json.loads((out / "previous.json").read_text())["revision"], "first")
+            self.assertEqual(json.loads((out / "report.json").read_text())["version"], "0.4.1")
+            self.assertNotIn("first", (out / "report.json").read_text())
 
     def test_format_judge(self):
         """The website says how many files `sr fmt` and `cargo fmt` damage. A lost or doubled word, code that becomes a comment, or

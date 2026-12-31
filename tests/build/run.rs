@@ -5,7 +5,8 @@ use std::{fs, io::Write, process::Stdio};
 use super::{Scratch, await_until, exit_of, json::Json};
 
 /// An agent must read a prompt before sending input. Each stream must preserve its bytes through a nonzero exit.
-/// Catches unframed or delayed output, lost binary data, and a build status that hides the child's exit code.
+/// Catches unframed or delayed output, lost binary data, and a build status that hides the child's exit code. A read can
+/// split a character, and only the parts of that character can leave the text.
 /// The child fixture supplies the expected prompt, output bytes, and native exit code.
 #[test]
 fn run_json_streams_a_prompt_binary_bytes_and_the_exit_code() {
@@ -20,7 +21,7 @@ fn main() {
     let mut answer = [0; 3];
     std::io::stdin().read_exact(&mut answer).unwrap();
     out.write_all(&answer).unwrap();
-    out.write_all(&[b'x'; 65536]).unwrap();
+    out.write_all("\u{2192}".repeat(21845).as_bytes()).unwrap();
     out.flush().unwrap();
     std::io::stderr().write_all(&[255, 0, 10]).unwrap();
     std::process::exit(if cfg!(windows) { i32::from_be_bytes([0xc0, 0, 0, 42]) } else { 7 });
@@ -67,14 +68,14 @@ fn main() {
         };
         let bytes = match (record.get("text"), record.get("base64")) {
             (Json::Text(text), Json::Null) => text.as_bytes().to_vec(),
-            (Json::Null, Json::Text(data)) => subrosa::format::base64::decode(data).unwrap(),
+            (Json::Null, Json::Text(data)) if data.len() == 4 => subrosa::format::base64::decode(data).unwrap(),
             other => panic!("unexpected output fields {other:?}"),
         };
         assert!((1..=16384).contains(&bytes.len()));
         target.extend(bytes);
     }
     let mut expected = b"ready> ok\n".to_vec();
-    expected.extend([b'x'; 65536]);
+    expected.extend("\u{2192}".repeat(21845).as_bytes());
     assert_eq!(stdout, expected);
     assert_eq!(stderr, [255, 0, 10]);
 }

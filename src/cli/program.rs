@@ -19,20 +19,21 @@ pub(super) fn run(command: Command) -> io::Result<ExitCode> {
     let mut out = io::stdout().lock();
     let mut record = Writer::new();
     let status = crate::sys::program::run(command, |stream, bytes| {
-        json::line(&mut out, &mut record, |w| {
-            w.key("type");
-            w.string(stream);
-            match std::str::from_utf8(bytes) {
-                Ok(text) => {
-                    w.key("text");
-                    w.string(text);
-                }
-                Err(_) => {
-                    w.key("base64");
-                    w.string(&base64::encode(bytes));
-                }
+        let (before, text, after) = parts(bytes);
+        for (field, data) in [
+            ("base64", &*base64::encode(before)),
+            ("text", text),
+            ("base64", &*base64::encode(after)),
+        ] {
+            if !data.is_empty() {
+                json::line(&mut out, &mut record, |w| {
+                    w.key("type");
+                    w.string(stream);
+                    w.key(field);
+                    w.string(data);
+                })?;
             }
-        })?;
+        }
         out.flush()
     })?;
     let mut exit = |field, value: u32| {
@@ -59,6 +60,20 @@ pub(super) fn run(command: Command) -> io::Result<ExitCode> {
     #[cfg(unix)]
     let code = ExitCode::from(u8::try_from(code).map_err(io::Error::other)?);
     Ok(code)
+}
+
+/// The text of a read, with the bytes before and after it. A read can split the character at each of its ends, and the
+/// text between them stays text. A read with other bytes is one part.
+fn parts(bytes: &[u8]) -> (&[u8], &str, &[u8]) {
+    let starts = |byte: &u8| byte & 0xc0 != 0x80;
+    let first = bytes.iter().position(starts).unwrap_or(0);
+    let last = bytes.iter().rposition(starts).unwrap_or(0);
+    let split = str::from_utf8(&bytes[last..]).is_err_and(|error| error.error_len().is_none());
+    let end = if split { last } else { bytes.len() };
+    match str::from_utf8(&bytes[first..end]) {
+        Ok(text) => (&bytes[..first], text, &bytes[end..]),
+        Err(_) => (bytes, "", b""),
+    }
 }
 
 /// Stay alive with the installation lock until the tool exits. Inherit the terminal and the editor pipes.

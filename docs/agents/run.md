@@ -8,5 +8,6 @@ Otherwise use the package default or sole binary. Resolve missing or ambiguous e
 Arguments after `--` belong to the program.
 
 Check the build and expected artifact. Preserve `stdout` and `stderr` records in order. Decode `text` or `base64` per chunk.
+Join the bytes of each stream, because two `base64` records can hold one split character.
 Require the expected program output, process status and final `exit.code`. A Unix signal can produce `exit.signal`.
 A successful compile can precede a nonzero program exit.

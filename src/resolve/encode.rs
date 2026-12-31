@@ -1099,7 +1099,7 @@ impl<I: Index> Problem for Encoding<'_, I> {
         // the solution holds, as Cargo takes the newest. The choice of a package that goes first with its bucket
         // (`sr add`) goes first.
         let choice = matches!(self.vars[var as usize].key, Key::Choice(..));
-        let held = choice && {
+        let held = || {
             let buckets = self.list(var);
             (left.iter()).any(|bucket| {
                 decided
@@ -1117,7 +1117,7 @@ impl<I: Index> Problem for Encoding<'_, I> {
             (.., 1, _, _) => 2,
             // Each other package first bounds one that takes its lowest version.
             _ if self.lowest.contains(&self.of(var)) => 7,
-            (.., true, _) => 5 + u8::from(held),
+            (.., true, _) => 5 + u8::from(held()),
             (.., true) => 3,
             _ => 4,
         };

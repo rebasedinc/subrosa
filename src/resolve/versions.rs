@@ -9,7 +9,7 @@ use super::{Candidate, narrow};
 use crate::{
     digest::Sink,
     format::{
-        semver::{Version, VersionReq},
+        semver::{Op, Version, VersionReq},
         state::{Decoder, Persist, Writer},
     },
     model::{BitSet, Id, Names, Sym, hash::FastMap},
@@ -295,8 +295,23 @@ impl Versions {
         }
         let set = if let Some(requirement) = requirement {
             let mut set = BitSet::new(self.candidates.len());
-            for (index, candidate) in self.candidates.iter().enumerate() {
-                if requirement.matches(&candidate.version) {
+            // These operators cannot match an earlier numeric version or another major version.
+            // Keep prereleases at the lower bound. Only the full requirement can decide whether to take them.
+            let mut range = 0..self.candidates.len();
+            if let Some(first) = requirement.comparators().first()
+                && matches!(first.op(), Op::Exact | Op::Wildcard | Op::Caret | Op::Tilde)
+            {
+                let lower = (first.major(), first.minor().unwrap_or(0), first.patch().unwrap_or(0));
+                let start = self.candidates.partition_point(|candidate| {
+                    let v = &candidate.version;
+                    (v.major, v.minor, v.patch) < lower
+                });
+                let count =
+                    self.candidates[start..].partition_point(|candidate| candidate.version.major == first.major());
+                range = start..start + count;
+            }
+            for index in range {
+                if requirement.matches(&self.candidates[index].version) {
                     set.insert(Id::from_index(index).expect("a version index"));
                 }
             }
@@ -334,7 +349,7 @@ impl Persist for Versions {
         });
     }
 
-    /// A record whose edges name no edge of their version, or no group, does not decode.
+    /// Require sorted versions and a valid edge and group for each reference.
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
         let candidates: Vec<Candidate> = d.seq(Candidate::decode)?;
         let wants = d.seq(|d| {
@@ -349,6 +364,7 @@ impl Persist for Versions {
         let mut edges: Vec<(Vec<(u32, u32)>, usize)> =
             d.seq(|d| Some((d.seq(|d| Some((d.u32()?, d.u32()?)))?, d.u32()? as usize)))?;
         let valid = edges.len() == candidates.len()
+            && candidates.is_sorted_by(|a, b| a.version <= b.version)
             && (edges.iter().zip(&candidates)).all(|((grouped, required), candidate)| {
                 *required <= grouped.len()
                     && (grouped.iter())

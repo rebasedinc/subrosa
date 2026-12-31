@@ -127,6 +127,13 @@ pub(super) async fn invariants(
                 for (kind, entry) in entries {
                     writeln!(stdout, "  {kind}: `{}` in `[{}]`", entry.alias, entry.class.table())?;
                 }
+                for (entry, _) in &answer.test_only {
+                    writeln!(
+                        stdout,
+                        "  test only: consider moving `{}` from `[deps]` to `[test-deps]`",
+                        entry.alias
+                    )?;
+                }
                 for missing in &answer.missing {
                     writeln!(stdout, "  missing: {missing}")?;
                 }

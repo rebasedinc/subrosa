@@ -1115,7 +1115,7 @@ fn member_compiles_retain_the_exact_unused_aliases_of_each_unit() {
     );
     assert_eq!(
         invariants(&scratch, &[]),
-        r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[{"table":"deps","crate":null,"when":null,"alias":"used"},{"table":"deps","crate":null,"when":null,"alias":"spare"}],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#
+        r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[{"table":"deps","crate":null,"when":null,"alias":"used"},{"table":"deps","crate":null,"when":null,"alias":"spare"}],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#
     );
 }
 
@@ -1467,7 +1467,7 @@ fn a_crate_for_a_nightly_compiler_is_no_required_context_on_another_toolchain() 
                       unverified [crate `speed` (bench, harness true) needs a nightly compiler for `#![feature(test)]`, \
                       so no required context compiles it; the entry is `probe` in `[test-deps]`]";
     assert_eq!(check(), (Some(0), vec![skipped, unverified.to_owned()]));
-    let record = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[{"table":"test-deps","crate":null,"when":null,"alias":"probe"}],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#;
+    let record = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[{"table":"test-deps","crate":null,"when":null,"alias":"probe"}],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#;
     assert_eq!(invariants(&scratch, &["--set", set.as_str()]), record);
     root(pinned::channel());
     assert_eq!(check(), (Some(0), Vec::new()));
@@ -1485,6 +1485,7 @@ fn a_crate_for_a_nightly_compiler_is_no_required_context_on_another_toolchain() 
 /// that a doctest can contradict, a move of a build dependency to `[test-deps]`, a failure for doctests alone, a
 /// doctest-only entry that the query reports as passed, a level that does not apply, and compiler work in a warm check
 /// or in the query.
+/// Only `testing` can move to test dependencies. A stale production record must suppress that advice.
 /// Oracle: the fixture by hand. `spare` reaches each crate of `subject` in both contexts. `probe` reaches each test
 /// crate. No source uses either, and the build script of `subject` uses no `[build-deps]` entry.
 #[test]
@@ -1513,7 +1514,7 @@ fn a_required_check_finds_unused_dependencies_across_crates_and_contexts() {
     );
     scratch.write("used/src/lib.rs", "pub fn id() -> u8 {\n    shared::id()\n}\n");
     let manifest = "[package]\nname = \"subject\"\n\n[deps]\nused = true\ntool = true\nspare = true\nctx = true\n\
-                    shared = [\"fast\"]\n\n[test-deps]\ntesting = true\nprobe = true\n\n[features]\nextra = []\n\n\
+                    shared = [\"fast\"]\ntesting = true\n\n[test-deps]\nprobe = true\n\n[features]\nextra = []\n\n\
                     [policy]\nfeatures = \"each\"\n";
     let doctests = "\n[crates.subject]\nkind = \"lib\"\ndoctest = false\n";
     scratch.write("subject/subrosa.toml", &format!("{manifest}{doctests}"));
@@ -1528,7 +1529,7 @@ fn a_required_check_finds_unused_dependencies_across_crates_and_contexts() {
     );
     scratch.write(
         "subject/tests/main.rs",
-        "#[test]\nfn adds() {\n    assert_eq!(subject::value() + testing::id(), 2);\n}\n",
+        "#[test]\nfn adds() {\n    assert_eq!(subject::value() + testing::id() + ctx::id() + tool::id(), 4);\n}\n",
     );
     let trace = scratch.0.join("invariants.trace.json");
     let compilers = || {
@@ -1585,6 +1586,8 @@ fn a_required_check_finds_unused_dependencies_across_crates_and_contexts() {
                 })
                 .collect()
         };
+        // Only the integration test needs `testing`. The binary needs `tool`, and the extra feature needs `ctx`.
+        assert_eq!(entries("test-only"), ["deps testing "]);
         let result = record.get("result").text().to_owned();
         (
             result,
@@ -1710,6 +1713,11 @@ fn a_required_check_finds_unused_dependencies_across_crates_and_contexts() {
         Vec::new(),
     );
     assert_eq!(query(), passed);
+    // The retained test still uses `testing`. The new production source has no current compiler record.
+    scratch.write("subject/src/main.rs", "fn main() { testing::id(); }\n");
+    let (_, records) = traced(&["query", "invariants", "-p", "subject"]);
+    assert_eq!(records[0].get("test-only"), &Json::Array(Vec::new()));
+    assert_eq!(compilers(), 0);
 }
 
 /// Contract: an entry of `[policy.allow] unused-dependencies` keeps each dependency entry of its package that it names,
@@ -1778,7 +1786,7 @@ fn an_allowance_keeps_an_unused_entry_and_a_stale_alias_fails() {
     let reason = "cargo-machete ignore list (subject/Cargo.toml)";
     allow("\"spare\"", reason);
     assert_eq!(check(), (Some(0), Vec::new()));
-    let kept = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"passed","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[{"table":"deps","crate":null,"when":null,"alias":"spare","reason":"cargo-machete ignore list (subject/Cargo.toml)"}],"stale":[]}"#;
+    let kept = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"passed","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[{"table":"deps","crate":null,"when":null,"alias":"spare","reason":"cargo-machete ignore list (subject/Cargo.toml)"}],"stale":[]}"#;
     assert_eq!(invariants(&scratch, &[]), kept);
     allow("\"spare\", \"used\", \"ghost\"", reason);
     let stale = |severity: &str, imported: &str| {
@@ -2385,7 +2393,7 @@ fn an_entry_whose_condition_no_required_context_meets_fails_no_check() {
          A build script and a proc macro run on the host, so their entries need a host that meets the condition",
     );
     assert_eq!(check(), (Some(0), vec![warned.clone()]));
-    let unknown = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[{"table":"deps","crate":null,"when":"cfg(target_os = \"none\")","alias":"helper"}],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#;
+    let unknown = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[{"table":"deps","crate":null,"when":"cfg(target_os = \"none\")","alias":"helper"}],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#;
     assert_eq!(invariants(&scratch, &[]), unknown);
     let output = scratch.sr(&["ci", "--format", "json"]);
     let ci = (
@@ -2405,7 +2413,7 @@ fn an_entry_whose_condition_no_required_context_meets_fails_no_check() {
          <target>`. Remove an entry that no context uses",
     );
     assert_eq!(check(), (Some(0), vec![named]));
-    let source = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[{"table":"deps","crate":null,"when":"cfg(not(target_os = \"none\"))","alias":"helper","place":"subject/src/none.rs:2"}],"missing":[],"allowed":[],"stale":[]}"#;
+    let source = r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[{"table":"deps","crate":null,"when":"cfg(not(target_os = \"none\"))","alias":"helper","place":"subject/src/none.rs:2"}],"missing":[],"allowed":[],"stale":[]}"#;
     assert_eq!(invariants(&scratch, &[]), source);
     fs::remove_file(scratch.0.join("subject/src/none.rs")).unwrap();
     scratch.write("subject/src/lib.rs", "pub fn id() -> u8 {\n    1\n}\n");
@@ -2489,7 +2497,7 @@ fn a_test_dependency_of_the_doctests_alone_warns_also_with_test_false() {
     assert_eq!(unused_findings(&scratch, &[]), (Some(0), vec![warned.clone()]));
     assert_eq!(
         invariants(&scratch, &[]),
-        r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[{"table":"test-deps","crate":null,"when":null,"alias":"probe"}],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#
+        r#"{"type":"invariant","invariant":"unused-dependencies","package":"subject","level":null,"result":"unverified","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[{"table":"test-deps","crate":null,"when":null,"alias":"probe"}],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#
     );
     manifest("lib", "test = false\ndoctest = false\n");
     let unverified = [

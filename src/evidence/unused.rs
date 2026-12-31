@@ -52,6 +52,8 @@ pub struct Declared {
     pub entry: Entry,
     /// Whether it supplies built files. No alias observes the use of a built file.
     pub files: bool,
+    /// The entry can move unchanged to the test table, and the query covers the required targets and compilers.
+    pub test_scope: bool,
     /// Whether its condition can hold on the facts of each role: the host, then the target.
     pub admits: [bool; 2],
     /// The features that enable an optional entry with `dep:`. `None` for an entry that is not optional.
@@ -158,6 +160,8 @@ pub struct Answer {
     pub unused: Vec<Unused>,
     /// Each entry whose only use enables features of a package that another edge reaches, with each feature.
     pub features: Vec<(Entry, Vec<String>)>,
+    /// A test uses the entry and each production consumer confirms nonuse. This advice changes no check or fix.
+    pub test_only: Vec<(Entry, Vec<String>)>,
     /// Each `deps` entry of a fuzz crate, and each entry that a fuzz crate receives, that a source of the package names,
     /// and that no required consumer uses. It is outside the invariant, because no required context compiles a fuzz
     /// crate.
@@ -229,17 +233,21 @@ pub fn check(package: &Package<'_>, contexts: &[Context<'_>]) -> Answer {
         entry,
         admits,
         enabling,
+        test_scope,
         ..
     } in package.entries.iter().filter(|declared| !declared.files)
     {
         let (mut used, mut confirms, mut missing, mut features) = (false, Vec::new(), Vec::new(), Vec::new());
         let (mut attributes, mut unstable) = (Vec::new(), Vec::new());
+        let mut candidate = *test_scope && unchecked.is_empty();
+        let mut witness = None;
         let mut name = String::new();
         let mut served = [false; 2];
         for context in contexts {
             let (units, names) = (&context.units.units, context.names);
             let own = names.get(package.name.as_bytes());
             let label = context.label;
+            let mut production = false;
             let facts = context.known.iter().zip(context.owned).zip(context.nightly);
             // Clippy reads a crate that another unit of the context compiles.
             for (unit, ((known, owned), nightly)) in units.iter().zip(facts).filter(|(unit, _)| unit.role != Role::Lint)
@@ -262,8 +270,10 @@ pub fn check(package: &Package<'_>, contexts: &[Context<'_>]) -> Answer {
                     continue;
                 }
                 let Some(alias) = link(units, names, unit, (package.name, &entry.alias)) else {
+                    candidate = false;
                     continue;
                 };
+                let test = DepClass::Test.serves(unit.kind, unit.harness);
                 let consumer = described(names, unit);
                 name.clone_from(&alias);
                 if let Some(attribute) = nightly {
@@ -285,17 +295,38 @@ pub fn check(package: &Package<'_>, contexts: &[Context<'_>]) -> Answer {
                         "context `{label}` needs a record of unused externs from {consumer}"
                     ));
                 } else if known.unused().is_some_and(|unused| unused.contains(&alias)) {
+                    production |= !test;
                     confirms.push(format!(
                         "{consumer} confirms unused alias `{alias}` in context `{label}`"
                     ));
                 } else {
                     used = true;
+                    candidate &= test && known.unused().is_some();
+                    if candidate && witness.is_none() {
+                        witness = Some(format!("{consumer} uses alias `{alias}` in context `{label}`"));
+                    }
                 }
             }
+            candidate &= production;
         }
         if used {
             if let Some((_, allowance)) = (package.allowed.iter()).find(|(alias, _)| *alias == entry.alias) {
                 linked.push((entry.clone(), name, allowance.reason.clone()));
+            } else if candidate
+                && features.is_empty()
+                && missing.is_empty()
+                && attributes.is_empty()
+                && unstable.is_empty()
+                && let Some(witness) = witness
+                && package
+                    .entries
+                    .iter()
+                    .filter(|d| d.entry.alias == entry.alias)
+                    .nth(1)
+                    .is_none()
+            {
+                confirms.push(witness);
+                answer.test_only.push((entry.clone(), confirms));
             }
             continue;
         }

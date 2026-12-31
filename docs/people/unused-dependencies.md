@@ -12,16 +12,21 @@ See which dependencies you can remove and where you need more evidence.
    Subrosa checks the feature combinations that the project declares. Repeat the query even if Subrosa reports a violation.
 3. Before you edit the manifest, review each finding. A test, documentation example or feature can still need the dependency.
 
-| Finding | Decision |
-| --- | --- |
-| `SR4016` | Evidence is missing. Check the listed targets or contexts before removing anything. |
-| `SR4017` | Review the proposed removal or move to `[test-deps]`. |
-| `SR4019` | No required context enables this private feature. Decide whether to test it or remove it. |
+## Check the evidence
 
-If a feature lacks coverage, review the package's `[policy]` table.
-Set `features = "each"` to check individual features. Repeat the check before you decide what to remove.
+If you see `SR4016`, check the listed targets or contexts before you remove anything.
+For `SR4019`, no required context enables the private feature. Decide whether to test it or remove it.
+Set `features = "each"` in the package's `[policy]` table to check individual features.
+Repeat the check before you decide what to remove.
 
-Review `sr fix` separately. It can change the manifest, lock and policy.
+## Review test dependencies
+
+A `test only` suggestion means you can review a move from `[deps]` to `[test-deps]`.
+A test, example or benchmark uses the dependency. Each required production compile reports it unused.
+The query omits suggestions when it lacks evidence across targets, compiler versions or feature contexts.
+The suggestion cannot fail a check. `sr fix` leaves the dependency in place.
+
+For `SR4017`, review the proposed removal or move. `sr fix` can change the manifest, lock and policy.
 After an edit, check the affected feature combinations and run the package tests.
 
 ## Check public visibility

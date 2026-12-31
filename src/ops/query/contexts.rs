@@ -488,6 +488,13 @@ impl Contexts {
                 answers.push((checked(unused::Answer::default()), rows, dir));
                 continue;
             }
+            // One query reads one target and one compiler. Extra target and minimum-version checks have separate plans.
+            let covered = target == found.host
+                && project.settings.toolchain.as_ref().is_none_or(|t| t.targets.is_empty())
+                && package.rust_version.is_none()
+                && contexts
+                    .iter()
+                    .all(|context| context.units.waiting.iter().all(|(_, (_, kind), _)| kind.dev()));
             let entries = (package.deps.iter())
                 .filter(|dep| !matches!(dep.target, project::Target::Crate(_)))
                 .map(|dep| {
@@ -509,9 +516,23 @@ impl Contexts {
                             .map(|feature| names.text(feature.name).to_owned())
                             .collect()
                     });
+                    let spec = dep.spec();
+                    let test_scope =
+                        covered
+                            && dep.class == DepClass::Normal
+                            && dep.krate.is_none()
+                            && !spec.public
+                            && !spec.optional
+                            && spec.when.is_none()
+                            && spec.cfg.is_empty()
+                            && spec.files.is_empty()
+                            && !package.features.iter().flat_map(|f| &f.enables).any(|&text| {
+                                project::Entry::dependency(names.text(text)) == Some(entry.alias.as_str())
+                            });
                     unused::Declared {
                         entry,
-                        files: dep.spec().artifact.is_some(),
+                        test_scope,
+                        files: spec.artifact.is_some(),
                         admits: platforms.by_role(dep),
                         enabling,
                     }

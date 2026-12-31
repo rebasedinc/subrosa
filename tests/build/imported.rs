@@ -1120,7 +1120,7 @@ fn an_unused_dependency_needs_each_crate_that_its_entry_links() {
     assert_eq!(
         unused(&String::from_utf8_lossy(&query.stdout)),
         [
-            r#"{"type":"invariant","invariant":"unused-dependencies","package":"gated","level":null,"result":"unverified","unused":[],"feature-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[{"table":"deps","crate":null,"when":null,"alias":"my-dep"},{"table":"deps","crate":null,"when":null,"alias":"helper"}],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#
+            r#"{"type":"invariant","invariant":"unused-dependencies","package":"gated","level":null,"result":"unverified","unused":[],"feature-only":[],"test-only":[],"fuzz-only":[],"doctests-only":[],"unmet-condition":[],"source-attribute":[],"nightly-only":[],"outside-policy":[{"table":"deps","crate":null,"when":null,"alias":"my-dep"},{"table":"deps","crate":null,"when":null,"alias":"helper"}],"named-in-source":[],"missing":[],"allowed":[],"stale":[]}"#
         ]
     );
 }

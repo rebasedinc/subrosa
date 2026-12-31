@@ -11,5 +11,9 @@ Match `--target TRIPLE` and `--profile NAME` or `--release`. On `SR4003`, check 
 3. For `unused-dependencies` inspect `unused` by `table`, `crate`, `when`, `alias`, `causes` and `fix`.
    Distinguish `remove` from `move-to-test-deps`. Preserve `allowed` and `stale`. An empty `missing` array can accompany `unverified`.
    Never infer removal from `feature-only`, `fuzz-only`, `doctests-only`, `unmet-condition`, `source-attribute`, `nightly-only`, `outside-policy` or `named-in-source`.
-4. Inspect [compiler evidence](query-evidence.md). If permitted, run [sr check](check.md) with `--all-contexts` for missing work.
+4. Treat each `test-only` entry as advice to review a move from `[deps]` to `[test-deps]`.
+   Keep `table`, `crate`, `when`, `alias` and `causes`. The causes identify a test consumer and production consumers that confirm nonuse.
+   These entries have no `fix`. They change neither `result` nor the check exit status.
+   Draw no conclusion from an empty array. Extra targets or a minimum Rust version can require separate checks.
+5. Inspect [compiler evidence](query-evidence.md). If permitted, run [sr check](check.md) with `--all-contexts` for missing work.
    Repeat the query. Leave unsupported contexts unverified.

@@ -566,7 +566,8 @@ pub(super) fn selection(choice: &crate::ops::since::Choice) -> String {
 
 /// The unused-dependency invariant of one package. `level` is its `[lints]` level, or `null` for the
 /// default. Each entry names its table, its crate, its condition, and its alias: the identity of a baseline entry. An
-/// unused entry also names its fix: `remove`, or `move-to-test-deps` while its doctests can use it. `fuzz-only` lists
+/// unused entry names its fix. A `test-only` entry gives the compiler evidence for a scope change. It has no fix.
+/// `fuzz-only` lists
 /// each entry outside the invariant: the `deps` of a fuzz crate, and each entry that a fuzz crate receives, that a source
 /// of the package names, and that no required consumer uses. `unmet-condition`
 /// lists each entry whose condition no required context meets. `source-attribute` lists each entry that a crate
@@ -634,36 +635,31 @@ pub(super) fn invariant(checked: &crate::evidence::unused::Checked) -> String {
             w.object_end();
         }
         w.array_end();
-        w.key("feature-only");
-        w.array_start();
-        for (used, causes) in &answer.features {
-            w.object_start();
-            entry(w, used);
-            strings(w, "causes", causes);
-            w.object_end();
+        for (key, entries) in [("feature-only", &answer.features), ("test-only", &answer.test_only)] {
+            w.key(key);
+            w.array_start();
+            for (used, causes) in entries {
+                w.object_start();
+                entry(w, used);
+                strings(w, "causes", causes);
+                w.object_end();
+            }
+            w.array_end();
         }
-        w.array_end();
-        w.key("fuzz-only");
-        w.array_start();
-        for fuzzed in &answer.fuzz {
-            w.object_start();
-            entry(w, fuzzed);
-            w.object_end();
-        }
-        w.array_end();
-        let unverified = [
+        let groups = [
+            ("fuzz-only", &answer.fuzz),
             ("doctests-only", &answer.doctests),
             ("unmet-condition", &answer.unmet),
             ("source-attribute", &answer.attributed),
             ("nightly-only", &answer.nightly),
             ("outside-policy", &answer.outside),
         ];
-        for (key, entries) in unverified {
+        for (key, entries) in groups {
             w.key(key);
             w.array_start();
-            for unverified in entries {
+            for item in entries {
                 w.object_start();
-                entry(w, unverified);
+                entry(w, item);
                 w.object_end();
             }
             w.array_end();

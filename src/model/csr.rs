@@ -1,6 +1,6 @@
 //! Immutable graphs in compressed sparse row form.
 
-use std::fmt;
+use std::{borrow::Borrow, fmt};
 
 use super::{BitSet, Id};
 
@@ -13,18 +13,18 @@ pub struct Csr<T> {
 impl<T> Csr<T> {
     /// Builds adjacency for `node_count` nodes from `(source, target)` edges.
     ///
-    /// Runs in O(nodes + edges log degree).
+    /// The iterator and its clone must yield the same edges in the same order.
+    /// The builder skips sorting when targets arrive in order.
     ///
     /// # Panics
     ///
     /// Panics if an edge names a node at or beyond `node_count`, or if there
     /// are more than `u32::MAX` edges.
-    pub fn from_edges(node_count: usize, edges: &[(Id<T>, Id<T>)]) -> Self {
-        Self::collect(node_count, edges.iter().copied())
-    }
-
-    /// Count and place edges directly from the producer. Reversed unit inputs already arrive in target order.
-    pub(crate) fn collect(node_count: usize, edges: impl Iterator<Item = (Id<T>, Id<T>)> + Clone) -> Self {
+    pub fn from_edges(
+        node_count: usize,
+        edges: impl IntoIterator<Item = impl Borrow<(Id<T>, Id<T>)>, IntoIter: Clone>,
+    ) -> Self {
+        let edges = edges.into_iter().map(|edge| *edge.borrow());
         let mut counts = vec![0u32; node_count + 1];
         let mut previous = 0;
         let mut ordered = true;
@@ -102,7 +102,7 @@ impl<T> Csr<T> {
         let edges = self
             .nodes()
             .flat_map(|source| self.targets(source).iter().map(move |&target| (target, source)));
-        Self::collect(self.node_count(), edges)
+        Self::from_edges(self.node_count(), edges)
     }
 
     /// Every node reachable from `roots` by following edges, roots included.
@@ -229,7 +229,7 @@ mod tests {
             let reversed: Vec<(u32, u32)> = pairs.iter().map(|&(source, target)| (target, source)).collect();
             let reverse = model(node_count, &reversed);
 
-            let csr = Csr::from_edges(node_count as usize, &edges(&pairs));
+            let csr = Csr::from_edges(node_count as usize, edges(&pairs).as_slice());
             assert_eq!(lists(&csr), sorted(&forward), "seed {seed}: targets");
             assert_eq!(lists(&csr.transpose()), sorted(&reverse), "seed {seed}: transpose");
             let reversed = csr.transpose();

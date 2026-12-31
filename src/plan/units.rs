@@ -902,7 +902,7 @@ impl Units {
     pub fn dependents(&self) -> Csr<Unit> {
         let edges = (self.units.iter().enumerate())
             .flat_map(|(index, unit)| unit.inputs.iter().map(move |input| (input.unit(), id(index))));
-        Csr::collect(self.units.len(), edges)
+        Csr::from_edges(self.units.len(), edges)
     }
 
     /// Each root and every unit it needs. The plan places each input before its consumer.

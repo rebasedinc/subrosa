@@ -157,8 +157,8 @@ impl Query {
             named: false,
         }));
         let more = cut || imports == IMPORTS || offers.len() > COMPLETIONS;
-        if offers.is_empty() {
-            return (Vec::new(), more);
+        if offers.len() <= 1 && offers.first().is_none_or(|offer| offer.import.is_none()) {
+            return (offers.into_iter().map(|offer| (offer, Vec::new())).collect(), more);
         }
         // Each name has one entry for its last position before the cursor and its member uses.
         // Zero means no preceding occurrence. Ignore the name at the cursor.

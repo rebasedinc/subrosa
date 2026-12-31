@@ -1,8 +1,8 @@
 //! The writer.
 
-use std::fmt::{self, Write as _};
+use std::fmt::{self, NumBuffer, Write as _};
 
-use super::scan::{find_special, is_special};
+use rscodec::{json, stream::Status};
 
 /// Why a value could not be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,13 +21,13 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// Writes one compact JSON value into a `String`. The output is deterministic: members stay in the order written, and
-/// strings escape only `"`, `\`, and control characters, with the short forms where they exist. The output is valid
+/// Writes one compact JSON value. The output is deterministic: members stay in the order written, and strings escape only
+/// `"`, `\`, and control characters, with the short forms where they exist (RFC 8785). The output is valid
 /// I-JSON (RFC 7493) if callers write unique member names, and integers within ±2⁵³ where consumers use doubles. The
 /// caller owns the structure. Assertions catch a missing member name or an unbalanced end.
 #[derive(Debug, Default)]
 pub struct Writer {
-    out: String,
+    out: Text,
     /// One entry per open container: whether it has had an element yet.
     open: Vec<Open>,
     /// A member name was written and its value is next.
@@ -49,7 +49,7 @@ impl Writer {
     /// Writes `{`.
     pub fn object_start(&mut self) {
         self.before_value();
-        self.out.push('{');
+        self.out.push("{");
         self.open.push(Open::Object { empty: true });
     }
 
@@ -57,13 +57,13 @@ impl Writer {
     pub fn object_end(&mut self) {
         assert!(matches!(self.open.last(), Some(Open::Object { .. })) && !self.after_key);
         self.open.pop();
-        self.out.push('}');
+        self.out.push("}");
     }
 
     /// Writes `[`.
     pub fn array_start(&mut self) {
         self.before_value();
-        self.out.push('[');
+        self.out.push("[");
         self.open.push(Open::Array { empty: true });
     }
 
@@ -71,7 +71,7 @@ impl Writer {
     pub fn array_end(&mut self) {
         assert!(matches!(self.open.last(), Some(Open::Array { .. })));
         self.open.pop();
-        self.out.push(']');
+        self.out.push("]");
     }
 
     /// Writes a member name. The next call writes its value.
@@ -82,36 +82,35 @@ impl Writer {
             "a member name must be written directly inside an object"
         );
         if let Some(Open::Object { empty }) = open {
-            if !*empty {
-                self.out.push(',');
-            }
+            self.out.push(if *empty { "\"" } else { ",\"" });
             *empty = false;
         }
-        self.escaped(name);
-        self.out.push(':');
+        self.out.escape(name);
+        self.out.push("\":");
         self.after_key = true;
     }
 
     /// Writes `json`, a value that is JSON already, as it is.
     pub fn raw(&mut self, json: &str) {
         self.before_value();
-        self.out.push_str(json);
+        self.out.push(json);
     }
 
     /// Writes a string value.
     pub fn string(&mut self, text: &str) {
         self.before_value();
-        self.escaped(text);
+        self.out.push("\"");
+        self.out.escape(text);
+        self.out.push("\"");
     }
 
     /// Writes the text of `value` as a string value. The escapes apply to each part of the text as it forms, so the text
     /// needs no buffer of its own.
     pub fn display(&mut self, value: impl fmt::Display) {
         self.before_value();
-        self.out.push('"');
-        write!(Escaping(&mut self.out), "{value}")
-            .expect("a Display implementation that writes to a String cannot fail");
-        self.out.push('"');
+        self.out.push("\"");
+        write!(self.out, "{value}").expect("a Display implementation that writes to a buffer cannot fail");
+        self.out.push("\"");
     }
 
     /// Writes `texts` as an array of strings.
@@ -126,25 +125,23 @@ impl Writer {
     /// Writes an unsigned integer.
     pub fn u64(&mut self, value: u64) {
         self.before_value();
-        push_fmt(&mut self.out, format_args!("{value}"));
+        self.out.push(value.format_into(&mut NumBuffer::new()));
     }
 
     /// Writes the canonical tagged spelling of a BLAKE3 digest.
     pub(crate) fn b3(&mut self, value: &crate::digest::B3) {
-        self.before_value();
-        push_fmt(&mut self.out, format_args!("\"{value}\""));
+        self.display(value);
     }
 
     /// Writes a 64-bit value as a string of sixteen lowercase hex digits.
     pub(crate) fn hex64(&mut self, value: u64) {
-        self.before_value();
-        push_fmt(&mut self.out, format_args!("\"{value:016x}\""));
+        self.display(format_args!("{value:016x}"));
     }
 
     /// Writes a signed integer.
     pub fn i64(&mut self, value: i64) {
         self.before_value();
-        push_fmt(&mut self.out, format_args!("{value}"));
+        self.out.push(value.format_into(&mut NumBuffer::new()));
     }
 
     /// Writes a floating-point number as the shortest digits that round-trip,
@@ -162,7 +159,7 @@ impl Writer {
         // `Debug` for f64 gives the shortest form that reads back exactly. It
         // changes to exponent notation for very large and very small
         // magnitudes. Thus the output is always a valid, compact JSON number.
-        push_fmt(&mut self.out, format_args!("{value:?}"));
+        write!(self.out, "{value:?}").expect("a number that writes to a buffer cannot fail");
         Ok(())
     }
 
@@ -170,36 +167,37 @@ impl Writer {
     /// written, so passing values through never changes them.
     pub fn number(&mut self, number: super::Number<'_>) {
         self.before_value();
-        self.out.push_str(number.lexeme());
+        self.out.push(number.lexeme());
     }
 
     /// Writes `true` or `false`.
     pub fn bool(&mut self, value: bool) {
         self.before_value();
-        self.out.push_str(if value { "true" } else { "false" });
+        self.out.push(if value { "true" } else { "false" });
     }
 
     /// Writes `null`.
     pub fn null(&mut self) {
         self.before_value();
-        self.out.push_str("null");
+        self.out.push("null");
     }
 
     /// The document written so far.
-    pub fn text(&self) -> &str {
-        &self.out
+    pub fn bytes(&self) -> &[u8] {
+        &self.out.bytes[..self.out.len]
     }
 
-    /// Empties the writer after a finished document, for the next one. It keeps its capacity.
+    /// Empties the writer after a finished document, for the next one. It keeps its room.
     pub fn clear(&mut self) {
         assert!(self.open.is_empty() && !self.after_key, "unbalanced JSON writer");
-        self.out.clear();
+        self.out.len = 0;
     }
 
     /// The finished document.
-    pub fn finish(self) -> String {
+    pub fn finish(mut self) -> String {
         assert!(self.open.is_empty() && !self.after_key, "unbalanced JSON writer");
-        self.out
+        self.out.bytes.truncate(self.out.len);
+        String::from_utf8(self.out.bytes).expect("a document holds only text")
     }
 
     fn before_value(&mut self) {
@@ -210,74 +208,75 @@ impl Writer {
         match self.open.last_mut() {
             Some(Open::Array { empty }) => {
                 if !*empty {
-                    self.out.push(',');
+                    self.out.push(",");
                 }
                 *empty = false;
             }
             open => assert!(
-                open.is_none() && self.out.is_empty(),
+                open.is_none() && self.out.len == 0,
                 "a value needs a member name or an empty writer"
             ),
         }
     }
-
-    fn escaped(&mut self, text: &str) {
-        self.out.push('"');
-        escape(&mut self.out, text);
-        self.out.push('"');
-    }
 }
 
-/// Writes `text` into `out` with the escapes of a JSON string, and with no quotes.
-fn escape(out: &mut String, text: &str) {
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    loop {
-        let special = find_special(bytes, start);
-        out.push_str(
-            text.get(start..special)
-                .expect("the scan stops at a character boundary"),
-        );
-        let Some(&byte) = bytes.get(special) else { break };
-        assert!(is_special(byte));
-        match byte {
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            0x08 => out.push_str("\\b"),
-            0x0c => out.push_str("\\f"),
-            control => push_fmt(out, format_args!("\\u{control:04x}")),
+/// The text of a document, and room after it. The room stays filled between the writes, because to fill it for each short
+/// text takes longer than to write the text.
+#[derive(Debug, Default)]
+struct Text {
+    bytes: Vec<u8>,
+    len: usize,
+}
+
+impl Text {
+    /// Appends `text` as it is.
+    fn push(&mut self, text: &str) {
+        let end = self.len + text.len();
+        if end > self.bytes.len() {
+            self.grow(text.len());
         }
-        start = special + 1;
+        self.bytes[self.len..end].copy_from_slice(text.as_bytes());
+        self.len = end;
+    }
+
+    /// Appends `text` with the escapes of a JSON string, and with no quotes. Each turn after the first writes a character
+    /// or more, because [`Text::grow`] gives more room than the longest escape needs.
+    fn escape(&mut self, mut text: &str) {
+        loop {
+            let progress = json::escape(text, &mut self.bytes[self.len..]);
+            self.len += progress.written;
+            if progress.status == Status::Done {
+                return;
+            }
+            text = text.get(progress.read..).expect("no character is in two parts");
+            self.grow(text.len());
+        }
+    }
+
+    /// Makes room for `more` bytes, and for as many again as the text has, from 256 bytes to 4 KiB.
+    #[cold]
+    fn grow(&mut self, more: usize) {
+        self.bytes.resize(self.len + more + self.len.clamp(256, 4096), 0);
     }
 }
 
-/// A [`fmt::Write`] that writes each part of its text into a JSON string ([`escape`]).
-struct Escaping<'a>(&'a mut String);
-
-impl fmt::Write for Escaping<'_> {
+/// Each formatted value is in a string, or is a number, which has nothing to escape.
+impl fmt::Write for Text {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        escape(self.0, text);
+        self.escape(text);
         Ok(())
     }
 }
 
-/// Appends formatted text. Formatting into a `String` cannot fail.
-fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
-    out.write_fmt(args)
-        .expect("JSON number and digest formatting cannot fail");
-}
-
-/// Writes one JSON object line built by `fill` through `w`, which keeps its capacity from line to line.
+/// Writes one JSON object line built by `fill` through `w`, which keeps its room from line to line. The line and its end
+/// go out in one write.
 pub fn line(out: &mut impl std::io::Write, w: &mut Writer, fill: impl FnOnce(&mut Writer)) -> std::io::Result<()> {
     w.clear();
     w.object_start();
     fill(w);
     w.object_end();
-    out.write_all(w.text().as_bytes())?;
-    out.write_all(b"\n")
+    w.out.push("\n");
+    out.write_all(w.bytes())
 }
 
 #[cfg(test)]
@@ -314,31 +313,34 @@ mod tests {
         );
     }
 
-    /// Contract (RFC 8259): the writer escapes only `"`, `\`, and controls
+    /// Contract (RFC 8785): the writer escapes only `"`, `\`, and controls
     /// below U+0020, and the reader decodes the result to the same text.
-    /// `display` writes the same string as `string`. Catches an escaped DEL or
-    /// non-ASCII character, a lost control character, and a part of a displayed
-    /// text that is not escaped.
+    /// `display` writes the same string as `string`, also when the text forms
+    /// in parts. Catches an escaped DEL or non-ASCII character, a lost control
+    /// character, a part that is not escaped, and a character that is lost or
+    /// written twice where the buffer grows: the text before moves that place
+    /// through both strings.
     #[test]
     fn escapes_minimally_and_round_trips() {
-        let text = "quote \" backslash \\ nl \n tab \t bs \u{8} ff \u{c} bell \u{7} del \u{7f} é 🦀 \u{2028}";
-        let mut w = Writer::new();
-        w.string(text);
-        let out = w.finish();
-        assert_eq!(
-            out,
-            "\"quote \\\" backslash \\\\ nl \\n tab \\t bs \\b ff \\f bell \\u0007 del \u{7f} é 🦀 \u{2028}\""
-        );
-        let mut reader = Reader::new(out.as_bytes()).unwrap();
-        let Some(Event::Str(read)) = reader.next_event().unwrap() else {
-            panic!()
-        };
-        assert_eq!(read.decode(), text);
-        // `display` escapes each part of a text that forms in parts.
-        let mut shown = Writer::new();
-        let (head, tail) = text.split_at_checked(7).unwrap();
-        shown.display(format_args!("{head}{tail}"));
-        assert_eq!(shown.finish(), out);
+        let (head, tail) = ("\"\\\n\t\r\u{8}", "\u{c}\u{7}\u{7f}é🦀\u{2028}");
+        let text = format!("{head}{tail}");
+        let escaped = concat!(r#"\"\\\n\t\r\b\f\u0007"#, "\u{7f}é🦀\u{2028}");
+        for before in 0..300 {
+            let before = "a".repeat(before);
+            let mut w = Writer::new();
+            w.array_start();
+            w.string(&before);
+            w.string(&text);
+            w.display(format_args!("{head}{tail}"));
+            w.array_end();
+            let out = w.finish();
+            assert_eq!(out, format!(r#"["{before}","{escaped}","{escaped}"]"#));
+            let mut reader = Reader::new(out.as_bytes()).unwrap();
+            assert_eq!(reader.next_event().unwrap(), Some(Event::ArrayStart));
+            for expected in [&before, &text, &text] {
+                assert_eq!(reader.next_string::<String>().as_ref(), Some(expected));
+            }
+        }
     }
 
     /// Contract: a float is written in the shortest form that reads back

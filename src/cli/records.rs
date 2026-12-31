@@ -1354,9 +1354,7 @@ pub(super) fn rustc(given: &Given, root: &Path, typed: bool) -> String {
     if typed {
         w.object_end();
     }
-    let mut out = w.finish();
-    out.push('\n');
-    out
+    w.finish() + "\n"
 }
 
 /// The project file `project` of rust-analyzer on one line: its `finished` line, or a `typed` `project`
@@ -2069,9 +2067,7 @@ fn record(fill: impl FnOnce(&mut Writer)) -> String {
     w.object_start();
     fill(&mut w);
     w.object_end();
-    let mut out = w.finish();
-    out.push('\n');
-    out
+    w.finish() + "\n"
 }
 
 /// One directory from the offline Rust inventory.

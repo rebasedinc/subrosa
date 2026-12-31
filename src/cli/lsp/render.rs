@@ -24,7 +24,7 @@ use std::{ops::Range, path::Path};
 pub(super) const RUN: &str = "subrosa.run";
 
 pub(super) fn fits(out: &Writer) -> Result<(), Fault> {
-    if out.text().len() > super::MESSAGE_BYTES {
+    if out.bytes().len() > super::MESSAGE_BYTES {
         return Err(Fault::failed("SR8301: response exceeds 4 MiB"));
     }
     Ok(())

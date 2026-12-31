@@ -139,7 +139,7 @@ pub(super) async fn reuse(
                     .ok_or_else(|| fail(query::reuse::missing(), EXIT_FAILED))?,
             );
             super::emit(stdout, b",\"environment\":");
-            super::emit(stdout, w.text().as_bytes());
+            super::emit(stdout, w.bytes());
             super::emit(stdout, b"}\n");
         } else {
             super::emit(stdout, &bytes);

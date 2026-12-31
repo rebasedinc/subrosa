@@ -511,9 +511,8 @@ fn cfg_fixtures(scratch: &Path, out: &Path) -> Result<(), String> {
         }
     }
     let mut lines = String::new();
-    let mut w = subrosa::format::json::Writer::new();
     for (index, condition) in CONDITIONS.iter().enumerate() {
-        w.clear();
+        let mut w = subrosa::format::json::Writer::new();
         w.array_start();
         w.string(condition);
         if accepted[index] {
@@ -522,7 +521,7 @@ fn cfg_fixtures(scratch: &Path, out: &Path) -> Result<(), String> {
             w.null();
         }
         w.array_end();
-        line(&mut lines, format_args!("{}", w.text()));
+        line(&mut lines, format_args!("{}", w.finish()));
     }
     write(out.join("conditions.jsonl"), &lines)?;
     eprintln!(

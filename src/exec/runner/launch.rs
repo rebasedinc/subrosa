@@ -333,7 +333,7 @@ impl Exec<'_> {
         let mut text = Writer::new();
         text.object_start();
         text.key("features");
-        text.string(features.text());
+        text.string(&features.finish());
         text.object_end();
         Some((dir, text.finish()))
     }

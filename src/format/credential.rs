@@ -83,9 +83,7 @@ pub fn request(name: &str, url: &str, operation: Operation<'_>) -> String {
     w.array_start();
     w.array_end();
     w.object_end();
-    let mut line = w.finish();
-    line.push('\n');
-    line
+    w.finish() + "\n"
 }
 
 /// Whether the hello line of a provider, `{"v":[...]}`, offers version 1.

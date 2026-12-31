@@ -15,7 +15,6 @@
 mod frame;
 mod lines;
 mod read;
-mod scan;
 mod write;
 
 pub use super::{MAX_BYTES, MAX_DEPTH};

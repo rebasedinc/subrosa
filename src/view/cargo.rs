@@ -395,7 +395,7 @@ pub(crate) fn answer(view: &View, ask: &Ask, root: &Path) -> Result<String, Stri
                     w.key("root");
                     w.string(&manifest);
                     w.object_end();
-                    format!("{}\n", w.text())
+                    w.finish() + "\n"
                 }
             })
         }

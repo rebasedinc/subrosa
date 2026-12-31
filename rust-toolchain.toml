@@ -1,4 +1,4 @@
 # sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.
 [toolchain]
-channel = "nightly-2026-12-05"
+channel = "nightly-2026-12-19"
 components = ["clippy", "llvm-tools", "rustc-dev", "rustfmt", "rust-analyzer", "rust-src"]

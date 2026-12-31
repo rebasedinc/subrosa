@@ -11,11 +11,11 @@ rscrypto = { from = "crates-io", git = "https://github.com/loadingalias/rscrypto
 rscrypto = "`rsnetwork` requires `rscrypto ^0.16.1` from `crates-io` and selects `rscrypto 0.16.1 (git https://github.com/loadingalias/rscrypto branch main)`"
 
 [toolchain.build]
-channel = "nightly-2026-12-05"
-release = "1.102.0-nightly"
-date = "2026-12-05"
-commit = "61893d56367670287cae0462cb6618d050a27b2f"
-manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1705"
+channel = "nightly-2026-12-19"
+release = "1.103.0-nightly"
+date = "2026-12-19"
+commit = "f80689d74e29de2854c17080202a458e0a690646"
+manifest = "sha256:a30b130a281e1117b626b0255af5207c3bb1d9b0777db1199695f722001411a6"
 
 [member.observation]
 dir = "observation"
@@ -80,9 +80,9 @@ deps = [
 version = "0.2.19"
 sha256 = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
-[package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
-version = "0.1.1"
-revision = "sha1:a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
+[package."rsasync 0.2 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.2.0"
+revision = "sha1:50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 deps = [
  "rssocket",
  "rstypes",
@@ -90,7 +90,7 @@ deps = [
 
 [package."rsc-analysis 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+revision = "sha1:dafcb02c00d6b722447cc354f05dc43ffbb62706"
 dir = "crates/rsc-analysis"
 deps = [
  "rsc-resolve",
@@ -99,7 +99,7 @@ deps = [
 
 [package."rsc-fmt 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+revision = "sha1:dafcb02c00d6b722447cc354f05dc43ffbb62706"
 dir = "crates/rsc-fmt"
 deps = [
  "rsc-syntax",
@@ -107,7 +107,7 @@ deps = [
 
 [package."rsc-lint 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+revision = "sha1:dafcb02c00d6b722447cc354f05dc43ffbb62706"
 dir = "crates/rsc-lint"
 deps = [
  "rsc-analysis",
@@ -117,7 +117,7 @@ deps = [
 
 [package."rsc-resolve 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+revision = "sha1:dafcb02c00d6b722447cc354f05dc43ffbb62706"
 dir = "crates/rsc-resolve"
 deps = [
  "rsc-syntax",
@@ -125,7 +125,7 @@ deps = [
 
 [package."rsc-syntax 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+revision = "sha1:dafcb02c00d6b722447cc354f05dc43ffbb62706"
 dir = "crates/rsc-syntax"
 
 [package."rscodec 0.4"]
@@ -152,22 +152,22 @@ deps = [
 ]
 
 [package."rsnetwork 0.1 (git https://github.com/loadingalias/rsnetwork branch main)"]
-version = "0.1.0-alpha.2"
-revision = "sha1:dd6d33ead36fd0e866ad2c0610fcdc38908b1053"
+version = "0.1.0"
+revision = "sha1:12fdb2df7cd42e91d58b08a7bad8d3489cd1398c"
 deps = [
  "rscodec",
  "rscrypto",
  "rstypes",
 ]
 
-[package."rssocket 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
-version = "0.1.0"
-revision = "sha1:a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
+[package."rssocket 0.2 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.2.0"
+revision = "sha1:50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 dir = "rssocket"
 
 [package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.1"
-revision = "sha1:a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
+revision = "sha1:50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 dir = "rstypes"
 
 [package."rustls 0.24"]

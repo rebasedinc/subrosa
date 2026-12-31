@@ -3084,8 +3084,8 @@ dependencies = [
 
 [[package]]
 name = "rsasync"
-version = "0.1.1"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
+version = "0.2.0"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 dependencies = [
  "rssocket",
  "rstypes",
@@ -3094,7 +3094,7 @@ dependencies = [
 [[package]]
 name = "rsc-fmt"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#dafcb02c00d6b722447cc354f05dc43ffbb62706"
 dependencies = [
  "rsc-syntax",
 ]
@@ -3102,7 +3102,7 @@ dependencies = [
 [[package]]
 name = "rsc-syntax"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#cad1c6c70d8a66e889e13a7429ee21cd72904c03"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#dafcb02c00d6b722447cc354f05dc43ffbb62706"
 
 [[package]]
 name = "rscodec"
@@ -3132,8 +3132,8 @@ dependencies = [
 
 [[package]]
 name = "rsnetwork"
-version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsnetwork?branch=main#dd6d33ead36fd0e866ad2c0610fcdc38908b1053"
+version = "0.1.0"
+source = "git+https://github.com/loadingalias/rsnetwork?branch=main#12fdb2df7cd42e91d58b08a7bad8d3489cd1398c"
 dependencies = [
  "rscodec",
  "rscrypto",
@@ -3151,13 +3151,13 @@ dependencies = [
 
 [[package]]
 name = "rssocket"
-version = "0.1.0"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
+version = "0.2.0"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 
 [[package]]
 name = "rstypes"
 version = "0.1.1"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#a7f545b76b25ec27fb9fb94e0e5d8b8c7c2fbabf"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 
 [[package]]
 name = "rusqlite"

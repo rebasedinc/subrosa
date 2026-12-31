@@ -15,7 +15,7 @@ use std::{
 
 use rsnetwork::{
     capacity::Budget,
-    hpack::{Decoder, Flow, Limits, Sink, Text},
+    hpack::{self, Decoder, Flow, Limits, Sink, Text},
 };
 use rustls::{
     Connection, ServerConfig, VecInput,
@@ -872,7 +872,7 @@ struct Fields2 {
 impl Fields2 {
     fn take(&mut self, text: Text<'_>) -> Flow {
         self.texts.push(match text {
-            Text::Bytes(first, second) => [first, second].concat(),
+            Text::Bytes(bytes) => bytes.to_vec(),
             Text::Room(length) => self.room[..length].to_vec(),
         });
         Flow::Next
@@ -892,11 +892,11 @@ impl Sink for Fields2 {
         Some(&mut self.room)
     }
 
-    fn name(&mut self, name: Text<'_>) -> Flow {
+    fn name(&mut self, _: hpack::Class, name: Text<'_>) -> Flow {
         self.take(name)
     }
 
-    fn value(&mut self, value: Text<'_>, _: bool) -> Flow {
+    fn value(&mut self, _: hpack::Class, value: Text<'_>, _: bool) -> Flow {
         self.take(value)
     }
 }

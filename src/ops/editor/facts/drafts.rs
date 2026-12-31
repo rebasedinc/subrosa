@@ -100,6 +100,8 @@ struct Files {
     /// The text of each open document but that of the draft.
     open: BTreeMap<PathBuf, String>,
     read: BTreeMap<PathBuf, Option<File>>,
+    /// Uses in the current modules. An edit to a body can change these without changing any definition.
+    all: Counts,
     /// Only paths that the next read requests can return to `read`. This includes missing module candidates.
     previous: BTreeMap<PathBuf, Option<File>>,
     /// The last file that no `mod` item of the crate named, and the files that got such an item for it.
@@ -136,6 +138,25 @@ impl Counts {
             }
         });
         counts
+    }
+
+    fn include(&mut self, file: &Self) {
+        for (&name, &count) in &file.0 {
+            *self.0.entry(name).or_default() += count;
+        }
+    }
+
+    fn replace(&mut self, old: &mut Self, new: Self) {
+        if old.0 != new.0 {
+            self.include(&new);
+            for (name, count) in std::mem::replace(old, new).0 {
+                let total = self.0.get_mut(&name).expect("the crate includes the previous uses");
+                *total -= count;
+                if *total == 0 {
+                    self.0.remove(&name);
+                }
+            }
+        }
     }
 
     pub(super) fn add(&mut self, name: &[u8]) {
@@ -192,27 +213,33 @@ impl Files {
                 (text.map(Cow::Owned), digest)
             }
         };
-        let held = self.read.get(path).and_then(Option::as_ref);
-        if digest.is_some() && held.is_some_and(|held| held.digest == digest) {
+        let held = self.read.get_mut(path).and_then(Option::as_mut);
+        if digest.is_some() && held.as_ref().is_some_and(|held| held.digest == digest) {
             return false;
         }
-        let new = text.map(|text| {
-            let tree = rsc_syntax::parse(&text, self.edition);
-            let file = File {
-                digest,
-                outline: Arc::new(outline(&text, &draft::code(&tree))),
-                uses: Counts::of(&tree),
-            };
-            (file, draft::whole(&tree))
-        });
-        let kept = match (held, &new) {
-            (Some(held), Some((new, whole))) => !whole || held.outline == new.outline,
-            (held, new) => held.is_none() && new.is_none(),
+        let Some(text) = text else {
+            return self.read.get_mut(path).is_some_and(|file| file.take().is_some());
         };
-        if !kept {
-            self.read.insert(path.to_owned(), new.map(|(file, _)| file));
+        let tree = rsc_syntax::parse(&text, self.edition);
+        if held.is_some() && !draft::whole(&tree) {
+            return false;
         }
-        !kept
+        let outline = outline(&text, &draft::code(&tree));
+        let uses = Counts::of(&tree);
+        if let Some(held) = held
+            && *held.outline == outline
+        {
+            held.digest = digest;
+            self.all.replace(&mut held.uses, uses);
+            return false;
+        }
+        let file = File {
+            digest,
+            outline: Arc::new(outline),
+            uses,
+        };
+        self.read.insert(path.to_owned(), Some(file));
+        true
     }
 
     /// Takes the changes of other files that come with `question`. True when the crate has other definitions.
@@ -293,6 +320,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Recei
         edition,
         open: BTreeMap::new(),
         read: BTreeMap::new(),
+        all: Counts::default(),
         previous: BTreeMap::new(),
         shown: (PathBuf::new(), Vec::new()),
     });
@@ -305,9 +333,9 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Recei
             files.previous.clear();
             let names = source.files().map(|name| (code.file(root, name), name));
             let names: BTreeMap<PathBuf, &str> = names.collect();
-            let mut all = Counts::default();
-            for (name, count) in files.read.values().flatten().flat_map(|file| &file.uses.0) {
-                *all.0.entry(*name).or_default() += count;
+            files.all.0.clear();
+            for file in files.read.values().flatten() {
+                files.all.include(&file.uses);
             }
             let set = |name: &str, value: Option<&str>| code.holds(name, value);
             let mut drafts = Drafts::new(source, types, &set);
@@ -326,7 +354,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Recei
                         let held = files.read.get(file).and_then(Option::as_ref);
                         let held = held.filter(|held| !changed && draft.continues(&held.outline));
                         let answered = held.is_some_and(|held| {
-                            let uses = |name: &str| all.count(name) - held.uses.count(name);
+                            let uses = |name: &str| files.all.count(name) - held.uses.count(name);
                             ask(&mut drafts, (draft, tree, &uses))
                         });
                         let outline = draft.outline().filter(|_| !answered);

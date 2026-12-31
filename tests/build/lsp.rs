@@ -3418,8 +3418,8 @@ fn completion_lists_the_public_names_of_a_path() {
     server.close();
 }
 
-/// Only the current modules contribute to completion order. A removed module used to keep its uses in the list.
-/// The other module calls `beta`. Without that call, the names have alphabetical order.
+/// Completion ranks current uses. A body edit or a removed module could leave the old call to `beta` in the counts.
+/// Closing the edited file restores the saved call. Removing the module restores alphabetical order.
 #[test]
 fn completion_forgets_the_uses_of_a_removed_module() {
     let root = Scratch::new("lsp-forget");
@@ -3430,9 +3430,22 @@ fn completion_forgets_the_uses_of_a_removed_module() {
     let file = uri(&root, "util/src/lib.rs");
     let alpha = ("alpha".to_owned(), 3);
     let beta = ("beta".to_owned(), 3);
-    let mut names = |version, source| completed(&mut server, &file, version, (source, "let _", "choice::"));
-    assert_eq!(names(2, &both), (vec![beta.clone(), alpha.clone()], false));
-    assert_eq!(names(3, text), (vec![alpha, beta], false));
+    let other = uri(&root, "util/src/other.rs");
+    let names = |server: &mut Server, version, source| completed(server, &file, version, (source, "let _", "choice::"));
+    let saved = (vec![beta.clone(), alpha.clone()], false);
+    let edited = (vec![alpha, beta], false);
+    assert_eq!(names(&mut server, 2, &both), saved);
+    server.notify(
+        "textDocument/didOpen",
+        &opened(&other, "pub fn run() { crate::choice::alpha(); }\n"),
+    );
+    assert_eq!(names(&mut server, 3, &both), edited);
+    server.notify(
+        "textDocument/didClose",
+        &format!(r#"{{"textDocument":{{"uri":"{other}"}}}}"#),
+    );
+    assert_eq!(names(&mut server, 4, &both), saved);
+    assert_eq!(names(&mut server, 5, text), edited);
     server.close();
 }
 

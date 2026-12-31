@@ -121,6 +121,7 @@ def resolution(plan, part, out, examples):
     """Count each root one time for each tool and group. The table holds each root, and the summary the first 50 of a group."""
     run = json.loads((part / "summary.json").read_text(encoding="utf-8"))
     rank = ranks()
+    native = Counter(graphs=0, conflicts=0, unsupported=0, timeouts=0, errors=0)
     tools = {tool: Counter(works=0, needsRule=0, fails=0, unusedInLock=0) for tool in ANSWER}
     groups, popular = ({tool: Counter(dict.fromkeys(GROUPS, 0)) for tool in ("cargo", "buck2")} for _ in range(2))
     older, seen, differences, trivial, complete = Counter(cargo=0, buck2=0), set(), [], 0, True
@@ -133,6 +134,9 @@ def resolution(plan, part, out, examples):
             if root in seen or (plan["projects"] and root not in plan["projects"]):
                 raise ValueError(f"Duplicate or unexpected resolution root {root}")
             seen.add(root)
+            if row["native"] not in native:
+                raise ValueError(f"Unknown resolver outcome for {root}")
+            native[row["native"]] += 1
             name, version = root.split()
             trivial += row["sr"].get("packages") == 0
             for tool, count in tools.items():
@@ -167,7 +171,7 @@ def resolution(plan, part, out, examples):
         "affected": changed + len(run["index"]), "resolution_differences": changed,
         "index": {"commit": plan["index"], "date": run["date"], "differences": run["index"][:50]},
         "versions": run["versions"],
-        "crates": len(seen), "noDependencies": trivial, "tools": tools,
+        "crates": len(seen), "noDependencies": trivial, "tools": tools, "native": native,
         "against": {tool: {"groups": groups[tool], "olderLine": older[tool]} for tool in groups},
         "popular": popular, "differences": first,
     } | judged(lost, EXCEPTIONS["comparison"], date.today())

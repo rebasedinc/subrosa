@@ -4,7 +4,7 @@
 //! 2. This Mac checks the provenance of each archive and signs its checksum.
 //! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet. This Mac runs the full gate.
 //! 4. The last agent run of the migration skill must cover the skill, and the files that an import and an export write.
-//! 5. This Mac writes `report.json` from the results, and prints its counts beside those of the last release.
+//! 5. This Mac keeps the raw evidence and writes the public results of this version to `report.json`.
 //! 6. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
 //!
 //! A check that passed does not run again, so a second start continues after a failure.
@@ -415,7 +415,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "find the agent run of the migration skill",
         compat::python("skill.py").arg("check"),
     )?;
-    files.extend(report(&dir, &commit, &ci, &checked)?);
+    files.push(report(&dir, &commit, &ci, &checked)?);
 
     let Some(notes) = notes else {
         println!("{tag} is ready. `cargo xtask release NOTES` publishes it with the text of the file NOTES");
@@ -521,10 +521,17 @@ fn jobs(commit: &str, sums: &str) -> Result<Vec<Job>, String> {
     let workflow = objects("origin/main", &[".github/workflows/pre-release.yml"])?;
     let mut jobs = Vec::new();
     for check in CHECKS {
-        let inputs = match check.inputs {
+        let mut inputs = match check.inputs {
             Inputs::Archives => sums.to_owned(),
             Inputs::Product(files) => format!("{product}\n{}", objects(commit, files)?),
         };
+        // A public measurement belongs to one source and one set of signed archives, even for a documentation change.
+        if matches!(
+            check.name,
+            "resolve" | "builds" | "benchmark" | "pull-request" | "editor" | "format"
+        ) {
+            write!(inputs, "\n{commit}\n{sums}").map_err(|error| error.to_string())?;
+        }
         for &(target, runner, parts) in check.jobs {
             for part in 1..=parts {
                 let share = format!("{part}/{parts}");
@@ -625,38 +632,23 @@ fn results(jobs: &[Job]) -> Result<(), String> {
     write(dir.join("passes.txt"), records)
 }
 
-/// Writes `report.json` and the complete rows beside it, and prints each count beside that of the last release. The CI run `ci`
-/// built `archives`.
-fn report(archives: &Path, commit: &str, ci: &str, checked: &str) -> Result<Vec<PathBuf>, String> {
+/// Only the public summary joins the archives. The signing Mac keeps the evidence for regression checks.
+fn report(archives: &Path, commit: &str, ci: &str, checked: &str) -> Result<PathBuf, String> {
     let dir = root().join("target/dist/report");
     clear(&dir)?;
-    // The check `benchmark` compares with the same release. The first one with such a file finds none in the last one.
-    let last = api(
-        "/releases/latest",
-        r#".tag_name, (.assets[].name | select(. == "report.json"))"#,
-    )?;
-    let (last, held) = last.split_once('\n').unwrap_or((&last, ""));
-    if !held.is_empty() {
-        step(
-            &format!("download the counts of {last}"),
-            gh().args(["release", "download", last, "--pattern", held, "--dir"])
-                .arg(&dir),
-        )?;
-    }
-    let (_, version) = last
-        .rsplit_once("-v")
-        .ok_or_else(|| format!("the last release has the tag {last}"))?;
+    let last = api("/releases/latest", ".tag_name")?;
+    let version = last
+        .strip_prefix("subrosa-v")
+        .ok_or_else(|| format!("unexpected release tag {last}"))?;
     let runs = format!("{}/actions/runs", subrosa::REPOSITORY);
     step(
         "write the results of the release",
         compat::python("results.py")
             .arg(root().join("target/dist/results"))
             .args([archives, &dir])
-            .args([subrosa::VERSION, commit, version, &tagged(last)?, &runs, ci, checked]),
+            .args([subrosa::VERSION, commit, version, &tagged(&last)?, &runs, ci, checked]),
     )?;
-    Ok(["report.json", "resolution.csv.gz", "builds.jsonl.gz", "format.csv.gz"]
-        .map(|name| dir.join(name))
-        .into())
+    Ok(dir.join("report.json"))
 }
 
 /// The Git objects of all that an archive of `commit` is built from.

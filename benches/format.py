@@ -377,6 +377,7 @@ def main(selection="", *repositories):
         versions = {"sr": execute([SR, "--version"]).split()[1], "cargo": execute(["rustfmt", "--version"])}
         section |= {
             "revision": execute(["git", "rev-parse", "HEAD"]), "date": date, "machine": "format",
+            "list": crates,
             "host": json.loads(execute([XTASK, "lab", "machine"])), "capabilities": capabilities(Path(os.environ["WORK"])), "issues": issues,
             "tools": {tool: {"version": versions[tool]} | section["tools"][tool] for tool in TOOLS}}
     save(out / "format.json", section)

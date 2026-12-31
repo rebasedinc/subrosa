@@ -11,7 +11,7 @@
 //! 2. The graph of Cargo: each package that a build uses. Its lock can hold more packages.
 //! 3. The graph of Buck2: Cargo resolves, and Reindeer first changes the requirements of the packages (`reindeer.rs`).
 //! 4. The proof, when the first two graphs differ. Cargo reads the graph of subrosa as a lock, and it must give the same
-//!    graph. Else subrosa has no answer.
+//!    graph for compatibility. The native outcome stays separate from that verdict.
 //!
 //! The parent process reads the index, then forks worker processes that share it. A resolve has no deadline of its
 //! own, so the parent ends each worker whose resolve runs past the bound. The next worker of the slot finishes that
@@ -480,6 +480,8 @@ fn request(root: &Candidate, names: &Names) -> ResolveRequest {
 struct Answer {
     /// The build graph, or why there is none.
     graph: Result<Value, String>,
+    /// The result before Cargo tries to read a different graph as a lock.
+    outcome: &'static str,
     /// How many packages the lock holds that no build uses.
     unused: usize,
     time: Duration,
@@ -495,6 +497,7 @@ impl Answer {
         }
         Self {
             graph: Err(reason),
+            outcome: "errors",
             unused: 0,
             time,
         }
@@ -521,7 +524,10 @@ fn copies(graph: &Value) -> usize {
 
 fn sr(snapshot: &Snapshot, root: &Candidate) -> Answer {
     if let Some(reason) = &root.unsupported {
-        return Answer::failed(&format!("unsupported: {reason}"), Duration::ZERO);
+        return Answer {
+            outcome: "unsupported",
+            ..Answer::failed(&format!("unsupported: {reason}"), Duration::ZERO)
+        };
     }
     let (names, request) = (&snapshot.names, request(root, &snapshot.names));
     let start = Instant::now();
@@ -535,12 +541,18 @@ fn sr(snapshot: &Snapshot, root: &Candidate) -> Answer {
     match resolution.map(|resolution| resolution.outcome) {
         // The proof shows that a build uses each package.
         Ok(Ok(solution)) => Answer {
+            outcome: "graphs",
             graph: Ok(graph::sr(&solution, &request, names)),
             unused: 0,
             time,
         },
-        Ok(Err(conflict)) => resolve::explain(&request, names, Files(&snapshot.sr), 0, &prefer, &conflict)
-            .map_or_else(failed, |report| Answer::failed(&report.lines.join("\n"), time)),
+        Ok(Err(conflict)) => {
+            resolve::explain(&request, names, Files(&snapshot.sr), 0, &prefer, &conflict)
+                .map_or_else(failed, |report| Answer {
+                    outcome: "conflicts",
+                    ..Answer::failed(&report.lines.join("\n"), time)
+                })
+        }
         Err(stop) => failed(stop),
     }
 }
@@ -577,6 +589,7 @@ fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, summaries:
             Answer {
                 unused: unused.count(),
                 graph: Ok(graph),
+                outcome: "graphs",
                 time,
             }
         }
@@ -613,7 +626,10 @@ impl Slot {
     fn earlier(&self, mode: usize, bound: Duration) -> Option<Answer> {
         let bit = 1 << mode;
         if self.over.load(SeqCst) & bit != 0 {
-            Some(Answer::failed(OVER, bound))
+            Some(Answer {
+                outcome: "timeouts",
+                ..Answer::failed(OVER, bound)
+            })
         } else if self.stopped.load(SeqCst) & bit != 0 {
             Some(Answer::failed(STOPPED, Duration::ZERO))
         } else {
@@ -639,6 +655,7 @@ fn line(
     };
     let from = |all, lock| cargo(snapshot, gctx, root, &Summaries { all, lock });
     let mut mine = answer(0, &|| sr(snapshot, root))?;
+    let native = mine.outcome;
     let theirs = [
         ("cargo", answer(1, &|| from(&snapshot.cargo, None))?),
         ("buck2", answer(2, &|| from(&snapshot.buck2, None))?),
@@ -656,6 +673,7 @@ fn line(
     let mut row = json!({
         "root": format!("{} {}", snapshot.names.read().text(name), root.version),
         "sr": mine.row(),
+        "native": native,
     });
     for (tool, theirs) in &theirs {
         let mut against = theirs.row();

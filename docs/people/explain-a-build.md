@@ -50,7 +50,6 @@ The percentage below `Slowest actions` estimates the share of process time after
 2. For a script, run `sr why rebuild build-script-build`. Check which inputs the script uses to calculate the identifier.
 3. Check where the crate reads the variable with `env!` or `option_env!`. Keep required inputs accurate.
 
-The [hd-lang study](https://github.com/rebasedinc/subrosa/tree/main/benchmarks/studies/hd-lang-identifier) shows which objects rustc kept for two edits.
 The timings cannot tell you how rustc used the value or how much time a change would save.
 
 ## Why does a build script run again on macOS?

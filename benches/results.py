@@ -1,8 +1,4 @@
-"""Write `report.json` for the website, from what the checks of a release left in `target/dist/results`.
-
-The file holds the counts, the ranges and the differences that a page lists. The page divides and formats. A value that no check
-measured is null. The complete rows go beside it, in `resolution.csv.gz`, `builds.jsonl.gz` and `format.csv.gz`.
-"""
+"""Keep raw evidence for regression checks. Export only the measurements of the selected release to the website."""
 import csv
 import gzip
 import json
@@ -19,7 +15,7 @@ from itertools import groupby
 from pathlib import Path
 from statistics import median
 
-from project_report import EXCEPTIONS, MIGRATION
+from project_report import EXCEPTIONS, GROUPS, MIGRATION
 
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
 # Each comparison writes its section to a file with this name, with the samples in its rows.
@@ -36,7 +32,7 @@ def machine(host):
 def resolution(item, graphs):
     tools = {tool: {"version": item["versions"][tool]} | counts for tool, counts in item["tools"].items()}
     index = {key: item["index"][key] for key in ("commit", "date")}
-    same = {key: item[key] for key in ("crates", "noDependencies", "against", "popular", "differences")}
+    same = {key: item[key] for key in ("crates", "noDependencies", "against", "popular", "differences", "native")}
     # Of the crates whose graphs differ, how many give the same result of each test with both graphs.
     equal, other = graphs.get("tests equal", 0), graphs.get("tests differ", 0) + graphs.get("cargo works, sr fails", 0)
     return {"index": index, "tools": tools, "tested": {"crates": equal + other, "same": equal}} | same
@@ -47,7 +43,10 @@ def builds(rows, versions):
     runs no test."""
     platforms, differences, projects = {}, [], []
     for (project, platform), group in groupby(rows, key=lambda row: (row["project"], row["platform"])):
-        group = {row["tool"]: row for row in group}
+        members = list(group)
+        group = {row["tool"]: row for row in members}
+        if len(group) != len(members):
+            raise ValueError(f"Duplicate build of {project} for {platform}")
         name, version = project.split()[:2]
         both = group["cargo"], group["sr"]
         row = {"version": version, "platform": platform, "results": {tool: group.get(tool, {}).get("result") for tool in TOOLS},
@@ -174,17 +173,98 @@ def checks(results, address):
     return passed
 
 
-def main(results, archives, out, version, revision, last_version, last_revision, address, ci, checked):
-    """`results` holds a directory for each run of GitHub, below `address`. The run `ci` built `archives`. `out` can hold the
-    `report.json` of the last release. The new file replaces it."""
-    report = {"schema": 1, "version": version, "revision": revision, "previous": {"version": last_version, "revision": last_revision},
-              "machines": {}}
-    results, out, runs = Path(results), Path(out), {"resolution": [], "build": [], "graphs": []}
+def eligible(version):
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+        raise ValueError(f"Expected a stable release version, got {version}")
+    return tuple(map(int, version.split("."))) >= (0, 4, 0)
 
+
+def public(report):
+    """Only the release version, fixed labels and numeric measurements leave the signing Mac."""
+    def fields(item, keys):
+        return {key: item[key] for key in keys}
+
+    result = {"schema": 2, "version": report["version"]}
+    resolution = report["resolution"]
+    result["resolution"] = None if resolution is None else {
+        "crates": resolution["crates"],
+        "native": fields(resolution["native"], ("graphs", "conflicts", "unsupported", "timeouts", "errors")),
+        "cargo": fields(resolution["against"]["cargo"]["groups"], GROUPS),
+        "reindeer": fields(resolution["against"]["buck2"]["groups"], GROUPS),
+    }
+    builds = report["builds"]
+    result["builds"] = None
+    if builds:
+        platforms = {}
+        for name, counts in builds["platforms"].items():
+            sr, cargo = counts["sr"], counts["cargo"]
+            misses = sum(row["platform"] == name and row["results"]["cargo"] == "works" and row["results"]["sr"] != "works"
+                         for row in builds["differences"])
+            platforms[name] = {
+                "selected": sum(sr[key] for key in ("works", "fails", "unavailable", "needsRule")),
+                "sr": sr["works"], "cargo": cargo["works"], "both": cargo["works"] - misses,
+                "unavailable": sr["unavailable"],
+            }
+            for tool in ("buck2", "buck2WithBuildScripts"):
+                if counts[tool]:
+                    platforms[name][tool] = fields(counts[tool], ("works", "needsRule", "fails", "unavailable"))
+        result["builds"] = platforms
+
+    for section, tools in (("performance", ("current", "cargo")), ("pullRequest", ("sr", "cargo", "sccache", "nextest")),
+                           ("format", ("sr", "cargo")), ("editor", ("sr", "rustAnalyzer", "rustGlancer"))):
+        item = report[section]
+        result[section] = None
+        if item is None:
+            continue
+        rows = []
+        for row in item["rows"]:
+            values = {key: fields(row[key], ("low", "median", "high", "runs")) if row.get(key) else None for key in tools}
+            if any(values.values()):
+                rows.append(fields(row, ("machine", "project", "workflow", "metric")) | values)
+        result[section] = {"rows": rows}
+        if section == "format":
+            result[section].update(files=item["files"], same=item["same"])
+        if section == "editor":
+            result[section]["requests"] = [
+                fields(row, ("project", "request")) | {
+                    key: fields(row[key], ("p50", "p95", "count")) if row.get(key) else None for key in tools}
+                for row in item["requests"]]
+    machines = {row["machine"] for key in ("performance", "pullRequest", "format", "editor")
+                if result[key] for row in result[key]["rows"]}
+    result["machines"] = {key: fields(report["machines"][key], ("cores", "memory")) for key in sorted(machines)}
+    return result
+
+
+def main(results, archives, out, version, revision, last_version, last_revision, address, ci, checked):
+    """Keep regression evidence locally. Publish a summary only after checking every contributing input."""
+    results, out, runs = Path(results), Path(out), {"resolution": [], "build": [], "graphs": []}
+    out.mkdir(parents=True, exist_ok=True)
+    file = out / "report.json"
+    file.unlink(missing_ok=True)
+    if not eligible(version):
+        raise ValueError("Public results start at v0.4.0")
+
+    def measured(path):
+        item = json.loads(path.read_text(encoding="utf-8"))
+        if item["revision"] != revision:
+            raise ValueError(f"Measurement from another revision: {path}")
+        return item
+
+    report = {"version": version, "revision": revision, "previous": {"version": last_version, "revision": last_revision},
+              "machines": {}}
     report["checks"] = checks(results, address)
     report["exceptions"] = [{"check": check, "project": item["project"], "cause": item["cause"], "until": item["until"].isoformat(),
                              **({"workspace": item["workspace"]} if "workspace" in item else {})}
                             for check, entries in EXCEPTIONS.items() for item in entries]
+
+    for job in report["checks"]:
+        expected = {"resolve": "summary.json", "builds": "summary.json", "benchmark": "speed.json",
+                    "format": "format.json", "editor": "editor.json", "pull-request": "pullRequest.json"}.get(job["name"])
+        if expected:
+            name = " ".join(filter(None, (job["name"], job["target"], job.get("part"), job["key"])))
+            folder = results / job["run"].split("/")[-1] / name
+            if not any(folder.rglob(expected)):
+                raise ValueError(f"Missing {expected} for {name}")
 
     def run_of(path):
         return f"{address}/{path.relative_to(results).parts[0]}"
@@ -196,28 +276,32 @@ def main(results, archives, out, version, revision, last_version, last_revision,
         if name.split("-")[0] not in runs:
             continue
         report["machines"][name] = machine(summary["host"])
+        if summary["revision"] != revision:
+            raise ValueError(f"Measurement from another revision: {path}")
         source = {"revision": summary["revision"], "date": summary["date"], "run": run_of(path), "machine": name}
         for group, item in summary["results"].items():
             runs[group.split("-")[0]].append((source, summary, item, path.parent / group if more else path.parent))
-    out.mkdir(parents=True, exist_ok=True)
+    report["resolution"] = report["builds"] = None
+    if runs["resolution"]:
+        (source, _, item, folder), = runs["resolution"]
+        report["resolution"] = source | resolution(item, next((graphs["counts"] for *_, graphs, _ in runs["graphs"]), {}))
+        shutil.copyfile(folder / "resolution.csv.gz", out / "resolution.csv.gz")
 
-    (source, _, item, folder), = runs["resolution"]
-    report["resolution"] = source | resolution(item, next((graphs["counts"] for *_, graphs, _ in runs["graphs"]), {}))
-    shutil.copyfile(folder / "resolution.csv.gz", out / "resolution.csv.gz")
-
-    source, summary, *_ = runs["build"][0]
-    rows = [json.loads(line) for *_, folder in runs["build"] for line in (folder / "builds.jsonl").read_text().splitlines()]
-    rows.sort(key=lambda row: (row["project"], row["platform"], row["tool"]))
-    with gzip.open(out / "builds.jsonl.gz", "wt", encoding="utf-8") as stream:
-        stream.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
-    chosen = [{"name": "The 1,000 crates with the most downloads", "date": summary["published"]}]
-    used = next((part["buck2"] for _, part, *_ in runs["build"] if "buck2" in part), None)
-    versions = {"sr": version, "cargo": summary["host"]["cargo"], "buck2": used, "buck2WithBuildScripts": used}
-    report["builds"] = source | {"list": chosen} | builds(rows, versions)
+    if runs["build"]:
+        source, summary, *_ = runs["build"][0]
+        if any(part["published"] != summary["published"] for _, part, *_ in runs["build"]):
+            raise ValueError("Build partitions use different crate lists")
+        rows = [json.loads(line) for *_, folder in runs["build"] for line in (folder / "builds.jsonl").read_text().splitlines()]
+        rows.sort(key=lambda row: (row["project"], row["platform"], row["tool"]))
+        with gzip.open(out / "builds.jsonl.gz", "wt", encoding="utf-8") as stream:
+            stream.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
+        used = next((part["buck2"] for _, part, *_ in runs["build"] if "buck2" in part), None)
+        versions = {"sr": version, "cargo": summary["host"]["cargo"], "buck2": used, "buck2WithBuildScripts": used}
+        report["builds"] = source | {"list": summary["published"]} | builds(rows, versions)
 
     speeds = {}
     for path in sorted(results.rglob("speed.json")):
-        run = json.loads(path.read_text(encoding="utf-8")) | {"run": run_of(path)}
+        run = measured(path) | {"run": run_of(path)}
         # Two machines of one type can share the projects of a platform.
         first = speeds.setdefault(f"speed-{run['platform']}", run)
         if first is not run:
@@ -225,36 +309,58 @@ def main(results, archives, out, version, revision, last_version, last_revision,
             first["slower"] += run["slower"]
     report["machines"] |= {name: machine(run["host"]) for name, run in speeds.items()}
     files = [path for path in sorted(Path(archives).rglob("*")) if path.name.endswith((".tar.gz", ".zip"))]
-    report["performance"] = performance(speeds, files)
+    report["performance"] = performance(speeds, files) if speeds else None
     for name in COMPARISONS:
-        found = [json.loads(path.read_text(encoding="utf-8")) | {"run": run_of(path)} for path in sorted(results.rglob(f"{name}.json"))]
+        found = [measured(path) | {"run": run_of(path)} for path in sorted(results.rglob(f"{name}.json"))]
         for part in found:
             report["machines"][part["machine"]] = machine(part.pop("host"))
             part["rows"] = ranges(part["machine"], part["rows"])
             if name == "editor":
                 part["requests"] = latencies(part["requests"])
+        if name == "format" and any(part["tools"]["sr"]["version"] != version for part in found):
+            raise ValueError("Formatter binary does not match the release")
         report[name] = reduce(joined, found) if found else None
     if report["format"]:
-        report["format"] = formats(report["format"] | {"list": chosen}, out)
+        report["format"] = formats(report["format"], out)
     report["supplyChain"] = {
         "run": f"{address}/{ci}",
         "files": [{"name": path.name, "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest(),
                    "builder": BUILDER} for path in files],
         # The release stops at an advisory, so a report exists only without one.
         "advisories": {"checked": checked, "open": 0}}
-    file = out / "report.json"
-    last = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+    last = {}
+    if eligible(last_version):
+        prior = out / "previous.json"
+        last = json.loads(prior.read_text(encoding="utf-8"))
+        if last["version"] != last_version or last["revision"] != last_revision:
+            raise ValueError("The previous regression control does not match the official release")
     for section in ("resolution", "builds", *COMPARISONS):
         counts(report[section] or {}, last.get(section) or {}, (section,))
     for name, run in speeds.items():
         for line in run["slower"]:
             print(f"{name} is slower: {line}")
-    file.write_text(json.dumps(report, separators=(",", ":")) + "\n", encoding="utf-8")
     if report["format"] and last.get("format"):
         (inputs, now), (old, before) = map(changes, (report["format"], last["format"]))
         if inputs == old and now > before:
             sys.exit(f"`cargo fmt` changes {now} texts of `sr fmt`, and {before} of the last release")
 
+    (out / "evidence.json").write_text(json.dumps(report, separators=(",", ":")) + "\n", encoding="utf-8")
+    text = json.dumps(public(report), separators=(",", ":"), allow_nan=False)
+    # Reject metadata even when it appears in a project or workflow label.
+    for label in re.findall(r'"([^"]*)"', text):
+        if re.search(r"\b(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[a-f0-9]{7,64})\b|[\\/]", label, re.I):
+            raise ValueError("Unexpected source identifier in release data")
+    file.write_text(text + "\n", encoding="utf-8")
+
 
 if __name__ == "__main__":
-    exceptions() if sys.argv[1:] == ["exceptions"] else main(*sys.argv[1:])
+    if sys.argv[1:] == ["exceptions"]:
+        exceptions()
+    else:
+        _, _, output, _, current, previous, before, *_ = sys.argv[1:]
+        folder = Path.home() / ".local/state/subrosa/qualification/releases"
+        folder.mkdir(parents=True, exist_ok=True)
+        if eligible(previous):
+            shutil.copyfile(folder / f"{before}.json", Path(output) / "previous.json")
+        main(*sys.argv[1:])
+        shutil.copyfile(Path(output) / "evidence.json", folder / f"{current}.json")

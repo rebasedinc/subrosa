@@ -402,11 +402,11 @@ error: 1 target failed:
             return {"error": error, "us": 5} | fields
         extra = {"group": "fewerCopies", "older": 1, "copies": 1, "packages": 3}
         rows = [
-            {"root": "syn 3.0.0", "sr": tool(), "cargo": tool(unused=4, only={"sr": [], "cargo": ["dep 2.0.0"]}, **extra),
+            {"root": "syn 3.0.0", "native": "graphs", "sr": tool(), "cargo": tool(unused=4, only={"sr": [], "cargo": ["dep 2.0.0"]}, **extra),
              "buck2": failed("no `=0.0.0-needs-a-rule`", group="onlySr")},
-            {"root": "a 1.0.0", "sr": tool(packages=0), "cargo": tool(packages=0, group="same"), "buck2": tool(packages=0, group="same")},
-            {"root": "b 2.0.0", "sr": failed("conflict"), "cargo": tool(group="onlyOther"), "buck2": tool(group="onlyOther")},
-            {"root": "c 1.0.0", "sr": failed("lost"), "cargo": failed("no c", group="neither"), "buck2": failed("no c", group="neither")},
+            {"root": "a 1.0.0", "native": "graphs", "sr": tool(packages=0), "cargo": tool(packages=0, group="same"), "buck2": tool(packages=0, group="same")},
+            {"root": "b 2.0.0", "native": "conflicts", "sr": failed("conflict"), "cargo": tool(group="onlyOther"), "buck2": tool(group="onlyOther")},
+            {"root": "c 1.0.0", "native": "graphs", "sr": failed("Cargo refuses the graph"), "cargo": failed("no c", group="neither"), "buck2": failed("no c", group="neither")},
         ]
         plan = {"projects": [], "index": "1" * 40, "jobs": batches("resolution", "linux-x64", 0)}
         with tempfile.TemporaryDirectory() as tmp:
@@ -420,6 +420,7 @@ error: 1 target failed:
                 return collect(plan, plan["jobs"], root, root / "out")
             summary = result(rows)
             self.assertTrue(summary["complete"])
+            self.assertEqual(summary["native"], {"graphs": 3, "conflicts": 1, "unsupported": 0, "timeouts": 0, "errors": 0})
             self.assertEqual(summary["tools"], {
                 "sr": {"works": 2, "needsRule": 0, "fails": 2, "unusedInLock": 0},
                 "cargo": {"works": 3, "needsRule": 0, "fails": 1, "unusedInLock": 1},
@@ -476,7 +477,7 @@ error: 1 target failed:
         difference, or a time in another unit makes a number wrong. So does the lost project or count of a second machine, or a
         number for a tool that did not run. The owner must read each slowdown before the publication. A release with the same input
         must not give `cargo fmt` more texts of `sr fmt` to change than the last one. One project with many differences must not hide
-        those of the others. A reader follows the link of a section to the run that measured it. A rule that Buck2 needs is no
+        those of the others. Only private evidence identifies the run that measured a section. A rule that Buck2 needs is no
         difference between Cargo and `sr`."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
@@ -489,7 +490,9 @@ error: 1 target failed:
             "build-windows-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", "fails", reason="sr SR5009 · a build script failed"))],
         }
         counts = {"works": 5, "needsRule": 0, "fails": 1, "unusedInLock": 2}
-        graphs = {"crates": 6, "noDependencies": 1, "against": {}, "popular": {}, "differences": [],
+        graphs = {"crates": 6, "noDependencies": 1, "native": {"graphs": 5, "conflicts": 1, "unsupported": 0, "timeouts": 0, "errors": 0},
+                  "against": {k: {"groups": {"same": 5, "neither": 1, "fewerCopies": 0, "otherVersions": 0,
+                                                 "moreCopies": 0, "onlySr": 0, "onlyOther": 0}} for k in ("cargo", "buck2")}, "popular": {}, "differences": [],
                   "tools": {"cargo": counts}, "index": {"commit": "c", "date": "d", "differences": ["x"]}}
         host = {"cargo": "cargo 1.101.0", "model": "c8a.8xlarge", "cpu": "AMD", "cores": "32", "memory": "MemTotal: 64 kB", "kernel": "Linux 7"}
         plan = {"revision": "0b", "date": "2026-12-25", "published": "2026-12-24", "host": host}
@@ -532,10 +535,10 @@ error: 1 target failed:
             for part in (1, 2):
                 layout[part] = root / f"results/3/format-{part}/format.json"
                 layout[part].parent.mkdir(parents=True)
-                layout[part].write_text(json.dumps({
+                layout[part].write_text(json.dumps({"list": [f"crate{part} 1.0.0"],
                     "revision": "0b", "date": "2026-12-28", "machine": "format", "host": host, "revisions": {}, "files": 100 * part, "same": 90,
                     "options": {"ignore": {"sr": 0, "cargo": part}, "hard_tabs": {"sr": 0, "cargo": 4}}, "capabilities": [{"name": "offline"}],
-                    "tools": {"cargo": {"version": "1.12.0", "groups": {"changes": 30}}}, "rows": [],
+                    "tools": {"sr": {"version": "0.4.0"}, "cargo": {"version": "1.12.0", "groups": {"changes": 30}}}, "rows": [],
                     "differences": [{"project": f"part {part}", "file": f"{number}.rs", "line": 7, "tool": "cargo", "group": "changes",
                                      "before": "a, b", "after": None} for number in range(30)]}))
             (root / "archives").mkdir()
@@ -556,11 +559,22 @@ error: 1 target failed:
                 item = migrated | {"slowest": {"project": 10}} if selection.startswith("pinned") else {}
                 (folder / "summary.json").write_text(json.dumps(plan | {"selection": selection, "results": {"migration-linux-x64": item}}))
             release = root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://runs", "7", "now"
+            with self.assertRaisesRegex(ValueError, "another revision"):
+                publish(*release)
+            release = (*release[:4], "0b", *release[5:])
             with redirect_stdout(io.StringIO()) as printed:
                 publish(*release)
             self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\nspeed-linux-x64 is slower: ripgrep, cold build, disk\n",
                           printed.getvalue())
-            found = json.loads((root / "out/report.json").read_text())
+            published = json.loads((root / "out/report.json").read_text())
+            self.assertEqual(set(published), {"version", "schema", "resolution", "builds", "performance", "editor",
+                                              "format", "pullRequest", "machines"})
+            self.assertEqual(published["version"], "0.4.0")
+            self.assertEqual(published["builds"]["windows-x64"], {"selected": 1, "both": 0, "sr": 0, "cargo": 1, "unavailable": 0})
+            self.assertEqual(published["resolution"]["native"], {"graphs": 5, "conflicts": 1, "unsupported": 0, "timeouts": 0, "errors": 0})
+            self.assertEqual(published["format"], {"files": 300, "same": 180, "rows": []})
+            self.assertNotRegex(json.dumps(published), r'2026-|https://runs|"previous"|revision|commit|0123456789ab|o/r')
+            found = json.loads((root / "out/evidence.json").read_text())
             self.assertEqual(found["checks"], [
                 {"name": "migrate", "target": "linux", "key": "0123456789ab", "date": "2026-12-25T12:00:00Z",
                  "run": "https://runs/1", "part": "2 of 3", "revision": "0b", "counts": migrated},
@@ -570,11 +584,20 @@ error: 1 target failed:
                 self.assertEqual(len(rows.readlines()), 10)
             with gzip.open(root / "out/format.csv.gz", "rt") as rows:
                 self.assertEqual(rows.readlines()[::60], ["project,file,line,tool,group,before,after\n", 'part 2,29.rs,7,cargo,changes,"a, b",\n'])
-            layout[2].write_text(layout[2].read_text().replace('"changes": 30', '"changes": 31'))
+            second = layout[2].read_text()
+            layout[2].write_text(second.replace('"0b"', '"foreign"'))
+            with self.assertRaisesRegex(ValueError, "another revision"):
+                publish(*release)
+            self.assertFalse((root / "out/report.json").exists())
+            layout[2].write_text(second.replace('"changes": 30', '"changes": 31'))
+            for part in layout.values():
+                part.write_text(part.read_text().replace('"0.4.0"', '"0.4.1"'))
+            (root / "out/previous.json").write_text(json.dumps(found | {"revision": "0d"}))
+            release = (*release[:3], "0.4.1", "0b", "0.4.0", *release[6:])
             with redirect_stdout(None), self.assertRaisesRegex(
                     SystemExit, "changes 61 texts of `sr fmt`, and 60 of the last release"):
                 publish(*release)
-        self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
+        self.assertEqual((found["revision"], found["previous"]), ("0b", {"version": "0.3.0", "revision": "0d"}))
         self.assertEqual({name: value["run"] for name, value in found.items() if type(value) is dict and "run" in value}, {
             "resolution": "https://runs/1", "builds": "https://runs/1", "performance": "https://runs/2", "pullRequest": "https://runs/2",
             "editor": "https://runs/2", "format": "https://runs/3", "supplyChain": "https://runs/7"})
@@ -620,8 +643,8 @@ error: 1 target failed:
             "revision": "0b", "date": "2026-12-28", "run": "https://runs/3", "machine": "format", "revisions": {}, "files": 300,
             "same": 180, "rows": [],
             "options": [{"name": "hard_tabs", "fails": {"sr": 0, "cargo": 8}}, {"name": "ignore", "fails": {"sr": 0, "cargo": 3}}],
-            "tools": {"cargo": {"version": "1.12.0", "groups": {"changes": 60}}}, "capabilities": [{"name": "offline"}],
-            "list": [{"name": "The 1,000 crates with the most downloads", "date": "2026-12-24"}]})
+            "tools": {"sr": {"version": "0.4.0"}, "cargo": {"version": "1.12.0", "groups": {"changes": 60}}}, "capabilities": [{"name": "offline"}],
+            "list": ["crate1 1.0.0", "crate2 1.0.0"]})
         self.assertEqual(found["editor"], {
             "revision": "0b", "date": "2026-12-28", "run": "https://runs/2", "machine": "editor", "rows": [],
             "requests": [answers | {"sr": {"p50": 5, "p95": 7.5, "count": 30}}]})
@@ -630,6 +653,25 @@ error: 1 target failed:
             "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",
             "sha256": "3d163a3e60f0f0ebb07cc77fa9cf79bc2e602ff2ced2e86af39d13a5d2bcb7e7"})
         self.assertEqual(found["supplyChain"]["advisories"], {"checked": "now", "open": 0})
+
+    def test_empty_release(self):
+        """An official release with no studies has no observations. A missing job artifact is a failure instead."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passed = root / "passes.txt"
+            passed.write_text("")
+            args = root, root, root / "out"
+            previous = "current", "0.3.0", "previous", "https://runs", "7", "now"
+            for version in ("0.3.99", "0.4.0-rc1"):
+                with self.assertRaises(ValueError):
+                    publish(*args, version, *previous)
+            publish(*args, "0.4.0", *previous)
+            self.assertEqual(json.loads((root / "out/report.json").read_text()), {
+                "schema": 2, "version": "0.4.0", "machines": {}, "resolution": None, "builds": None,
+                "performance": None, "editor": None, "format": None, "pullRequest": None})
+            passed.write_text("8 2026-12-25T12:00:00Z builds linux 1 of 2 0123456789ab\n")
+            with self.assertRaisesRegex(ValueError, "Missing summary.json"):
+                publish(*args, "0.4.0", *previous)
 
     def test_format_judge(self):
         """The website says how many files `sr fmt` and `cargo fmt` damage. A lost or doubled word, code that becomes a comment, or

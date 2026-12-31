@@ -129,11 +129,11 @@ After a failure, start the same command again. A check that passed does not run 
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
    The command then names what changed and stops. Run `cargo xtask skill` with one of the repositories and start again.
-5. It writes `report.json` for the website. Each job in `checks` names its run, completion time, target and input key.
-   The migration and audit jobs include counts for the pinned repositories. The file lists the exceptions in force separately.
-   A listed exception can go unused. The complete rows for builds, resolution and formatting go beside the report.
-   The command prints each count
-   beside that of the last release, and each step that `benchmark` found slower.
+5. It writes `target/dist/report/report.json` for the website. Only this result file accompanies the release.
+   The report starts at v0.4.0. It contains the release version and measurements from that build.
+   A missing study has a null value. A missing file from a required job stops the release.
+   The signing Mac retains the private report under `~/.local/state/subrosa/qualification/releases/` for regression checks.
+   Keep the previous release record there. The command checks the formatter against that record when the inputs match.
 6. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.
    `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
@@ -157,7 +157,8 @@ After a failure, start the same command again. A check that passed does not run 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
 Each check also runs again after a change of a file in `RECIPE`, or of the workflow on `main`.
 Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days. A pass counts for the
-same time. An exception in `benches/exceptions.toml` that has ended stops a release, because an old pass can depend on it.
+same time. A job that supplies public measurements also needs the same commit and archive checksums.
+An exception in `benches/exceptions.toml` that has ended stops a release, because an old pass can depend on it.
 An archive build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
 
 CI also attests the dependencies of each archive as an SPDX document. Verify them with the downloaded archive:
@@ -278,7 +279,7 @@ After a change to a parser, the store or the machine admission, run the matching
 
 `benches/` contains the executable benchmark, pinned inputs, and reproduction commands.
 Its guide shows how to [compare the speed of two releases](benches/README.md#compare-with-the-last-release).
-`benchmarks/` contains the current measurements and reports.
+`benchmarks/` contains historical studies. Do not use them for a release report.
 Use `cargo xtask` for contributor checks. The workflows use the helper scripts under `.github/`.
 The release archives include the public installers from `installer/`. The registry tool in `registry/` builds the signed package index.
 

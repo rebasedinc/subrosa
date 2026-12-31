@@ -168,7 +168,7 @@ fn a_row_compares_the_graph_of_each_tool() {
         row["only"] = json!({"sr": [], tool: ["dep 2.0.0"]});
         row
     };
-    let app = json!({"root": "app 1.0.0", "sr": {"packages": 4, "copies": 0, "unused": 0},
+    let app = json!({"root": "app 1.0.0", "native": "graphs", "sr": {"packages": 4, "copies": 0, "unused": 0},
                      "cargo": with("cargo"), "buck2": with("buck2")});
     assert_eq!(rows["app 1.0.0"], app);
     assert_eq!(
@@ -187,6 +187,9 @@ fn a_row_compares_the_graph_of_each_tool() {
     assert_eq!(rows["held 1.0.0"]["cargo"]["group"], "onlySr");
     // A test of `pair` links both of its entries, so subrosa binds them to one version of `dep`. Cargo binds two.
     assert_eq!(rows["pair 1.0.0"]["cargo"]["group"], "otherVersions");
+    // Cargo rejects a cycle after the native solver returns a graph. A missing version is a native conflict.
+    assert_eq!(rows["ring 1.0.0"]["native"], "graphs");
+    assert_eq!(rows["lost 1.0.0"]["native"], "conflicts");
     for (root, reason) in [
         ("ring 1.0.0", "Cargo refuses the graph. cyclic package dependency: "),
         ("lost 1.0.0", "no version of `dep` matches `^3`"),

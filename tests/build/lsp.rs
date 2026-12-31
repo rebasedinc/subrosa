@@ -4098,11 +4098,18 @@ fn a_name_has_the_scope_of_the_open_text() {
     let known = ["use util::shapes::Square", "Import `util::shapes::Square`"];
     assert_eq!(imports(&mut server, version + 1), known);
     let edited = util.replace("    pub struct Square;\n", "");
-    server.notify(
-        "textDocument/didOpen",
-        &opened(&self::uri(&root, "util/src/lib.rs"), &edited),
-    );
+    let other = self::uri(&root, "util/src/lib.rs");
+    server.notify("textDocument/didOpen", &opened(&other, &edited));
     assert_eq!(imports(&mut server, version + 2), [""; 0]);
+    // The client can reopen a path with the same version number and different text.
+    server.notify(
+        "textDocument/didClose",
+        &format!(r#"{{"textDocument":{{"uri":"{other}"}}}}"#),
+    );
+    server.notify("textDocument/didOpen", &opened(&other, util));
+    assert_eq!(imports(&mut server, version + 3), known);
+    server.notify("textDocument/didChange", &changed(&other, 2, &edited));
+    assert_eq!(imports(&mut server, version + 4), [""; 0]);
     server.close();
 }
 

@@ -259,6 +259,8 @@ pub(crate) struct Facts {
     /// The engine verifies the saved file of each one, so they hold until the next read of the results. They hold at
     /// most the names of the open documents of one connection.
     reach: BTreeMap<PathBuf, (u64, Reach)>,
+    /// Removed names depend on the complete set of definitions in this plan.
+    removed: Option<names::Removed>,
     /// The type engine for the open text.
     thread: Option<drafts::Thread>,
     /// The answer to [`Facts::ahead`], which [`Facts::complete`] takes.
@@ -505,6 +507,7 @@ impl Facts {
         self.root = root.dir.to_path_buf();
         self.files.clear();
         self.reach.clear();
+        self.removed = None;
         if let Some(thread) = &mut self.thread {
             thread.unit = None;
         }
@@ -581,6 +584,7 @@ impl Facts {
             key: None,
             charge,
             reach: BTreeMap::new(),
+            removed: None,
             thread,
             ahead: None,
         })

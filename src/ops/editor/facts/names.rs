@@ -2,7 +2,7 @@
 //! name that the place can have ([`super::drafts`]): one in scope, one of a type, a module or an enum, and one that needs
 //! an import. One order ranks them.
 
-use std::{cell::LazyCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::Path};
+use std::{cell::LazyCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::Path, sync::Arc};
 
 use rsc_analysis::{
     draft::{Drafts, IMPORTS, Offer, What},
@@ -406,6 +406,14 @@ fn parsed<'t>(document: Option<&'t Document<'_>>, text: &'t str, edition: projec
     held.unwrap_or_else(|| rsc_syntax::parse(text.as_bytes(), project::syntax(edition)))
 }
 
+/// One result for the other open documents. Text numbers are unique within the connection, even after a reopen.
+/// The engine verifies the saved files before each request. A new set of compiler facts clears this result.
+pub(super) struct Removed {
+    texts: Vec<u64>,
+    paths: Arc<[String]>,
+    _charge: rt::Reservation,
+}
+
 impl Facts {
     /// Asks for the names of [`Self::complete`] while the host still checks its inputs, when the last draft of the type
     /// thread was one of the same file. A new plan or a new check makes this answer void.
@@ -463,7 +471,9 @@ impl Facts {
         let (lines, syntax) = (LazyCell::new(|| File::of(text)), project::syntax(edition));
         let bang = text.as_bytes().get(at) == Some(&b'!');
         let removed = self.removed(runtime, open, file).await;
-        let names = names.into_iter().filter(|(offer, _)| !removed.contains(&offer.path));
+        let names = names
+            .into_iter()
+            .filter(|(offer, _)| removed.binary_search(&offer.path).is_err());
         let names = names.map(|(offer, edits)| {
             let kind = kind(offer.what, offer.holder);
             let place = |(at, added)| Some((lines.as_ref()?.point(u32::try_from(at).ok()?), added));
@@ -492,7 +502,7 @@ impl Facts {
 
     /// The path of each item that the edits of the other open documents removed. The type engine has the items of another
     /// crate as its last check read them.
-    async fn removed(&mut self, runtime: &rt::Context, open: &[Open<'_>], file: &Path) -> BTreeSet<String> {
+    async fn removed(&mut self, runtime: &rt::Context, open: &[Open<'_>], file: &Path) -> Arc<[String]> {
         let keeps = |path: &Path, number: u64| {
             let held = self.reach.get(path).filter(|held| held.0 == number);
             held.is_some_and(|(_, reach)| matches!(reach, Reach::Same | Reach::Bodies | Reach::Added(_)))
@@ -501,9 +511,22 @@ impl Facts {
             .iter()
             .filter(|&&(path, number, _)| path != file && !keeps(path, number));
         let others: Vec<Open<'_>> = others.copied().collect();
+        if let Some(held) = &self.removed
+            && held
+                .texts
+                .iter()
+                .copied()
+                .eq(others.iter().map(|&(_, number, _)| number))
+        {
+            return Arc::clone(&held.paths);
+        }
+        self.removed = None;
+        if others.is_empty() {
+            return Arc::default();
+        }
         let mut changes = Changes::new();
         self.drafts(runtime, &others, &mut changes).await;
-        let mut removed = BTreeSet::new();
+        let mut removed = Vec::new();
         for (path, change) in &changes {
             let (Change::Edited(edit), Some(holders)) = (change, self.files.get(path)) else {
                 continue;
@@ -520,7 +543,23 @@ impl Facts {
                 removed.extend(gone.map(|(_, item)| item.path.to_owned()));
             }
         }
-        removed
+        removed.sort_unstable();
+        removed.dedup();
+        let paths: Arc<[String]> = removed.into();
+        // A failed read cannot prove absence. A full buffer budget permits the answer but prevents retention.
+        if changes.len() == others.len() && changes.values().all(|change| matches!(change, Change::Edited(_))) {
+            let bytes = others.len() * size_of::<u64>()
+                + size_of_val(&*paths)
+                + paths.iter().map(String::capacity).sum::<usize>();
+            if let Ok(charge) = runtime.buffers().reserve(bytes) {
+                self.removed = Some(Removed {
+                    texts: others.iter().map(|&(_, number, _)| number).collect(),
+                    paths: Arc::clone(&paths),
+                    _charge: charge,
+                });
+            }
+        }
+        paths
     }
 
     /// The imports that give a definition to the name at byte `at` of the open text `text` of `file`, the nearest crate
@@ -555,7 +594,7 @@ impl Facts {
         // A place that takes a value also takes a macro or a module, before a `!` or a `::`.
         found.retain(|offer| {
             offer.suits
-                && !removed.contains(&offer.path)
+                && removed.binary_search(&offer.path).is_err()
                 && match offer.what {
                     What::Item(Of::Macro) => after.starts_with('!'),
                     What::Crate | What::Item(Of::Mod) => after.starts_with("::"),

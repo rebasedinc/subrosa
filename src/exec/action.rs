@@ -891,6 +891,24 @@ impl Exec<'_> {
         (self.lowering.backend_library(self.units, names, unit)).filter(|backend| !backend.distribution)
     }
 
+    /// A library without a reader can keep its incremental objects. A library with readers needs the
+    /// complete lookup of every program before a compiler can take its output.
+    fn retains(&self, index: usize) -> bool {
+        self.probe == Some(index)
+            || self.nodes() == self.lowering.len()
+                && self.again.is_empty()
+                && self.team.is_none()
+                && self.candidate.is_none()
+                && !self.dependencies.consumed(index)
+                && self
+                    .lowering
+                    .slot_unit(self.units, &self.names.read(), index)
+                    .is_some_and(|unit| {
+                        let unit = &self.units.units[unit];
+                        unit.kind == CrateKind::Lib && !unit.harness
+                    })
+    }
+
     /// Looks up the invocation digest `invocation` of action `index`, and before it that of a result of the team store
     /// ([`Exec::restored`]).
     pub(super) async fn lookup(
@@ -906,7 +924,7 @@ impl Exec<'_> {
         }
         // A failed new caller can leave a second archive with fresh source information.
         // On undo, try the previous program's complete inputs before switching to that archive.
-        if self.probe == Some(index)
+        if self.retains(index)
             && let Ok(retained) = self.find(cx, (index, retained_library(&invocation)), access).await?
         {
             return Ok(Ok(retained));
@@ -1560,7 +1578,7 @@ impl Exec<'_> {
             stable.then(|| self.root.clone()).zip(self.project.links())
         });
         let producer = self.units.units[unit].kind == CrateKind::Lib && !self.units.units[unit].harness && !run;
-        let fresh = producer && self.probe != Some(index);
+        let fresh = producer && !self.retains(index);
         let slot = miss
             .place
             .take()
@@ -3896,6 +3914,19 @@ impl Exec<'_> {
         paths: &[(OsString, Look, Option<B3>)],
     ) -> BTreeSet<PathBuf> {
         let mut missing = BTreeSet::new();
+        if diagnostics.is_empty() {
+            return missing;
+        }
+        // Only the build of rust-src maps its own files to the compiler's library prefix.
+        let library = crate::toolchain::sysroot_of(&self.root).and_then(|_| {
+            let unit = &self.units.units[self.lowering.unit(index).0];
+            let flags = &self.units.codegen[unit.codegen.index()].rustflags;
+            let names = self.names.read();
+            flags
+                .iter()
+                .rev()
+                .find_map(|&flag| names.text(flag).strip_prefix(super::library::REMAP).map(PathBuf::from))
+        });
         for diagnostic in diagnostics.iter().filter(|d| d.renders()) {
             let config = if super::private_config(diagnostic) {
                 super::clippy_root(diagnostic, &self.named(index), &self.root, &self.store)
@@ -3909,8 +3940,18 @@ impl Exec<'_> {
                     Some((from, root)) if name == *from => root.as_path(),
                     _ => Path::new(name.as_ref()),
                 };
-                // A relative span can start with `./`. Trace names omit this component.
-                let file = file.strip_prefix(".").unwrap_or(file);
+                // A UI case compiles an absolute name. The standard library compiles relative names.
+                let case;
+                let file = if self.ui(index)
+                    && let Ok(relative) = file.strip_prefix(super::CASE_ROOT)
+                {
+                    case = self.root.join(relative);
+                    &case
+                } else if let Some(relative) = library.as_ref().and_then(|root| file.strip_prefix(root).ok()) {
+                    relative
+                } else {
+                    file.strip_prefix(".").unwrap_or(file)
+                };
                 if !paths
                     .iter()
                     .any(|(path, look, digest)| *look == Look::Content && digest.is_some() && Path::new(path) == file)

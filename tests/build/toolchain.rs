@@ -783,8 +783,17 @@ fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
             .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
             .unwrap()
     };
-    // The dist offers one component: the library of a guest that no host of the tests holds.
-    let (guest, date) = ("wasm32v1-none", pin.strip_prefix("nightly-").unwrap());
+    // The dist offers one component. The installed targets differ on each host.
+    let guest = [
+        "wasm32v1-none",
+        "thumbv6m-none-eabi",
+        "thumbv7m-none-eabi",
+        "riscv32e-unknown-none-elf",
+    ]
+    .into_iter()
+    .find(|guest| !sysroot.join("lib/rustlib").join(guest).try_exists().unwrap())
+    .expect("the test needs a guest without an installed standard library");
+    let date = pin.strip_prefix("nightly-").unwrap();
     let offered = scratch.0.parent().unwrap().join("dist");
     let dist = offered.join(date);
     let library = dist.join("top/rust-std/lib/rustlib").join(guest).join("lib");

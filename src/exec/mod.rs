@@ -74,7 +74,7 @@ use crate::{
     digest::{self, B3},
     engine::{
         Cx, Engine, Failure, Query,
-        inputs::{Drift, EnvOs, Home, PathKind, Probe, RealPath},
+        inputs::{DirEntries, Drift, EnvOs, Home, PathKind, Probe, RealPath, Rewritten},
     },
     format::{
         events::{End, Kind, Log},
@@ -511,8 +511,8 @@ impl Query for Built {
             true => None,
             false => Some(doc::wanted(cx, &mut exec, previous.as_deref()).await?),
         };
-        if let Some(previous) = previous.as_deref().filter(|_| wanted.is_none()) {
-            exec.probe = program_probe(cx, &exec, previous).await?;
+        if wanted.is_none() {
+            exec.probe = program_probe(cx, &exec, key, previous.as_deref()).await?;
         }
         let errors = execute(cx, &mut exec, weights, (previous.is_some(), wanted.as_deref())).await?;
         // A doc request ends with its doc state, and needs no action that its steps do not need.
@@ -584,11 +584,16 @@ pub(crate) async fn superseded(engine: &mut Engine, runtime: &rt::Context) -> Ve
 /// An incremental library can test the complete keys of its last programs. Require every consumer to be a
 /// final link. No reader of provisional metadata can use this path. Check the saved programs before taking
 /// the slot. A missing program needs a compiler even when the library archive stays equal.
-async fn program_probe(cx: &mut Cx<'_>, exec: &Exec<'_>, previous: &Outcome) -> Result<Option<usize>, Failure> {
+async fn program_probe(
+    cx: &mut Cx<'_>,
+    exec: &Exec<'_>,
+    key: &<Built as Query>::Key,
+    previous: Option<&Outcome>,
+) -> Result<Option<usize>, Failure> {
     let count = exec.lowering.len();
     if count < 2
         || exec.nodes() != count
-        || previous.actions.len() != count
+        || key.2.0 != Mode::Build
         || exec.team.is_some()
         || exec.candidate.is_some()
         || !exec.again.is_empty()
@@ -596,35 +601,62 @@ async fn program_probe(cx: &mut Cx<'_>, exec: &Exec<'_>, previous: &Outcome) -> 
     {
         return Ok(None);
     }
-    let Some(lib) = (0..count).find(|&index| exec.dependencies.get(index).is_empty()) else {
+    let program = |index| {
+        let (unit, run) = exec.lowering.unit(index);
+        !run && exec.units.units[unit].kind == project::CrateKind::Bin && exec.lowering.final_link(exec.units, index)
+    };
+    let Some(lib) = (0..count)
+        .filter(|&index| program(index))
+        .flat_map(|index| exec.dependencies.get(index))
+        .filter(|need| need.artifact == crate::plan::Artifact::Library)
+        .map(|need| need.action as usize)
+        .find(|&index| {
+            let (unit, run) = exec.lowering.unit(index);
+            let producer = &exec.units.units[unit];
+            !run && !producer.harness
+                && producer.kind == project::CrateKind::Lib
+                && !exec.lowering.checks(unit)
+                && producer.crate_types.0.len() <= 1
+                && exec.lowering.slot_unit(exec.units, &exec.names.read(), index).is_some()
+        })
+    else {
         return Ok(None);
     };
-    let (unit, run) = exec.lowering.unit(lib);
-    let producer = &exec.units.units[unit];
-    if run
-        || producer.harness
-        || producer.kind != project::CrateKind::Lib
-        || exec.lowering.checks(unit)
-        || exec.lowering.slot_unit(exec.units, &exec.names.read(), lib).is_none()
-        || producer.crate_types.0.len() > 1
-    {
+    // A run and a build can select the same program with different request keys. Use only the
+    // latest matching plan as a hint. The scheduler must still verify every action.
+    let other;
+    let previous = match previous {
+        Some(previous) => previous,
+        None => {
+            let Some(prior) = cx.keys::<Built>().into_iter().find(|(root, request, built)| {
+                *root == key.0 && *built == key.2 && request.profile == key.1.profile && request.target == key.1.target
+            }) else {
+                return Ok(None);
+            };
+            other = cx.saved::<Built>(&prior).await;
+            let Some(outcome) = other.as_deref() else {
+                return Ok(None);
+            };
+            outcome
+        }
+    };
+    if previous.actions.len() != count {
         return Ok(None);
     }
-    for index in (0..count).filter(|&index| index != lib) {
-        let (caller, script) = exec.lowering.unit(index);
-        let [need] = exec.dependencies.get(index) else {
-            return Ok(None);
-        };
-        if script
-            || exec.units.units[caller].kind != project::CrateKind::Bin
-            || !exec.lowering.final_link(exec.units, index)
-            || need.action as usize != lib
-            || need.artifact != crate::plan::Artifact::Library
+    for (index, last) in previous.actions.iter().enumerate() {
+        if index != lib && !exec.reads(index, lib) {
+            continue;
+        }
+        if index != lib
+            && (!program(index)
+                || exec
+                    .dependencies
+                    .get(index)
+                    .iter()
+                    .any(|need| need.action as usize == lib && need.artifact != crate::plan::Artifact::Library))
         {
             return Ok(None);
         }
-    }
-    for (index, last) in previous.actions.iter().enumerate() {
         let Some(last) = last else { return Ok(None) };
         if (last.unit, last.run) != exec.identity(index)
             || last.diagnostics
@@ -643,11 +675,22 @@ async fn program_probe(cx: &mut Cx<'_>, exec: &Exec<'_>, previous: &Outcome) -> 
         else {
             return Ok(None);
         };
-        let Some(result) = saved.publication_key(&last.invocation, &exec.workspace) else {
+        // Only an accepted lookup can keep these paths alive in a sweep.
+        let dir = exec.store.path(&saved.dir);
+        if saved.publication_key(&last.invocation, &exec.workspace).is_none()
+            || cx.prepare::<DirEntries>(&dir).await?.is_none()
+        {
             return Ok(None);
-        };
-        if !exec.kept(cx, &result, &saved, false).await? || exec.rewritten(cx, &saved, false).await? {
-            return Ok(None);
+        }
+        for run in &saved.runs {
+            if cx.prepare::<DirEntries>(&exec.store.path(run)).await?.is_none() {
+                return Ok(None);
+            }
+        }
+        for (name, sealed) in &saved.shared {
+            if *cx.prepare::<Rewritten>(&(dir.join(name), *sealed)).await? {
+                return Ok(None);
+            }
         }
         if index != lib && exec.now(cx, index, &saved.observed.path_set()).await?.digest() != last.observed {
             return Ok(None);
@@ -671,12 +714,18 @@ async fn execute(
 ) -> Result<Vec<Diagnostic>, Failure> {
     let from = runner::ran(cx);
     let mut errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
-    if exec.probe.take().is_some() {
+    if let Some(producer) = exec.probe.take() {
         if exec.refresh && errors.is_empty() {
             // No program process started. Drop provisional diagnostics before starting the verified producer.
             exec.refresh = false;
-            exec.deferred.borrow_mut().clear();
-            exec.done.fill(None);
+            for index in 0..exec.lowering.len() {
+                if index == producer || exec.reads(index, producer) {
+                    exec.deferred.borrow_mut().remove(&index);
+                    exec.done[index] = None;
+                } else {
+                    exec.flush_diagnostics(cx, index);
+                }
+            }
             exec.closures.borrow_mut().fill([None; 2]);
             exec.sizes.borrow_mut().fill([None; 2]);
             errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
@@ -1483,6 +1532,14 @@ struct Deferred {
 }
 
 impl Exec<'_> {
+    /// Whether the action needs an output of this producer.
+    fn reads(&self, index: usize, producer: usize) -> bool {
+        self.dependencies
+            .get(index)
+            .iter()
+            .any(|need| need.action as usize == producer)
+    }
+
     /// Read the root through the same engine as the compiler. Check at most once for this action.
     #[cfg(feature = "toolchain")]
     async fn check_edits(&self, cx: &mut Cx<'_>, index: usize, diagnostics: &[Reported]) {

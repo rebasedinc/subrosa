@@ -395,7 +395,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     #[cfg(target_os = "macos")]
     assert_eq!(
         a[1].split_once(' ').unwrap().1,
-        "b3:ca02d595fdf2fca222d718e60610f714851cd26e30fcc0bface4fc192b166701"
+        "b3:babe3592fcc798c169f4b0982fdc08b2976954d09bfb0895d38df8ed227587d7"
     );
     output(&mut signer(&first, &setting), 0);
     let sample = project("team-sample");

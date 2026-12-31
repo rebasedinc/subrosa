@@ -1755,7 +1755,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             Stepped::Unclaimed(index, _) if self.schedule.stopped => self.schedule.fail(index, End::Skipped),
             Stepped::Unclaimed(index, _)
                 if self.exec.probe.is_some_and(|producer| {
-                    index != producer
+                    self.exec.reads(index, producer)
                         && self.exec.done[producer]
                             .as_ref()
                             .is_none_or(|done| done.invocation != self.exec.invocation(producer))

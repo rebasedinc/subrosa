@@ -994,6 +994,11 @@ impl Cx<'_> {
         self.engine.held(self.runtime, self.node).await
     }
 
+    /// A previous answer at another key, without verification. It can guide a lookup only.
+    pub(crate) async fn saved<Q: Query>(&mut self, key: &Q::Key) -> Option<Value<Q::Value>> {
+        self.engine.saved::<Q>(self.runtime, key).await
+    }
+
     /// The report of type `T` that the operation lent.
     pub(crate) fn lent<T: 'static>(&mut self) -> Option<&mut T> {
         self.engine.lent.iter_mut().find_map(|lent| lent.downcast_mut())

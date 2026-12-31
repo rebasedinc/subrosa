@@ -46,6 +46,9 @@ codegen-units = 1
 rustflags = ["-Cembed-bitcode=yes"]
 "#;
 
+/// The last mapping gives the files of this build their names in Rust diagnostics.
+pub(super) const REMAP: &str = "--remap-path-prefix==";
+
 /// The library of the target of `facts` for `compiler`, whose `toolchain` has none, from the sources of that toolchain,
 /// with each flag that `entries` give to the target.
 ///
@@ -66,7 +69,7 @@ pub(crate) async fn library(
     // The archives of Rust name a source so, and a debugger finds it in `rust-src`. No name holds a directory of a
     // user.
     let commit = toolchain.identity.field("commit-hash").unwrap_or("unknown");
-    flags.push(format!("--remap-path-prefix==/rustc/{commit}/library"));
+    flags.push(format!("{REMAP}/rustc/{commit}/library"));
     let key = ((sysroot, toolchain.identity.digest()), facts.target.clone(), flags);
     let component = cx.get::<Sourced>(&key).await?;
     Ok(Library {

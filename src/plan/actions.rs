@@ -358,6 +358,7 @@ pub struct Need {
 pub(crate) struct Dependencies {
     offsets: Vec<usize>,
     edges: Vec<Need>,
+    consumed: Vec<bool>,
 }
 
 impl Dependencies {
@@ -369,7 +370,20 @@ impl Dependencies {
             lowering.append_needs(units, index, &mut edges);
             offsets.push(edges.len());
         }
-        Self { offsets, edges }
+        let mut consumed = vec![false; lowering.len()];
+        for edge in &edges {
+            consumed[edge.action as usize] = true;
+        }
+        Self {
+            offsets,
+            edges,
+            consumed,
+        }
+    }
+
+    /// Whether another action can read the output of this action.
+    pub(crate) fn consumed(&self, index: usize) -> bool {
+        self.consumed[index]
     }
 
     pub(crate) fn get(&self, index: usize) -> &[Need] {

@@ -44,7 +44,7 @@ allow = ["ISC"]
 
 # The certificate checks of rustls (overview §13.5, owner approval 2026-10-22).
 [[licenses.exceptions]]
-crate = "rustls-webpki@0.104.0-alpha.8"
+crate = "rustls-webpki@0.104.0-alpha.9"
 allow = ["ISC"]
 
 [[licenses.exceptions]]

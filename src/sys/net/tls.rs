@@ -14,7 +14,7 @@ use std::{
 use rustls::{
     ClientConfig, Connection, RootCertStore, Tcp, TlsInputBuffer,
     client::{ClientSide, WebPkiServerVerifier, danger::ServerVerifier},
-    crypto::{CryptoProvider, GetRandomFailed, SecureRandom},
+    crypto::{CryptoProvider, GetRandomFailed, SecureRandom, kx::NamedGroup},
     enums::ApplicationProtocol,
     pki_types::{CertificateDer, ServerName, pem::PemObject},
 };
@@ -142,7 +142,15 @@ impl Client {
     ///
     /// The roots or the verifier of the host cannot be loaded.
     pub fn new(trust: Trust<'_>) -> Result<Self, Error> {
-        let provider = Arc::new(PROVIDER.provider());
+        let mut provider = PROVIDER.provider();
+        // In December 2026, `github.com`, `api.github.com` and `ghcr.io` take X25519, but no post-quantum group and no
+        // P-384. rustls sends one share of the first classical group, so P-384 goes last. The X25519MLKEM768 share
+        // already contains the share of X25519.
+        provider
+            .kx_groups
+            .to_mut()
+            .sort_by_key(|group| group.name() == NamedGroup::secp384r1);
+        let provider = Arc::new(provider);
         let verifier = verifier(trust, &provider)?;
         let mut config = ClientConfig::builder(provider)
             .dangerous()
@@ -314,7 +322,8 @@ impl ServerVerifier for NativeVerifier {
             _ => return Err(rustls::Error::InvalidCertificate(CertificateError::NotValidForName)),
         };
         self.evaluate(certificates, &name, identity.now.as_secs(), identity.ocsp_response)?;
-        Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+        // Without an expiry, the lifetime of each ticket limits a resumed session.
+        Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }
 
     fn verify_tls12_signature(

@@ -181,11 +181,11 @@ deps = [
 
 [package."rscrypto 0.16 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.16.1"
-revision = "sha1:bb8cc099d297b8a1a2848e60694647ca657aab83"
+revision = "sha1:c50f136b3ce588f031a5fd2ed0b021f690e1b803"
 
 [package."rscrypto-rustls 0.4 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.4.1"
-revision = "sha1:bb8cc099d297b8a1a2848e60694647ca657aab83"
+revision = "sha1:c50f136b3ce588f031a5fd2ed0b021f690e1b803"
 dir = "rscrypto-rustls"
 deps = [
  "rscrypto",
@@ -215,8 +215,8 @@ revision = "sha1:50b5ee42b05cd352879a3529943bef43bb3b8ed2"
 dir = "rstypes"
 
 [package."rustls 0.24"]
-version = "0.24.0-dev.3"
-sha256 = "e7378b5d914866a2f4314e852d1d54293aea3f5781f1191841821c63f7ef6af7"
+version = "0.24.0-dev.4"
+sha256 = "b5e41a73567ecf5fdd2e731b9de03a3b0fafe6dd0890a210f044cb60b3e72fcb"
 deps = [
  "rustls-pki-types",
  "rustls-webpki",
@@ -232,8 +232,8 @@ deps = [
 ]
 
 [package."rustls-webpki 0.104"]
-version = "0.104.0-alpha.8"
-sha256 = "e4f05eb03bb89c8b88908947d1add6fbe564e58db7b686dbda59691aaec0e450"
+version = "0.104.0-alpha.9"
+sha256 = "8180a98d9218fd7c5164f44184e58de0c77b1843e4393a6ffc537d1a08d49b7c"
 deps = [
  "rustls-pki-types",
  "untrusted",
@@ -292,7 +292,7 @@ requires = [
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "ed25519", "hmac", "siphash"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
  { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
- { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
+ { key = "deps.rustls", version = "=0.24.0-dev.4", features = ["std", "webpki"], default-features = false },
  { key = "deps.signal-hook-registry", version = "=1.4.9", when = "cfg(unix)" },
  { key = "deps.tokio", version = "=1.55.0", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
  { key = "deps.windows-sys", version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" },

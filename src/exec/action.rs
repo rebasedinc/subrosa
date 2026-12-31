@@ -577,6 +577,18 @@ pub(super) enum Stage {
     ),
 }
 
+/// Clippy names the configuration by its absolute path. Observation and replay use the same name
+/// below the root so each worktree checks and reports its own file.
+fn clippy_config(diagnostic: &Reported, root: &Path) -> Option<(String, PathBuf)> {
+    let span = diagnostic.primary()?;
+    let file = crate::sys::fs::plain(PathBuf::from(&span.file));
+    if file.ends_with("clippy.toml") || file.ends_with(".clippy.toml") {
+        Some((span.file, file.strip_prefix(root).ok()?.to_owned()))
+    } else {
+        None
+    }
+}
+
 impl Publication {
     pub(super) fn new(
         miss: Miss,
@@ -600,20 +612,6 @@ impl Publication {
             shares,
             sealed: None,
         })
-    }
-
-    /// Names the configuration of Clippy below `root` in each message. Clippy names it by an absolute path, and each other
-    /// worktree that takes the result shows its own file.
-    fn locate(&mut self, root: &Path) {
-        for diagnostic in &mut self.diagnostics {
-            let Some(span) = diagnostic.primary() else { continue };
-            let file = crate::sys::fs::plain(PathBuf::from(&span.file));
-            if (file.ends_with("clippy.toml") || file.ends_with(".clippy.toml"))
-                && let Ok(name) = file.strip_prefix(root)
-            {
-                diagnostic.rename(&span.file, &crate::sys::fs::slashed(name));
-            }
-        }
     }
 
     /// Removes the files of the output directory that no result holds. The dep-info file names the directory, so a
@@ -4075,7 +4073,11 @@ impl Exec<'_> {
         token: Option<Token>,
         record: Option<&mut Unpublished>,
     ) -> impl Future<Output = std::io::Result<Stage>> + use<'r> {
-        publication.locate(&self.root);
+        for diagnostic in &mut publication.diagnostics {
+            if let Some((from, name)) = clippy_config(diagnostic, &self.root) {
+                diagnostic.rename(&from, &crate::sys::fs::slashed(&name));
+            }
+        }
         let (store, tokens, budget) = (self.store.clone(), runtime.tokens().clone(), runtime.buffers().clone());
         let records = record
             .map(|unpublished| unpublished.keep(&publication.miss.dir))

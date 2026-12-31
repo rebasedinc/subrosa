@@ -117,7 +117,7 @@ impl Query {
     fn list(
         &self,
         (mut offers, cut): (Vec<Offer>, bool),
-        (tree, uses): (&SyntaxTree<'_>, &dyn Fn(&str) -> u32),
+        (tree, uses): (&SyntaxTree<'_>, &dyn Fn(u64) -> u32),
     ) -> Listed {
         let (start, text) = (self.start, str::from_utf8(tree.source()).unwrap_or_default());
         let end = text.len() - self.after;
@@ -156,15 +156,22 @@ impl Query {
             fits: false,
             named: false,
         }));
-        // The uses in this text, and the number of the last name before the cursor that is equal to each one.
-        let (mut own, mut last, mut number) = (Counts::default(), FastMap::default(), 0_u32);
+        let more = cut || imports == IMPORTS || offers.len() > COMPLETIONS;
+        if offers.is_empty() {
+            return (Vec::new(), more);
+        }
+        // Each name has one entry for its last position before the cursor and its member uses.
+        // Zero means no preceding occurrence. Ignore the name at the cursor.
+        let mut local = FastMap::<_, (u32, u32)>::default();
+        let mut number = 0;
         words(tree, |name, at, follows| {
-            if follows && at != start {
-                own.add(name);
-            }
-            if at < start {
-                number += 1;
-                last.insert(Counts::key(name), number);
+            if at < start || follows && at != start {
+                let (last, count) = local.entry(Counts::key(name)).or_default();
+                *count += u32::from(follows);
+                if at < start {
+                    number += 1;
+                    *last = number;
+                }
             }
         });
         let of = text
@@ -172,8 +179,11 @@ impl Query {
             .and_then(|before| before.strip_suffix("::"))
             .unwrap_or_default();
         let of = of.get(name_start(of.as_bytes(), of.len())..).unwrap_or_default();
-        let all = |name: &str| uses(name) + own.count(name);
-        let near = |name: &str| Reverse(last.get(&Counts::key(name.as_bytes())).copied());
+        let usage = |name: &str| {
+            let key = Counts::key(name.as_bytes());
+            let (last, count) = local.get(&key).copied().unwrap_or_default();
+            (Reverse(last), count + uses(key))
+        };
         let mut member = format!("{of}::");
         let prefix = member.len();
         let mut order: Vec<_> = offers
@@ -183,6 +193,8 @@ impl Query {
                 let name = offer.name.as_str();
                 member.truncate(prefix);
                 member.push_str(name);
+                let (near, count) = usage(name);
+                let (latest, total) = usage(&member);
                 // Many types have `from` and `default`, so the uses of a name of a trait tell less.
                 let scale = if offer.holder == Of::Trait { 1 } else { 16 };
                 (
@@ -197,15 +209,14 @@ impl Query {
                         !offer.fits,
                         offer.what != What::Item(Of::Field),
                     ),
-                    (near(&member), Reverse(all(&member))),
+                    (latest, Reverse(total)),
                     (offer.what != What::Local, offer.method),
-                    (near(name), Reverse(all(name).saturating_mul(scale)), offer.steps),
+                    (near, Reverse(count.saturating_mul(scale)), offer.steps),
                     name,
                     index,
                 )
             })
             .collect();
-        let more = cut || imports == IMPORTS || order.len() > COMPLETIONS;
         if order.len() > COMPLETIONS {
             order.select_nth_unstable(COMPLETIONS);
             order.truncate(COMPLETIONS);

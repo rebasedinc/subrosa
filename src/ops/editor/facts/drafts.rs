@@ -51,8 +51,8 @@ const QUESTIONS: usize = 4096;
 #[derive(Default)]
 pub(super) struct Counts(FastMap<u64, u32>);
 
-/// A draft with the tree of its file, and the uses of a text in the other files of the crate.
-pub(super) type Drawn<'a> = (&'a Draft<'a>, &'a SyntaxTree<'a>, &'a dyn Fn(&str) -> u32);
+/// A draft with the tree of its file, and the uses of a name in the other files by its hash.
+pub(super) type Drawn<'a> = (&'a Draft<'a>, &'a SyntaxTree<'a>, &'a dyn Fn(u64) -> u32);
 /// What a question asks. It tells whether it has its answer.
 type Ask = Box<dyn FnMut(&mut Drafts<'_>, Drawn<'_>) -> bool + Send>;
 
@@ -134,7 +134,7 @@ impl Counts {
         let mut counts = Self::default();
         words(tree, |name, _, follows| {
             if follows {
-                counts.add(name);
+                *counts.0.entry(Self::key(name)).or_default() += 1;
             }
         });
         counts
@@ -159,12 +159,8 @@ impl Counts {
         }
     }
 
-    pub(super) fn add(&mut self, name: &[u8]) {
-        *self.0.entry(Self::key(name)).or_default() += 1;
-    }
-
-    pub(super) fn count(&self, name: &str) -> u32 {
-        self.0.get(&Self::key(name.as_bytes())).copied().unwrap_or_default()
+    fn count(&self, key: u64) -> u32 {
+        self.0.get(&key).copied().unwrap_or_default()
     }
 
     pub(super) fn key(name: &[u8]) -> u64 {
@@ -354,7 +350,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Recei
                         let held = files.read.get(file).and_then(Option::as_ref);
                         let held = held.filter(|held| !changed && draft.continues(&held.outline));
                         let answered = held.is_some_and(|held| {
-                            let uses = |name: &str| files.all.count(name) - held.uses.count(name);
+                            let uses = |key| files.all.count(key) - held.uses.count(key);
                             ask(&mut drafts, (draft, tree, &uses))
                         });
                         let outline = draft.outline().filter(|_| !answered);

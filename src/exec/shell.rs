@@ -175,16 +175,14 @@ impl<'e> Environment<'e> {
         let tools = || self.tools.get_or_init(|| self.exec.xcode_vars(self.index));
         (self.exec.given(name))
             .or_else(|| link::xcode_var(tools(), name))
-            .or_else(|| match self.run {
+            .or_else(|| {
                 // A program that asks for no name can list each entry, so a new one runs the script of a dependency again.
-                true => (!self.member && name == trace::TABLE).then(|| {
+                if self.run && !self.member && name == trace::TABLE {
                     let names: Vec<_> = self.exec.requested(self.index).map(|(name, _)| name).collect();
-                    Some(names.join(OsStr::new("=")))
-                }),
-                false => {
-                    let known = self.invocation();
-                    find(&known.selected).or_else(|| path.then(|| find(&known.paths)).flatten())
+                    return Some(Some(names.join(OsStr::new("="))));
                 }
+                let known = self.invocation();
+                find(&known.selected).or_else(|| (path && !self.run).then(|| find(&known.paths)).flatten())
             })
     }
 

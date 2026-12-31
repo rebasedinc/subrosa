@@ -255,6 +255,41 @@ fn a_build_script_sees_a_changed_project_variable_in_its_environment() {
     prints_each_value(&scratch, "");
 }
 
+/// A build script can list its environment to choose up to two workers. A new limit must reach the program.
+/// Catches stale output after a change to `-j` and a redundant compile when the worker count stays the same.
+#[test]
+fn own_machine_a_build_script_sees_the_current_job_limit() {
+    let scratch = Scratch::new("script-jobs");
+    scratch.root(&["app"], "");
+    scratch.write("app/subrosa.toml", "[package]\nname = \"app\"\n");
+    scratch.write("app/src/main.rs", r#"fn main() { print!("{}", env!("WORKERS")); }"#);
+    scratch.write(
+        "app/build.rs",
+        r#"fn main() {
+    let (_, jobs) = std::env::vars_os().find(|(name, _)| name == "NUM_JOBS").unwrap();
+    let workers = jobs.to_str().unwrap().parse::<usize>().unwrap().min(2);
+    println!("cargo::rustc-env=WORKERS={}", workers);
+}"#,
+    );
+    for (jobs, workers, compiled) in [
+        ("1", "1", 3),
+        ("2", "2", 2),
+        ("2", "2", 0),
+        ("3", "2", 1),
+        ("1", "1", 0),
+    ] {
+        let built = scratch
+            .command(&["build", "-j", jobs])
+            .env("NUM_JOBS", "7")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert_eq!(built.status.code(), Some(0), "{stderr}");
+        assert_eq!(word_printed(&scratch.0), workers, "-j {jobs}: {stderr}");
+        assert_eq!(summary(&built), finished(compiled), "-j {jobs}");
+    }
+}
+
 /// Contract: a proc macro can list its environment, so a changed variable of the project reaches each expansion. Catches
 /// a compile that keys only the variables that it reads by their names.
 #[test]

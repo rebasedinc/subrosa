@@ -29,6 +29,9 @@ Programs and the build scripts of the workspace can write elsewhere. Treat their
 The build script of a registry or git package writes only its package, `OUT_DIR` and its temporary directory.
 When it keeps a cache below `HOME`, it gets a `HOME` of its own in the store. That cache and each file that it downloads serve each checkout of the machine.
 As with Cargo, Subrosa shows no `cargo::warning` of such a script.
+Build scripts and generators receive the job limit in `NUM_JOBS`.
+Use the same `-j` value to share their results. A different limit can run a script again.
+If the script produces the same inputs for the compiler, Subrosa can reuse the compilation.
 A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
 This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
 It includes each file of a directory that the script created or moved there.

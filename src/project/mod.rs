@@ -2151,6 +2151,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::plan::Fetched>(),
     Kind::of::<crate::exec::Severity>(),
     Kind::of::<crate::exec::Sourced>(),
+    Kind::of::<crate::exec::Jobs>(),
     Kind::of::<crate::exec::Built>(),
     Kind::of::<crate::exec::Attempt>(),
     Kind::of::<crate::exec::Recall>(),

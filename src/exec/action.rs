@@ -4579,6 +4579,10 @@ impl Sink for Unkeyed<'_> {
                 at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_) | Symbol::File(_),
                 ..
             } => (self.env.paths).push((name.to_owned(), Some(self.resolved.text(value)))),
+            // The plan names the job limit symbolically. A script can list its value without asking by name.
+            Arg::At { at: Symbol::Jobs, .. } => {
+                (self.env.selected).push((name.to_owned(), Some(self.resolved.text(value))));
+            }
             // No key holds a path of the store. The bytes of the file decide.
             Arg::At {
                 at: Symbol::Taken(action),

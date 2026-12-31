@@ -835,6 +835,7 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
         "util/build.rs",
         &format!(
             r#"fn main() {{
+    assert_eq!(std::env::var("NUM_JOBS").unwrap(), "1");
     {pause}
     println!("cargo::rustc-env=MESSAGE=first");
 }}
@@ -846,7 +847,12 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
         "util/src/lib.rs",
         "pub fn greet() -> &'static str { env!(\"MESSAGE\") }\n",
     );
-    let command = || scratch.command(&["build", "-j", "1", "--format", "json"]);
+    let build = ["build", "-j", "1"];
+    let command = || {
+        let mut command = scratch.command(&build);
+        command.args(["--format", "json"]);
+        command
+    };
     let mut owner = reaped::Reaped(Some(command().stdout(std::process::Stdio::null()).spawn().unwrap()));
     gate.reached();
     let readers = [(); 2].map(|()| Waiting::start(command(), "build-script-build"));
@@ -865,7 +871,7 @@ fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
         .join("target/debug")
         .join(format!("app{}", std::env::consts::EXE_SUFFIX));
     assert_eq!(super::bounded(&mut Command::new(app)).stdout, b"first\n");
-    assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 4 reused\n");
+    assert_eq!(summary(&scratch.sr(&build)), "profile=dev · 0 compiled, 4 reused\n");
 }
 
 /// A peer can publish a shared task result before the original client saves its graph.

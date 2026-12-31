@@ -460,6 +460,25 @@ impl Shared {
     }
 }
 
+/// The job limit that a build script gets as `NUM_JOBS`. A build with no scripts only uses it for scheduling.
+#[derive(Debug)]
+pub(crate) struct Jobs;
+
+fn jobs(cx: &mut Cx<'_>) -> usize {
+    (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count())
+}
+
+impl Query for Jobs {
+    const NAME: &'static str = "Jobs";
+    const INPUT: bool = true;
+    type Key = ();
+    type Value = usize;
+
+    async fn compute(cx: &mut Cx<'_>, (): &()) -> Result<usize, Failure> {
+        Ok(jobs(cx))
+    }
+}
+
 /// What the last build of a request read when it failed ([`Cx::leave`]), so a sweep keeps each output that it used or
 /// made. A build that passes clears it.
 #[derive(Debug)]
@@ -1166,7 +1185,11 @@ async fn scope<'p>(
         foreign: None,
         xcode,
         named,
-        jobs: (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count()),
+        jobs: if lowering.runs.is_empty() {
+            jobs(cx)
+        } else {
+            *cx.get::<Jobs>(&()).await?
+        },
         host,
         entries,
         revisions,

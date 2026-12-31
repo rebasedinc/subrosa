@@ -90,9 +90,9 @@ impl Exec<'_> {
             return Why::Inputs;
         };
         let change = self.library_change(index, &recorded, consumed);
-        if let Some(LibraryChange::Unused(_)) = change {
-            // Reuse kept the last compile. Its unused outputs can differ even when this edit changed only a source.
-            // The new invocation can have no checked sets yet. Compare the reads of that compile.
+        if matches!(change, Some(LibraryChange::Unused(_))) || before == super::action::retained_library(&invocation) {
+            // A retained archive or an unused dependency can change the lookup key without a change
+            // to the command. Compare the actual reads of the previous compile.
             let was = &recorded.observed;
             let Ok(now) = self.now(cx, index, &was.path_set()).await else {
                 // A missing explanation must not stop the new compile.

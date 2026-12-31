@@ -147,7 +147,7 @@ pub(super) struct Exec<'p> {
     /// The size of each library's file and of its metadata in the store, once it has a result ([`Exec::mapped`]).
     pub(super) sizes: RefCell<Vec<[Option<u64>; 2]>>,
     /// A prior archive can test an existing program. A compiler must never read it on this path.
-    pub(super) probe: Option<usize>,
+    pub(super) probe: Option<(usize, B3)>,
     /// The program needs a compiler. Repeat the lookup with a verified library.
     pub(super) refresh: bool,
     /// The invocation and observed digests of the previous result of each unit, by whether the action runs its build
@@ -583,7 +583,7 @@ pub(super) enum Stage {
 }
 
 /// Programs can use this result only after the full invocation and observed inputs match.
-fn retained_library(invocation: &B3) -> B3 {
+pub(super) fn retained_library(invocation: &B3) -> B3 {
     let mut key = Encoder::new(Domain::Fingerprint);
     key.str("retained library");
     key.digest(invocation);
@@ -893,20 +893,25 @@ impl Exec<'_> {
 
     /// A library without a reader can keep its incremental objects. A library with readers needs the
     /// complete lookup of every program before a compiler can take its output.
-    fn retains(&self, index: usize) -> bool {
-        self.probe == Some(index)
-            || self.nodes() == self.lowering.len()
-                && self.again.is_empty()
-                && self.team.is_none()
-                && self.candidate.is_none()
-                && !self.dependencies.consumed(index)
-                && self
-                    .lowering
-                    .slot_unit(self.units, &self.names.read(), index)
-                    .is_some_and(|unit| {
-                        let unit = &self.units.units[unit];
-                        unit.kind == CrateKind::Lib && !unit.harness
-                    })
+    fn retains(&self, index: usize, invocation: &B3) -> bool {
+        // A changed flag, build script or dependency already rules out the previous program.
+        if let Some((producer, prior)) = self.probe
+            && producer == index
+        {
+            return prior == *invocation || prior == retained_library(invocation);
+        }
+        self.nodes() == self.lowering.len()
+            && self.again.is_empty()
+            && self.team.is_none()
+            && self.candidate.is_none()
+            && !self.dependencies.consumed(index)
+            && self
+                .lowering
+                .slot_unit(self.units, &self.names.read(), index)
+                .is_some_and(|unit| {
+                    let unit = &self.units.units[unit];
+                    unit.kind == CrateKind::Lib && !unit.harness
+                })
     }
 
     /// Looks up the invocation digest `invocation` of action `index`, and before it that of a result of the team store
@@ -922,12 +927,27 @@ impl Exec<'_> {
         {
             return Ok(Ok(reused));
         }
-        // A failed new caller can leave a second archive with fresh source information.
-        // On undo, try the previous program's complete inputs before switching to that archive.
-        if self.retains(index)
-            && let Ok(retained) = self.find(cx, (index, retained_library(&invocation)), access).await?
+        if !self.retains(index, &invocation) {
+            return self.find(cx, (index, invocation), access).await;
+        }
+        // Try the last successful key first. A failed caller can leave a second archive, and an
+        // unchanged build can still recall the first without consulting the store.
+        let retained = retained_library(&invocation);
+        if self
+            .before
+            .get(&self.identity(index))
+            .is_some_and(|&(prior, _)| prior == invocation)
         {
-            return Ok(Ok(retained));
+            let previous = self.find(cx, (index, invocation), access).await?;
+            if previous.is_err()
+                && let Ok(hit) = self.find(cx, (index, retained), access).await?
+            {
+                return Ok(Ok(hit));
+            }
+            return Ok(previous);
+        }
+        if let Ok(hit) = self.find(cx, (index, retained), access).await? {
+            return Ok(Ok(hit));
         }
         self.find(cx, (index, invocation), access).await
     }
@@ -1578,7 +1598,7 @@ impl Exec<'_> {
             stable.then(|| self.root.clone()).zip(self.project.links())
         });
         let producer = self.units.units[unit].kind == CrateKind::Lib && !self.units.units[unit].harness && !run;
-        let fresh = producer && !self.retains(index);
+        let fresh = producer && !self.retains(index, &miss.invocation);
         let slot = miss
             .place
             .take()

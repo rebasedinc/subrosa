@@ -589,7 +589,7 @@ async fn program_probe(
     exec: &Exec<'_>,
     key: &<Built as Query>::Key,
     previous: Option<&Outcome>,
-) -> Result<Option<usize>, Failure> {
+) -> Result<Option<(usize, B3)>, Failure> {
     let count = exec.lowering.len();
     if count < 2
         || exec.nodes() != count
@@ -696,7 +696,7 @@ async fn program_probe(
             return Ok(None);
         }
     }
-    Ok(Some(lib))
+    Ok(previous.actions[lib].as_ref().map(|last| (lib, last.invocation)))
 }
 
 /// Runs each action of `exec` that `wanted` holds, each action when `None`, as `schedule::run` does. Then it ends the
@@ -714,7 +714,7 @@ async fn execute(
 ) -> Result<Vec<Diagnostic>, Failure> {
     let from = runner::ran(cx);
     let mut errors = schedule::run(exec, cx, weights, (recorded, wanted)).await;
-    if let Some(producer) = exec.probe.take() {
+    if let Some((producer, _)) = exec.probe.take() {
         if exec.refresh && errors.is_empty() {
             // No program process started. Drop provisional diagnostics before starting the verified producer.
             exec.refresh = false;

@@ -1754,7 +1754,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         match drive(step, side).await {
             Stepped::Unclaimed(index, _) if self.schedule.stopped => self.schedule.fail(index, End::Skipped),
             Stepped::Unclaimed(index, _)
-                if self.exec.probe.is_some_and(|producer| {
+                if self.exec.probe.is_some_and(|(producer, _)| {
                     self.exec.reads(index, producer)
                         && self.exec.done[producer]
                             .as_ref()
@@ -1948,7 +1948,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                         // Another build can wait on the same claim. Keep the metadata private until the seal
                         // tells us whether the compiler retained a previous work product.
                         if ready
-                            && self.exec.probe != Some(index)
+                            && self.exec.probe.is_none_or(|(producer, _)| producer != index)
                             && self.exec.released[index].is_none()
                             && (node.dependents.iter().any(|&(_, metadata)| metadata)
                                 || node.publisher.strong_count() != 0)

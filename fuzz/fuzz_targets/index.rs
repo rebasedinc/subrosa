@@ -25,12 +25,17 @@ static GRAPH: LazyLock<Budget> = LazyLock::new(|| {
 
 fn run(data: &[u8]) {
     let _ = config(data);
-    if let Some((etag, lines)) = kept(data) {
-        // The five bytes of the versions, `etag: `, and each NUL but that of a line, whose place a newline takes.
-        assert!(
-            etag.len() + lines.len() + 12 < data.len() && lines.ends_with(b"\n"),
-            "{data:?}"
-        );
+    if let Some((etag, cached)) = kept(data) {
+        // Cargo stores the tag, then one version and one row per release. A NUL ends each field.
+        let body = data.strip_prefix(b"\x03\x02\0\0\0etag: ").unwrap();
+        let mut fields = body.split(|&byte| byte == 0);
+        assert_eq!(fields.next(), Some(etag.as_bytes()));
+        let mut rows = cached.rows().peekable();
+        assert!(rows.peek().is_some());
+        for row in rows {
+            assert_eq!(fields.nth(1), Some(row));
+        }
+        assert!(fields.eq([b"".as_slice()]));
     }
     let _ = Candidate::read(&Joining::new(&Names::new(&GRAPH)), "crates-io", data);
     let Some(record) = read(data) else {

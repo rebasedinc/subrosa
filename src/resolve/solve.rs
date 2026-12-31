@@ -298,7 +298,7 @@ impl<P: Problem> Solver<'_, P> {
             if !terms[position as usize].set.contains(candidate) {
                 continue;
             }
-            if let Relation::Almost(position) = self.relation(at)
+            if let Relation::Almost(position) = self.relation(at, None)
                 && terms[position].var == var
             {
                 found = Some((at, position));
@@ -471,13 +471,17 @@ impl<P: Problem> Solver<'_, P> {
         self.level = level;
     }
 
-    fn relation(&self, incompatibility: u32) -> Relation {
+    /// Skip the term at `satisfied` when propagation already checked its current domain.
+    fn relation(&self, incompatibility: u32, satisfied: Option<usize>) -> Relation {
         let mut open = None;
         for (position, term) in self.incompatibilities[incompatibility as usize]
             .terms
             .iter()
             .enumerate()
         {
+            if satisfied == Some(position) {
+                continue;
+            }
             let left = self.left(term.var);
             if left.is_subset(&term.set) {
                 continue;
@@ -528,10 +532,10 @@ impl<P: Problem> Solver<'_, P> {
                 if terms.len() > 1 && !left.is_subset(&terms[position as usize].set) {
                     continue;
                 }
-                match self.relation(incompatibility) {
+                match self.relation(incompatibility, (terms.len() > 1).then_some(position as usize)) {
                     Relation::Satisfied => {
                         let learned = self.resolve(incompatibility)?;
-                        let open = match self.relation(learned) {
+                        let open = match self.relation(learned, None) {
                             Relation::Almost(open) => Some(open),
                             _ => None,
                         };
@@ -580,19 +584,27 @@ impl<P: Problem> Solver<'_, P> {
     /// Conflict resolution from the satisfied `incompatibility`. Returns the incompatibility that it learns, after the
     /// jump back. `Err` holds an incompatibility that always holds.
     fn resolve(&mut self, mut incompatibility: u32) -> Result<u32, u32> {
-        let mut satisfiers: Vec<u32> = Vec::new();
         loop {
             if self.fails(incompatibility) {
                 return Err(incompatibility);
             }
             let terms = &self.incompatibilities[incompatibility as usize].terms;
-            satisfiers.clear();
-            satisfiers.extend(terms.iter().map(|term| {
-                self.satisfier(term.var, &term.set)
-                    .expect("each term of a conflict holds")
-            }));
-            let (position, &satisfier) = (satisfiers.iter().enumerate())
-                .max_by_key(|(_, at)| **at)
+            // The levels of the current assignments never decrease. The second latest one gives the highest
+            // level of the other terms. Keep the last term on a tie.
+            let mut other = None;
+            let (satisfier, position) = terms
+                .iter()
+                .enumerate()
+                .map(|(position, term)| {
+                    let at = self
+                        .satisfier(term.var, &term.set)
+                        .expect("each term of a conflict holds");
+                    (at, position)
+                })
+                .reduce(|a, b| {
+                    other = other.max(Some(a.0.min(b.0)));
+                    a.max(b)
+                })
                 .expect("a conflict has a term");
             let term = &terms[position];
             let found = &self.assignments[satisfier as usize];
@@ -610,13 +622,7 @@ impl<P: Problem> Solver<'_, P> {
             // The level where the remaining incompatibility holds with the satisfier. Considers other terms'
             // satisfiers and the earliest assignment that completes the satisfier's term.
             let earlier = self.earliest(found.previous, |left| left.is_subset_with(assigned, &term.set));
-            let previous = (satisfiers.iter().enumerate())
-                .filter(|(other, _)| *other != position)
-                .map(|(_, &at)| at)
-                .chain(earlier)
-                .map(|at| self.assignments[at as usize].level)
-                .max()
-                .unwrap_or(0);
+            let previous = other.max(earlier).map_or(0, |at| self.assignments[at as usize].level);
             let Some((cause, _)) = found.cause.filter(|_| previous == found.level) else {
                 if matches!(
                     self.incompatibilities[incompatibility as usize].cause,
@@ -630,8 +636,9 @@ impl<P: Problem> Solver<'_, P> {
             };
             // The satisfier is a derivation at the level of the rest: resolve with its cause.
             let partial = !assigned.is_subset(&term.set);
-            let mut merged: Vec<Term> = Vec::new();
             let cause_terms = &self.incompatibilities[cause as usize].terms;
+            let width = terms.len() + cause_terms.len() - 2 + usize::from(partial);
+            let mut merged: Vec<Term> = Vec::with_capacity(width);
             for other in terms.iter().chain(cause_terms).filter(|other| other.var != term.var) {
                 match merged.iter_mut().find(|merged| merged.var == other.var) {
                     Some(merged) => {

@@ -11,7 +11,14 @@ Try a fix without waiting for the whole workspace.
 2. Confirm how many tests Subrosa selected. A name fragment can match several tests.
    For an exact match, use `test:handles_name`.
    If you get `SR5047`, check the spelling or run `sr test --locked -p greet` to widen the selection.
-3. After the fix, repeat the original command. Then run the package's tests.
+3. After the fix, run the command from `SR5077`. It selects the failed test in its crate.
+   For example, this command skips other test binaries with the same case name.
+
+   ```sh
+   sr test --locked -p greet crate:greet kind:lib test:handles_name
+   ```
+
+4. Run the package's tests.
 
 ## Does a test need a laboratory?
 

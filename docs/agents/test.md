@@ -10,6 +10,8 @@ The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/
 
 - Bare words match name fragments. `package:`, `crate:`, `kind:` and `test:` match whole values with `*` as a wildcard.
   `kind:doctest` selects documentation tests, and `kind:*` also replays the fuzz corpora. Match any term per key and all keys. Exclusions (`!` prefix) win. Quote shell metacharacters.
+- For a named libtest case or doctest, `SR5077` supplies the crate, kind and listed case name.
+  Use these terms together to avoid building unrelated test binaries. A case name alone can match several binaries.
 - A run with no words takes those of `[test] select` in the root `subrosa.toml`. `sr ci`, shards and bundles take them too.
   For example, `select = ["!test:needs_a_lab"]` leaves out each test of that name.
   Words on the command line replace the key, so `sr test 'test:*'` runs each test.

@@ -1691,9 +1691,10 @@ pub(super) const CODES: &[Code] = &[
                       a file below the root, the diagnostic shows that line. The output names the thread of a panic \
                       and no process. So a crate with `harness = false` shows the last panic of its run, and a test \
                       that runs its own binary again shows the last panic of its name. Each can be the panic of a \
-                      process that the test started. The help gives the command that runs the \
-                      case again: its package, the options that build its binary, its whole name, its seed when it ran \
-                      with one, and the words after `--`. Run the command in the help line to reproduce that case with the same arguments and seed. \
+                      process that the test started. \
+                      For a named libtest case or doctest, the command selects its package, crate, kind and listed \
+                      name. It keeps the build options, any seed and the words after `--`. Run the command in the \
+                      help line to reproduce the failure. \
                       Each process of a test has a temporary directory of its own. The diagnostic names the directory when \
                       the failed test left a file there. Delete it when you have read it.",
     },

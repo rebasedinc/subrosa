@@ -2293,10 +2293,9 @@ fn failed(tested: &Tested, (noun, rebuilt): (&str, &[Vec<String>; 2]), root: Opt
         .collect()
 }
 
-/// The command that runs the case `name` of `tested` again, or each case of its crate with no name. `sr test` takes the
-/// package, the kind of a fuzz crate, and the whole name of a case of libtest or rustdoc, with a `*` for each space. It
-/// takes the crate for another harness, and `seed`, which gives the process the same entropy. `sr bench` takes the
-/// package. The options of `rebuilt` build the same binary, and its words after `--` give the harness the same arguments.
+/// Repeat a failure with the same build options, seed and harness arguments.
+/// Name the crate and kind before the listed case so other binaries need no discovery.
+/// A custom harness takes its crate. A benchmark takes its package.
 fn again(tested: &Tested, name: Option<&str>, (noun, rebuilt): (&str, &[Vec<String>; 2]), seed: Option<u64>) -> String {
     let quote = crate::format::response::quote_shell;
     let command = if noun == "benchmark" { "bench" } else { "test" };
@@ -2310,12 +2309,13 @@ fn again(tested: &Tested, name: Option<&str>, (noun, rebuilt): (&str, &[Vec<Stri
         if tested.kind == CrateKind::Fuzz {
             line.push_str(" kind:fuzz");
         }
-        let term = match (name, tested.harness) {
-            (Some(name), Harness::Libtest | Harness::Doctest) => format!("test:{}", name.replace(' ', "*")),
-            _ => format!("crate:{}", tested.shown()),
-        };
-        line.push(' ');
-        line.push_str(&quote(&term));
+        let krate = quote(&format!("crate:{}", tested.shown()));
+        write!(line, " {krate}").unwrap_or_default();
+        if let Some(case) = name.and_then(|name| tested.harness.listed_name(name)) {
+            let kind = tested.harness.kind(tested.kind);
+            let term = quote(&format!("test:{}", case.replace(' ', "*")));
+            write!(line, " kind:{kind} {term}").unwrap_or_default();
+        }
         if let Some(seed) = seed {
             write!(line, " --seed {seed:016x}").unwrap_or_default();
         }

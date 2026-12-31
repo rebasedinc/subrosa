@@ -992,6 +992,15 @@ impl Harness {
         }
     }
 
+    /// The case name that a selector can match in the list from this harness.
+    pub(crate) fn listed_name(self, name: &str) -> Option<&str> {
+        match self {
+            Self::Libtest => Some(name),
+            Self::Doctest => Some(unmarked(name)),
+            Self::Custom | Self::Ui | Self::Fuzz => None,
+        }
+    }
+
     /// The kind of a test that it runs for a selector, of a crate of `kind`.
     pub(crate) fn kind(self, kind: CrateKind) -> &'static str {
         match self {

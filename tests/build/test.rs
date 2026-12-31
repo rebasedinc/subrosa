@@ -455,7 +455,7 @@ fn sr_test_runs_each_test_that_cargo_test_runs() {
     );
     let failed = "error[SR5077]: `fails` of the binary `app` of `app` failed: exit 101\n --> app/src/main.rs:8:5\n  |\n\
                   8 |     assert_eq!(1 + 1, 3);\n  |     ^^^^^^^^^^^^^^^^^^^^^ the test panicked here\n  |\n  \
-                  = help: run it again with `sr test -p app test:fails --seed 0000000000000001 -- --include-ignored`\n";
+                  = help: run it again with `sr test -p app crate:app kind:bin test:fails --seed 0000000000000001 -- --include-ignored`\n";
     assert!(stderr.contains(failed), "{stderr}");
     assert!(
         stderr
@@ -1496,6 +1496,43 @@ fn sr_test_runs_a_crate_with_requires_only_where_its_features_are_on() {
     );
 }
 
+/// SR5077 repeats the failed case in its own crate. A name alone must still find both cases.
+/// A broken integration test would stop the developer from checking the library fix.
+#[test]
+fn a_failure_repeats_only_the_named_test_binary() {
+    let scratch = Scratch::new("test-repeat");
+    scratch.root(&["util"], "");
+    scratch.write("util/src/lib.rs", "#[test]\nfn same() { panic!() }\n");
+    scratch.write("util/tests/main.rs", "#[test]\nfn same() {}\n");
+    let (code, stdout) = scratch.sr_in("first", &["--format", "json", "test", "test:same", "--seed", "1"]);
+    let cases = super::case_fields(&stdout, ["kind", "name", "outcome"]);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert_eq!(cases, ["lib same failed", "test same passed"]);
+    let diagnostics = diagnostics_of(&stdout);
+    let failure = diagnostics
+        .iter()
+        .find(|line| line.get("code").text() == "SR5077")
+        .unwrap();
+    let help = failure.get("help").texts();
+    assert_eq!(
+        help,
+        ["run it again with `sr test -p util crate:util kind:lib test:same --seed 0000000000000001`"]
+    );
+
+    scratch.write("util/src/lib.rs", "#[test]\nfn same() {}\n");
+    scratch.write("util/tests/main.rs", "compile_error!(\"unrelated\");\n");
+    let mut args = vec!["--format", "json"];
+    args.extend(help[0].split('`').nth(1).unwrap().split_whitespace().skip(1));
+    let (code, stdout) = scratch.sr_in("first", &args);
+    assert_eq!(code, Some(0), "{stdout}");
+    let build = Json::parse(records(&stdout, "build")[0]);
+    assert_eq!(build.get("compiled"), &Json::Number(1), "{stdout}");
+    assert_eq!(
+        super::case_fields(&stdout, ["kind", "name", "outcome"]),
+        ["lib same passed"]
+    );
+}
+
 /// Contract: the words of `sr test` before `--` select its tests. `package:`,
 /// `crate:`, and `test:` take a pattern of the whole name, where `*` stands for any text, `kind:` takes a kind or
 /// `doctest`, and each other word takes each test whose name holds it. Terms of one key take a test when one of them
@@ -1863,6 +1900,17 @@ fn sr_test_failed_runs_the_cases_that_failed_last() {
                 .map(|record| keys.map(|key| record.get(key).text()).join(" "))
                 .collect()
         };
+        // rustdoc omits the compile mark from the list that the selector reads.
+        for record in records
+            .iter()
+            .filter(|line| line.get("code").text() == "SR5077" && line.get("message").text().contains("doctests"))
+        {
+            let term = "test:app/src/lib.rs*-*f*(line*1)".replace('/', std::path::MAIN_SEPARATOR_STR);
+            let quote = if cfg!(windows) { '"' } else { '\'' };
+            let command = format!("sr test -p app crate:app kind:doctest {quote}{term}{quote}");
+            let help = record.get("help").texts();
+            assert!(help[0].contains(&command), "{help:?}");
+        }
         let cases: Vec<String> = of("case", ["name", "outcome"]);
         let ran = fs::read_to_string(&runs).unwrap_or_default();
         fs::remove_file(&runs).unwrap_or_default();
@@ -3888,7 +3936,7 @@ fn the_test_table_times_out_warns_and_retries_each_test_binary() {
                  = note: subrosa counts a flaky test as passed\n";
     let failed = "error[SR5077]: `fails` of the test `app` of `app` failed: exit 101\n  --> app/tests/main.rs:19:5\n   |\n\
                   19 |     panic!(\"each run fails\");\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ the test panicked here\n   |\n   \
-                  = help: run it again with `sr test -p app test:fails --seed 0000000000000001 -- flaky fails`\nRun `sr explain SR5077` for the explanation.\n";
+                  = help: run it again with `sr test -p app crate:app kind:test test:fails --seed 0000000000000001 -- flaky fails`\nRun `sr explain SR5077` for the explanation.\n";
     assert_eq!(
         (code, stderr.contains(flaky), stderr.ends_with(failed)),
         (Some(1), true, true),
@@ -3941,7 +3989,7 @@ fn the_test_table_times_out_warns_and_retries_each_test_binary() {
         "SR5077",
         "`hangs` of the test `app` of `app` failed: SR5024",
         Vec::new(),
-        vec!["run it again with `sr test -p app test:hangs --seed 0000000000005eed -- hangs`"],
+        vec!["run it again with `sr test -p app crate:app kind:test test:hangs --seed 0000000000005eed -- hangs`"],
     );
     let counted = ("SR5017", "test failed · 1 of 1 test failed", Vec::new(), Vec::new());
     let selected = [

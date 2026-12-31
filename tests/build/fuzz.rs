@@ -262,8 +262,7 @@ fn address_sanitizer_finds_a_heap_overflow_in_a_dependency() {
         String::from_utf8_lossy(&sanitized.stdout),
         String::from_utf8_lossy(&sanitized.stderr)
     );
-    let replay =
-        "help: run it again with `sr test -p app --sanitize address test:tests::reads --seed 0000000000000001`";
+    let replay = "help: run it again with `sr test -p app --sanitize address crate:app kind:lib test:tests::reads --seed 0000000000000001`";
     assert!(
         sanitized.status.code() == Some(1)
             && shown.contains("ERROR: AddressSanitizer: heap-buffer-overflow")

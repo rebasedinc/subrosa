@@ -2224,7 +2224,7 @@ fn sr_ci_runs_the_tests_of_a_package_in_each_context_that_it_names() {
     assert!(untested.starts_with("`util: none`\n"), "{untested}");
     let error = told(&stdout, "SR5077");
     assert!(error.contains("in context `util: all`"), "{error}");
-    let again = "run it again with `sr test -p util --all-features test:holds_bytes";
+    let again = "run it again with `sr test -p util --all-features crate:util kind:lib test:holds_bytes";
     assert!(error.contains(again), "{error}");
     let human = scratch.sr(&["ci"]);
     let stderr = String::from_utf8(human.stderr).unwrap();
@@ -3797,7 +3797,7 @@ fn sr_ci_in_github_actions_shows_each_failure_once() {
     );
     // The command that runs the test again names its seed when the run traced it.
     let again = log
-        .split_once("= help: run it again with `sr test -p util test:tests::speaks")
+        .split_once("= help: run it again with `sr test -p util crate:util kind:lib test:tests::speaks")
         .map(|(_, rest)| rest);
     let seed = again.and_then(|rest| rest.split_once('`')).map(|(seed, _)| seed);
     let seeded = seed.and_then(|seed| seed.strip_prefix(" --seed "));

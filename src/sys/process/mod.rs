@@ -1603,10 +1603,21 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
             std::borrow::Cow::Borrowed(_) => None,
             std::borrow::Cow::Owned(values) => Some(values),
         };
-        let mut spec = routed.unwrap_or_else(|| spec.clone());
-        if let Some(values) = environment {
-            spec.env = values;
-        }
+        // A direct case has no input pipe or filesystem rules. The parent keeps the observation and deadline.
+        let spec = if let Some(mut routed) = routed {
+            if let Some(values) = environment {
+                routed.env = values;
+            }
+            routed
+        } else {
+            let env = environment.unwrap_or_else(|| spec.env.clone());
+            ProcessSpec {
+                name: spec.name.clone(),
+                stdout: spec.stdout,
+                terminal: spec.terminal,
+                ..ProcessSpec::new(spec.program.clone(), spec.args.clone(), env, spec.dir.clone())
+            }
+        };
         let runtime = context.clone();
         // Keep the CPU grant if the caller leaves during launch. The worker returns the grant after the child handle.
         token.cleaning();

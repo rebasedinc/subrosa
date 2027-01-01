@@ -20,3 +20,4 @@ justfile
 /.config/images.toml
 .DS_Store
 /docs/articles/
+benches/__pycache__/*

@@ -71,7 +71,7 @@ pub(crate) use tree::rename_over;
 use tree::write_new;
 pub(crate) use tree::{
     DraftSources, OUTSIDE, WorkspaceCopy, checkout, collapse, copy, copy_candidate, copy_stored, copy_workspace,
-    entries, equal_bytes, git_dir, mirror, place, publish_indexes, relative, stamp,
+    entries, equal_bytes, git_dir, link_entry, mirror, place, publish_indexes, relative, stamp,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tree::{NEW, SWAP, rename_flagged};

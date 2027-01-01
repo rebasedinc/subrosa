@@ -134,7 +134,7 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
     let public = verifier(&scratch);
     let setting = format!("{url} {public}");
     let rows = ROWS.strip_prefix('T').unwrap();
-    let body = format!("subrosa-team-v1 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
     let action = rows.split_whitespace().next().unwrap().strip_prefix("b3:").unwrap();
     let blob = rows
         .lines()
@@ -157,8 +157,8 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
     assert!(log.lock().unwrap().is_empty());
     let sent = output(&mut signer(&scratch, &setting), 0);
     assert!(sent.contains("Published 1 team build records"), "{sent}");
-    let blob_path = format!("/team-v1/ci/blobs/{blob}");
-    let record = format!("/team-v1/ci/results/{action}");
+    let blob_path = format!("/team-v2/ci/blobs/{blob}");
+    let record = format!("/team-v2/ci/results/{action}");
     let paths = log.lock().unwrap().clone();
     assert_eq!(paths, [format!("PUT {blob_path}? 200"), format!("PUT {record}? 200")]);
     let note = objects.lock().unwrap().get(&record).unwrap().clone();
@@ -195,6 +195,29 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
     assert_eq!(objects.lock().unwrap()[&record], note.as_bytes());
 }
 
+/// A script record must preserve empty directories and bind each file to one portable path.
+/// An incomplete tree, a path outside the output or an ambiguous file must never reach the store.
+#[test]
+fn script_records_bind_the_entire_output_tree() {
+    let rows = include_str!("../../fuzz/corpus/log/seed-team-script")
+        .strip_prefix('T')
+        .unwrap();
+    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
+    let key = rows.split_whitespace().next().unwrap().parse().unwrap();
+    assert_eq!(Manifest::parse(&body, "ci", &key).unwrap().text("ci").unwrap(), body);
+    for invalid in [
+        body.replace("dir source\n", ""),
+        body.replace("/nested/answer", "/../answer"),
+        body.replace("/nested/empty", "/nested/ANSWER"),
+        body.replace("script ", "script !!"),
+    ] {
+        assert_eq!(
+            Manifest::parse(&invalid, "ci", &key).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+}
+
 /// The signer uses conditional writes for both cloud services. A shared directory keeps the first record
 /// when another writer or a corrupted blob occupies its name.
 #[test]
@@ -212,7 +235,7 @@ fn directory_records_bind_verified_cloud_blobs() {
         .unwrap()
         .strip_prefix("b3:")
         .unwrap();
-    let body = format!("subrosa-team-v1 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
     scratch.write(&format!("handoff/blobs/{blob}"), "answer");
     scratch.write(&format!("handoff/results/{action}"), &body);
     for provider in ["azure", "gcs"] {
@@ -265,7 +288,7 @@ fn directory_records_bind_verified_cloud_blobs() {
         };
         output(&mut publish(), 0);
         assert_eq!(held.lock().unwrap().as_deref(), Some(b"answer".as_slice()));
-        let record = dir.join(format!("team-v1.ci.results.{action}"));
+        let record = dir.join(format!("team-v2.ci.results.{action}"));
         let note = std::fs::read_to_string(&record).unwrap();
         assert_eq!(Key::parse(&public).unwrap().open(&note).unwrap(), body);
         output(&mut publish(), 0);
@@ -276,7 +299,7 @@ fn directory_records_bind_verified_cloud_blobs() {
     let dir = scratch.0.join("shared-blobs");
     let setting = format!("dir:{} {public}", dir.display());
     output(&mut signer(&scratch, &setting), 0);
-    let saved = dir.join(format!("team-v1.ci.blobs.{blob}"));
+    let saved = dir.join(format!("team-v2.ci.blobs.{blob}"));
     assert_eq!(std::fs::read(&saved).unwrap(), b"answer");
     std::fs::write(&saved, b"broken").unwrap();
     assert!(output(&mut signer(&scratch, &setting), 1).contains("SR5080"));
@@ -299,7 +322,7 @@ fn oci_conflicts_verify_the_referenced_layer() {
         .strip_prefix("b3:")
         .unwrap();
     scratch.write(&format!("handoff/blobs/{blob}"), "answer");
-    let body = format!("subrosa-team-v1 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
     scratch.write(&format!("handoff/results/{action}"), &body);
     let tag = format!("/v2/team/cache/manifests/b3-{blob}");
     let objects = Objects::default();
@@ -542,6 +565,9 @@ fn team_libraries_follow_the_cpu_and_script_outputs() {
             r#"
 fn main() {
     let text = std::fs::read_to_string("../value").unwrap();
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::create_dir_all(out.join("nested/empty")).unwrap();
+    std::fs::write(out.join("nested/answer"), &text).unwrap();
     println!("cargo::rustc-env=ANSWER={text}");
     println!("cargo::rustc-check-cfg=cfg(ready)");
     println!("cargo::rustc-cfg=ready");
@@ -554,6 +580,7 @@ fn main() {
 #[cfg(ready)]
 pub const ANSWER: &str = env!("ANSWER");
 const _: () = assert!(ANSWER.as_bytes()[1] == b'2');
+const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).as_bytes()[1] == b'2');
 "#,
         );
         s
@@ -568,6 +595,7 @@ const _: () = assert!(ANSWER.as_bytes()[1] == b'2');
         protected(&mut build(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
         0,
     );
+    assert!(!built.contains("Building the unit locally"), "{built}");
     let fresh = checkout("team-generated-fresh", flags, "42");
     output(&mut signer(&first, &setting), 0);
     let hit = output(&mut build(&fresh), 0);
@@ -655,7 +683,7 @@ pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent. Their lock
 /// domain names only a profile, so the compiler of the project, which the policy admits, builds them. `util` names only
 /// `mid`, and rustc finds `leaf` in the directory of its library. A policy that hides the names in that directory gives
-/// `can't find crate`, and the store then takes only two records.
+/// `can't find crate`. A restored script must also supply its directives and nested files to a changed library.
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
     use super::sources::{registry_line, registry_tree, util_lock};
@@ -681,17 +709,38 @@ fn registry_paths_survive_a_fresh_team_restore() {
         s.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));
         let needs = r#"{"name":"leaf","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
         s.write("registry/3/m/mid", &registry_line("mid", needs, '2'));
-        for (name, digit, deps, code) in [
-            ("leaf", '1', "", "pub const SOURCE: &str = file!();"),
-            ("mid", '2', "[dependencies]\nleaf=\"1\"\n", "pub use leaf::SOURCE;"),
-        ] {
+        for (name, digit, deps) in [("leaf", '1', ""), ("mid", '2', "[dependencies]\nleaf=\"1\"\n")] {
             let tree = registry_tree(name, digit);
             s.write(
                 &format!("{tree}/Cargo.toml"),
                 &format!("[package]\nname=\"{name}\"\nversion=\"1.0.0\"\nedition=\"2021\"\n{deps}"),
             );
-            s.write(&format!("{tree}/src/lib.rs"), code);
         }
+        s.write(
+            &format!("{}/src/lib.rs", registry_tree("mid", '2')),
+            "pub use leaf::SOURCE;",
+        );
+        let leaf = registry_tree("leaf", '1');
+        s.write(&format!("{leaf}/input"), "42");
+        s.write(
+            &format!("{leaf}/build.rs"),
+            r#"
+fn main() {
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::create_dir_all(out.join("nested/empty")).unwrap();
+    std::fs::write(out.join("nested/answer"), std::fs::read("input").unwrap()).unwrap();
+    println!("cargo::rustc-env=TAG=from-script");
+}
+"#,
+        );
+        s.write(
+            &format!("{leaf}/src/lib.rs"),
+            r#"
+pub const SOURCE: &str = file!();
+const _: () = assert!(env!("TAG").len() == 11);
+const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).as_bytes()[1] == b'2');
+"#,
+        );
         s.write(
             "util/src/lib.rs",
             r#"const _: () = {
@@ -726,15 +775,36 @@ fn registry_paths_survive_a_fresh_team_restore() {
         protected(&mut build(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
         0,
     );
-    assert!(built.contains("\"compiled\":3,\"reused\":0"), "{built}");
+    assert!(built.contains("\"compiled\":5,\"reused\":0"), "{built}");
+    let records = if cfg!(target_os = "macos") { 5 } else { 4 };
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
-        "Published 3 team build records",
+        format!("Published {records} team build records"),
         "{built}"
     );
     let fresh = checkout("team-registry-fresh");
     let hit = output(&mut build(&fresh), 0);
-    assert!(hit.contains("\"compiled\":0,\"reused\":3"), "{hit}");
+    assert!(
+        hit.contains(&format!("\"compiled\":{},\"reused\":{records}", 5 - records)),
+        "{hit}"
+    );
+    let run = std::fs::read_dir(fresh.0.join("store/out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("release/build"))
+        .find(|dir| dir.is_dir())
+        .unwrap();
+    let nested = std::fs::read_dir(run)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("out/nested");
+    assert_eq!(std::fs::read(nested.join("answer")).unwrap(), b"42");
+    assert!(nested.join("empty").is_dir());
+    if cfg!(target_os = "macos") {
+        assert!(!hit.contains("\"event\":\"start\""), "{hit}");
+    }
 }
 
 /// Contract: a result that this machine compiled serves each later build of it, with the team store and without it. A result

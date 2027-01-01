@@ -1,0 +1,11 @@
+Tb3:1111111111111111111111111111111111111111111111111111111111111111 b3:1da689c821dc63a05b32698b2b25f35b6223bd928fa76002c2cef637905077ec
+script AAAAAAAAAAAAADJzb3VyY2UvbGVhZi0xLjAuMC0xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMeLWd4YbqoLnt+KESiXWFsKa/V+eVIbmzZnilPl56pE3
+dir release
+dir release/build
+dir release/build/leaf-8d05e79190cff5ad
+dir release/build/leaf-8d05e79190cff5ad/out
+dir release/build/leaf-8d05e79190cff5ad/out/nested
+dir release/build/leaf-8d05e79190cff5ad/out/nested/empty
+dir source
+b3:ce7373c11b7271c828182d1b7de3498add1b117f1b943ac3c1c051009b10e93d 180 1 0 CACHEDIR.TAG
+b3:da136474d7575c325f702bb7aa75f1123864033cc488bf7d9c074eadaf9bd0d3 2 1 0 release/build/leaf-8d05e79190cff5ad/out/nested/answer

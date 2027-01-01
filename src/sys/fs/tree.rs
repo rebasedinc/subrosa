@@ -542,7 +542,7 @@ fn copy_root(root: &Path, copy: &Path, kind: &mut Tree<'_>) -> io::Result<()> {
 /// an output directory that holds the link holds no path of the store. On Windows its file is a copy: the seal of the
 /// output directory opens each of its files to write it to the disk ([`protect`](super::protect)), which must not open a file of the
 /// store.
-fn link_entry(from: &Path, to: &Path, stored: bool) -> io::Result<()> {
+pub(crate) fn link_entry(from: &Path, to: &Path, stored: bool) -> io::Result<()> {
     let held = fs::symlink_metadata(to).ok();
     #[cfg(unix)]
     let from = &match (stored, to.parent()) {

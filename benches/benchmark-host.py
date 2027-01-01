@@ -148,7 +148,7 @@ def requirements(host, p):
         if not (
             store.startswith("dir:")
             and path.is_absolute()
-            and (path / "team-v1").is_dir()
+            and (path / "team-v2").is_dir()
             and verifier
         ):
             raise RuntimeError(

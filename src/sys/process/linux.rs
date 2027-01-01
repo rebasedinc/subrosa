@@ -678,8 +678,11 @@ pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf], compiler: Option<(&Pat
         allow(Path::new(LOADER), EXECUTE | READ_FILE)?;
         allow(Path::new("."), reads)?;
         allow(Path::new("/dev/null"), READ_FILE | (1 << 1))?;
+        // The team policy checks OUT_DIR against the sealed script tree before starting this helper.
+        let generated = std::env::var_os("OUT_DIR");
         for file in inputs {
-            allow(file, READ_FILE)?;
+            let tree = generated.as_deref() == Some(file.as_os_str());
+            allow(file, if tree { reads } else { READ_FILE })?;
         }
     }
     // SAFETY: both calls take plain integers and the descriptor of the ruleset.

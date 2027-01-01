@@ -1,7 +1,7 @@
 //! Immutable handoff and verified exchanges for a protected build.
 use crate::{
     digest::B3,
-    format::team::{BYTES, FILES, Manifest, NOTE, Output, invalid},
+    format::team::{self, BYTES, FILES, Manifest, NOTE, Output, invalid},
 };
 use std::io;
 
@@ -111,7 +111,7 @@ impl Team {
         self.blobs.as_ref().unwrap_or(&self.records)
     }
     fn object(&self, kind: &str, key: &B3) -> String {
-        format!("team-v1/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
+        format!("team-v2/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
     }
 
     /// A failed optional exchange disables further remote requests for this command.
@@ -122,19 +122,39 @@ impl Team {
         !self.unavailable.swap(true, Ordering::Relaxed)
     }
 
-    pub(crate) async fn restore(&self, runtime: &rt::Context, key: &B3, out: &Path) -> io::Result<Lookup> {
+    /// Verify the record before the executor checks the inputs and requests any output.
+    pub(crate) async fn lookup(&self, runtime: &rt::Context, key: &B3) -> io::Result<Option<(Manifest, Measurement)>> {
         let started = Instant::now();
         let Some(note) = self.records.note(runtime, &self.object("results", key)).await? else {
-            return Ok(Lookup::Miss);
+            return Ok(None);
         };
         let verify = Instant::now();
         let trusted = self.verifier.open(&note).map_err(|_| invalid())?;
         let manifest = Manifest::parse(trusted, self.namespace(), key)?;
-        let mut verify = verify.elapsed();
+        let verify = verify.elapsed();
         let lookup = started.elapsed().saturating_sub(verify);
+        Ok(Some((
+            manifest,
+            Measurement {
+                lookup,
+                verify,
+                ..Measurement::default()
+            },
+        )))
+    }
+
+    pub(crate) async fn restore(
+        &self,
+        runtime: &rt::Context,
+        (manifest, mut measured): (Manifest, Measurement),
+        out: &Path,
+    ) -> io::Result<Lookup> {
         let transfer = Instant::now();
-        let signature = verify;
+        let signature = measured.verify;
         fs::create_dir(out)?;
+        for dir in &manifest.dirs {
+            fs::create_dir(out.join(dir))?;
+        }
         let complete = http::bounded(http::TRANSFER, async {
             for file in &manifest.files {
                 let Some(time) = self
@@ -149,7 +169,7 @@ impl Team {
                 else {
                     return Ok(false);
                 };
-                verify += time;
+                measured.verify += time;
                 if file.executable {
                     #[cfg(unix)]
                     {
@@ -166,17 +186,12 @@ impl Team {
         if !complete {
             return Ok(Lookup::Incomplete);
         }
-        let retained: u64 = manifest.files.iter().map(|f| f.length).sum();
-        Ok(Lookup::Hit(
-            manifest,
-            Measurement {
-                hits: 1,
-                bytes: retained,
-                lookup,
-                transfer: transfer.elapsed().saturating_sub(verify.saturating_sub(signature)),
-                verify,
-            },
-        ))
+        measured.hits = 1;
+        measured.bytes = manifest.files.iter().map(|f| f.length).sum();
+        measured.transfer = transfer
+            .elapsed()
+            .saturating_sub(measured.verify.saturating_sub(signature));
+        Ok(Lookup::Hit(manifest, measured))
     }
 
     /// The signer runs in a separate job. It verifies the file closure before publishing the signed record.
@@ -277,6 +292,7 @@ pub(crate) enum Lookup {
 // The tree binds names, lengths, modes and contents. Its first publication preserves the producer's object times.
 fn same_result(a: &Manifest, b: &Manifest) -> bool {
     a.tree == b.tree
+        && a.script == b.script
         && a.files
             .iter()
             .map(|f| f.artifact)
@@ -319,50 +335,101 @@ pub(crate) fn stage(
     store: &Store,
     record: &super::Recorded,
     private: &[Vec<u8>],
+    source: Option<&(String, B3)>,
 ) -> io::Result<Option<&'static str>> {
     let out = store.path(&record.dir);
-    let mut files = Vec::new();
-    let mut remaining = BYTES;
-    for entry in fs::read_dir(&out)? {
-        let entry = entry?;
-        if files.len() == FILES || !entry.file_type()?.is_file() {
-            return Ok(Some(
-                "the output exceeds the portable file limit or contains a special file",
-            ));
+    let script = if let Some(found) = &record.found {
+        if !team::portable(&record.observed, found) {
+            return Ok(Some("the script has a nonportable input or directive"));
         }
-        let name = entry.file_name().into_string().map_err(|_| invalid())?;
-        let meta = entry.metadata()?;
-        let Some(rest) = remaining.checked_sub(meta.len()) else {
-            return Ok(Some("the output exceeds the team transfer limit"));
+        let Some(data) = crate::format::state::bounded(Vec::new(), NOTE, |writer| {
+            use crate::format::state::Persist as _;
+            record.observed.encode(writer);
+            found.encode(writer);
+        }) else {
+            return Ok(Some("the script record exceeds the team limit"));
         };
-        remaining = rest;
-        let Some(digest) = portable_digest(&entry.path(), meta.len(), private)? else {
-            return Ok(Some("an output contains a physical path or changed during capture"));
-        };
-        let modified_ns = u64::try_from(
-            meta.modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(io::Error::other)?
-                .as_nanos(),
-        )
-        .map_err(io::Error::other)?;
-        let artifact = record.artifacts.iter().any(|(n, d)| n == &name && d == &digest);
-        files.push(Output {
-            name,
-            digest,
-            length: meta.len(),
-            modified_ns,
-            executable: super::executable(&meta),
-            artifact,
-        });
+        if private
+            .iter()
+            .any(|prefix| data.windows(prefix.len()).any(|part| part == prefix))
+        {
+            return Ok(Some("the script directives contain a physical path"));
+        }
+        Some(Box::new(team::Script {
+            inputs: record.observed.clone(),
+            found: found.clone(),
+            link: source.ok_or_else(invalid)?.clone(),
+        }))
+    } else {
+        None
+    };
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut pending = vec![String::new()];
+    let mut remaining = BYTES;
+    while let Some(parent) = pending.pop() {
+        for entry in fs::read_dir(out.join(&parent))? {
+            let entry = entry?;
+            let Some(mut name) = entry.file_name().to_str().map(str::to_owned) else {
+                return Ok(Some("the output name is not UTF-8"));
+            };
+            if !parent.is_empty() {
+                name = format!("{parent}/{name}");
+            }
+            if files.len() + dirs.len() == FILES || !team::path(&name) {
+                return Ok(Some("the output exceeds the portable path or file limit"));
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() && script.is_some() {
+                pending.push(name.clone());
+                dirs.push(name);
+                continue;
+            }
+            if kind.is_symlink() && source.is_some_and(|(copy, _)| *copy == name) {
+                // The tree digest checks this link against the target from the plan.
+                continue;
+            }
+            if !kind.is_file() {
+                return Ok(Some("the output contains a special file or an unexpected directory"));
+            }
+            let meta = entry.metadata()?;
+            let Some(rest) = remaining.checked_sub(meta.len()) else {
+                return Ok(Some("the output exceeds the team transfer limit"));
+            };
+            remaining = rest;
+            let Some(digest) = portable_digest(&entry.path(), meta.len(), private)? else {
+                return Ok(Some("an output contains a physical path or changed during capture"));
+            };
+            let modified_ns = u64::try_from(
+                meta.modified()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_nanos(),
+            )
+            .map_err(io::Error::other)?;
+            let artifact = record.artifacts.iter().any(|(n, d)| n == &name && d == &digest);
+            files.push(Output {
+                name,
+                digest,
+                length: meta.len(),
+                modified_ns,
+                executable: super::executable(&meta),
+                artifact,
+            });
+        }
     }
+    dirs.sort_unstable();
     files.sort_by(|a, b| a.name.cmp(&b.name));
     let manifest = Manifest {
         action: key,
         tree: record.tree,
         files,
+        dirs,
+        script,
     };
-    let body = manifest.text(namespace)?;
+    let Ok(body) = manifest.text(namespace) else {
+        return Ok(Some("the sealed output has no portable team record"));
+    };
     let blobs = dir.join("blobs");
     fs::create_dir_all(&blobs)?;
     for file in &manifest.files {
@@ -436,7 +503,7 @@ fn portable_digest(path: &Path, length: u64, private: &[Vec<u8>]) -> io::Result<
 /// Work performed for the verified remote hits of one command.
 #[derive(Clone, Debug, Default)]
 pub struct Measurement {
-    /// Number of compiler invocations served by the team.
+    /// Number of actions served by the team.
     pub hits: usize,
     /// Bytes in the verified output closure.
     pub bytes: u64,

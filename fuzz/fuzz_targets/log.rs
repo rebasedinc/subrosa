@@ -56,7 +56,7 @@ fn run(data: &[u8]) {
         let Some(key) = rows.split_once(' ').and_then(|(digest, _)| digest.parse().ok()) else {
             return;
         };
-        let body = format!("subrosa-team-v1 {} ci\n{rows}", subrosa::format::trace::OBSERVATION);
+        let body = format!("subrosa-team-v2 {} ci\n{rows}", subrosa::format::trace::OBSERVATION);
         if let Ok(record) = subrosa::format::team::Manifest::parse(&body, "ci", &key) {
             assert_eq!(record.text("ci").expect("a decoded record encodes"), body);
         }

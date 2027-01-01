@@ -11,14 +11,18 @@ Publish signed build records only from an authorized signing job after a protect
    Linux producers need Landlock ABI 3 or later.
    Omit `rustflags` or select the same explicit `-Ctarget-cpu` model in both jobs.
    Subrosa rejects `target-cpu=native` in the project with `SR1008`. Other accepted flags keep the unit local.
-   Each machine runs build scripts and expands procedural macros locally. The key includes script directives and the output tree.
-   A compile can share a literal script value. Unverified native search paths, incremental state and custom backends prevent sharing.
+   A tracked script from a locked dependency can share its literal directives and generated files.
+   The consumer checks the executable, source tree, observed reads and environment before it downloads those files.
+   A different input requires a local run. Workspace scripts and procedural macro expansions stay local.
+   Unverified native search paths, incremental state and custom backends prevent sharing.
    On macOS Arm64, the producer can also share executables and procedural macro libraries without debug information.
    These links require the same verified linker and SDK. A shared test binary still needs a test run.
    One `SR5080` gives the number of units for each reason. Report it with the records.
    The root `[env]` is part of each key. Give producers and consumers the same values.
    A release from rustup and the same release from Subrosa have one key. A file that changed after its installation gives another key.
 4. Transfer that handoff to the signer. Set the same endpoint, verifier and stage contents.
+   Use the same Subrosa build for all three jobs. The `team-v2` namespace starts empty after an upgrade.
+   Create a fresh handoff. The signer rejects an older record with `SR5080`.
    Run `sr --format json store publish` with write access. Require exit 0. Report `remote-published.records`, including zero.
    Never sign pull request artifacts or execute project code in the signer.
 5. In a fresh store, check `remote-cache.hits`, `bytes`, `lookup_us`, `transfer_us` and `verify_us` alongside [build counts](build.md).

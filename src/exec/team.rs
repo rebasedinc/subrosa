@@ -1,4 +1,4 @@
-//! The execution contract for portable libraries and tools. Only a compiler in an enforced input snapshot can stage a result.
+//! Portable builds use a restricted compiler or the verified observations of a locked dependency script.
 
 use super::{
     Done,
@@ -322,7 +322,8 @@ pub(super) struct Build {
     pub(super) observed: Observed,
     /// The snapshot of a package of the store, and the package itself.
     pub(super) stored: Option<(PathBuf, PathBuf)>,
-    expected: Option<B3>,
+    expected: Option<Box<Manifest>>,
+    source: Option<(String, B3)>,
     pub(super) cwd: PathBuf,
     pub(super) tmp: PathBuf,
     stage: PathBuf,
@@ -408,7 +409,7 @@ impl Exec<'_> {
     pub(super) fn team_key(&self, index: usize, base: &B3) -> Option<B3> {
         let host = self.team_host(self.team.as_ref()?, &self.names.read(), index).ok()?;
         let mut shared = Encoder::new(Domain::Fingerprint);
-        shared.str("subrosa team compiler v1");
+        shared.str("subrosa team action v2");
         shared.u64(OBSERVATION);
         shared.digest(&host);
         shared.digest(base);
@@ -434,12 +435,12 @@ impl Exec<'_> {
         let (unit, run) = self.lowering.unit(index);
         let u = &self.units.units[unit];
         let code = &self.units.codegen[u.codegen.index()];
-        let link = host_link(u) && !self.lowering.checks(unit);
+        let link = !run && host_link(u) && !self.lowering.checks(unit);
         let library = u.kind == CrateKind::Lib && !crate::toolchain::lower::linked(u);
-        if run {
-            return Err("that run a build script");
+        if run && crate::toolchain::lower::base(u) != crate::toolchain::Symbol::Store {
+            return Err("that run a workspace build script");
         }
-        if !link && !library {
+        if !run && !link && !library {
             return Err("with an unsupported output type");
         }
         if let Some(run) = self.lowering.run_of[unit]
@@ -534,7 +535,7 @@ impl Exec<'_> {
             false => self.team_key(index, &invocation),
         };
         let Some(shared) = shared else { return Ok(None) };
-        let unit = self.lowering.unit(index).0;
+        let (unit, run) = self.lowering.unit(index);
         let label = {
             let names = self.names.read();
             format!(
@@ -544,6 +545,24 @@ impl Exec<'_> {
             )
         };
         let package = self.package_dir(unit, &self.names.read());
+        // The store replaces an unchanged script copy with a link to the locked source package.
+        let source = if run {
+            let out = self.store.path(dir);
+            let (_, original, copy) = self.copy(index, &out);
+            let relative = crate::sys::fs::relative(
+                copy.parent().ok_or_else(|| failed(crate::format::team::invalid()))?,
+                &original,
+            );
+            let name = copy
+                .strip_prefix(&out)
+                .map_err(|_| failed(crate::format::team::invalid()))?;
+            Some((
+                crate::sys::fs::slashed(name),
+                B3::of(&native::bytes(relative.as_os_str())),
+            ))
+        } else {
+            None
+        };
         let (src, store, stage, budget) = (
             package.clone(),
             self.store.root().to_owned(),
@@ -582,12 +601,12 @@ impl Exec<'_> {
             return Ok(None);
         };
         let name = package.strip_prefix(&self.root).unwrap_or(&package);
-        let observed = Observed {
+        let mut observed = Observed {
             paths: vec![(name.as_os_str().to_owned(), Look::Tree, Some(tree))],
             env: Vec::new(),
         };
         let mut action = Encoder::new(Domain::Fingerprint);
-        action.str("team build v1");
+        action.str("team build v2");
         action.u64(OBSERVATION);
         action.digest(&shared);
         action.digest(&tree);
@@ -603,7 +622,27 @@ impl Exec<'_> {
         let mut expected = None;
         if !policy.offline && remote.available() {
             let transfer = operation.file("team-transfer");
-            let lookup = remote.restore(cx.runtime(), &key, &transfer).await;
+            let lookup = match remote.lookup(cx.runtime(), &key).await {
+                Ok(None) => Ok(Lookup::Miss),
+                Err(error) => Err(error),
+                Ok(Some((manifest, mut measured))) => {
+                    if manifest.script.as_deref().map(|script| &script.link) != source.as_ref() {
+                        return Err(failed(crate::format::team::invalid()));
+                    }
+                    if let Some(script) = &manifest.script {
+                        let inputs = &script.inputs;
+                        let start = std::time::Instant::now();
+                        if self.now(cx, index, &inputs.path_set()).await? != *inputs {
+                            // The signed record belongs to a different runtime environment. Leave it untouched.
+                            return Ok(None);
+                        }
+                        measured.verify += start.elapsed();
+                        observed.paths.extend(inputs.paths.iter().cloned());
+                        observed.env.clone_from(&inputs.env);
+                    }
+                    remote.restore(cx.runtime(), (manifest, measured), &transfer).await
+                }
+            };
             if matches!(lookup, Ok(Lookup::Incomplete) | Err(_)) {
                 let path = transfer.clone();
                 cx.runtime()
@@ -616,7 +655,7 @@ impl Exec<'_> {
             }
             match lookup {
                 Ok(Lookup::Hit(manifest, _))
-                    if host_link(&self.units.units[unit]) && {
+                    if !run && host_link(&self.units.units[unit]) && {
                         let mut artifacts = manifest.files.iter().filter(|file| file.artifact);
                         !artifacts
                             .next()
@@ -634,7 +673,7 @@ impl Exec<'_> {
                         && u32::from_le_bytes(key.as_bytes()[..4].try_into().expect("BLAKE3 has 32 bytes"))
                             .is_multiple_of(sample.get()) =>
                 {
-                    expected = Some(manifest.tree);
+                    expected = Some(Box::new(manifest));
                 }
                 Ok(Lookup::Hit(manifest, measured)) => {
                     super::report(cx, |report| {
@@ -662,7 +701,7 @@ impl Exec<'_> {
                                 shared,
                                 inputs,
                                 &workspace,
-                                (manifest, &transfer),
+                                (manifest, &transfer, &package),
                                 consumed,
                                 &lines,
                             )
@@ -712,16 +751,20 @@ impl Exec<'_> {
             tmp.clone(),
             cwd.clone(),
         );
-        let result = cx
-            .runtime()
-            .blocking(0, move || {
-                fs::create_dir(&temp)?;
-                #[cfg(windows)]
-                crate::sys::fs::grant(&temp)?;
-                let actual = snapshot(&budget, &src, Some(&dest), 0, &mut (65536, 512 << 20))?;
-                Ok((actual == Some(tree)).then_some(crate::sys::fs::real(&top)?))
-            })
-            .await;
+        // A script reads the locked package directly. Its tracer records each additional input.
+        let result = if run {
+            Ok(Some(package.clone()))
+        } else {
+            cx.runtime()
+                .blocking(0, move || {
+                    fs::create_dir(&temp)?;
+                    #[cfg(windows)]
+                    crate::sys::fs::grant(&temp)?;
+                    let actual = snapshot(&budget, &src, Some(&dest), 0, &mut (65536, 512 << 20))?;
+                    Ok((actual == Some(tree)).then_some(crate::sys::fs::real(&top)?))
+                })
+                .await
+        };
         let cwd = match result {
             Ok(Some(cwd)) => cwd,
             result => {
@@ -798,8 +841,9 @@ impl Exec<'_> {
             unit: label,
             private,
             observed,
-            stored: stored.then(|| (cwd.join(place), package)),
+            stored: (stored && !run).then(|| (cwd.join(place), package)),
             expected,
+            source,
             cwd,
             tmp,
             stage: stage.clone(),
@@ -829,29 +873,44 @@ fn restore(
     invocation: B3,
     observed: Observed,
     workspace: &str,
-    (manifest, temp): (Manifest, &Path),
+    (manifest, temp, package): (Manifest, &Path, &Path),
     consumed: Vec<B3>,
     lines: &[String],
 ) -> io::Result<(Recorded, Vec<PathBuf>)> {
     let out = store.path(dir);
     let mut written = Vec::new();
+    for dir in &manifest.dirs {
+        fs::create_dir(out.join(dir))?;
+    }
+    if let Some(script) = &manifest.script {
+        crate::sys::fs::link_entry(package, &out.join(&script.link.0), true)?;
+    }
     for file in &manifest.files {
         let path = out.join(&file.name);
         fs::rename(temp.join(&file.name), &path)?;
         let modified = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(file.modified_ns);
         fs::set_times(&path, fs::FileTimes::new().set_modified(modified))?;
-        crate::sys::fs::protect(&path, &fs::metadata(&path)?, false)?;
+        crate::sys::fs::protect(&path, &fs::metadata(&path)?, manifest.script.is_some())?;
         written.push(path);
+    }
+    for dir in manifest.dirs.iter().rev() {
+        fs::remove_dir(temp.join(dir))?;
+        crate::sys::fs::settle(&out.join(dir))?;
     }
     fs::remove_dir(temp)?;
     store.grew(store::Class::Outputs, manifest.files.iter().map(|f| f.length).sum());
     crate::sys::fs::settle(&out)?;
-    let artifacts = manifest
-        .files
-        .into_iter()
-        .filter(|f| f.artifact)
-        .map(|f| (f.name, f.digest))
-        .collect();
+    let found = manifest.script.map(|script| script.found);
+    let artifacts = if found.is_some() {
+        vec![(String::new(), manifest.tree)]
+    } else {
+        manifest
+            .files
+            .into_iter()
+            .filter(|f| f.artifact)
+            .map(|f| (f.name, f.digest))
+            .collect()
+    };
     let set = observed.path_set();
     let row = Recorded {
         dir: dir.to_owned(),
@@ -862,7 +921,7 @@ fn restore(
         runs: Vec::new(),
         observed,
         diagnostics: Vec::new(),
-        found: None,
+        found,
         duration: 0,
         front: 0,
         purity: store::Purity::Tracked,
@@ -879,14 +938,18 @@ fn restore(
 
 impl Build {
     pub(super) fn stage(&self, store: &store::Store, record: &Recorded, verified: bool) -> io::Result<()> {
-        if let Some(expected) = self.expected
-            && (!verified || record.tree != expected || !self.portable.load(std::sync::atomic::Ordering::Relaxed))
+        if let Some(expected) = &self.expected
+            && (!verified
+                || record.tree != expected.tree
+                || expected.script.as_deref().map(|script| (&script.inputs, &script.found))
+                    != record.found.as_ref().map(|found| (&record.observed, found))
+                || !self.portable.load(std::sync::atomic::Ordering::Relaxed))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "team verification of {} expected {expected} and built {}",
-                    self.key, record.tree
+                    "team verification of {} disagrees with the signed outputs or script effects",
+                    self.key
                 ),
             ));
         }
@@ -896,12 +959,22 @@ impl Build {
             Some(reason.as_str())
         } else if record.purity == store::Purity::ToolBound {
             Some("a compiler child did not report its inputs")
-        } else if !record.observed.env.is_empty() || !self.portable.load(std::sync::atomic::Ordering::Relaxed) {
+        } else if record.found.is_none() && !record.observed.env.is_empty()
+            || !self.portable.load(std::sync::atomic::Ordering::Relaxed)
+        {
             Some("the compiler used inputs outside the portable policy")
         } else if record.diagnostics.iter().any(crate::format::rustc::Reported::renders) {
             Some("the compiler emitted diagnostics")
         } else {
-            store::team::stage(&self.stage, &self.namespace, self.key, store, record, &self.private)?
+            store::team::stage(
+                &self.stage,
+                &self.namespace,
+                self.key,
+                store,
+                record,
+                &self.private,
+                self.source.as_ref(),
+            )?
         };
         if let Some(reason) = reason {
             self.notices.write(&Diagnostic::warning(
@@ -994,7 +1067,7 @@ impl Build {
         spec: &mut crate::sys::process::ProcessSpec,
         (store, sysroot): (&Path, &Path),
         out: &Path,
-        deps: &[PathBuf],
+        (mut deps, generated): (Vec<PathBuf>, Option<PathBuf>),
         op: &Operation,
     ) -> io::Result<Option<(PathBuf, String)>> {
         // The snapshot of a package of the store takes the place of the package. So rustc names each file as in an ordinary
@@ -1020,6 +1093,20 @@ impl Build {
                     *arg = canonical;
                 }
             }
+        }
+        // Only the sealed directory of the declared run can supply generated files.
+        for (_, path) in spec.env.iter_mut().filter(|(name, _)| name == "OUT_DIR") {
+            let dir = Path::new(path);
+            if Some(dir) != generated.as_deref() {
+                return Err(crate::format::team::invalid());
+            }
+            let tail = dir.strip_prefix(store).map_err(io::Error::other)?;
+            let physical = physical_store.join(tail);
+            if crate::sys::fs::real(dir)? != physical {
+                return Err(crate::format::team::invalid());
+            }
+            *path = physical.clone().into_os_string();
+            deps.push(physical);
         }
         spec.writes.clear();
         spec.keeps.clear();

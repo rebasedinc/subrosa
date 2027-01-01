@@ -3325,7 +3325,7 @@ impl Exec<'_> {
             ..ProcessSpec::new(program, args, env, dir)
         };
         spec.observation = observer;
-        let confinement = miss.team.as_ref().map(|build| {
+        let confinement = miss.team.as_ref().filter(|_| !run).map(|build| {
             // rustc lists the directory of each library to find the ones that it links in turn.
             let mut inputs = Vec::new();
             for dep in &self.units.libraries(unit) {
@@ -3339,6 +3339,7 @@ impl Exec<'_> {
                     inputs.extend([dir.join(&released.name), dir]);
                 }
             }
+            let generated = self.own_out_dir(&names, unit, Path::new("")).map(|own| own.from);
             let mut strict = spec.clone();
             #[cfg(target_os = "macos")]
             if self.units.units[unit].kind == CrateKind::ProcMacro {
@@ -3353,7 +3354,7 @@ impl Exec<'_> {
                     &mut strict,
                     (self.store.root(), &self.compiler(unit).sysroot),
                     &out,
-                    &inputs,
+                    (inputs, generated),
                     &miss.operation,
                 )
                 .map(|file| (strict, file));
@@ -3658,10 +3659,23 @@ impl Exec<'_> {
             .team
             .as_ref()
             .is_some_and(|team| team.portable.load(std::sync::atomic::Ordering::Relaxed));
+        // A tool can name a path of the store by its real path, as Clippy names its configuration.
+        let store = self.store.path("");
+        let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
         if let Some(team) = &miss.team {
             // Lowering keys each literal script directive. A path or a value from the shell can identify the producer.
-            let script = self.lowering.run_of[index].and_then(|run| self.found(run));
+            let run = self.lowering.run_of[self.lowering.unit(index).0];
+            let script = run.and_then(|run| self.found(run));
+            let generated = run.and_then(|run| {
+                let dir = real.join(self.dir(run as usize)?);
+                Some(self.out_dir(&self.names.read(), run as usize, &dir))
+            });
             let mut foreign = info.env.iter().any(|(name, value)| {
+                if name == "OUT_DIR" {
+                    return generated
+                        .as_deref()
+                        .is_none_or(|dir| value.as_deref().map(Path::new) != Some(dir));
+                }
                 !script
                     .iter()
                     .flat_map(|found| &found.env)
@@ -3675,16 +3689,16 @@ impl Exec<'_> {
                         *path = (source.into_os_string().into_string())
                             .map_err(|_| unreadable(Path::new("dep-info"), &"the package path is not UTF-8"))?;
                     }
-                    None => foreign |= Path::new(path).is_absolute(),
+                    None => {
+                        foreign |= Path::new(path).is_absolute()
+                            && !generated.as_ref().is_some_and(|dir| Path::new(path).starts_with(dir))
+                    }
                 }
             }
             if foreign {
                 team.portable.store(false, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        // A tool can name a path of the store by its real path, as Clippy names its configuration.
-        let store = self.store.path("");
-        let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
         let compiler = self.compiler(self.lowering.unit(index).0);
         let runs: Vec<PathBuf> = [&store, &real]
             .into_iter()

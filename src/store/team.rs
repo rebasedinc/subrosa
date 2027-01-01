@@ -578,28 +578,34 @@ pub(crate) fn stage(
     fs::create_dir_all(&blobs)?;
     for file in &manifest.files {
         let to = blobs.join(file.digest.hex().digits(64));
-        match fs::hard_link(out.join(&file.name), &to) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                let temp = crate::sys::fs::unique(&dir.join("pending"));
-                let mut source = regular(&out.join(&file.name))?.take(file.length + 1);
-                let mut target = File::create_new(&temp)?;
-                let copied = io::copy(&mut source, &mut target);
-                drop(target);
-                match copied {
-                    Ok(n) if n == file.length => match super::publish_file(&temp, &to) {
-                        Ok(()) => (),
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                        Err(e) => return Err(e),
-                    },
-                    other => {
-                        fs::remove_file(&temp)?;
-                        return Err(other.err().unwrap_or_else(invalid));
-                    }
-                }
+        let from = out.join(&file.name);
+        // On macOS the loader can report a hard link as the executable path. A stage must never become a script input.
+        let placed = if cfg!(target_os = "macos") {
+            crate::sys::fs::cloned(&from, &to)
+        } else {
+            fs::hard_link(&from, &to).map(|()| true)
+        };
+        match placed {
+            Ok(true) => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() != io::ErrorKind::CrossesDevices => return Err(e),
+            _ => {}
+        }
+        let temp = crate::sys::fs::unique(&dir.join("pending"));
+        let mut source = regular(&from)?.take(file.length + 1);
+        let mut target = File::create_new(&temp)?;
+        let copied = io::copy(&mut source, &mut target);
+        drop(target);
+        match copied {
+            Ok(n) if n == file.length => match super::publish_file(&temp, &to) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            },
+            other => {
+                fs::remove_file(&temp)?;
+                return Err(other.err().unwrap_or_else(invalid));
             }
-            Err(e) => return Err(e),
         }
     }
     receipt(dir, namespace, &manifest, &body)?;

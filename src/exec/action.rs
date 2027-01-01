@@ -1392,9 +1392,9 @@ impl Exec<'_> {
         &mut self,
         cx: &mut Cx<'_>,
         index: usize,
-        claim: Option<InvocationClaim>,
+        claim: Option<(B3, InvocationClaim)>,
     ) -> Result<Result<Done, Pending>, Failed> {
-        let Some(claim) = claim else {
+        let Some((claimed, claim)) = claim else {
             return Ok(self.cached(cx, index).await?.map_err(Pending::Claim));
         };
         self.case_project(cx, index).await;
@@ -1412,6 +1412,18 @@ impl Exec<'_> {
             Ok(reused) => return Ok(Ok(reused.done)),
             Err(keyed) => keyed,
         };
+        let producer = self.library_producer(index);
+        // Another worktree can publish the first input set while we wait. Release the broad claim before
+        // taking the edit's claim. Only the invocation can switch, so we repeat the lookup at most once.
+        // Library metadata stays with its original publisher.
+        if claimed == invocation
+            && prediction != invocation
+            && !sets.is_empty()
+            && !producer
+            && self.lowering.slot_unit(self.units, &self.names.read(), index).is_some()
+        {
+            return Ok(Err(Pending::Claim(prediction)));
+        }
         if let Some(view) = &self.candidate {
             let names = self.names.read();
             let unit = self.lowering.unit(index).0;
@@ -1494,7 +1506,6 @@ impl Exec<'_> {
         } else {
             None
         };
-        let producer = self.library_producer(index);
         let fresh = producer && !self.retains(index, &invocation);
         let place = {
             let names = self.names.read();

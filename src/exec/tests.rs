@@ -4723,6 +4723,48 @@ fn a_file_that_another_file_of_its_size_and_times_replaces_is_a_change() {
     assert_eq!(starts(&build).first(), Some(&"util"));
 }
 
+/// Two edits can share the first compiler snapshot without sharing a publication lock.
+/// The second build learns the inputs while it waits. It must release the invocation and claim its own edit before launch.
+#[test]
+fn a_waiting_edit_claims_its_own_inputs_after_the_first_snapshot() {
+    let mut scratch = Scratch::new();
+    let project = |name, source| {
+        scratch.write(
+            name,
+            &[("subrosa.toml", "[package]\nname = \"app\"\n"), ("src/main.rs", source)],
+        )
+    };
+    let one = project("first", "fn main() { println!(\"first\"); }\n");
+    let two = project("second", "fn main() { println!(\"second\"); }\n");
+    let (first, _) = scratch.build(&one);
+    let store = scratch.store();
+    let invocation = first.done().next().unwrap().invocation;
+    let mut owner = store.open_claim(&invocation).unwrap();
+    owner.take(crate::sys::fs::try_lock).unwrap();
+    let path = store.invocation_path(&invocation);
+    let pending = scratch.dir.join("pending");
+    fs::rename(&path, &pending).unwrap();
+    let publish = move || {
+        fs::rename(pending, path).unwrap();
+        drop(owner);
+    };
+    scratch.feed = Some(Arc::default());
+    let scratch = Arc::new(scratch);
+    let (build, _) = gated(&scratch, two, publish, 1, false, &[("app", Kind::Wait(Wait::Claim))]);
+    let events = events_of(&build, "app");
+    let waits: Vec<_> = events
+        .iter()
+        .take_while(|(_, kind)| *kind != Kind::Start)
+        .filter_map(|(_, kind)| match kind {
+            Kind::Wait(wait @ (Wait::Lane | Wait::Claim)) => Some(*wait),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(waits, [Wait::Lane, Wait::Claim, Wait::Lane, Wait::Claim, Wait::Lane]);
+    assert_eq!(printed(&store, &build.outcome.unwrap()), b"second\n");
+    assert_eq!(printed(&store, &first), b"first\n");
+}
+
 /// Contract (the slots of a new worktree): on a toolchain that remaps the working directory of a
 /// compile, a new slot of one worktree starts from the newest slot of its unit in another, and rustc reuses that state.
 /// The program of each worktree still holds the constants of its own sources and its own `CARGO_MANIFEST_DIR`. Catches

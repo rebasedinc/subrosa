@@ -176,7 +176,7 @@ struct Rejection {
 /// A step of the engine lane, for one action.
 enum Step {
     /// Key an action: take an earlier result, or prepare its run.
-    Prepare(usize, Option<InvocationClaim>),
+    Prepare(usize, Option<(B3, InvocationClaim)>),
     /// Read the run's observations. Publish beside the lane with its token, diagnostics, artifacts, process duration,
     /// time before metadata, and process output.
     Observe(usize, Box<Miss>, (Emitted, (u64, u64)), (ProcessResult, Token)),
@@ -2150,12 +2150,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     /// Takes the invocation claim of node `index`: an offer of the metadata that another process provisionally released,
     /// or the claim, after which the node is keyed.
     fn claimed(&mut self, index: usize, claim: InvocationClaim) {
+        let invocation = match self.schedule.nodes[index].phase {
+            Phase::Claiming(invocation) | Phase::Checking(invocation) => Some(invocation),
+            _ => None,
+        }
+        .expect("a native result belongs to its pending claim");
         if matches!(claim.held(), store::claim::Acquired::Offered(_)) {
-            let invocation = match self.schedule.nodes[index].phase {
-                Phase::Claiming(invocation) | Phase::Checking(invocation) => Some(invocation),
-                _ => None,
-            }
-            .expect("a native result belongs to its pending claim");
             let file = match claim.into_inner() {
                 store::claim::Acquired::Offered(file) => Some(file),
                 store::claim::Acquired::Held(_) => None,
@@ -2170,7 +2170,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.schedule.event(index, Kind::Wait(Wait::Lane));
             let step = match self.schedule.nodes[index].runs {
                 Runs::Doc(_) => Step::Doc(index, doc::Work::Claimed(claim)),
-                Runs::Action | Runs::Test(_) => Step::Prepare(index, Some(claim)),
+                Runs::Action | Runs::Test(_) => Step::Prepare(index, Some((invocation, claim))),
             };
             self.schedule.lane.push_back(step);
         }

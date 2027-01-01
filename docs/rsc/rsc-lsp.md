@@ -2,8 +2,7 @@
 
 rsc-lsp is the Rust language server of Subrosa. Your editor starts it with `sr lsp`, in place of rust-analyzer.
 
-It checks the syntax as you type. When you save, it checks the saved files with the compiler. Pending saves in the same directory can share one check.
-After a change to the lint policy, wait for the new check before you request a compiler quick fix.
+It checks syntax as you type. When you save, the compiler checks the saved files for type errors.
 
 ## Set up your editor
 
@@ -37,6 +36,11 @@ After a change to the lint policy, wait for the new check before you request a c
 Check the language client's output or log for errors.
 Your editor updates the extension. Run `sr self update` to update the server.
 
+## Use Save All
+
+Pending saves across workspace members can share one compiler check. Each separate project gets its own check, even inside another project.
+After a change to the lint policy, wait for the new check before you request a compiler quick fix.
+
 ## Run a test or a program
 
 After a saved check, VS Code and Cursor show **Run test** at each test, **Run tests** at each module with tests, and
@@ -58,15 +62,14 @@ rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). I
   type. An edit in another package counts after you save it. So does a new name in the call of a macro that is not of the
   standard library.
 - Go to definition omits a dependency location if the source file is missing or the name no longer matches.
-- Other navigation and the hints of parameter names come from the last saved check. Until the next save, a name that an
-  unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
+- Other navigation and parameter name hints use the last saved check. An edit that can change a name hides its hint.
+  If `SR8302` names an unsaved edit, save the changed file and wait for the check.
   Most new statements, imports and items change no other name. A macro, module, glob import or attribute can affect each name.
   An application edit preserves library hovers and definitions when the build plan proves the library does not use the application.
   The reverse edit can change answers in the application.
 - References, callers and implementations leave out a package that no check covered since its last change.
 - Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
   of dependencies.
-- Type errors appear when you save.
 - Save each open file before a rename. The first rename of a field or method can ask rustc for the public names of dependencies.
   A name that is new to the project usually needs no compile.
   For another name, the compiler first checks the renamed code in a copy of the project.

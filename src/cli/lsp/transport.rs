@@ -346,7 +346,7 @@ async fn run(
                     if let Some(toolchain) = client.lacking() {
                         asks.send((toolchain, client.progress));
                     }
-                    let texts = client.checked(&saved.start, outcome);
+                    let texts = client.checked(outcome);
                     check = client.check();
                     for text in texts {
                         send(&writer, text).await?;
@@ -405,7 +405,7 @@ async fn run(
                     // Retire just this reader. Another document can still need the pending check.
                     let uri = call.uri();
                     client.saved.retain(|saved| Some(saved.as_str()) != uri.as_deref());
-                    check.take_if(|saved| client.saving(&saved.start).next().is_none());
+                    check.take_if(|saved| !client.saving().any(|file| file.parent() == Some(&saved.start)));
                     let synchronized = client.synchronize(&call);
                     if let Err(error) = &synchronized {
                         send(&writer, log(format_args!("SR8301: {}", error.1))).await?;

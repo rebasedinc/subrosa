@@ -977,7 +977,7 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
 
 /// A save shows a compiler error when rustc reports it, and the result of the check still follows. The work progress
 /// ends only with that result. Catches an error that waits for the end of the check, a check that gives no result
-/// after its first list, and a progress that ends while the check runs.
+/// after its first list, and a check that repeats for each saved member. Each client feature gets one refresh.
 /// Oracle: the gate holds one compiler of `held` until the test opens it, so the check cannot end before. rustc
 /// gives E0308 at bytes 19..24 of `wrong/src/lib.rs` and `unused_mut` at bytes 27..28 of `held/src/lib.rs`, read by
 /// hand. Its own machine covers the compiler at the gate.
@@ -1011,10 +1011,12 @@ fn own_machine_a_save_shows_an_error_before_the_check_ends() {
         );
         uri
     });
-    server.notify(
-        "textDocument/didSave",
-        &format!(r#"{{"textDocument":{{"uri":"{wrong}"}}}}"#),
-    );
+    for file in [&wrong, &held] {
+        server.notify(
+            "textDocument/didSave",
+            &format!(r#"{{"textDocument":{{"uri":"{file}"}}}}"#),
+        );
+    }
     gate.reached();
     let early = server.pushed(PUBLISH);
     assert_eq!(early.get("uri").text(), wrong);
@@ -1038,6 +1040,8 @@ fn own_machine_a_save_shows_an_error_before_the_check_ends() {
     assert_eq!(warning.get("data").get("end"), &Json::Number(28));
     server.checked();
     assert_eq!(server.works, (1, 1));
+    // One refresh of the hints and one of the tests for the two saved members.
+    assert_eq!(server.refreshes, Some(2));
     server.close();
 }
 

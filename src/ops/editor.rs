@@ -10,6 +10,7 @@ pub mod syntax;
 pub(crate) mod workspace;
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -53,18 +54,26 @@ pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Path
     answer.map(|build| (root, build))
 }
 
+/// The pending saves and the reports of the check before it ends.
+pub(crate) struct Saves<'a> {
+    /// The saved documents. A planned check keeps only those that it covers.
+    pub(crate) files: &'a mut BTreeSet<PathBuf>,
+    pub(crate) root: &'a OnceLock<PathBuf>,
+    pub(crate) feed: Arc<Feed>,
+}
+
 /// The check of a save in an editor: [`check`] with the package of each directory of `others` in the request.
 /// A directory outside the project adds no package. Gives the root also for a request that fails after its discovery.
-/// The root is empty before that. `early` gets the root at its discovery, and then each diagnostic of rustc when
+/// The root is empty before that. `saves` gets the root at its discovery, and then each diagnostic of rustc when
 /// its action reports it. Only the answer holds the verdict.
 #[cfg(feature = "editor")]
 pub(crate) async fn saved(
     runtime: &rt::Context,
     request: &Request<'_>,
     others: &[PathBuf],
-    early: (&OnceLock<PathBuf>, Arc<Feed>),
+    saves: Saves<'_>,
 ) -> (PathBuf, Answer<Build>) {
-    checked(runtime, request, others, None, Some(early)).await
+    checked(runtime, request, others, None, Some(saves)).await
 }
 
 /// Gives the store the fact collector of `toolchain` ([`collector::fetch`]), with the machine settings and the variables
@@ -91,19 +100,35 @@ async fn checked(
     request: &Request<'_>,
     others: &[PathBuf],
     view: Option<Arc<Candidate>>,
-    early: Option<(&OnceLock<PathBuf>, Arc<Feed>)>,
+    saves: Option<Saves<'_>>,
 ) -> (PathBuf, Answer<Build>) {
     let mut named = PathBuf::new();
-    let (found, feed) = early.unzip();
+    let feed = saves.as_ref().map(|saves| Arc::clone(&saves.feed));
     let plan = async |session: &mut Session, root: &Root| {
         (*root.dir).clone_into(&mut named);
-        if let Some(found) = found {
+        if let Some(saves) = &saves {
             // One check finds one root, so no earlier value refuses this one.
-            drop(found.set(named.clone()));
+            drop(saves.root.set(named.clone()));
         }
         session.engine.candidate = view;
-        let request = self::request(runtime, &mut session.engine, root, request.start, others).await?;
-        Ok((request.0, None))
+        let (plan, _, members) = self::request(runtime, &mut session.engine, root, request.start, others).await?;
+        if let Some(saves) = saves
+            && saves.files.len() > 1
+        {
+            // A nested project can have its own manifest inside a member. An uncertain save keeps its own check.
+            for file in std::mem::take(saves.files) {
+                let Some(dir) = file.parent() else { continue };
+                if dir == request.start
+                    || members.iter().any(|(member, _)| dir.starts_with(member))
+                        && project::find(runtime, &mut session.engine, dir)
+                            .await
+                            .is_ok_and(|found| *found == *root)
+                {
+                    saves.files.insert(file);
+                }
+            }
+        }
+        Ok((plan, None))
     };
     let answer = query::built(runtime, request, (plan, Mode::Check, false), (false, feed, None)).await;
     (named, answer)

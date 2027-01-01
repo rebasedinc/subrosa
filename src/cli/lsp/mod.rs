@@ -36,7 +36,7 @@ use crate::{
     format::rustc::Span,
     ops::{
         editor::{
-            check, collect,
+            Saves, check, collect,
             facts::{self, Asked, Facts},
             syntax::{Action, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
             workspace::{Formatter, Workspace},
@@ -254,10 +254,11 @@ struct Buffer<'s> {
     charge: rt::Reservation,
 }
 
-/// The root, the build or the errors of its request, the saved bytes of the documents and of each file that a
-/// diagnostic or a note names, and the notes. The root is empty when the request fails before its discovery.
+/// The root, the saves that the check covers, the build or its errors, the saved bytes and the notes.
+/// The root is empty when the request fails before its discovery.
 type Checked = (
     PathBuf,
+    BTreeSet<PathBuf>,
     Result<Build, Vec<Diagnostic>>,
     BTreeMap<PathBuf, rt::Bytes>,
     Notes,
@@ -299,7 +300,7 @@ fn coded(build: &Result<Build, Vec<Diagnostic>>) -> &[Diagnostic] {
     }
 }
 
-/// A fresh check serves each pending save with the same starting directory and set of open packages.
+/// A fresh check serves the pending saves of the open packages of one project.
 struct Saved<'s> {
     start: PathBuf,
     work: Pin<Box<dyn Future<Output = Checked> + 's>>,
@@ -481,18 +482,19 @@ impl<'s> Client<'s> {
     }
 
     /// A save replaces the running check. Only a change or close can remove a reader before delivery.
-    fn saving<'a>(&'a self, start: &'a Path) -> impl Iterator<Item = &'a Path> {
+    fn saving(&self) -> impl Iterator<Item = &Path> {
         self.saved
             .iter()
             .filter_map(|uri| self.open.get(uri))
             .map(|doc| doc.path.as_path())
-            .filter(move |file| file.parent() == Some(start))
     }
 
     /// Give completion the public names of this check and the types of the saved crate.
     async fn publish(&mut self, start: &Path) {
         let mut held = self.facts.take();
-        let Some(file) = self.saving(start).next() else { return };
+        let Some(file) = self.saving().find(|file| file.parent() == Some(start)) else {
+            return;
+        };
         let others = dirs(&self.open);
         let read = Facts::read(&mut held, self.runtime, &self.request, (file, &others)).await;
         if let Ok(mut facts) = read {
@@ -540,8 +542,8 @@ impl<'s> Client<'s> {
     /// Starts `sr check` for the packages of the open documents, from the first saved document.
     /// The connection advances it beside its requests.
     fn check(&self) -> Option<Saved<'s>> {
-        let start = self.open.get(self.saved.first()?)?.path.parent()?;
-        let paths: BTreeSet<_> = self.saving(start).map(Path::to_owned).collect();
+        let start = self.saving().next()?.parent()?;
+        let mut paths: BTreeSet<_> = self.saving().map(Path::to_owned).collect();
         let others = dirs(&self.open);
         let runtime = self.runtime;
         let request = Request {
@@ -556,12 +558,20 @@ impl<'s> Client<'s> {
                 start: &directory,
                 ..request
             };
-            let (root, answer) = crate::ops::editor::saved(runtime, &request, &others, (&early.0, early.1)).await;
+            let saves = Saves {
+                files: &mut paths,
+                root: &early.0,
+                feed: early.1,
+            };
+            let (root, answer) = crate::ops::editor::saved(runtime, &request, &others, saves).await;
             // A changed input gives no verdict.
             let build = answer.result.and_then(|mut build| match build.stale.take() {
                 Some(stale) => Err(vec![stale]),
                 None => Ok(build),
             });
+            if build.is_err() {
+                paths.retain(|file| file.parent() == Some(&directory));
+            }
             let located = (build.iter().flat_map(|build| &build.report.rendered))
                 .filter_map(|given| Some(root.join(given.reported.primary()?.file)));
             let sources = (coded(&build).iter()).filter_map(|error| Some(root.join(&error.source.as_ref()?.name)));
@@ -573,7 +583,7 @@ impl<'s> Client<'s> {
             let mut named: BTreeSet<PathBuf> = located.chain(sources).chain(notes.keys().cloned()).collect();
             named.retain(|file| !paths.contains(file));
             let mut files = BTreeMap::new();
-            for file in paths.into_iter().chain(named.into_iter().take(FILES)) {
+            for file in paths.iter().cloned().chain(named.into_iter().take(FILES)) {
                 // A name with no root is no file of the project.
                 if !file.is_absolute() {
                     continue;
@@ -586,7 +596,7 @@ impl<'s> Client<'s> {
                 }
             }
             notes.retain(|file, (digest, _)| files.get(file).is_some_and(|bytes| B3::of(bytes) == *digest));
-            (root, build, files, notes)
+            (root, paths, build, files, notes)
         };
         Some(Saved {
             start: start.to_owned(),
@@ -702,11 +712,11 @@ impl<'s> Client<'s> {
         true
     }
 
-    /// The messages of a finished check from `start`. Each file that a diagnostic names gets its list:
+    /// The messages of a finished check. Each file that a diagnostic names gets its list:
     /// the diagnostics of rustc, the coded errors of the project with their ranges, and the notes.
     /// The lists replace the earlier result of the project. A document with other bytes than the saved file gets no
     /// list, and a failed check gives no clean result.
-    fn checked(&mut self, start: &Path, (root, build, files, notes): Checked) -> Vec<String> {
+    fn checked(&mut self, (root, covered, build, files, notes): Checked) -> Vec<String> {
         let (mut named, mut failure) = self.located(&root, build.iter().flat_map(|build| &build.report.rendered));
         for file in notes.keys() {
             named.entry(file.clone()).or_default();
@@ -736,7 +746,7 @@ impl<'s> Client<'s> {
         let mut reason = None;
         for uri in std::mem::take(&mut self.saved) {
             let Some(doc) = self.open.get(&uri) else { continue };
-            if doc.path.parent() != Some(start) {
+            if !covered.contains(&doc.path) {
                 self.saved.push(uri);
                 continue;
             }

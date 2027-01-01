@@ -663,17 +663,6 @@ async fn settled(
     let runtime = cx.runtime();
     let default = bounded(&request, release.as_ref());
     let application = update.filter(|change| !change.tool);
-    let previous = match how {
-        Settle::Update(_, Some(sources)) => Some(sources),
-        _ => read.as_ref(),
-    };
-    let mut prefer = preferences(previous, cx.names(), application, Some(&default)).map_err(resource)?;
-    prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
-    let lowest = cx.lent::<Origins>().map(|origins| origins.lowest.clone());
-    for (registry, name) in lowest.unwrap_or_default() {
-        prefer.lowest(Source::Registry(registry.into()), cx.intern(&name)?);
-    }
-    let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
     metadata.trusts = answered.filter(|_| matches!(&read, Some(Read::One(cargo)) if translated(cargo)));
     let offline = cx.lent::<Origins>().is_some_and(|origins| origins.net.offline());
@@ -707,11 +696,12 @@ async fn settled(
     } else {
         None
     };
-    let mut solving = None;
     let mut reuse = None;
     if let Some(completion) = &completion {
         metadata.indexes_read = Some(Default::default());
-        if let (Some(seen), Some(store), Some(Read::One(lock))) = (completion.application, &store, &read) {
+        if let (Some(seen), Some(store), Some(Read::One(lock)), Some(names)) =
+            (completion.application, &store, &mut read, selected)
+        {
             let (store, completion) = (store.clone(), *completion);
             let proof = proof_key(seen, (None, bound_by.as_ref()));
             if runtime
@@ -719,51 +709,66 @@ async fn settled(
                 .await
             {
                 metadata.indexes_read = None;
-                reuse = Some(lock.clone());
+                // Only the selected tools need their previous packages for preferences and checksum checks.
+                let mut kept = std::mem::take(lock);
+                lock.tools = kept.tools.extract_if(.., |tool| names.contains(&tool.name)).collect();
+                reuse = Some(kept);
             }
-        } else if matches!(how, Settle::Plan | Settle::Audit)
-            && locked.is_some()
-            && root.trial.is_some()
-            && offline
-            && let Some(store) = &store
-        {
-            let saved = || {
-                let (completion, store, release) = (*completion, store.clone(), bound_by.clone());
-                runtime.blocking(0, move || completion.read(&store, release.as_ref()))
-            };
-            let mut answer = saved().await;
-            if answer.is_none() {
-                solving = completion.claim(runtime, store).await;
-                answer = saved().await;
-            }
-            if let Some((lock, warnings)) = answer {
-                let lock = bound(lock, &request, &cx.names().read());
-                let (mut moves, _) = moves_of(read.as_ref(), &lock);
-                if lock.build == inputs.build
-                    && same_inputs(&lock, &inputs)
-                    && moves.iter().all(|moved| moved.to.is_none())
-                {
-                    causes(cx, &mut metadata, (&default, &prefer, now), &mut moves).await?;
-                    write(
-                        cx,
-                        &mut metadata,
-                        (root, path, &file),
-                        (&lock, &request, seen),
-                        (Some(store), (policy, bound_by.as_ref()), None),
-                    )
-                    .await?;
-                    if let Some(report) = cx.lent::<Report>() {
-                        report.resolved.push(Resolved {
-                            file,
-                            moves,
-                            warnings,
-                            stats: Stats::default(),
-                            changed,
-                            patches: Vec::new(),
-                        });
-                    }
-                    return Ok(lock);
+        }
+    }
+    let previous = match how {
+        Settle::Update(_, Some(sources)) => Some(sources),
+        _ => read.as_ref(),
+    };
+    let mut prefer = preferences(previous, cx.names(), application, Some(&default)).map_err(resource)?;
+    prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
+    let lowest = cx.lent::<Origins>().map(|origins| origins.lowest.clone());
+    for (registry, name) in lowest.unwrap_or_default() {
+        prefer.lowest(Source::Registry(registry.into()), cx.intern(&name)?);
+    }
+    let mut prefer = Arc::new(prefer);
+    let mut solving = None;
+    if let Some(completion) = &completion
+        && matches!(how, Settle::Plan | Settle::Audit)
+        && locked.is_some()
+        && root.trial.is_some()
+        && offline
+        && let Some(store) = &store
+    {
+        let saved = || {
+            let (completion, store, release) = (*completion, store.clone(), bound_by.clone());
+            runtime.blocking(0, move || completion.read(&store, release.as_ref()))
+        };
+        let mut answer = saved().await;
+        if answer.is_none() {
+            solving = completion.claim(runtime, store).await;
+            answer = saved().await;
+        }
+        if let Some((lock, warnings)) = answer {
+            let lock = bound(lock, &request, &cx.names().read());
+            let (mut moves, _) = moves_of(read.as_ref(), &lock);
+            if lock.build == inputs.build && same_inputs(&lock, &inputs) && moves.iter().all(|moved| moved.to.is_none())
+            {
+                causes(cx, &mut metadata, (&default, &prefer, now), &mut moves).await?;
+                write(
+                    cx,
+                    &mut metadata,
+                    (root, path, &file),
+                    (&lock, &request, seen),
+                    (Some(store), (policy, bound_by.as_ref()), None),
+                )
+                .await?;
+                if let Some(report) = cx.lent::<Report>() {
+                    report.resolved.push(Resolved {
+                        file,
+                        moves,
+                        warnings,
+                        stats: Stats::default(),
+                        changed,
+                        patches: Vec::new(),
+                    });
                 }
+                return Ok(lock);
             }
         }
     }
@@ -784,7 +789,7 @@ async fn settled(
         let entering = self::entering(&solution);
         (new, Some(solution), warnings, stats, entering)
     };
-    for (at, declaration) in tools.into_iter().enumerate() {
+    for declaration in tools {
         let change = update.filter(|change| !change.tool || change.names.contains(&declaration.name));
         if solution.is_none() && change.is_none() {
             continue;
@@ -800,11 +805,7 @@ async fn settled(
             (change, now),
         )
         .await?;
-        if let Some(previous) = new.tools.get_mut(at) {
-            *previous = tool;
-        } else {
-            new.tools.push(tool);
-        }
+        new.tools.push(tool);
         stats += more;
         warnings.extend(said);
         entering.extend(entries);
@@ -823,6 +824,7 @@ async fn settled(
         )
         .await?
     } else {
+        new.tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         (Stats::default(), Vec::new())
     };
     if metadata.trusts.as_ref().is_some_and(|answered| answered.load(Relaxed))
@@ -1334,13 +1336,16 @@ async fn report<'e>(
     (default, prefer, now): (&ResolveRequest, &Arc<Prefer>, i64),
     (file, warnings, stats, changed): (String, Vec<Diagnostic>, Stats, Vec<String>),
 ) -> Result<(), Failure> {
-    let (mut moves, translated) = moves_of(read, new);
-    if let Some(solution) = solution {
+    let moves = if let Some(solution) = solution {
+        let (mut moves, translated) = moves_of(read, new);
         held_back(default, (&cx.names().read(), now, prefer), solution, &mut moves);
-    }
-    if translated {
-        causes(cx, metadata, (default, prefer, now), &mut moves).await?;
-    }
+        if translated {
+            causes(cx, metadata, (default, prefer, now), &mut moves).await?;
+        }
+        moves
+    } else {
+        Vec::new()
+    };
     if let Some(report) = cx.lent::<Report>() {
         report.resolved.push(Resolved {
             file,

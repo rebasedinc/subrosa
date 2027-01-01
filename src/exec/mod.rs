@@ -1221,6 +1221,7 @@ async fn scope<'p>(
         shared: lent.unwrap_or_else(|| Arc::new(Shared::new(Store::new(store.to_path_buf())))),
         workspace: store::workspace(&root.dir).into(),
         test_workspace: std::cell::OnceCell::new(),
+        test_cpu: std::cell::OnceCell::new(),
         operation: None,
         written: Vec::new(),
         notes: Arc::default(),

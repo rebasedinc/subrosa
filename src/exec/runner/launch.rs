@@ -617,6 +617,7 @@ impl<'r> Launch<'r> {
         // `[test]` turns reuse off, the output of each case is the product (`--no-capture`), or each process adds its
         // counters to a coverage run. A draft runs each case, because only a process shows a write that the host
         // refuses it.
+        let cpu = exec.test_cpu.get_or_init(reuse::processor).as_ref();
         let forced = if !tests.settings.reuse {
             Some(Reason::Disabled)
         } else if tests.no_capture || captured {
@@ -625,6 +626,8 @@ impl<'r> Launch<'r> {
             Some(Reason::Coverage)
         } else if exec.candidate.is_some() {
             Some(Reason::Draft)
+        } else if cpu.is_none() {
+            Some(Reason::Observation)
         } else {
             None
         };
@@ -638,7 +641,7 @@ impl<'r> Launch<'r> {
         if identified.is_some() && run.runner.is_none() {
             spec.name = environment.argument(&spec);
         }
-        let context = environment.context(&compiler.identity, &spec, doctest);
+        let context = environment.context((&compiler.identity, cpu), &spec, doctest);
         // A campaign of `sr fuzz`, or its one input, runs in place of the replay. A campaign reads the
         // committed corpus when that directory holds an entry. The scratch corpus of `--seconds` is below `target/`,
         // and that of `--runs` is below the directory of the operation, as its found inputs are.

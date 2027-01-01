@@ -162,6 +162,8 @@ pub(super) struct Exec<'p> {
     pub(super) workspace: Arc<str>,
     /// Test processes run beside the resolved manifest, which a link can place outside the named project directory.
     pub(super) test_workspace: std::cell::OnceCell<Arc<str>>,
+    /// The processor capabilities and available parallelism for this test operation.
+    pub(super) test_cpu: std::cell::OnceCell<Option<B3>>,
     /// The operation, from the first write to the store.
     pub(super) operation: Option<Arc<Operation>>,
     /// Each file that the operation wrote, for its flush.

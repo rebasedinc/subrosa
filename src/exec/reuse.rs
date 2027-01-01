@@ -30,6 +30,22 @@ use crate::{
 /// The name that an observed set gives the whole environment of a case. No variable has an empty name.
 const ENVIRONMENT: &str = "";
 
+/// A test can return early when an instruction is absent. No file trace reports that decision.
+/// Sample the parallelism of the process, independent of the job limit or an inherited jobserver.
+pub(super) fn processor() -> Option<B3> {
+    let cpu = rscrypto::platform::get();
+    if cpu.arch == rscrypto::platform::Arch::Other {
+        return None;
+    }
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str(std::env::consts::ARCH);
+    for word in cpu.caps.words() {
+        key.u64(word);
+    }
+    key.count(std::thread::available_parallelism().ok()?.get());
+    Some(key.finish())
+}
+
 /// Keys the launch context, the binary with its harness and runner, and each argument that the test can read.
 pub(super) fn first<'a>(
     context: &B3,
@@ -433,12 +449,13 @@ impl Environment {
     /// the directory, and the arguments of the process. A case keys the variables that it read or the whole environment
     /// when any image could read it directly ([`Inputs::values`]). Each checkout gives one key: a path there takes its
     /// name from the root, also in the arguments of rustdoc, which starts each `doctest`.
-    pub(super) fn context(&self, toolchain: &B3, spec: &ProcessSpec, doctest: bool) -> B3 {
+    pub(super) fn context(&self, (toolchain, cpu): (&B3, Option<&B3>), spec: &ProcessSpec, doctest: bool) -> B3 {
         let mut e = Encoder::new(Domain::Case);
         // A pass recorded under another version of the key can describe another run.
-        e.u32(3);
+        e.u32(4);
         e.u64(crate::format::trace::OBSERVATION);
         e.digest(toolchain);
+        e.option(cpu, |e, digest| e.digest(digest));
         e.bytes(&native::bytes(&self.name(&spec.program)));
         e.bytes(&native::bytes(&self.name(&spec.dir)));
         e.option(spec.name.is_none().then_some(&spec.program), |e, path| {

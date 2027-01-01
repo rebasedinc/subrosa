@@ -8,6 +8,9 @@ Inspect the last recorded test run before another terminal replaces it.
    `Cause` names the program, path or address that prevents reuse.
 3. For environment changes, look for added, removed or changed variable names. Subrosa never prints their values here.
 
+A change in processor capabilities or available processor count makes Subrosa run the test again.
+A test can pass early on a processor that lacks a required instruction. Changing only `--jobs` preserves the processor check.
+
 On Linux, tests can read the whole environment. A changed variable can invalidate a pass even when the code stays the same.
 
 An untraced test still runs. Subrosa can skip tracing after a clock or host entropy read if the inputs still match.

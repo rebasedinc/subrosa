@@ -676,28 +676,55 @@ async fn settled(
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
     metadata.trusts = answered.filter(|_| matches!(&read, Some(Read::One(cargo)) if translated(cargo)));
-    let completion = if matches!(how, Settle::Lock | Settle::Plan | Settle::Audit)
-        && tools.is_empty()
+    let offline = cx.lent::<Origins>().is_some_and(|origins| origins.net.offline());
+    // A named tool update leaves all other preferences in force. Only the same selection can use this proof.
+    let selected = match how {
+        Settle::Update(change, None)
+            if change.tool
+                && offline
+                && !current
+                && !tools_changed
+                && !tools.is_empty()
+                && request.registries.is_empty() =>
+        {
+            Some(change.names.as_slice())
+        }
+        _ => None,
+    };
+    let cargo = matches!(how, Settle::Lock | Settle::Plan | Settle::Audit) && tools.is_empty();
+    let completion = if (cargo || selected.is_some())
         && outline.domains.len() == 1
         && request.patches.is_empty()
         && request.policy.allow.is_empty()
         && policy.is_none()
-        && let (Some(Read::One(cargo)), Some(seen)) = (&read, seen)
-        && translated(cargo)
+        && let (Some(Read::One(old)), Some(seen)) = (&read, seen)
+        && translated(old) == cargo
+        && (cargo || old.build == inputs.build && same_inputs(old, &inputs))
     {
         let problem = cx.fingerprint::<Request>(&(root.clone(), domain)).await?;
         cx.lent::<Origins>()
-            .and_then(|origins| Completion::of((seen, problem), (&inputs, &default), origins, now))
+            .and_then(|origins| Completion::of((seen, problem), (&inputs, &default), origins, now, selected))
     } else {
         None
     };
     let mut solving = None;
+    let mut reuse = None;
     if let Some(completion) = &completion {
         metadata.indexes_read = Some(Default::default());
-        if matches!(how, Settle::Plan | Settle::Audit)
+        if let (Some(seen), Some(store), Some(Read::One(lock))) = (completion.application, &store, &read) {
+            let (store, completion) = (store.clone(), *completion);
+            let proof = proof_key(seen, (None, bound_by.as_ref()));
+            if runtime
+                .blocking(0, move || store.checked(&proof) && completion.verified(&store))
+                .await
+            {
+                metadata.indexes_read = None;
+                reuse = Some(lock.clone());
+            }
+        } else if matches!(how, Settle::Plan | Settle::Audit)
             && locked.is_some()
             && root.trial.is_some()
-            && cx.lent::<Origins>().is_some_and(|origins| origins.net.offline())
+            && offline
             && let Some(store) = &store
         {
             let saved = || {
@@ -740,20 +767,28 @@ async fn settled(
             }
         }
     }
-    let (solution, mut warnings, mut stats) =
-        solve_default(cx, &mut metadata, (root, &file), &default, &mut prefer, how, now).await?;
-    let mut new = solved(inputs, &default, &solution, &cx.names().read(), &prefer);
-    checksums(cx, read.as_ref(), &file, &new.packages)?;
-    let moving = cx.lent::<Report>().and_then(|report| report.update.clone());
-    let offline = cx.lent::<Origins>().is_some_and(|origins| origins.net.offline());
-    delisted(
-        (&prefer, moving.as_deref()),
-        (&file, offline),
-        &solution,
-        &cx.names().read(),
-    )?;
-    let mut entering = self::entering(&solution);
-    for declaration in tools {
+    let (mut new, solution, mut warnings, mut stats, mut entering) = if let Some(lock) = reuse {
+        (lock, None, Vec::new(), Stats::default(), Vec::new())
+    } else {
+        let (solution, warnings, stats) =
+            solve_default(cx, &mut metadata, (root, &file), &default, &mut prefer, how, now).await?;
+        let new = solved(inputs, &default, &solution, &cx.names().read(), &prefer);
+        checksums(cx, read.as_ref(), &file, &new.packages)?;
+        let moving = cx.lent::<Report>().and_then(|report| report.update.clone());
+        delisted(
+            (&prefer, moving.as_deref()),
+            (&file, offline),
+            &solution,
+            &cx.names().read(),
+        )?;
+        let entering = self::entering(&solution);
+        (new, Some(solution), warnings, stats, entering)
+    };
+    for (at, declaration) in tools.into_iter().enumerate() {
+        let change = update.filter(|change| !change.tool || change.names.contains(&declaration.name));
+        if solution.is_none() && change.is_none() {
+            continue;
+        }
         let tool_request = declaration.request(cx.intern("<tool>")?, &default, &new.packages)?;
         let (tool, more, said, entries) = tools::solve_tool(
             cx,
@@ -762,42 +797,49 @@ async fn settled(
             &tool_request,
             &declaration,
             previous,
-            (
-                update.filter(|change| !change.tool || change.names.contains(&declaration.name)),
-                now,
-            ),
+            (change, now),
         )
         .await?;
-        new.tools.push(tool);
+        if let Some(previous) = new.tools.get_mut(at) {
+            *previous = tool;
+        } else {
+            new.tools.push(tool);
+        }
         stats += more;
         warnings.extend(said);
         entering.extend(entries);
     }
-    new.bindings.clear();
-    new.binds.clear();
-    let (more, said) = proofs(
-        cx,
-        &mut metadata,
-        (root, &outline, domain),
-        (&request, &file),
-        (&reached, previous),
-        (application, now),
-        (&mut new, &mut entering),
-    )
-    .await?;
+    let (more, said) = if solution.is_some() {
+        new.bindings.clear();
+        new.binds.clear();
+        proofs(
+            cx,
+            &mut metadata,
+            (root, &outline, domain),
+            (&request, &file),
+            (&reached, previous),
+            (application, now),
+            (&mut new, &mut entering),
+        )
+        .await?
+    } else {
+        (Stats::default(), Vec::new())
+    };
     if metadata.trusts.as_ref().is_some_and(|answered| answered.load(Relaxed))
         && moves_of(read.as_ref(), &new).0.iter().any(|moved| moved.to.is_some())
     {
         return Err(Vec::new());
     }
-    new.patch_use.sort_by(|a, b| a.0.cmp(&b.0));
-    new.patch_use.dedup_by(|a, b| a.0 == b.0);
-    check_patches(
-        (&outline, domain, &reached),
-        (&default, &solution),
-        &mut new,
-        &cx.names().read(),
-    )?;
+    if let Some(solution) = &solution {
+        new.patch_use.sort_by(|a, b| a.0.cmp(&b.0));
+        new.patch_use.dedup_by(|a, b| a.0 == b.0);
+        check_patches(
+            (&outline, domain, &reached),
+            (&default, solution),
+            &mut new,
+            &cx.names().read(),
+        )?;
+    }
     // The lock of another domain can hold the buckets of an entry, so `unmatched` then reads all of them.
     if outline.domains.len() == 1 {
         let gone = gone(&outline.settings, std::iter::once(&new));
@@ -825,8 +867,10 @@ async fn settled(
             replays(cx, draft, &file, lock);
             return Ok(std::mem::take(lock));
         }
-        if locked.is_some() {
-            let error = broken(&file, lock, (&new, &solution), &cx.names().read());
+        if locked.is_some()
+            && let Some(answer) = &solution
+        {
+            let error = broken(&file, lock, (&new, answer), &cx.names().read());
             metadata.end(runtime, solution).await;
             return Err(vec![error]);
         }
@@ -850,8 +894,8 @@ async fn settled(
             .filter(|_| {
                 warnings
                     .iter()
-                    .all(|warning| warning.code == "SR6004" && warning.source.is_none())
-                    && moves_of(read.as_ref(), &new).0.iter().all(|moved| moved.to.is_none())
+                    .all(|warning| cargo && warning.code == "SR6004" && warning.source.is_none())
+                    && (!cargo || moves_of(read.as_ref(), &new).0.iter().all(|moved| moved.to.is_none()))
                     && metadata.stable_age(request.policy.min_publish_age, now.div_euclid(3600))
             })
             .zip(metadata.indexes_read.take())
@@ -870,7 +914,7 @@ async fn settled(
     report(
         cx,
         &mut metadata,
-        (read.as_ref(), &new, &solution),
+        (read.as_ref(), &new, solution.as_ref()),
         moved,
         (file, warnings, stats, changed),
     )
@@ -1047,10 +1091,13 @@ fn precise_update(update: Option<&Update>, file: &str, lock: &Lock) -> Result<()
     Ok(())
 }
 
-/// The inputs of a Cargo translation that a fresh worktree can complete from the shared store.
-/// Each URL must have supplied the same index bytes to the original solve and the offline trial.
+/// A Cargo translation or a verified application for an offline tool update.
+/// The latter reuses the input lock itself, so only the index evidence needs storage.
 #[derive(Clone, Copy)]
-struct Completion(B3);
+struct Completion {
+    key: B3,
+    application: Option<B3>,
+}
 
 type Completed = (Completion, BTreeMap<String, B3>, Vec<Diagnostic>);
 
@@ -1060,12 +1107,18 @@ impl Completion {
         (inputs, request): (&Lock, &ResolveRequest),
         origins: &Origins,
         now: i64,
+        selected: Option<&[String]>,
     ) -> Option<Self> {
-        if !origins.staged.is_empty() {
+        if !origins.staged.is_empty() || selected.is_some() && !origins.lowest.is_empty() {
             return None;
         }
         let mut key = Encoder::new(Domain::Fingerprint);
-        key.str("Cargo lock completion v2");
+        if let Some(names) = selected {
+            key.str("Verified tool update");
+            key.seq(names, |key, name| key.str(name));
+        } else {
+            key.str("Cargo lock completion v2");
+        }
         for (name, index, _) in indexed(origins, &request.registries) {
             let Location::Url(url) = index else { return None };
             key.str(&name);
@@ -1079,17 +1132,20 @@ impl Completion {
         key.option(request.policy.toolchain.as_ref(), |key, release| {
             key.str(&release.to_string())
         });
-        if !request.requirements.is_empty() && request.policy.min_publish_age != 0 {
+        if (selected.is_some() || !request.requirements.is_empty()) && request.policy.min_publish_age != 0 {
             key.i64(now.div_euclid(3600));
         }
-        Some(Self(key.finish()))
+        Some(Self {
+            key: key.finish(),
+            application: selected.map(|_| seen),
+        })
     }
 
     /// One offline checkout solves. Other checkouts wait once for its result. An absent result permits independent solves.
     async fn claim(self, runtime: &crate::sys::rt::Context, store: &Store) -> Option<crate::sys::fs::Lock> {
         let held = store.clone();
         let take = move || -> io::Result<_> {
-            let mut file = held.open_claim(&self.0)?;
+            let mut file = held.open_claim(&self.key)?;
             file.take(crate::sys::fs::try_lock)?;
             Ok(file.into_lock())
         };
@@ -1103,33 +1159,60 @@ impl Completion {
         let claims = crate::sys::rt::Claims::new(1);
         let deadline = crate::sys::rt::sleep(std::time::Duration::from_secs(30));
         // On timeout the checkout uses its own solver. The waiter never holds the lock during that solve.
-        drop(claims.take(runtime, move || store.open_claim(&self.0), deadline)?.await);
+        drop(
+            claims
+                .take(runtime, move || store.open_claim(&self.key), deadline)?
+                .await,
+        );
         None
     }
 
     fn key(self, indexes: &[u8]) -> String {
-        format!("Cargo lock {} {}", self.0, B3::of(indexes))
+        format!("Cargo lock {} {}", self.key, B3::of(indexes))
     }
 
-    fn save(self, store: &Store, indexes: BTreeMap<String, B3>, lock: &[u8], warnings: Vec<Diagnostic>) {
+    fn save(
+        self,
+        store: &Store,
+        indexes: BTreeMap<String, B3>,
+        (lock, digest): (&[u8], B3),
+        warnings: Vec<Diagnostic>,
+    ) {
         let mut writer = Writer::into(Vec::new());
         indexes.into_iter().collect::<Vec<_>>().encode(&mut writer);
         let indexes = writer.finish();
+        if let Some(seen) = self.application {
+            // A changed lock can give different preferences. Its first update must prove them.
+            if digest == seen {
+                store.check(&self.proof(&indexes));
+                store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.key), &indexes);
+            }
+            return;
+        }
         let key = self.key(&indexes);
         let mut diagnostics = Writer::into(Vec::new());
         warnings.encode(&mut diagnostics);
         store.write_note(
             Notes::CargoLock,
-            &format!("{key} diagnostics {}", B3::of(lock)),
+            &format!("{key} diagnostics {digest}"),
             &diagnostics.finish(),
         );
         store.write_note(Notes::CargoLock, &key, lock);
-        store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.0), &indexes);
+        store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.key), &indexes);
+    }
+
+    fn proof(self, indexes: &[u8]) -> B3 {
+        proof_key(self.key, (Some(B3::of(indexes)), None))
+    }
+
+    fn verified(self, store: &Store) -> bool {
+        self.indexes(store)
+            .is_some_and(|indexes| store.checked(&self.proof(&indexes)))
     }
 
     /// Each registry file must still have the bytes that supplied the solve.
     fn indexes(self, store: &Store) -> Option<Vec<u8>> {
-        let indexes = store.note(Notes::CargoLock, &format!("Cargo indexes {}", self.0))?;
+        let indexes = store.note(Notes::CargoLock, &format!("Cargo indexes {}", self.key))?;
         let mut reader = Decoder::new(&indexes);
         for (url, expected) in Vec::<(String, B3)>::decode(&mut reader)? {
             let note = store.note(Notes::Fetch, &url)?;
@@ -1205,7 +1288,7 @@ async fn write<'e>(
             store.check(&proof_key(digest, (proof, release)));
         }
         if let Some((store, (completion, indexes, warnings))) = note {
-            completion.save(&store, indexes, text.as_bytes(), warnings);
+            completion.save(&store, indexes, (text.as_bytes(), digest), warnings);
         }
         edits.0.push(Edit {
             path,
@@ -1226,7 +1309,7 @@ async fn write<'e>(
         .flatten();
     let written = runtime.blocking(usize::MAX, move || {
         if let Some((store, (completion, indexes, warnings))) = note {
-            completion.save(&store, indexes, text.as_bytes(), warnings);
+            completion.save(&store, indexes, (text.as_bytes(), digest), warnings);
         }
         commit(path, seen, text, state.as_deref(), intent)
     });
@@ -1247,12 +1330,14 @@ async fn write<'e>(
 async fn report<'e>(
     cx: &mut Cx<'e>,
     metadata: &mut Metadata<'e>,
-    (read, new, solution): (Option<&Read>, &Lock, &Solution),
+    (read, new, solution): (Option<&Read>, &Lock, Option<&Solution>),
     (default, prefer, now): (&ResolveRequest, &Arc<Prefer>, i64),
     (file, warnings, stats, changed): (String, Vec<Diagnostic>, Stats, Vec<String>),
 ) -> Result<(), Failure> {
     let (mut moves, translated) = moves_of(read, new);
-    held_back(default, (&cx.names().read(), now, prefer), solution, &mut moves);
+    if let Some(solution) = solution {
+        held_back(default, (&cx.names().read(), now, prefer), solution, &mut moves);
+    }
     if translated {
         causes(cx, metadata, (default, prefer, now), &mut moves).await?;
     }

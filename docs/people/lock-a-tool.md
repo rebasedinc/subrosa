@@ -15,6 +15,8 @@ A Cargo-only checkout returns `SR1010`. You can [try the project](try-cargo.md) 
 
 If the package needs an explicit binary, use `sr add --tool NAME --bin BINARY` to save the choice.
 Use `sr update --tool ripgrep` or `sr remove --tool ripgrep` to change only that tool.
+For an offline update, run `sr update --tool ripgrep --offline`. Subrosa checks the tool against the local index.
+It can reuse a verified application solution when the lock, project inputs and registry records still match.
 
 ## Link a tool version to a library
 

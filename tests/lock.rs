@@ -156,6 +156,63 @@ fn locked_tools_use_independent_solutions() {
     assert_eq!(scratch.read("project/subrosa.lock"), kept);
 }
 
+/// An offline tool update solves the selected tool again. A changed index invalidates the application proof
+/// even when the manifest and the lock still have the same bytes.
+#[test]
+fn an_offline_tool_update_checks_the_application_indexes() {
+    let scratch = Scratch::new("offline-tool", "beta = '0.3'\n\n[tools]\nalpha = '2'\ngamma = '1'\n");
+    let alpha = scratch.read("registry/al/ph/alpha");
+    scratch.write("registry/ga/mm/gamma", &alpha.replace("alpha", "gamma"));
+    let (url, _) = sparse(scratch.0.join("registry"));
+    let run = |args: &[&str]| {
+        let output = scratch.sr(&url, args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}{}",
+            text(&output.stderr),
+            text(&output.stdout)
+        );
+        text(&output.stdout)
+    };
+    run(&["lock"]);
+    let original = scratch.read("project/subrosa.lock");
+    let update = ["update", "--tool", "gamma", "--offline"];
+    run(&update);
+    assert_eq!(scratch.read("project/subrosa.lock"), original);
+    let result = run(&[
+        "update",
+        "--tool",
+        "gamma",
+        "--offline",
+        "--precise",
+        "1.0.0",
+        "--format",
+        "json",
+    ]);
+    let changed = scratch.read("project/subrosa.lock");
+    let split = "\n[tool.gamma]";
+    assert_eq!(
+        changed.split_once(split).unwrap().0,
+        original.split_once(split).unwrap().0
+    );
+    assert!(
+        changed.contains("[tool.gamma.package.\"gamma 1\"]\nversion = \"1.0.0\""),
+        "{changed}"
+    );
+    assert!(result.contains(r#""requests":1,"#), "{result}");
+
+    // Refresh the store without the old lock. Restore the exact input of the earlier update.
+    scratch.write("registry/al/ph/alpha", &alpha.replace(&checksum('2'), &checksum('9')));
+    fs::remove_file(scratch.0.join("project/subrosa.lock")).unwrap();
+    run(&["lock"]);
+    scratch.write("project/subrosa.lock", &original);
+    let refused = scratch.sr(&url, &update);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("error[SR6011]: the checksum of `alpha 1.1.0`"));
+    assert_eq!(scratch.read("project/subrosa.lock"), original);
+}
+
 /// A clean merge can leave a tool declaration beside another solution. A locked preview, run or fetch
 /// must reject the wrong version or source before requesting a package from either registry.
 #[test]

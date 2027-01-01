@@ -788,9 +788,25 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
         hit.contains(&format!("\"compiled\":{},\"reused\":{records}", 5 - records)),
         "{hit}"
     );
-    let run = std::fs::read_dir(fresh.0.join("store/out"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path().join("release/build"))
+    // The path of a generated file contributes to the crate hash and each dependent library.
+    let control = checkout("team-registry-local");
+    output(build(&control).env_remove("SUBROSA_REMOTE"), 0);
+    let archives = |s: &Scratch| {
+        s.outputs()
+            .into_iter()
+            .flat_map(|dir| std::fs::read_dir(dir).unwrap())
+            .map(Result::unwrap)
+            .filter(|file| file.path().extension().is_some_and(|ext| ext == "rlib"))
+            .map(|file| (file.file_name(), std::fs::read(file.path()).unwrap()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let expected = archives(&control);
+    assert_eq!(expected.len(), 3);
+    assert_eq!(archives(&fresh), expected);
+    let run = fresh
+        .outputs()
+        .into_iter()
+        .map(|dir| dir.join("release/build"))
         .find(|dir| dir.is_dir())
         .unwrap();
     let nested = std::fs::read_dir(run)

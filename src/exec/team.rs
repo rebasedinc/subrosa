@@ -1126,8 +1126,12 @@ impl Build {
             spec.program = self.image.join("bin/rustc.exe");
             spec.terminal = false;
         }
+        // rustc uses the last matching prefix. Keep the normal mapping of generated files to target.
+        let mut fallback = std::ffi::OsString::from("--remap-path-prefix=");
+        fallback.push(&physical_store);
+        fallback.push("=/subrosa/store");
+        spec.args.insert(0, fallback);
         for (from, to) in [
-            (physical_store.as_path(), "/subrosa/store"),
             (sysroot, "/subrosa/toolchain"),
             #[cfg(windows)]
             (self.image.as_path(), "/subrosa/toolchain"),

@@ -1,14 +1,8 @@
-version = "1.3"
+version = "1.0"
 
 [options]
 duplicates = "deny-public"
 min-publish-age = "1 week"
-
-[patch]
-rscrypto = { from = "crates-io", git = "https://github.com/loadingalias/rscrypto", branch = "main" }
-
-[patch-use]
-rscrypto = "`rsnetwork` requires `rscrypto ^0.16.1` from `crates-io` and selects `rscrypto 0.16.1 (git https://github.com/loadingalias/rscrypto branch main)`"
 
 [toolchain.build]
 channel = "nightly-2026-12-19"
@@ -23,7 +17,7 @@ dir = "observation"
 [member.registry]
 dir = "registry"
 requires.deps = [
- { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["ed25519", "sha2", "std"], default-features = false },
+ { key = "deps.rscrypto", version = "=0.16.2", features = ["ed25519", "sha2", "std"], default-features = false },
 ]
 
 [member.subrosa]
@@ -36,8 +30,8 @@ requires.deps = [
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["driver"], default-features = false },
  { key = "deps.rscodec", version = "=0.4.1", features = ["base64", "bzip2", "gzip", "hex", "json", "std", "xz", "zlib"], default-features = false },
  { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
- { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std", "xxh32"], default-features = false },
- { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
+ { key = "deps.rscrypto", version = "=0.16.2", features = ["blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std", "xxh32"], default-features = false },
+ { key = "deps.rscrypto-rustls", version = "=0.5.0", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.4", features = ["std", "webpki"], default-features = false },
  { key = "deps.tokio", version = "=1.55.0", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
  { key = "deps.libc", version = "=0.2.192", when = "cfg(unix)" },
@@ -135,14 +129,13 @@ deps = [
  "rscrypto",
 ]
 
-[package."rscrypto 0.16 (git https://github.com/loadingalias/rscrypto branch main)"]
-version = "0.16.1"
-revision = "sha1:c50f136b3ce588f031a5fd2ed0b021f690e1b803"
+[package."rscrypto 0.16"]
+version = "0.16.2"
+sha256 = "dd351814d92864f6a33faf5ae09d70d87508599d67f785bfbc3ac70c01e3b212"
 
-[package."rscrypto-rustls 0.4 (git https://github.com/loadingalias/rscrypto branch main)"]
-version = "0.4.1"
-revision = "sha1:c50f136b3ce588f031a5fd2ed0b021f690e1b803"
-dir = "rscrypto-rustls"
+[package."rscrypto-rustls 0.5"]
+version = "0.5.0"
+sha256 = "8e6a52897d047df34979eeac2e7ed53c5e6b129c1250af97921200311dfb12b7"
 deps = [
  "rscrypto",
  "rustls",

@@ -24,7 +24,7 @@ name = "registry"
 path = "tests/main.rs"
 
 [dependencies]
-rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "sha2", "ed25519"], default-features = false }
+rscrypto = { version = "=0.16.2", features = ["std", "sha2", "ed25519"], default-features = false }
 subrosa = { version = "0.4.0", path = ".." }
 
 [lints]

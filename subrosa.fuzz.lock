@@ -1,14 +1,8 @@
-version = "1.3"
+version = "1.0"
 
 [options]
 duplicates = "deny-public"
 min-publish-age = "1 week"
-
-[patch]
-rscrypto = { from = "crates-io", git = "https://github.com/loadingalias/rscrypto", branch = "main" }
-
-[patch-use]
-rscrypto = "`rsnetwork` requires `rscrypto ^0.16.1` from `crates-io` and selects `rscrypto 0.16.1 (git https://github.com/loadingalias/rscrypto branch main)`"
 
 [member.subrosa-fuzz]
 dir = "fuzz"
@@ -179,14 +173,13 @@ deps = [
  "rscrypto",
 ]
 
-[package."rscrypto 0.16 (git https://github.com/loadingalias/rscrypto branch main)"]
-version = "0.16.1"
-revision = "sha1:c50f136b3ce588f031a5fd2ed0b021f690e1b803"
+[package."rscrypto 0.16"]
+version = "0.16.2"
+sha256 = "dd351814d92864f6a33faf5ae09d70d87508599d67f785bfbc3ac70c01e3b212"
 
-[package."rscrypto-rustls 0.4 (git https://github.com/loadingalias/rscrypto branch main)"]
-version = "0.4.1"
-revision = "sha1:c50f136b3ce588f031a5fd2ed0b021f690e1b803"
-dir = "rscrypto-rustls"
+[package."rscrypto-rustls 0.5"]
+version = "0.5.0"
+sha256 = "8e6a52897d047df34979eeac2e7ed53c5e6b129c1250af97921200311dfb12b7"
 deps = [
  "rscrypto",
  "rustls",
@@ -289,8 +282,8 @@ requires = [
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main" },
  { key = "deps.rscodec", version = "=0.4.1", features = ["std", "base64", "bzip2", "gzip", "hex", "json", "xz", "zlib"], default-features = false },
- { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "ed25519", "hmac", "siphash"], default-features = false },
- { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
+ { key = "deps.rscrypto", version = "=0.16.2", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "ed25519", "hmac", "siphash"], default-features = false },
+ { key = "deps.rscrypto-rustls", version = "=0.5.0", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
  { key = "deps.rsnetwork", git = "https://github.com/loadingalias/rsnetwork", branch = "main", default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.4", features = ["std", "webpki"], default-features = false },
  { key = "deps.signal-hook-registry", version = "=1.4.9", when = "cfg(unix)" },

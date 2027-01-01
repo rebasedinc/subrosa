@@ -39,7 +39,7 @@ allow = ["NCSA"]
 
 # The release LICENSE includes the ISC notice for the ChaCha20-Poly1305 assembly in rscrypto.
 [[licenses.exceptions]]
-crate = "rscrypto@0.16.1"
+crate = "rscrypto@0.16.2"
 allow = ["ISC"]
 
 # The certificate checks of rustls (overview §13.5, owner approval 2026-10-22).
@@ -124,5 +124,5 @@ level = "warn"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# Owned libraries come from their Git main branch.
-allow-git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rsnetwork", "https://github.com/rebasedinc/rsc"]
+# Only these repositories supply Git dependencies.
+allow-git = ["https://github.com/loadingalias/rsasync", "https://github.com/loadingalias/rsnetwork", "https://github.com/rebasedinc/rsc"]

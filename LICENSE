@@ -201,7 +201,7 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
-Third-party notice for rscrypto 0.15.0
+Third-party notice for rscrypto 0.16.2
 
 The following files are adapted from the AWS-LC and BoringSSL ChaCha20-Poly1305
 assembly and are licensed under the ISC license below:

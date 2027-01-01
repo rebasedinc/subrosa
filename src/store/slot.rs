@@ -32,6 +32,8 @@ pub(super) const AREA: &str = "incr-v1";
 pub(crate) enum SlotStart {
     Local,
     Seed,
+    /// The child cannot write the source. Only its disposable compiler inputs may refer to that source.
+    Borrow,
     Fresh,
 }
 
@@ -80,6 +82,11 @@ pub(crate) struct Slot {
     /// The slot that supplied the session can also supply unchanged output blocks on APFS.
     #[cfg(target_os = "macos")]
     pub(super) previous: Option<PathBuf>,
+    /// The seal can reuse the digest of the final archive while its file stamp still matches.
+    #[cfg(target_os = "macos")]
+    pub(super) archive: std::sync::OnceLock<Settled>,
+    /// The child can remove a private link. Its target stays under the shared slot lock and the kernel write rule.
+    pub(crate) inputs: Option<(PathBuf, crate::sys::fs::Lock)>,
     /// The directory beside the slot with a hard link of each library that the compile links, when it reads them there.
     pub(crate) libraries: Option<PathBuf>,
     /// The directory of the store that keeps each split debug file of the compiles of its unit ([`SPLITS`]), when the
@@ -115,7 +122,7 @@ enum WalkKind<'a> {
     #[default]
     Read,
     Take(&'a mut Branches, &'a mut bool, &'a mut Vec<B3>),
-    Seed(&'a mut Vec<B3>),
+    Seed(&'a mut Vec<B3>, SlotStart),
     /// The sorted walk visits the verified debug names before the compiler sessions.
     Seal(FastMap<(B3, bool), PathBuf>),
     Recover(&'a Branches),
@@ -313,9 +320,9 @@ impl Operation {
                     }
                     false
                 };
-                if start == SlotStart::Seed && !restored && (!splits || split.is_some()) {
+                if matches!(start, SlotStart::Seed | SlotStart::Borrow) && !restored && (!splits || split.is_some()) {
                     let known = Known {
-                        kind: WalkKind::Seed(&mut metadata),
+                        kind: WalkKind::Seed(&mut metadata, start),
                         pins: splits.then_some(&mut pins),
                         tokens,
                         ..Known::default()
@@ -354,6 +361,9 @@ impl Operation {
                 temporary_link: None,
                 #[cfg(target_os = "macos")]
                 previous: None,
+                #[cfg(target_os = "macos")]
+                archive: std::sync::OnceLock::new(),
+                inputs: None,
                 libraries: None,
                 split,
                 settled,
@@ -387,13 +397,16 @@ impl Operation {
                 #[cfg(target_os = "macos")]
                 {
                     // The output is a hint. The seal verifies its bytes against the new compiler file.
-                    let prior = donor.as_ref().map(|source| source.with_extension("out"));
+                    let prior = donor.as_ref().map(|(source, _)| source.with_extension("out"));
                     slot.previous = fs::read_link(prior.as_ref().unwrap_or(&link))
                         .ok()
                         .filter(|path| path.parent() == Some(slot.store.root().join("out").as_path()));
                 }
                 relink(&slot.store.path(out), &link, false).ok().map(|()| link)
             });
+            if start == SlotStart::Borrow {
+                slot.inputs = donor;
+            }
             slot.libraries = match libraries {
                 [] => None,
                 files => link_libraries(&slot.dir, files).ok(),
@@ -505,8 +518,14 @@ impl Slot {
             .map(|_| ())
     }
 
-    /// The digest of an output that is the file of a pin: rustc links the debug file of an unchanged unit.
+    /// The digest of a verified archive or a pinned debug file of an unchanged unit.
     pub(super) fn known(&self, output: &fs::Metadata) -> Option<B3> {
+        #[cfg(target_os = "macos")]
+        if let Some((stamp, digest)) = self.archive.get()
+            && *stamp == Metadata::of(output).tuple
+        {
+            return Some(*digest);
+        }
         let (file, (pin, digest)) = self.pins.find(output)?;
         // A new hard link changes the inode time. Length and modification time must still match.
         ((pin.2, pin.3) == (file.2, file.3)).then_some(digest)
@@ -623,7 +642,7 @@ fn discard(path: &Path) -> io::Result<bool> {
 struct Seed {
     charge: Charge,
     files: Vec<Settled>,
-    source: PathBuf,
+    source: (PathBuf, crate::sys::fs::Lock),
 }
 
 /// Fills the new slot `dir` with a copy of the newest slot of its unit and mode in another workspace, by the time of
@@ -671,7 +690,7 @@ fn seed(
             best = Some((taken, path, held, saved.digest, saved.bytes));
         }
     }
-    let Some((_, source, _held, digest, bytes)) = best else {
+    let Some((_, source, held, digest, bytes)) = best else {
         return Ok(None);
     };
     let mut files = Vec::new();
@@ -683,7 +702,11 @@ fn seed(
         files = copied;
         Ok(())
     })?;
-    Ok(Some(Seed { charge, files, source }))
+    Ok(Some(Seed {
+        charge,
+        files,
+        source: (source, held),
+    }))
 }
 
 /// Repair the library directory under the slot lock. Relinking an unchanged library invalidates its file stamp.
@@ -848,6 +871,7 @@ impl Walk<'_> {
             // A volume without directory clones still supports the file copy below.
             #[cfg(target_os = "macos")]
             if self.pins.is_none()
+                && !matches!(self.kind, WalkKind::Seed(_, SlotStart::Borrow))
                 && entries.len() > 1
                 && entries.iter().all(|(file, _)| file.is_file())
                 && entries
@@ -892,7 +916,7 @@ impl Walk<'_> {
                 self.hash.u64(size);
                 let digest = self.file(&source, target.as_deref(), metadata, read)?;
                 if name == "metadata.rmeta"
-                    && let WalkKind::Take(_, _, prior) | WalkKind::Seed(prior) = &mut self.kind
+                    && let WalkKind::Take(_, _, prior) | WalkKind::Seed(prior, _) = &mut self.kind
                 {
                     prior.push(digest);
                 }
@@ -927,7 +951,13 @@ impl Walk<'_> {
                         fs::hard_link(source, target)?;
                         (Metadata::of(&fs::symlink_metadata(target)?).tuple, digest)
                     }
-                    None => copied(source, target, metadata, pinned)?,
+                    None => copied(
+                        source,
+                        target,
+                        metadata,
+                        pinned,
+                        matches!(self.kind, WalkKind::Seed(_, SlotStart::Borrow)),
+                    )?,
                 },
             };
             if pinned {
@@ -1085,6 +1115,7 @@ impl Walk<'_> {
         }
         let files = Arc::clone(entries);
         let pinned = self.pinned(dir);
+        let borrow = matches!(self.kind, WalkKind::Seed(_, SlotStart::Borrow));
         let (dir, to) = (dir.to_owned(), to.map(Path::to_owned));
         let next = AtomicUsize::new(0);
         let runs = tokens.spread(parts, move || {
@@ -1093,7 +1124,7 @@ impl Walk<'_> {
                 let (file, name) = &files[at];
                 let source = dir.join(name);
                 let read = match &to {
-                    Some(target) => copied(&source, &target.join(name), file, pinned),
+                    Some(target) => copied(&source, &target.join(name), file, pinned, borrow),
                     None => fs::File::open(source).and_then(|input| hash_file(input, file.len(), None)),
                 };
                 done.push((at, read));
@@ -1117,7 +1148,20 @@ impl Walk<'_> {
 
 /// Returns the destination stamp and the digest. Read a pinned debug link or a clone directly.
 /// Otherwise fill the private file and hash its bytes in one pass.
-fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -> io::Result<Settled> {
+fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool, borrow: bool) -> io::Result<Settled> {
+    // rustc reads these inputs from its old session and writes new files in the next one.
+    // It can invalidate each old name. Objects and metadata can reach the next session by hard link.
+    if borrow
+        && cfg!(target_os = "macos")
+        && crate::sys::fs::links(source, metadata)? == 1
+        && matches!(
+            source.file_name().and_then(OsStr::to_str),
+            Some("dep-graph.bin" | "query-cache.bin" | "work-products.bin")
+        )
+    {
+        relink(source, target, true)?;
+        return hash_file(fs::File::open(target)?, metadata.len(), None);
+    }
     if pinned {
         fs::hard_link(source, target)?;
         return hash_file(fs::File::open(target)?, metadata.len(), None);

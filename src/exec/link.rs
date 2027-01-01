@@ -355,16 +355,23 @@ fn output_path(argument: &OsStr, from: &[u8], to: &[u8]) -> OsString {
 
 impl Exec<'_> {
     /// The job that gives the objects of the incremental Rust archive of action `index` in `out` stable names. The
-    /// caller runs it after a confirmed compiler cleanup, before the seal. It writes in place, because rustc writes
-    /// each archive as a new file that no other file of the slot shares. A failure is SR5016, which names the package
-    /// of the library.
+    /// caller runs it after compiler cleanup and before the seal. A failure is SR5016 and names the package.
     pub(in crate::exec) fn rust_archive(
         &self,
         index: usize,
         names: &Interner,
         out: &Path,
+        #[cfg(target_os = "macos")] (miss, budget): (&Miss, &crate::sys::rt::Budget),
     ) -> Option<impl FnOnce() -> Result<(), Diagnostic> + Send + use<>> {
         let path = out.join(self.lowering.rust_archive(self.units, names, index)?);
+        #[cfg(target_os = "macos")]
+        let compact = miss.slot.as_ref().map(|slot| {
+            (
+                std::sync::Arc::clone(slot),
+                std::sync::Arc::clone(&miss.operation),
+                budget.clone(),
+            )
+        });
         let package = names
             .text(self.units.units[self.lowering.unit(index).0].package)
             .to_owned();
@@ -373,7 +380,12 @@ impl Exec<'_> {
                 if crate::sys::fs::links(&path, &metadata)? != 1 {
                     return Err(io::Error::other("another name shares the file of the archive"));
                 }
-                archive::stabilize(&mut fs::File::options().read(true).write(true).open(&path)?)
+                let mut file = fs::File::options().read(true).write(true).open(&path)?;
+                #[cfg(target_os = "macos")]
+                if let Some((slot, operation, budget)) = compact {
+                    return slot.stabilize(&operation, &path, &mut file, &budget);
+                }
+                archive::stabilize(&mut file)
             });
             stable.map_err(|error| {
                 let message = format!("cannot give stable object names to the library archive of `{package}`");

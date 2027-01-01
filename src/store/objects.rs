@@ -13,7 +13,11 @@ use std::{
 };
 
 use super::{Operation, Slot, Store};
-use crate::sys::{fs::object, rt::Budget};
+use crate::format::archive;
+use crate::sys::{
+    fs::{Metadata, object},
+    rt::Budget,
+};
 
 /// Examine one sealed predecessor. Cap its directory entries and the bytes read from both sides.
 const ENTRIES: usize = 1024;
@@ -360,6 +364,43 @@ pub(crate) fn compact(
     budget: &Budget,
     slot: Option<&Slot>,
 ) -> Option<(fs::Metadata, crate::digest::B3)> {
+    compress(operation, path, metadata, budget, slot, &[])
+}
+
+impl Slot {
+    /// Apply stable names to the encoded bytes. An unavailable encoding leaves the original file for in-place edits.
+    pub(crate) fn stabilize(
+        &self,
+        operation: &Operation,
+        path: &Path,
+        file: &mut File,
+        budget: &Budget,
+    ) -> std::io::Result<()> {
+        let mut changes = archive::patches(file)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        changes.sort_unstable_by_key(|change| change.0);
+        if changes.windows(2).all(|pair| pair[0].0 + pair[0].1.len() <= pair[1].0)
+            && let Some((installed, digest)) =
+                compress(operation, path, &file.metadata()?, budget, Some(self), &changes)
+        {
+            // Only one completed compile can supply the digest. Another stamp forces a full read by the seal.
+            self.archive.get_or_init(|| (Metadata::of(&installed).tuple, digest));
+            return Ok(());
+        }
+        archive::apply(file, &changes)
+    }
+}
+
+fn compress(
+    operation: &Operation,
+    path: &Path,
+    metadata: &fs::Metadata,
+    budget: &Budget,
+    slot: Option<&Slot>,
+    changes: &[(usize, Vec<u8>)],
+) -> Option<(fs::Metadata, crate::digest::B3)> {
     let selected = matches!(path.extension().and_then(|name| name.to_str()), Some("rlib" | "rmeta"))
         || path.file_name().is_some_and(|name| name == "build_script_build");
     if !selected
@@ -390,7 +431,7 @@ pub(crate) fn compact(
                 && attributes(&file)?.1 == extra)
                 .then_some(file)
         });
-        let mut buffer = compression::write(&mut source, &temporary, original.len(), budget, previous)?;
+        let mut buffer = compression::write(&mut source, &temporary, original.len(), budget, previous, changes)?;
         let (copy, stat) = plain(&temporary)?;
         if stat.st_flags() != libc::UF_COMPRESSED
             || stat.blocks() >= original.blocks()
@@ -400,12 +441,14 @@ pub(crate) fn compact(
         {
             return None;
         }
-        let digest = compression::verify(&source, &copy, original.len(), &mut buffer)?;
+        let digest = compression::verify(&source, &copy, original.len(), &mut buffer, changes)?;
         let mut permissions = original.permissions();
         permissions.set_readonly(true);
         copy.set_permissions(permissions).ok()?;
         let installed = copy.metadata().ok()?;
         install(path, &original, &temporary, &copy)?;
+        // Rename can change the inode time. A stale stamp only causes another digest read.
+        let installed = copy.metadata().unwrap_or(installed);
         Some((installed, digest))
     })();
     if installed.is_none() {

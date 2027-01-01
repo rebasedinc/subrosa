@@ -53,27 +53,52 @@ fn get(file: &File, name: &CStr, bytes: &mut [u8], at: u32) -> bool {
     usize::try_from(n) == Ok(bytes.len())
 }
 
+/// Apply the part of each sorted archive change that falls in this block. A link record can span blocks.
+fn overlay(changes: &[(usize, Vec<u8>)], at: usize, block: &mut [u8]) {
+    let end = at + block.len();
+    let first = changes.partition_point(|(start, bytes)| *start + bytes.len() <= at);
+    for (start, bytes) in &changes[first..] {
+        if *start >= end {
+            break;
+        }
+        let from = at.max(*start);
+        let to = end.min(*start + bytes.len());
+        block[from - at..to - at].copy_from_slice(&bytes[from - start..to - start]);
+    }
+}
+
 /// Compare the logical bytes through Darwin's ordinary file descriptor.
-fn matches(file: &File, at: u64, bytes: &[u8], buffer: &mut [u8]) -> bool {
-    buffer
-        .get_mut(..bytes.len())
-        .is_some_and(|part| file.read_exact_at(part, at).is_ok() && part == bytes)
+fn matches(file: &File, at: usize, bytes: &[u8], buffer: &mut [u8], changes: &[(usize, Vec<u8>)]) -> bool {
+    let Some(part) = buffer.get_mut(..bytes.len()) else {
+        return false;
+    };
+    if file.read_exact_at(part, at as u64).is_err() {
+        return false;
+    }
+    overlay(changes, at, part);
+    part == bytes
 }
 
 /// A digest can replace the later hash only after every byte and both file ends match.
-pub(super) fn verify(input: &File, copy: &File, len: u64, buffer: &mut [u8]) -> Option<B3> {
+pub(super) fn verify(
+    input: &File,
+    copy: &File,
+    len: u64,
+    buffer: &mut [u8],
+    changes: &[(usize, Vec<u8>)],
+) -> Option<B3> {
     let mut hash = B3Stream::default();
     let mut at = 0;
     digest::absorb(&mut copy.take(len + 1), |bytes| {
-        if !matches(input, at, bytes, buffer) {
+        if !matches(input, at, bytes, buffer, changes) {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         hash.update(bytes);
-        at += bytes.len() as u64;
+        at += bytes.len();
         Ok(())
     })
     .ok()?;
-    (at == len && input.read_at(&mut [0], len).ok()? == 0).then(|| hash.digest())
+    (at as u64 == len && input.read_at(&mut [0], len).ok()? == 0).then(|| hash.digest())
 }
 
 /// Darwin stores a small payload inline (type 13). Type 14 starts the resource fork with one little-endian
@@ -88,6 +113,7 @@ pub(super) fn write(
     len: u64,
     budget: &Budget,
     previous: Option<File>,
+    changes: &[(usize, Vec<u8>)],
 ) -> Option<Vec<u8, Charge>> {
     let size = compression_encode_scratch_buffer_size(LZBITMAP);
     if size == 0 || size > 768 * 1024 {
@@ -105,7 +131,8 @@ pub(super) fn write(
     buffers.resize(capacity, 0u8);
     let (raw, encoded) = buffers.split_at_mut(BLOCK + 1);
     raw[0] = 0xff; // Darwin's marker for a block that did not shrink.
-    let mut left = usize::try_from(len).ok()?;
+    let length = usize::try_from(len).ok()?;
+    let mut left = length;
     let table = (left.div_ceil(BLOCK) + 1) * 4;
     let mut offsets = budget.vec(table).ok()?;
     let mut offset = u32::try_from(table).ok()?;
@@ -166,13 +193,14 @@ pub(super) fn write(
         let count = left.min(BLOCK);
         let bytes = &mut raw[1..=count];
         input.read_exact(bytes).ok()?;
+        overlay(changes, length - left, bytes);
         let end = u32::from_le_bytes(*entry);
         // A literal block has one extra marker byte.
         let size = end.saturating_sub(start);
         let reuse = (1..=count + 1).contains(&(size as usize))
             && previous
                 .as_ref()
-                .is_some_and(|file| matches(file, len - left as u64, bytes, encoded));
+                .is_some_and(|file| matches(file, length - left, bytes, encoded, &[]));
         if pending != 0 && (!reuse || (pending + size) as usize > encoded.len()) {
             copy(start, offset, pending, encoded)?;
             pending = 0;

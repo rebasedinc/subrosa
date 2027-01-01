@@ -38,7 +38,7 @@ pub fn stabilize<F: Read + Write + Seek>(file: &mut F) -> io::Result<()> {
     apply(file, &changes)
 }
 
-fn apply(file: &mut (impl Write + Seek), changes: &[(usize, Vec<u8>)]) -> io::Result<()> {
+pub(crate) fn apply(file: &mut (impl Write + Seek), changes: &[(usize, Vec<u8>)]) -> io::Result<()> {
     for (at, bytes) in changes {
         file.seek(SeekFrom::Start(*at as u64))?;
         file.write_all(bytes)?;
@@ -60,7 +60,7 @@ type Table = Option<(usize, Vec<u8>)>;
 
 /// The offset and the new bytes of each change that gives the archive `file` stable names. The long names change in
 /// one write of the name table, and the references of the link metadata in one write of its member.
-fn patches<F: Read + Seek>(file: &mut F) -> io::Result<Vec<(usize, Vec<u8>)>> {
+pub(crate) fn patches<F: Read + Seek>(file: &mut F) -> io::Result<Vec<(usize, Vec<u8>)>> {
     let (members, mut table) = members(file)?;
     let (mut patches, mut long) = (Vec::new(), false);
     for member in &members {

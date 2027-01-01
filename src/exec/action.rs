@@ -1536,7 +1536,18 @@ impl Exec<'_> {
                 let start = if fresh {
                     store::SlotStart::Fresh
                 } else if plan.seed && plan.mode != super::verify::AGAIN {
-                    store::SlotStart::Seed
+                    if producer
+                        && process::protects_saved_files()
+                        && !self.others(index)
+                        && self.team.is_none()
+                        && self.candidate.is_none()
+                        && !plan.split
+                        && self.units.codegen[unit.codegen.index()].rustflags.is_empty()
+                    {
+                        store::SlotStart::Borrow
+                    } else {
+                        store::SlotStart::Seed
+                    }
                 } else {
                     store::SlotStart::Local
                 };
@@ -3164,7 +3175,13 @@ impl Exec<'_> {
         let linker = self.mac_linker(index, miss, &names, &mut env);
         #[cfg(windows)]
         let msvc = self.msvc_linker(index, &names, &out, skipped.as_deref(), &mut env);
-        let archive = self.rust_archive(index, &names, &out);
+        let archive = self.rust_archive(
+            index,
+            &names,
+            &out,
+            #[cfg(target_os = "macos")]
+            (miss, runtime.buffers()),
+        );
         #[cfg(target_os = "macos")]
         if fallback && let Some(slot) = slot {
             let mut option = OsString::from("linker=");
@@ -3261,7 +3278,12 @@ impl Exec<'_> {
             true => self.writes(unit, miss),
             false => Vec::new(),
         };
-        let keeps = self.keeps(index);
+        let mut keeps = self.keeps(index);
+        if let Some((source, _)) = slot.and_then(|slot| slot.inputs.as_ref()) {
+            // A rule with a kept directory changes the scope of a write grant. Only an ordinary compiler borrows.
+            assert!(writes.is_empty() && keeps.is_empty());
+            keeps.push(source.clone());
+        }
         // Each process of a traced run writes its record under a new prefix. No key holds the variables.
         miss.trace = None;
         let observer = if let trace::Tracing::Ready(Some(tracer)) = &self.tracer

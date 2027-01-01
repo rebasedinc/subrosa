@@ -2632,6 +2632,83 @@ fn slot_output(store: &super::Store, op: &super::Operation, unit: &str, key: &[u
     (dir, slot)
 }
 
+/// A compiler may remove a borrowed cache name. It must keep the donor locked and never share writable objects.
+#[cfg(target_os = "macos")]
+#[test]
+fn invalidating_a_private_session_keeps_the_borrowed_files() {
+    use std::{fs, path::Path};
+
+    let scratch = crate::scratch::Scratch::new("borrowed-input").unwrap();
+    let store = super::Store::new(scratch.join("store"));
+    let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let (_, source) = slot_output(&store, &op, "original/unit", b"source");
+    fs::create_dir_all(&source.state).unwrap();
+    let inputs = ["dep-graph.bin", "query-cache.bin", "work-products.bin"];
+    for file in inputs.into_iter().chain(["unit.o", "metadata.rmeta"]) {
+        fs::write(source.state.join(file), file).unwrap();
+    }
+    op.complete_slot(&source, None).unwrap();
+    drop(source);
+    let peer = op
+        .slot(
+            store.clone(),
+            (Path::new("other/unit"), "build", super::SlotStart::Borrow),
+            (None, false),
+            &[],
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    let dir = store.root().join("incr-v1/original/unit-build");
+    let lock = fs::File::open(dir.with_extension("lock")).unwrap();
+    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    for name in inputs {
+        let file = peer.state.join(name);
+        assert_eq!(fs::read_link(&file).unwrap(), dir.join(name));
+        fs::remove_file(&file).unwrap();
+        fs::write(file, b"new").unwrap();
+        assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes());
+    }
+    for name in ["unit.o", "metadata.rmeta"] {
+        fs::write(peer.state.join(name), b"new").unwrap();
+        assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes());
+    }
+    drop(peer);
+    lock.try_lock().unwrap();
+}
+
+/// An invocation suffix can cross a compression block. The final archive and its digest must include both halves.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_archive_name_can_cross_a_compression_block() {
+    use std::fs;
+
+    let scratch = crate::scratch::Scratch::new("archive-name").unwrap();
+    let store = super::Store::new(scratch.join("store"));
+    let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let (dir, slot) = slot_output(&store, &op, "workspace/unit", b"stable");
+    let path = store.path(&dir).join("liba.rlib");
+    let mut bytes = format!("!<arch>\n{:<48}{:<10}`\n", "data/", 65396).into_bytes();
+    bytes.resize(65464, 0);
+    bytes.extend(format!("{:<48}{:<10}`\ncrate.x.abcdef1.rcgu.o", "#1/22", 30).bytes());
+    bytes.extend_from_slice(b"\x7fELF1234");
+    fs::write(&path, &bytes).unwrap();
+    let mut file = fs::File::options().read(true).write(true).open(&path).unwrap();
+    crate::sys::rt::Runtime::new().unwrap().run(async |cx| {
+        slot.stabilize(&op, &path, &mut file, cx.buffers()).unwrap();
+        bytes[65532..65539].fill(b'0');
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            slot.known(&fs::metadata(&path).unwrap()),
+            Some(crate::digest::B3::of(&bytes))
+        );
+        // The private compiler file still has its original bytes. Only the replacement contains stable names.
+        let mut suffix = [0; 7];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut suffix, 65532).unwrap();
+        assert_eq!(&suffix, b"abcdef1");
+    });
+}
+
 /// A first edit in another worktree must share an unchanged prefix and keep a shifted block encoded.
 /// Rewriting the whole fork loses shared pages. Encoding the same bytes again would shrink the literal tail.
 #[cfg(target_os = "macos")]

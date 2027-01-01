@@ -115,6 +115,7 @@ enum WalkKind<'a> {
     #[default]
     Read,
     Take(&'a mut Branches, &'a mut bool, &'a mut Vec<B3>),
+    Seed(&'a mut Vec<B3>),
     /// The sorted walk visits the verified debug names before the compiler sessions.
     Seal(FastMap<(B3, bool), PathBuf>),
     Recover(&'a Branches),
@@ -312,8 +313,13 @@ impl Operation {
                     false
                 };
                 if start == SlotStart::Seed && !restored && (!splits || split.is_some()) {
-                    let names = splits.then_some(&mut pins);
-                    match seed(&dir, &state, |id| eligible(id, true), (&store, disk), names, tokens) {
+                    let known = Known {
+                        kind: WalkKind::Seed(&mut metadata),
+                        pins: splits.then_some(&mut pins),
+                        tokens,
+                        ..Known::default()
+                    };
+                    match seed(&dir, &state, |id| eligible(id, true), (&store, disk), known) {
                         Ok(Some((charge, files))) => {
                             copied = true;
                             settled = files;
@@ -322,6 +328,7 @@ impl Operation {
                         Ok(None) => {}
                         Err(_) => {
                             discard(&state)?;
+                            metadata.clear();
                             pins = Pins::default();
                         }
                     }
@@ -617,8 +624,7 @@ fn seed(
     state: &Path,
     ready: impl Fn(&str) -> bool,
     (store, disk): (&Store, Budgets),
-    pins: Option<&mut Pins>,
-    tokens: Option<&Tokens>,
+    known: Known<'_>,
 ) -> io::Result<Option<(Charge, Vec<Settled>)>> {
     let lock = dir.with_extension("lock");
     let (Some(workspace), Some(name), Some(lock)) = (dir.parent(), dir.file_name(), lock.file_name()) else {
@@ -649,7 +655,7 @@ fn seed(
             && let Some(saved) = Snapshot::read(body)
             && ready(saved.operation)
             && path.is_dir()
-            && (pins.is_none() || path.join(DEBUG_NAMES).is_dir())
+            && (known.pins.is_none() || path.join(DEBUG_NAMES).is_dir())
         {
             best = Some((taken, path, held, saved.digest, saved.bytes));
         }
@@ -659,11 +665,6 @@ fn seed(
     };
     let mut files = Vec::new();
     let charge = store.retain_snapshot(Some(disk), None, bytes, 0, state, |_| {
-        let known = Known {
-            pins,
-            tokens,
-            ..Known::default()
-        };
         let (found, length, copied) = contents(&source, dir, bytes, Some(state), None, known)?;
         if (found, length) != (digest, bytes) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -880,7 +881,7 @@ impl Walk<'_> {
                 self.hash.u64(size);
                 let digest = self.file(&source, target.as_deref(), metadata, read)?;
                 if name == "metadata.rmeta"
-                    && let WalkKind::Take(_, _, prior) = &mut self.kind
+                    && let WalkKind::Take(_, _, prior) | WalkKind::Seed(prior) = &mut self.kind
                 {
                     prior.push(digest);
                 }

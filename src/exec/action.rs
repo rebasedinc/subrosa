@@ -1505,6 +1505,7 @@ impl Exec<'_> {
         } else {
             None
         };
+        // A private copy can carry the same old source metadata as a local session. Check readers before either start.
         let fresh = producer && !self.retains(index, &invocation);
         let place = {
             let names = self.names.read();
@@ -1534,7 +1535,7 @@ impl Exec<'_> {
                 let saved = (self.candidate.as_ref().filter(|_| plan.seed)).and_then(|view| view.rename.as_deref());
                 let start = if fresh {
                     store::SlotStart::Fresh
-                } else if !producer && plan.seed && plan.mode != super::verify::AGAIN {
+                } else if plan.seed && plan.mode != super::verify::AGAIN {
                     store::SlotStart::Seed
                 } else {
                     store::SlotStart::Local

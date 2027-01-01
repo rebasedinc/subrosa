@@ -2183,6 +2183,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         };
         // Preparation can reject the local state or restore a verified copy from another worktree.
         if let Some(slot) = &miss.slot {
+            // Even a library with no local reader can have a peer waiting for current metadata.
+            if !slot.metadata.is_empty() {
+                self.schedule.nodes[index].publisher = Weak::new();
+            }
             token.sample_as(
                 &mut self.unpublished.paid[index],
                 self.exec.memory_key(index, slot.reused),

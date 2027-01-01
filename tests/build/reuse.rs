@@ -4472,16 +4472,24 @@ fn a_caller_quotes_the_current_macro_on_each_build_and_check() {
     }
 }
 
-/// A program can still link to the same archive after a comment edit. A new caller needs current
-/// source information. Rustc used to report E0061 with an empty declaration line in the child note.
+/// The first comment edit in another worktree must keep the program. A new caller needs current source information.
+/// A copy that loses the old metadata digest can leave the declaration line of E0061 empty.
 /// On undo, the earlier program still has all its inputs. Selecting the refreshed archive linked it again.
 #[test]
 fn a_new_caller_sees_the_declaration_after_a_silent_edit() {
     let scratch = Scratch::new("later-caller");
-    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let first = scratch.0.parent().unwrap().join("first");
+    super::store::copy_workspace(&scratch, &first, &["app/src/main.rs"]);
+    let built = scratch.command(&["build"]).current_dir(first).output().unwrap();
+    assert_eq!(built.status.code(), Some(0));
+    let checkout = scratch.sr(&["build"]);
+    assert_eq!(checkout.status.code(), Some(0));
+    assert_eq!(super::summary(&checkout), "profile=dev · 0 compiled, 2 reused\n");
     let lib = fs::read_to_string(scratch.0.join("util/src/lib.rs")).unwrap();
     scratch.write("util/src/lib.rs", &format!("{lib}// edited\n"));
-    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let edited = scratch.sr(&["build"]);
+    assert_eq!(edited.status.code(), Some(0));
+    assert_eq!(super::summary(&edited), "profile=dev · 1 compiled, 1 reused\n");
     let caller = fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap();
     scratch.write("app/src/main.rs", "fn main() { util::greet(23); }\n");
     let output = scratch.sr(&["build", "--format", "json"]);

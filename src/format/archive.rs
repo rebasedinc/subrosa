@@ -59,9 +59,14 @@ fn patches<F: Read + Seek>(file: &mut F) -> io::Result<Vec<(usize, Vec<u8>)>> {
     let (members, mut table) = members(file)?;
     let (mut patches, mut long) = (Vec::new(), false);
     for member in &members {
-        let Some(suffix) = invocation_suffix(&member.name) else {
-            continue;
-        };
+        // An ELF archive also holds the split debug file. Change only its member name.
+        // The object keeps the original file name that the debugger needs.
+        let suffix = invocation_suffix(&member.name).or_else(|| {
+            let stem = member.name.strip_suffix(b".rcgu.dwo")?;
+            member.head.strip_prefix(b"\x7fELF")?;
+            suffix_at(&member.name, stem.len().checked_sub(1)?)
+        });
+        let Some(suffix) = suffix else { continue };
         let at = member.at + suffix.start;
         let named = table.as_mut().and_then(|(start, names)| {
             let offset = at.checked_sub(*start)?;

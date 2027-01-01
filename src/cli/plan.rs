@@ -1546,24 +1546,7 @@ fn finished(
     for warning in report.remote_error.iter().chain(&report.left_out) {
         super::report(stderr, stdout, warning, format, environment);
     }
-    if report.remote.hits > 0 {
-        let remote = &report.remote;
-        match format {
-            Format::Human => {
-                writeln!(
-                    stderr,
-                    "Team cache · {} units · {} bytes · {} ms lookup · {} ms transfer · {} ms verification",
-                    remote.hits,
-                    remote.bytes,
-                    remote.lookup.as_millis(),
-                    remote.transfer.as_millis(),
-                    remote.verify.as_millis()
-                )
-                .unwrap_or_default();
-            }
-            Format::Json => super::emit(stdout, records::remote(remote).as_bytes()),
-        }
-    }
+    team_usage(&report.remote, format, stdout, stderr);
     let ran = report.ran;
     // SR5003 lists compiler errors and denied lints. A script or a worker can fail without either.
     let mut failed = Cow::Borrowed(report.failed.as_slice());
@@ -1654,11 +1637,15 @@ fn finished(
     }
     let ran_tests = runs(report);
     let mut reuse = query::reuse::Summary::default();
+    let mut team = 0;
     for (case, _) in ran_tests.iter().flat_map(|tested| tested.reports()) {
+        team += usize::from(case.origin.is_some_and(|origin| origin.team));
         reuse.add(&case);
     }
     let reused_passes = |detail: &mut String| {
-        if reuse.reused > 0 {
+        if team > 0 {
+            write!(detail, " ({} reused, {team} from the team store)", reuse.reused).unwrap_or_default();
+        } else if reuse.reused > 0 {
             write!(detail, " ({} reused from this machine)", reuse.reused).unwrap_or_default();
         }
     };
@@ -2938,5 +2925,31 @@ fn artifact(artifact: Artifact) -> &'static str {
         Artifact::Executable => "executable",
         Artifact::Run => "run",
         Artifact::File => "file",
+    }
+}
+
+/// Report the transfers of builds, tests and format checks with the same units.
+pub(super) fn team_usage(
+    remote: &crate::store::team::Measurement,
+    format: Format,
+    stdout: &mut impl Write,
+    stderr: &mut String,
+) {
+    if remote.hits > 0 {
+        match format {
+            Format::Human => {
+                writeln!(
+                    stderr,
+                    "Team cache · {} units · {} bytes · {} ms lookup · {} ms transfer · {} ms verification",
+                    remote.hits,
+                    remote.bytes,
+                    remote.lookup.as_millis(),
+                    remote.transfer.as_millis(),
+                    remote.verify.as_millis()
+                )
+                .unwrap_or_default();
+            }
+            Format::Json => super::emit(stdout, records::remote(remote).as_bytes()),
+        }
     }
 }

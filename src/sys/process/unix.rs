@@ -579,7 +579,10 @@ fn command(
     }
     #[cfg(target_os = "linux")]
     if let Some(reads) = &spec.read_policy {
-        command.arg("--team-profile").arg(reads.len().to_string()).args(reads);
+        command.arg("--team-profile");
+        for paths in [reads, &spec.link_programs] {
+            command.arg(paths.len().to_string()).args(paths);
+        }
     }
     command.arg(&spec.program).args(spec.argv()).env_clear();
     for (name, value) in env {
@@ -661,10 +664,10 @@ pub fn helper() -> Option<std::process::ExitCode> {
         if dirs.is_empty() {
             return failed("the team compiler has no output directory".to_owned());
         }
-        let (Some(reads), Some(program)) = (listed(&mut args), args.next()) else {
+        let (Some(reads), Some(tools), Some(program)) = (listed(&mut args), listed(&mut args), args.next()) else {
             return failed("the start helper lacks the team compiler inputs or program".to_owned());
         };
-        (program, Some(reads))
+        (program, Some((reads, tools)))
     } else {
         (program, None)
     };
@@ -700,7 +703,9 @@ pub fn helper() -> Option<std::process::ExitCode> {
                 &dirs,
                 &kept,
                 #[cfg(target_os = "linux")]
-                reads.as_deref().map(|inputs| (Path::new(&program), inputs)),
+                reads
+                    .as_ref()
+                    .map(|(inputs, tools)| (Path::new(&program), inputs.as_slice(), tools.as_slice())),
             )
         }) {
             return failed(format!("cannot enforce the file access rule of a child: {error}"));

@@ -71,8 +71,8 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
         cases.push('>');
         if case.origin.is_some() || case.seed.is_some() {
             cases.push_str("\n      <properties>");
-            if case.origin.is_some() {
-                cases.push_str("<property name=\"sr.reused\" value=\"this machine\"/>");
+            if let Some(origin) = case.origin {
+                write!(cases, "<property name=\"sr.reused\" value=\"{}\"/>", origin.source()).unwrap_or_default();
             }
             if let Some(seed) = case.seed {
                 write!(cases, "<property name=\"sr.seed\" value=\"{seed:016x}\"/>").unwrap_or_default();

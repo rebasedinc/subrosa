@@ -660,10 +660,11 @@ impl Session {
         (store, check): (&Path, bool),
     ) -> Result<Fmt, Vec<Diagnostic>> {
         let key = (root.clone(), store.to_path_buf());
-        let mut formats = self
+        let (formats, report) = self
             .traced_query::<crate::exec::Formatted>(runtime, (root, store), &key)
-            .await
-            .0?;
+            .await;
+        let mut formats = formats?;
+        let mut remote = report.remote;
         let (mut rewritten, mut failed) = (Vec::new(), Vec::new());
         if !check && formats.roots.iter().any(|format| format.drift.is_some()) {
             let shared = self.operation(&crate::store::Store::new(store.to_path_buf()));
@@ -675,10 +676,11 @@ impl Session {
             // The rewrite changed files that this run read, so the check runs again in the next revision. A check that
             // is not tracked keys none of them, and runs again there too.
             self.engine.next_revision();
-            formats = self
+            let (next, report) = self
                 .traced_query::<crate::exec::Formatted>(runtime, (root, store), &key)
-                .await
-                .0?;
+                .await;
+            formats = next?;
+            remote += report.remote;
         }
         let warnings: Vec<Diagnostic> = (project::RUSTFMT.above(&root.dir).into_iter())
             .map(|(_, warning)| warning)
@@ -694,6 +696,7 @@ impl Session {
             format.errors.extend(errors.map(|(_, error)| error.clone()));
         }
         Ok(Fmt {
+            remote,
             formats,
             rewritten,
             diffs,
@@ -711,7 +714,7 @@ impl Session {
         root: &Root,
         check: bool,
     ) -> Result<Fmt, Vec<Diagnostic>> {
-        let mut native = self.native_formats(runtime, root).await?;
+        let (mut native, mut remote) = self.native_formats(runtime, root).await?;
         let mut rewritten = Vec::new();
         if !check && !native.files.is_empty() {
             let files: Vec<_> = (native.files.iter())
@@ -743,13 +746,16 @@ impl Session {
                 .map(|format| format.path.clone())
                 .collect();
             self.engine.next_revision();
-            native = self.native_formats(runtime, root).await?;
+            let (next, measured) = self.native_formats(runtime, root).await?;
+            native = next;
+            remote += measured;
         }
         let warnings = (project::RUSTFMT.above(&root.dir).into_iter())
             .map(|(_, warning)| warning)
             .chain(native.warnings.iter().cloned())
             .collect();
         Ok(Fmt {
+            remote,
             formats: crate::exec::Formats {
                 rustfmt: PathBuf::new(),
                 roots: native.roots.clone(),
@@ -765,14 +771,20 @@ impl Session {
         &mut self,
         runtime: &rt::Context,
         root: &Root,
-    ) -> Result<crate::engine::Value<crate::project::fmt::Native>, Vec<Diagnostic>> {
+    ) -> Result<
+        (
+            crate::engine::Value<crate::project::fmt::Native>,
+            crate::store::team::Measurement,
+        ),
+        Vec<Diagnostic>,
+    > {
         self.engine.lend(crate::exec::Report {
             jobs: self.jobs.unwrap_or_else(|| runtime.tokens().count()),
             ..Default::default()
         });
         let native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await;
-        self.engine.reclaim::<crate::exec::Report>();
-        native
+        let report = self.engine.reclaim::<crate::exec::Report>().unwrap_or_default();
+        Ok((native?, report.remote))
     }
 
     /// The text of [`fmt_text`](super::fmt_text) for the project at `root` with rustfmt, with the store at `store`.
@@ -964,7 +976,6 @@ impl Session {
         let lowered = (root.clone(), plan.clone(), mode);
         // The plan gives its errors here. A warm no-op does not decode it.
         let planned = self.engine.encoded::<crate::plan::Plan>(runtime, &key).await;
-        let ahead = self.engine.reclaim::<crate::plan::Ahead>().and_then(|ahead| ahead.0);
         planned?;
         let ignored = self.judged(runtime, request, root, (plan, tests.is_some())).await?;
         let severity = self.engine.get::<crate::exec::Severity>(runtime, &lowered).await?;
@@ -998,12 +1009,15 @@ impl Session {
         // What ran beside the install of a compiler ran in this command, although the store gives it to this build. A
         // unit that failed there runs again here. Each warning of a unit comes again with the unit, but a command tells
         // SR5078 one time.
+        // Lowering for the severity query can build a target library while it prepares the compiler.
+        let ahead = self.engine.reclaim::<crate::plan::Ahead>().and_then(|ahead| ahead.0);
         let mut ahead = ahead.map(|(_, report)| report).unwrap_or_default();
         ahead.warnings.retain(|warning| warning.code == "SR5078");
         let early = (ahead.ran + ahead.reused_failures).saturating_sub(ahead.failed.len());
         self.engine.lend(crate::exec::Report {
             ran: early,
             remote: ahead.remote,
+            remote_error: ahead.remote_error,
             asked: ahead.asked,
             warnings: ahead.warnings,
             offer: matches!(self.worker, Worker::Offered).then_some(offer),

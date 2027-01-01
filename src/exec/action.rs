@@ -223,6 +223,8 @@ pub(super) struct Compiler {
     /// The sysroot that rustup installed, when `sysroot` is a view of it: a compiler opens each linked file by its real
     /// path. Else `sysroot`.
     pub(super) base: PathBuf,
+    /// The installed source directories as Rust names them in debug information.
+    library_maps: Vec<OsString>,
     /// Its host: that of rustc, of rustdoc, and of each build script, which the tracer must serve.
     pub(super) host: String,
     /// Whether it is a nightly: a build script that sets `RUSTC_BOOTSTRAP` then gets a warning, not an error, as in
@@ -235,9 +237,21 @@ pub(super) struct Compiler {
 impl Compiler {
     /// The compiler of `toolchain`, with its `rustc` and its sysroot.
     pub(super) fn of(toolchain: &crate::toolchain::Toolchain, (rustc, sysroot): (PathBuf, PathBuf)) -> Self {
+        let prefix = super::library::prefix(toolchain);
+        let roots = std::iter::once(&sysroot).chain((sysroot != toolchain.sysroot).then_some(&toolchain.sysroot));
+        let library_maps = roots
+            .map(|root| {
+                let mut map = OsString::from("--remap-path-prefix=");
+                map.push(root.join(crate::toolchain::library_dir()));
+                map.push("=");
+                map.push(&prefix);
+                map
+            })
+            .collect();
         Self {
             rustc,
             sysroot,
+            library_maps,
             base: toolchain.sysroot.clone(),
             host: toolchain.host.clone(),
             nightly: toolchain.nightly(),
@@ -2611,6 +2625,16 @@ impl Exec<'_> {
     pub(super) fn done(&mut self, index: usize, (invocation, observed): (B3, B3), recorded: Recorded) -> Done {
         let (unit, run) = self.identity(index);
         let ui = self.ui(index);
+        if let Some(team) = &mut self.team
+            && index < team.unverified.len()
+        {
+            team.unverified[index] = matches!(recorded.purity, Purity::ToolBound | Purity::Impure(_))
+                || self
+                    .dependencies
+                    .get(index)
+                    .iter()
+                    .any(|need| team.unverified[need.action as usize]);
+        }
         let diagnostics = !ui && recorded.diagnostics.iter().any(Reported::renders);
         let rejected = diagnostics && recorded.diagnostics.iter().any(Reported::is_error);
         let withheld = self.withheld(index, &recorded.observed.env);
@@ -3038,13 +3062,14 @@ impl Exec<'_> {
         } else {
             out
         };
+        let ((unit, run), traced, asks) = (self.lowering.unit(index), self.traced(index), self.asks(index));
+        // The compiler policy names physical paths. Script directives must retain the store spelling of OUT_DIR.
         #[cfg(target_os = "macos")]
-        let out = if miss.team.is_some() {
+        let out = if miss.team.as_ref().is_some_and(|team| !team.traced) {
             std::fs::canonicalize(&out).unwrap_or(out)
         } else {
             out
         };
-        let ((unit, run), traced, asks) = (self.lowering.unit(index), self.traced(index), self.asks(index));
         // `xcode_vars`, `traced`, and `asks` read the names themselves, so they run before this guard.
         let tools = self.xcode_vars(index).into_iter();
         let observe_loader = self.observed_backend(&self.names.read(), index).is_some();
@@ -3074,8 +3099,13 @@ impl Exec<'_> {
             mut env,
             ..
         } = resolved;
-        // rustc records the physical working directory even when the store has an alias.
+        // When rust-src is installed, rustc resolves the absolute path of inlined source before writing debug data.
         let u = &self.units.units[unit];
+        let library = self.library_prefix(index, &names);
+        if !run && (library.is_some() || self.units.codegen[u.codegen.index()].debug != "none") {
+            args.extend_from_slice(&self.compiler(unit).library_maps);
+        }
+        // rustc records the physical working directory even when the store has an alias.
         if !run
             && crate::toolchain::lower::base(u) == Symbol::Store
             && let Ok(real) = crate::sys::fs::real(&dir)
@@ -3337,7 +3367,7 @@ impl Exec<'_> {
             ..ProcessSpec::new(program, args, env, dir)
         };
         spec.observation = observer;
-        let confinement = miss.team.as_ref().filter(|_| !run).map(|build| {
+        let confinement = miss.team.as_ref().filter(|team| !team.traced).map(|build| {
             // rustc lists the directory of each library to find the ones that it links in turn.
             let mut inputs = Vec::new();
             for dep in &self.units.libraries(unit) {
@@ -3364,7 +3394,7 @@ impl Exec<'_> {
             let policy = build
                 .confine(
                     &mut strict,
-                    (self.store.root(), &self.compiler(unit).sysroot),
+                    (self.store.root(), &self.compiler(unit).sysroot, library),
                     &out,
                     (inputs, generated),
                     &miss.operation,
@@ -3670,11 +3700,11 @@ impl Exec<'_> {
         let enforced = miss
             .team
             .as_ref()
-            .is_some_and(|team| team.portable.load(std::sync::atomic::Ordering::Relaxed));
+            .is_some_and(|team| !team.traced && team.portable.load(std::sync::atomic::Ordering::Relaxed));
         // A tool can name a path of the store by its real path, as Clippy names its configuration.
         let store = self.store.path("");
         let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
-        if let Some(team) = &miss.team {
+        if let Some(team) = miss.team.as_ref().filter(|team| !team.traced) {
             // Lowering keys each literal script directive. A path or a value from the shell can identify the producer.
             let run = self.lowering.run_of[self.lowering.unit(index).0];
             let script = run.and_then(|run| self.found(run));
@@ -3683,6 +3713,18 @@ impl Exec<'_> {
                 Some(self.out_dir(&self.names.read(), run as usize, &dir))
             });
             let mut foreign = info.env.iter().any(|(name, value)| {
+                // Lowering supplies and keys the package name and each part of its version.
+                if matches!(
+                    name.as_str(),
+                    "CARGO_PKG_NAME"
+                        | "CARGO_PKG_VERSION"
+                        | "CARGO_PKG_VERSION_MAJOR"
+                        | "CARGO_PKG_VERSION_MINOR"
+                        | "CARGO_PKG_VERSION_PATCH"
+                        | "CARGO_PKG_VERSION_PRE"
+                ) {
+                    return false;
+                }
                 if name == "OUT_DIR" {
                     return generated
                         .as_deref()
@@ -3748,6 +3790,9 @@ impl Exec<'_> {
         // Only a complete trace proves that a compile left an artifact file alone: a linker or an assembler can read one
         // that dep-info does not name.
         let complete = (trace.as_ref()).is_some_and(|trace| trace.purity == Purity::Tracked);
+        if !complete && let Some(team) = miss.team.as_ref().filter(|team| team.traced) {
+            team.portable.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         if !complete && self.needs_trace(index) {
             read.extend(taken.iter().map(|(name, _)| name.clone()));
         }
@@ -3893,7 +3938,7 @@ impl Exec<'_> {
         }
         let (answers, placed) = self.answers(cx, index, miss).await?;
         paths.extend(answers);
-        if let Some(team) = &miss.team {
+        if let Some(team) = miss.team.as_ref().filter(|team| !team.traced) {
             paths.extend(team.observed.paths.iter().cloned());
         }
         let quoted = self.quoted(cx, index, rendered, &mut paths).await?;
@@ -3967,6 +4012,17 @@ impl Exec<'_> {
         Ok(Some((Observed { paths, env }, purity, (drifted, opens))))
     }
 
+    /// The prefix of the standard library in source locations, including inlined functions of another crate.
+    fn library_prefix<'n>(&self, index: usize, names: &'n Interner) -> Option<&'n str> {
+        crate::toolchain::sysroot_of(&self.root)?;
+        let unit = &self.units.units[self.lowering.unit(index).0];
+        self.units.codegen[unit.codegen.index()]
+            .rustflags
+            .iter()
+            .rev()
+            .find_map(|&flag| names.text(flag).strip_prefix(super::library::REMAP))
+    }
+
     /// Files whose text a message can show without a corresponding input in the record.
     /// Use the same location as the report for a workspace lint at line zero of the private configuration.
     fn missing_sources(
@@ -3979,16 +4035,7 @@ impl Exec<'_> {
         if diagnostics.is_empty() {
             return missing;
         }
-        // Only the build of rust-src maps its own files to the compiler's library prefix.
-        let library = crate::toolchain::sysroot_of(&self.root).and_then(|_| {
-            let unit = &self.units.units[self.lowering.unit(index).0];
-            let flags = &self.units.codegen[unit.codegen.index()].rustflags;
-            let names = self.names.read();
-            flags
-                .iter()
-                .rev()
-                .find_map(|&flag| names.text(flag).strip_prefix(super::library::REMAP).map(PathBuf::from))
-        });
+        let library = self.library_prefix(index, &self.names.read()).map(PathBuf::from);
         for diagnostic in diagnostics.iter().filter(|d| d.renders()) {
             let config = if super::private_config(diagnostic) {
                 super::clippy_root(diagnostic, &self.named(index), &self.root, &self.store)

@@ -694,6 +694,9 @@ pub struct ProcessSpec {
     /// Declared compiler inputs. A missing rule permits ordinary host reads.
     #[cfg(not(target_os = "macos"))]
     pub read_policy: Option<Vec<PathBuf>>,
+    /// The only children the protected compiler can execute. A read grant alone never grants execution.
+    #[cfg(target_os = "linux")]
+    pub link_programs: Vec<PathBuf>,
 }
 
 impl Observation {
@@ -752,6 +755,8 @@ impl ProcessSpec {
             keeps: Vec::new(),
             own: None,
             read_policy: None,
+            #[cfg(target_os = "linux")]
+            link_programs: Vec::new(),
         }
     }
 

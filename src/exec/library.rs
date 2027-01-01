@@ -49,6 +49,12 @@ rustflags = ["-Cembed-bitcode=yes"]
 /// The last mapping gives the files of this build their names in Rust diagnostics.
 pub(super) const REMAP: &str = "--remap-path-prefix==";
 
+/// The same source name serves diagnostics and debug information from an installed or source-built library.
+pub(super) fn prefix(toolchain: &Toolchain) -> String {
+    let commit = toolchain.identity.field("commit-hash").unwrap_or("unknown");
+    format!("/rustc/{commit}/library")
+}
+
 /// The library of the target of `facts` for `compiler`, whose `toolchain` has none, from the sources of that toolchain,
 /// with each flag that `entries` give to the target.
 ///
@@ -66,10 +72,7 @@ pub(crate) async fn library(
         .filter(|entry| facts.holds(&entry.condition, &|_, _| false))
         .flat_map(|entry| entry.rustflags.iter().cloned())
         .collect();
-    // The archives of Rust name a source so, and a debugger finds it in `rust-src`. No name holds a directory of a
-    // user.
-    let commit = toolchain.identity.field("commit-hash").unwrap_or("unknown");
-    flags.push(format!("{REMAP}/rustc/{commit}/library"));
+    flags.push(format!("{REMAP}{}", prefix(toolchain)));
     let key = ((sysroot, toolchain.identity.digest()), facts.target.clone(), flags);
     let component = cx.get::<Sourced>(&key).await?;
     Ok(Library {
@@ -77,6 +80,9 @@ pub(crate) async fn library(
         component: Some((*component).clone()),
     })
 }
+
+/// The enclosing build supplies the compiler identity. Only the internal build of its sources receives this grant.
+pub(super) struct Source(pub(super) B3);
 
 /// The `rust-std` that a build makes from the sources in a sysroot, with the compiler of an identity, for a target,
 /// with more flags for the target. It reads no project, so one library serves each project whose flags are equal.
@@ -88,7 +94,7 @@ impl Query for Sourced {
     type Key = ((PathBuf, B3), String, Vec<String>);
     type Value = Component;
 
-    async fn compute(cx: &mut Cx<'_>, ((sysroot, _), target, flags): &Self::Key) -> Result<Component, Failure> {
+    async fn compute(cx: &mut Cx<'_>, ((sysroot, identity), target, flags): &Self::Key) -> Result<Component, Failure> {
         let runtime = cx.runtime();
         let dir = sysroot.join(toolchain::library_dir());
         let store = Store::new(cx.store().map(Path::to_path_buf).ok_or_else(|| {
@@ -96,8 +102,15 @@ impl Query for Sourced {
                 format!("subrosa builds the library of `{target}` into the store, and the key `store` names none");
             vec![Diagnostic::error("SR5001", message)]
         })?);
-        // A build of its own: no report, no count, and no lock of the command shows it.
+        // The library has its own plan and lock. Its transfers count toward the cost of this command.
         let mut engine = cx.apart();
+        // Only the final flag comes from this module. Check the target flags before adding the bootstrap options.
+        if let Some((remap, target_flags)) = flags.split_last()
+            && remap.starts_with(REMAP)
+            && crate::project::rustflags::portable(target_flags.iter().map(String::as_str))
+        {
+            engine.lend(Source(*identity));
+        }
         if let Some(settings) = cx.lent::<Settings>() {
             engine.lend(settings.clone());
         }
@@ -137,12 +150,17 @@ impl Query for Sourced {
             .skip_while(|line| *line != "[package]\n")
             .filter(|line| !line.starts_with("compiler-builtins-c "))
             .collect();
+        // BPF needs full types for the kernel. Parallel LLVM workers assign different IDs to the same BPF intrinsics.
+        let (debug, jobs): (_, &[&str]) = if target.starts_with("bpf") {
+            ("full", &["-Zunstable-options", "--jobs-backend=1"])
+        } else {
+            ("limited", &[])
+        };
         // rustc takes a crate of this library from the sysroot alone, so a program can have its own `core`.
-        let flags = std::iter::once("-Zforce-unstable-if-unmarked").chain(flags.iter().map(String::as_str));
+        let flags = std::iter::once("-Zforce-unstable-if-unmarked")
+            .chain(jobs.iter().copied())
+            .chain(flags.iter().map(String::as_str));
         let flags = string_array(flags);
-        // The kernel takes the types of a BPF program from its debug information. From limited debug information, rustc
-        // gives a function of the library a type that does not exist.
-        let debug = if target.starts_with("bpf") { "full" } else { "limited" };
         let settings = format!("{SETTINGS}debug = \"{debug}\"\n\n[target.{target}]\nrustflags = {flags}\n");
         let edits = [(Path::new(""), settings), (member, package)].map(|(at, text)| Edit {
             path: root.native().join(at).join(crate::MANIFEST),
@@ -174,8 +192,22 @@ impl Query for Sourced {
                 }
             }
         };
+        let report = engine.reclaim::<Report>().unwrap_or_default();
+        // Planning can build the library before the session installs the main report.
+        let outer = if let Some(outer) = cx.lent::<Report>() {
+            Some(outer)
+        } else {
+            cx.lent::<crate::plan::Ahead>()
+                .and_then(|ahead| ahead.0.as_mut())
+                .map(|(_, report)| report)
+        };
+        if let Some(outer) = outer {
+            outer.remote += report.remote;
+            if outer.remote_error.is_none() {
+                outer.remote_error = report.remote_error;
+            }
+        }
         let outcome = built.map_err(|errors| {
-            let report = engine.reclaim::<Report>().unwrap_or_default();
             let message = format!("the build of the standard library of `{target}` from `rust-src` failed");
             let mut error = Diagnostic::error("SR2003", message);
             for given in &report.rendered {

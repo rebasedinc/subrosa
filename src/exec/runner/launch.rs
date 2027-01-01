@@ -632,7 +632,9 @@ impl<'r> Launch<'r> {
         let compiler = (exec.tests.get(test)).map_or(&exec.lowering.compilers[0], |test| {
             exec.lowering.compiler(&exec.units.units[test.unit()])
         });
-        let environment = reuse::Environment::new(exec);
+        let share = reusing && tests.seed.is_none() && identified.is_some() && run.runner.is_none() && !doctest;
+        let unit = exec.tests.get(test).filter(|_| share).map(|test| test.unit());
+        let environment = reuse::Environment::new(exec, unit);
         if identified.is_some() && run.runner.is_none() {
             spec.name = environment.argument(&spec);
         }
@@ -1449,7 +1451,14 @@ impl<'r> Launch<'r> {
             })
             .collect();
         let mode = (self.verifying, self.affected, self.seed.is_some());
-        let verdicts = self.inputs().check(self.runtime, &self.store, checks, mode).await;
+        let verdicts = self
+            .inputs()
+            .candidates(self.runtime, &self.store, checks, mode)
+            .await
+            .map_err(|error| {
+                self.tested.status = Err(Diagnostic::error("SR5080", error.to_string()));
+                Done
+            })?;
         self.tested.decisions = vec![self.tested.decision.clone(); cases.len()];
         if self.verifying {
             checked.verified = vec![None; cases.len()];
@@ -1598,8 +1607,12 @@ impl<'r> Launch<'r> {
         let mode = (self.verifying, self.affected, given.is_some());
         let (decision, verdict) = self
             .inputs()
-            .check(self.runtime, &self.store, vec![check], mode)
+            .candidates(self.runtime, &self.store, vec![check], mode)
             .await
+            .map_err(|error| {
+                self.tested.status = Err(Diagnostic::error("SR5080", error.to_string()));
+                Done
+            })?
             .pop()
             .expect("one decision for one process");
         if self.reusing {

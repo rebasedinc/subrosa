@@ -39,6 +39,7 @@ pub(super) async fn fmt(
         super::report(stderr, stdout, warning, format, environment);
     }
     let fmt = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
+    super::plan::team_usage(&fmt.remote, format, stdout, stderr);
     let roots = &fmt.formats.roots;
     let drifting: Vec<_> = roots.iter().filter(|root| root.drift.is_some()).collect();
     match format {

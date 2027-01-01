@@ -115,6 +115,21 @@ impl Query for Formatted {
         let (held, workspace) = (Store::new(store.clone()), store::workspace(&root.dir));
         let mut misses = Vec::new();
         let identity = toolchain.identity.digest();
+        let remote = if toolchain.manifest.is_some() {
+            super::team::connection(cx)
+                .await?
+                .filter(|(_, offline)| !offline)
+                .map(|(team, _)| Arc::new(team))
+        } else {
+            None
+        };
+        let mut host = Vec::new();
+        for name in HOST {
+            if let Some(value) = &*cx.get::<EnvOs>(&(*name).to_owned()).await? {
+                host.push((OsString::from(name), value.clone()));
+            }
+        }
+        let environment = super::reuse::block(host.iter().map(|(name, value)| (name.as_os_str(), value)));
         for (at, format) in roots.iter_mut().enumerate() {
             let settings = match &format.config {
                 Some(config) => (*cx.get::<Digest>(config).await?).unwrap_or_else(|| B3::of(b"")),
@@ -126,6 +141,7 @@ impl Query for Formatted {
             e.digest(&binary);
             e.u64(crate::format::trace::OBSERVATION);
             e.digest(&settings);
+            e.digest(&environment);
             e.str(&format.edition);
             e.str(&format.path);
             let invocation = e.finish();
@@ -143,13 +159,36 @@ impl Query for Formatted {
                     break;
                 }
             }
+            if hit.is_none()
+                && let Some(team) = &remote
+                && let Some((inputs, _, measured)) = team
+                    .pass(cx.runtime(), &invocation)
+                    .await
+                    .map_err(super::team::failed)?
+            {
+                if !inputs.env.is_empty() {
+                    return Err(super::team::failed(crate::format::team::invalid()));
+                }
+                if observed_paths(cx, (&real, root), &inputs.path_set()).await? == inputs {
+                    super::report(cx, |report| report.remote += measured);
+                    continue;
+                }
+            }
             match hit {
                 Some(drift) => format.drift = drift,
                 None => misses.push((at, invocation, sets)),
             }
         }
         if !misses.is_empty() {
-            let checked = check(cx, (&real, root), (&held, &toolchain), &rustfmt, &roots, misses);
+            let checked = check(
+                cx,
+                (&real, root),
+                (&held, &toolchain),
+                (&rustfmt, host),
+                &roots,
+                misses,
+                remote,
+            );
             for (at, result) in checked.await? {
                 match result {
                     Ok(drift) => roots[at].drift = drift,
@@ -174,9 +213,10 @@ async fn check(
     cx: &mut Cx<'_>,
     (real, root): (&Path, &Root),
     (held, toolchain): (&Store, &crate::toolchain::Toolchain),
-    rustfmt: &Path,
+    (rustfmt, host): (&Path, Vec<(OsString, OsString)>),
     roots: &[Format],
     misses: Vec<(usize, B3, Vec<PathSet>)>,
+    remote: Option<Arc<store::team::Team>>,
 ) -> Result<Vec<(usize, Checked)>, Failure> {
     let runtime = cx.runtime();
     // The command lends its store operation, which the close of its session ends. So the rewrite of `sr fmt` and the
@@ -187,12 +227,6 @@ async fn check(
     let begun = Arc::clone(&shared);
     let operation =
         (runtime.blocking(0, move || begun.operation()).await).map_err(|error| vec![store_error(&error)])?;
-    let mut host = Vec::new();
-    for name in HOST {
-        if let Some(value) = &*cx.get::<EnvOs>(&(*name).to_owned()).await? {
-            host.push((OsString::from(name), value.clone()));
-        }
-    }
     let entered = crate::toolchain::xcode(cx).await?.map(|xcode| xcode.developer);
     let tracer = match super::TRACED {
         true => Some(Arc::new(
@@ -291,6 +325,18 @@ async fn check(
                     paths.push((name, look, digest));
                 }
                 let observed = Observed { paths, env: Vec::new() };
+                if drift.is_none()
+                    && trace.purity == store::Purity::Tracked
+                    && trace.drifted(&observed.paths).is_none()
+                    && let Some(team) = remote.as_ref().filter(|team| team.stage.is_some())
+                {
+                    let team = Arc::clone(team);
+                    let inputs = observed.clone();
+                    runtime
+                        .blocking(0, move || team.stage_pass(invocation, &inputs, 0))
+                        .await
+                        .map_err(super::team::failed)?;
+                }
                 let key = store::key(&invocation, &observed.digest());
                 // rustfmt is a tool of the toolchain, and it runs no code of the project. So each worktree shares its
                 // result, as for a compile.

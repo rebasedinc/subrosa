@@ -448,8 +448,28 @@ impl Exec<'_> {
                 paths.push((query, Look::Answer, digest));
             }
         }
+        // A script can get its checkout path without reading a file. An incomplete trace proves no portable result.
+        let bound = self.bound(index);
+        let local = placed
+            || bound
+                && trace.as_ref().is_none_or(|trace| {
+                    miss.team.is_none()
+                        || trace.asked.environ
+                        || trace.asked.place
+                        || trace.asked.loaded
+                        || self
+                            .unkeyed_env(index)
+                            .paths
+                            .iter()
+                            .any(|(path, _)| trace.variables.contains(path))
+                });
+        if trace.is_none()
+            && let Some(team) = &miss.team
+        {
+            team.portable.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         let bound = |purity: Purity, network: bool| match purity {
-            purity if placed || self.bound(index) => purity.in_workspace(),
+            purity if local => purity.in_workspace(),
             // Such a script knows no path of its checkout. So a file that it downloaded serves each checkout of this
             // machine, as it serves each later build of the one that ran it.
             Purity::Local(_) if network && self.others(index) => Purity::ToolBound,

@@ -49,6 +49,7 @@ pub(crate) struct Team {
     /// A private directory of the protected build job. The signing job receives its sealed files.
     pub(crate) stage: Option<PathBuf>,
     unavailable: AtomicBool,
+    pub(crate) passes: super::Mutex<Measurement>,
 }
 
 pub(crate) fn protected_branch() -> bool {
@@ -95,6 +96,7 @@ impl Team {
             required,
             stage,
             unavailable: AtomicBool::new(false),
+            passes: super::Mutex::new(Measurement::default()),
         })
     }
 
@@ -111,7 +113,7 @@ impl Team {
         self.blobs.as_ref().unwrap_or(&self.records)
     }
     fn object(&self, kind: &str, key: &B3) -> String {
-        format!("team-v2/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
+        format!("team-v3/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
     }
 
     /// A failed optional exchange disables further remote requests for this command.
@@ -130,7 +132,17 @@ impl Team {
         };
         let verify = Instant::now();
         let trusted = self.verifier.open(&note).map_err(|_| invalid())?;
-        let manifest = Manifest::parse(trusted, self.namespace(), key)?;
+        let mut manifest = Manifest::parse(trusted, self.namespace(), key)?;
+        if let Some(effects) = &mut manifest.effects {
+            for (name, _, _) in &mut effects.inputs.paths {
+                if let Some(file) = name.to_str().filter(|s| team::PREFERENCES.contains(s)) {
+                    let Some(home) = std::env::home_dir() else {
+                        return Ok(None);
+                    };
+                    *name = home.join(file.trim_start_matches("~/")).into_os_string();
+                }
+            }
+        }
         let verify = verify.elapsed();
         let lookup = started.elapsed().saturating_sub(verify);
         Ok(Some((
@@ -141,6 +153,58 @@ impl Team {
                 ..Measurement::default()
             },
         )))
+    }
+
+    /// A verified pass supplies observations for the normal local validator. It grants no file access.
+    pub(crate) async fn pass(
+        &self,
+        runtime: &rt::Context,
+        key: &B3,
+    ) -> io::Result<Option<(super::Observed, u64, Measurement)>> {
+        if !self.available() {
+            return Ok(None);
+        }
+        match self.lookup(runtime, key).await {
+            Ok(Some((manifest, mut measured))) => {
+                let micros = manifest.pass.ok_or_else(invalid)?;
+                let inputs = manifest.effects.ok_or_else(invalid)?.inputs;
+                measured.hits = 1;
+                Ok(Some((inputs, micros, measured)))
+            }
+            Err(error) if !self.required && error.kind() != io::ErrorKind::InvalidData => {
+                if self.unavailable() {
+                    runtime.notices().write(&crate::diagnostic::Diagnostic::warning(
+                        "SR5080",
+                        format!("{} is unavailable. Checking locally: {error}", self.endpoint()),
+                    ));
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+            Ok(None) => Ok(None),
+        }
+    }
+
+    /// Only a complete, portable trace of a pass can go to the signing job.
+    pub(crate) fn stage_pass(&self, key: B3, inputs: &super::Observed, micros: u64) -> io::Result<()> {
+        let Some(dir) = &self.stage else { return Ok(()) };
+        let inputs = portable_names(inputs);
+        if !team::portable_pass(&inputs) {
+            return Ok(());
+        }
+        let manifest = Manifest {
+            action: key,
+            tree: team::empty_tree(),
+            files: Vec::new(),
+            dirs: Vec::new(),
+            effects: Some(Box::new(team::Effects { inputs, script: None })),
+            pass: Some(micros),
+        };
+        let Ok(body) = manifest.text(self.namespace()) else {
+            return Ok(());
+        };
+        fs::create_dir_all(dir.join("blobs"))?;
+        receipt(dir, self.namespace(), &manifest, &body)
     }
 
     pub(crate) async fn restore(
@@ -283,6 +347,21 @@ impl Team {
     }
 }
 
+fn portable_names(inputs: &super::Observed) -> super::Observed {
+    let mut inputs = inputs.clone();
+    if let Some(home) = std::env::home_dir() {
+        for file in team::PREFERENCES {
+            let path = home.join(file.trim_start_matches("~/"));
+            for (name, _, _) in &mut inputs.paths {
+                if Path::new(name) == path {
+                    *name = file.into();
+                }
+            }
+        }
+    }
+    inputs
+}
+
 pub(crate) enum Lookup {
     Miss,
     Incomplete,
@@ -292,7 +371,8 @@ pub(crate) enum Lookup {
 // The tree binds names, lengths, modes and contents. Its first publication preserves the producer's object times.
 fn same_result(a: &Manifest, b: &Manifest) -> bool {
     a.tree == b.tree
-        && a.script == b.script
+        && a.effects == b.effects
+        && a.pass.is_some() == b.pass.is_some()
         && a.files
             .iter()
             .map(|f| f.artifact)
@@ -335,31 +415,34 @@ pub(crate) fn stage(
     store: &Store,
     record: &super::Recorded,
     private: &[Vec<u8>],
-    source: Option<&(String, B3)>,
+    (source, traced): (Option<&(String, B3)>, bool),
 ) -> io::Result<Option<&'static str>> {
     let out = store.path(&record.dir);
-    let script = if let Some(found) = &record.found {
-        if !team::portable(&record.observed, found) {
-            return Ok(Some("the script has a nonportable input or directive"));
+    let effects = if traced {
+        let inputs = portable_names(&record.observed);
+        if !team::portable(&inputs) {
+            return Ok(Some("the trace has a nonportable input"));
         }
+        let effects = team::Effects {
+            inputs,
+            script: record.found.as_ref().map(|found| team::Script {
+                found: found.clone(),
+                link: source.cloned(),
+            }),
+        };
         let Some(data) = crate::format::state::bounded(Vec::new(), NOTE, |writer| {
             use crate::format::state::Persist as _;
-            record.observed.encode(writer);
-            found.encode(writer);
+            effects.encode(writer);
         }) else {
-            return Ok(Some("the script record exceeds the team limit"));
+            return Ok(Some("the trace exceeds the team limit"));
         };
         if private
             .iter()
             .any(|prefix| data.windows(prefix.len()).any(|part| part == prefix))
         {
-            return Ok(Some("the script directives contain a physical path"));
+            return Ok(Some("the trace contains a physical path"));
         }
-        Some(Box::new(team::Script {
-            inputs: record.observed.clone(),
-            found: found.clone(),
-            link: source.ok_or_else(invalid)?.clone(),
-        }))
+        Some(Box::new(effects))
     } else {
         None
     };
@@ -380,7 +463,7 @@ pub(crate) fn stage(
                 return Ok(Some("the output exceeds the portable path or file limit"));
             }
             let kind = entry.file_type()?;
-            if kind.is_dir() && script.is_some() {
+            if kind.is_dir() && record.found.is_some() {
                 pending.push(name.clone());
                 dirs.push(name);
                 continue;
@@ -425,7 +508,8 @@ pub(crate) fn stage(
         tree: record.tree,
         files,
         dirs,
-        script,
+        effects,
+        pass: None,
     };
     let Ok(body) = manifest.text(namespace) else {
         return Ok(Some("the sealed output has no portable team record"));
@@ -458,6 +542,12 @@ pub(crate) fn stage(
             Err(e) => return Err(e),
         }
     }
+    receipt(dir, namespace, &manifest, &body)?;
+    Ok(None)
+}
+
+fn receipt(dir: &Path, namespace: &str, manifest: &Manifest, body: &str) -> io::Result<()> {
+    let key = manifest.action;
     let records = dir.join("results");
     fs::create_dir_all(&records)?;
     let name = records.join(key.hex().digits(64));
@@ -465,12 +555,12 @@ pub(crate) fn stage(
     use std::io::Write as _;
     File::create_new(&temp)?.write_all(body.as_bytes())?;
     match super::publish_file(&temp, &name) {
-        Ok(()) => Ok(None),
+        Ok(()) => Ok(()),
         Err(e)
             if e.kind() == io::ErrorKind::AlreadyExists
-                && same_result(&Manifest::parse(&read_note(&name)?, namespace, &key)?, &manifest) =>
+                && same_result(&Manifest::parse(&read_note(&name)?, namespace, &key)?, manifest) =>
         {
-            Ok(None)
+            Ok(())
         }
         Err(e) => Err(e),
     }
@@ -513,4 +603,14 @@ pub struct Measurement {
     pub transfer: std::time::Duration,
     /// Time spent verifying received data.
     pub verify: std::time::Duration,
+}
+
+impl std::ops::AddAssign for Measurement {
+    fn add_assign(&mut self, other: Self) {
+        self.hits += other.hits;
+        self.bytes += other.bytes;
+        self.lookup += other.lookup;
+        self.transfer += other.transfer;
+        self.verify += other.verify;
+    }
 }

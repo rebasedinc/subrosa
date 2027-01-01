@@ -152,23 +152,26 @@ pub(crate) fn searches<'a>(args: impl Iterator<Item = &'a str>) -> bool {
     options(args).any(|flag| flag.dashes == "-" && matches!(flag.name, "L" | "l"))
 }
 
-/// Only explicit CPU models travel with the target. Account for every argument, including response files and `--`.
+/// A portable option selects a fixed CPU, compiler pass or numeric link setting. Account for every argument.
 pub(crate) fn portable<'a>(args: impl ExactSizeIterator<Item = &'a str>) -> bool {
     let count = args.len();
     let mut next = 0;
+    let identifier = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
     for flag in options(args) {
         let Some((value, last)) = flag.value else { return false };
-        let Some(("target-cpu" | "target_cpu", cpu)) = value.split_once('=') else {
+        if flag.at != next || !matches!((flag.dashes, flag.name), ("-", "C") | ("--", "codegen")) {
             return false;
+        }
+        let accepted = match value.split_once('=') {
+            Some(("target-cpu" | "target_cpu", cpu)) => identifier(cpu) && !cpu.eq_ignore_ascii_case("native"),
+            Some(("passes", passes)) => passes.split(' ').all(identifier),
+            Some(("link-arg" | "link_arg", "--fatal-warnings")) => true,
+            Some(("link-arg" | "link_arg", arg)) => arg
+                .strip_prefix("-Ttext=0x")
+                .is_some_and(|address| u64::from_str_radix(address, 16).is_ok()),
+            _ => false,
         };
-        if flag.at != next
-            || !matches!((flag.dashes, flag.name), ("-", "C") | ("--", "codegen"))
-            || cpu.is_empty()
-            || cpu.eq_ignore_ascii_case("native")
-            || !cpu
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-        {
+        if !accepted {
             return false;
         }
         next = last + 1;

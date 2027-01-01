@@ -483,6 +483,8 @@ pub type Derive = fn(&Project, Option<&str>) -> Result<Vec<crate::plan::Context>
 /// What `sr fmt` did.
 #[derive(Debug)]
 pub struct Fmt {
+    /// Signed passes that saved a format check.
+    pub remote: crate::store::team::Measurement,
     /// The check of each crate root, after a rewrite when there was one.
     pub formats: crate::exec::Formats,
     /// Each crate root with a file that the formatter rewrote, relative to the root.

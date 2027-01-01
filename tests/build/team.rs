@@ -134,7 +134,7 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
     let public = verifier(&scratch);
     let setting = format!("{url} {public}");
     let rows = ROWS.strip_prefix('T').unwrap();
-    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v3 {OBSERVATION} ci\n{rows}");
     let action = rows.split_whitespace().next().unwrap().strip_prefix("b3:").unwrap();
     let blob = rows
         .lines()
@@ -157,8 +157,8 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
     assert!(log.lock().unwrap().is_empty());
     let sent = output(&mut signer(&scratch, &setting), 0);
     assert!(sent.contains("Published 1 team build records"), "{sent}");
-    let blob_path = format!("/team-v2/ci/blobs/{blob}");
-    let record = format!("/team-v2/ci/results/{action}");
+    let blob_path = format!("/team-v3/ci/blobs/{blob}");
+    let record = format!("/team-v3/ci/results/{action}");
     let paths = log.lock().unwrap().clone();
     assert_eq!(paths, [format!("PUT {blob_path}? 200"), format!("PUT {record}? 200")]);
     let note = objects.lock().unwrap().get(&record).unwrap().clone();
@@ -202,14 +202,14 @@ fn script_records_bind_the_entire_output_tree() {
     let rows = include_str!("../../fuzz/corpus/log/seed-team-script")
         .strip_prefix('T')
         .unwrap();
-    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v3 {OBSERVATION} ci\n{rows}");
     let key = rows.split_whitespace().next().unwrap().parse().unwrap();
     assert_eq!(Manifest::parse(&body, "ci", &key).unwrap().text("ci").unwrap(), body);
     for invalid in [
         body.replace("dir source\n", ""),
         body.replace("/nested/answer", "/../answer"),
         body.replace("/nested/empty", "/nested/ANSWER"),
-        body.replace("script ", "script !!"),
+        body.replace("effects ", "effects !!"),
     ] {
         assert_eq!(
             Manifest::parse(&invalid, "ci", &key).unwrap_err().kind(),
@@ -235,7 +235,7 @@ fn directory_records_bind_verified_cloud_blobs() {
         .unwrap()
         .strip_prefix("b3:")
         .unwrap();
-    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v3 {OBSERVATION} ci\n{rows}");
     scratch.write(&format!("handoff/blobs/{blob}"), "answer");
     scratch.write(&format!("handoff/results/{action}"), &body);
     for provider in ["azure", "gcs"] {
@@ -288,7 +288,7 @@ fn directory_records_bind_verified_cloud_blobs() {
         };
         output(&mut publish(), 0);
         assert_eq!(held.lock().unwrap().as_deref(), Some(b"answer".as_slice()));
-        let record = dir.join(format!("team-v2.ci.results.{action}"));
+        let record = dir.join(format!("team-v3.ci.results.{action}"));
         let note = std::fs::read_to_string(&record).unwrap();
         assert_eq!(Key::parse(&public).unwrap().open(&note).unwrap(), body);
         output(&mut publish(), 0);
@@ -299,7 +299,7 @@ fn directory_records_bind_verified_cloud_blobs() {
     let dir = scratch.0.join("shared-blobs");
     let setting = format!("dir:{} {public}", dir.display());
     output(&mut signer(&scratch, &setting), 0);
-    let saved = dir.join(format!("team-v2.ci.blobs.{blob}"));
+    let saved = dir.join(format!("team-v3.ci.blobs.{blob}"));
     assert_eq!(std::fs::read(&saved).unwrap(), b"answer");
     std::fs::write(&saved, b"broken").unwrap();
     assert!(output(&mut signer(&scratch, &setting), 1).contains("SR5080"));
@@ -322,7 +322,7 @@ fn oci_conflicts_verify_the_referenced_layer() {
         .strip_prefix("b3:")
         .unwrap();
     scratch.write(&format!("handoff/blobs/{blob}"), "answer");
-    let body = format!("subrosa-team-v2 {OBSERVATION} ci\n{rows}");
+    let body = format!("subrosa-team-v3 {OBSERVATION} ci\n{rows}");
     scratch.write(&format!("handoff/results/{action}"), &body);
     let tag = format!("/v2/team/cache/manifests/b3-{blob}");
     let objects = Objects::default();
@@ -579,6 +579,7 @@ fn main() {
             r#"
 #[cfg(ready)]
 pub const ANSWER: &str = env!("ANSWER");
+pub const PACKAGE: &str = concat!(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION_PATCH"));
 const _: () = assert!(ANSWER.as_bytes()[1] == b'2');
 const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).as_bytes()[1] == b'2');
 "#,
@@ -599,7 +600,13 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
     let fresh = checkout("team-generated-fresh", flags, "42");
     output(&mut signer(&first, &setting), 0);
     let hit = output(&mut build(&fresh), 0);
-    let hits = if cfg!(target_os = "macos") { 2 } else { 1 };
+    let hits = if cfg!(target_os = "macos") {
+        3
+    } else if cfg!(unix) {
+        2
+    } else {
+        1
+    };
     assert!(
         hit.contains(&format!("\"type\":\"remote-cache\",\"hits\":{hits}")),
         "{built}\n{hit}"
@@ -627,7 +634,7 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
     assert!(local.contains("with unverified native search paths"), "{local}");
 }
 
-/// A shared macro binary must read the consumer's file. A re-export must also use the local expansion.
+/// Only a verified expansion can serve a re-export. A macro that reads a local file must see the consumer's bytes.
 #[cfg(target_os = "macos")]
 #[test]
 fn team_macro_binaries_do_not_authorize_expansions() {
@@ -669,21 +676,82 @@ pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
     );
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
-        "Published 1 team build records",
+        "Published 2 team build records",
         "{built}"
     );
     let fresh = checkout("team-macro-fresh", "42");
     let hit = output(&mut build(&fresh), 0);
-    assert!(hit.contains("\"compiled\":2,\"reused\":1"), "{hit}");
+    assert!(hit.contains("\"compiled\":1,\"reused\":2"), "{hit}");
     let changed = checkout("team-macro-changed", "41");
     let error = output(&mut build(&changed), 1);
     assert!(error.contains("util::number!() == 42"), "{error}");
+
+    let pure = |name| {
+        let s = checkout(name, "41");
+        s.write(
+            "mac/src/lib.rs",
+            "#[proc_macro] pub fn number(t: proc_macro::TokenStream) -> proc_macro::TokenStream {t}",
+        );
+        s.write("outer/src/lib.rs", "const _: () = assert!(util::number!(42) == 42);");
+        s
+    };
+    let producer = pure("pure-macro");
+    output(
+        protected(&mut build(&producer)).env("SUBROSA_REMOTE_STAGE", producer.0.join("handoff")),
+        0,
+    );
+    output(&mut signer(&producer, &setting), 0);
+    let consumer = pure("pure-macro-fresh");
+    let hit = output(&mut build(&consumer), 0);
+    assert!(hit.contains("\"compiled\":0,\"reused\":3"), "{hit}");
+    consumer.write("outer/src/lib.rs", "const _: () = assert!(util::number!(41) == 42);");
+    let error = output(&mut build(&consumer), 1);
+    assert!(error.contains("util::number!(41) == 42"), "{error}");
+}
+
+/// A signed pass must identify its source. A changed variable must run the case and expose the failure.
+#[cfg(target_os = "macos")]
+#[test]
+fn team_passes_recheck_the_environment_in_a_fresh_checkout() {
+    let checkout = |name| {
+        let s = Scratch::new(name);
+        s.root(&["util"], "");
+        s.write("subrosa.lock", &super::sources::util_lock(""));
+        s.write("util/subrosa.toml", "[package]\nname='util'\n");
+        s.write(
+            "util/src/lib.rs",
+            r#"#[test] fn ready() { assert_eq!(std::env::var("FLAG").as_deref(), Ok("ready")); }"#,
+        );
+        s
+    };
+    let producer = checkout("pass-producer");
+    let (url, _, _) = bucket();
+    let remote = format!("{url} {}", verifier(&producer));
+    let compiler = format!("toolchains.{}={}", super::pinned::channel(), super::pinned::sysroot());
+    let test = |s: &Scratch, value: &str| {
+        let mut cmd = s.command(&["--set", &compiler, "--format", "json", "test", "--release", "--locked"]);
+        cmd.env("SUBROSA_REMOTE", &remote).env("FLAG", value);
+        cmd
+    };
+    output(
+        protected(&mut test(&producer, "ready")).env("SUBROSA_REMOTE_STAGE", producer.0.join("handoff")),
+        0,
+    );
+    output(&mut signer(&producer, &remote), 0);
+    let hit = output(&mut test(&checkout("pass-consumer"), "ready"), 0);
+    assert!(
+        hit.contains(r#""origin":"team store""#) && hit.contains(r#""reused":1,"executed":0"#),
+        "{hit}"
+    );
+    let changed = output(&mut test(&checkout("pass-changed"), "changed"), 1);
+    assert!(changed.contains(r#""name":"ready","outcome":"failed""#), "{changed}");
 }
 
 /// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent. Their lock
 /// domain names only a profile, so the compiler of the project, which the policy admits, builds them. `util` names only
 /// `mid`, and rustc finds `leaf` in the directory of its library. A policy that hides the names in that directory gives
 /// `can't find crate`. A restored script must also supply its directives and nested files to a changed library.
+/// A compiler probe outside the package must bind the object to its tools without forcing another native compile.
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
     use super::sources::{registry_line, registry_tree, util_lock};
@@ -722,16 +790,51 @@ fn registry_paths_survive_a_fresh_team_restore() {
         );
         let leaf = registry_tree("leaf", '1');
         s.write(&format!("{leaf}/input"), "42");
+        let native = if cfg!(target_os = "macos") {
+            let tool = |name| {
+                output(Command::new("xcrun").args(["--find", name]), 0)
+                    .trim()
+                    .to_owned()
+            };
+            s.write(&format!("{leaf}/answer.h"), "#define VALUE 42");
+            s.write(
+                &format!("{leaf}/answer.c"),
+                "#include \"answer.h\"\nint answer(void) { return VALUE; }",
+            );
+            s.write(
+                &format!("{leaf}/answer.cpp"),
+                "#include \"answer.h\"\nstatic_assert(VALUE == 42, \"changed header\");",
+            );
+            format!(
+                r#"
+    for (source, object) in [("answer.c", "c.o"), ("answer.cpp", "cpp.o")] {{
+        let status = std::process::Command::new({:?}).args(["-c", source, "-o"]).arg(out.join(object)).status().unwrap();
+        assert!(status.success());
+    }}
+    let status = std::process::Command::new({:?}).args(["rcs", "libanswer.a", "c.o", "cpp.o"]).current_dir(&out).status().unwrap();
+    assert!(status.success());
+    println!("cargo::rustc-link-search=native={{}}", out.display());
+    println!("cargo::rustc-link-lib=static=answer");
+"#,
+                tool("clang"),
+                tool("ar")
+            )
+        } else {
+            String::new()
+        };
         s.write(
             &format!("{leaf}/build.rs"),
-            r#"
-fn main() {
+            &format!(
+                r#"
+fn main() {{
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::create_dir_all(out.join("nested/empty")).unwrap();
     std::fs::write(out.join("nested/answer"), std::fs::read("input").unwrap()).unwrap();
     println!("cargo::rustc-env=TAG=from-script");
-}
-"#,
+    {native}
+}}
+"#
+            ),
         );
         s.write(
             &format!("{leaf}/src/lib.rs"),
@@ -776,7 +879,7 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
         0,
     );
     assert!(built.contains("\"compiled\":5,\"reused\":0"), "{built}");
-    let records = if cfg!(target_os = "macos") { 5 } else { 4 };
+    let records = if cfg!(unix) { 5 } else { 4 };
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
         format!("Published {records} team build records"),
@@ -803,23 +906,35 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
     let expected = archives(&control);
     assert_eq!(expected.len(), 3);
     assert_eq!(archives(&fresh), expected);
-    let run = fresh
-        .outputs()
-        .into_iter()
-        .map(|dir| dir.join("release/build"))
-        .find(|dir| dir.is_dir())
-        .unwrap();
-    let nested = std::fs::read_dir(run)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path()
-        .join("out/nested");
-    assert_eq!(std::fs::read(nested.join("answer")).unwrap(), b"42");
-    assert!(nested.join("empty").is_dir());
+    let out = |s: &Scratch| {
+        let run = s
+            .outputs()
+            .into_iter()
+            .map(|dir| dir.join("release/build"))
+            .find(|dir| dir.is_dir())
+            .unwrap();
+        std::fs::read_dir(run)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("out")
+    };
+    let restored = out(&fresh);
+    assert_eq!(std::fs::read(restored.join("nested/answer")).unwrap(), b"42");
+    assert!(restored.join("nested/empty").is_dir());
     if cfg!(target_os = "macos") {
         assert!(!hit.contains("\"event\":\"start\""), "{hit}");
+        let built = out(&control);
+        for name in ["c.o", "cpp.o", "libanswer.a"] {
+            let read = |dir: &std::path::Path| std::fs::read(dir.join(name)).unwrap();
+            assert_eq!(read(&restored), read(&built), "{name}");
+        }
+        let changed = checkout("team-registry-header");
+        changed.write(&format!("{}/answer.h", registry_tree("leaf", '1')), "#define VALUE 41");
+        let rejected = output(&mut build(&changed), 1);
+        assert!(rejected.contains("changed header"), "{rejected}");
     }
 }
 
@@ -862,7 +977,7 @@ fn a_local_result_serves_a_build_with_the_team_store_and_without_it() {
     );
     let consumer = checkout("team-switch-consumer");
     let signed = output(&mut signer(&producer, &setting), 0);
-    if cfg!(target_os = "macos") {
+    if cfg!(unix) {
         assert_eq!(signed.trim(), "Published 2 team build records", "{staged}");
         let hit = output(&mut build(&consumer, &setting), 0);
         assert!(hit.contains(reused) && !hit.contains("\"event\":\"start\""), "{hit}");

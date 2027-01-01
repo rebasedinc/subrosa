@@ -14,7 +14,7 @@ mod home;
 mod layout;
 mod library;
 mod link;
-mod team;
+pub(crate) mod team;
 pub(crate) use link::LinkerEntry;
 pub(crate) use link::MSVC_ROLE;
 #[cfg(target_os = "macos")]
@@ -534,6 +534,11 @@ impl Query for Built {
             exec.probe = program_probe(cx, &exec, key, previous.as_deref()).await?;
         }
         let errors = execute(cx, &mut exec, weights, (previous.is_some(), wanted.as_deref())).await?;
+        if let Some(team) = &exec.team {
+            report(cx, |report| {
+                report.remote += std::mem::take(&mut *team.remote.passes.lock())
+            });
+        }
         // A doc request ends with its doc state, and needs no action that its steps do not need.
         let docs = match lowering.steps.is_empty() {
             true => (!exec.done.iter().any(Option::is_none)).then(Vec::new),
@@ -992,7 +997,7 @@ async fn executor<'p>(
     }
     let documented = (lowering.steps.first()).map_or(0, |step| lowering.compiler_at(&units.units[step.unit.index()]));
     let toolchain = &toolchains[documented];
-    let team = team::policy(cx, &toolchains[0], &compilers[0].sysroot, (root, request), units).await?;
+    let team = team::policy(cx, &toolchains, &compilers, (root, request), (units, lowering)).await?;
     let mut exec = scope(cx, (root, request, store), (units, lowering), compilers).await?;
     exec.team = team;
     if let Some(warning) = exec.left_out() {

@@ -747,7 +747,7 @@ pub(crate) const DEVELOPER_TOOLS: [&str; 2] = ["Toolchains/XcodeDefault.xctoolch
 const SELECTED: &str = "/var/db/xcode_select_link";
 
 /// The developer directories that serve with no selection, in their order.
-const DEVELOPERS: [&str; 2] = [
+pub(crate) const DEVELOPERS: [&str; 2] = [
     "/Applications/Xcode.app/Contents/Developer",
     "/Library/Developer/CommandLineTools",
 ];

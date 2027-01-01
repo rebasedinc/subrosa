@@ -234,15 +234,23 @@ pub(super) enum Verdict {
     Run,
 }
 
-/// Where a reused pass comes from: a run on this machine.
+/// The verified record of a reused pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {
     /// The full key of the pass: its first key and each observed input with its value.
     pub key: B3,
-    /// The seconds since the Unix epoch at which the operation of the run that passed began.
+    /// Whether the pass came from the team store.
+    pub team: bool,
+    /// Seconds since the Unix epoch when the local run or the import began.
     pub time: u64,
     /// The microseconds of the processes of that run.
     pub micros: u64,
+}
+
+impl Origin {
+    pub(crate) fn source(&self) -> &'static str {
+        if self.team { "team store" } else { "this machine" }
+    }
 }
 
 /// A leak takes precedence over a clock read. Only complete input evidence can enter the result store.
@@ -295,6 +303,7 @@ fn saved(
     workspace: &str,
     key: B3,
     first: B3,
+    signed: Option<B3>,
     timeout: Option<std::time::Duration>,
 ) -> Result<(Origin, Observed, Reason), Decision> {
     let record = store.result_record(&key).map_err(|error| match error.kind() {
@@ -313,7 +322,7 @@ fn saved(
     if !record.dir.is_empty() || record.publication_key(&owner, workspace) != Some(key) {
         return Err(other.into());
     }
-    if owner != invocation(first, reason) {
+    if owner != invocation(first, reason) && !(reason == Reason::Pass && signed == Some(owner)) {
         return Err(Decision::miss(Reason::Context, Some(reason), None));
     }
     if reason == Reason::Pass && timeout.is_some_and(|limit| std::time::Duration::from_micros(record.duration) >= limit)
@@ -326,6 +335,7 @@ fn saved(
     Ok((
         Origin {
             key,
+            team: signed == Some(owner),
             time,
             micros: record.duration,
         },
@@ -380,12 +390,13 @@ pub(super) struct Environment {
     whole: OnceCell<B3>,
     noted: Cell<bool>,
     named: RefCell<Variables>,
+    team: Option<(Arc<store::team::Team>, B3, Arc<Operation>)>,
 }
 
 type Variables = FastMap<String, Option<B3>>;
 
 impl Environment {
-    pub(super) fn new(exec: &Exec<'_>) -> Self {
+    pub(super) fn new(exec: &Exec<'_>, unit: Option<usize>) -> Self {
         let top = exec.checkout.get().and_then(Option::as_ref);
         Self {
             root: exec.root.clone(),
@@ -395,6 +406,11 @@ impl Environment {
             whole: OnceCell::new(),
             noted: Cell::new(false),
             named: RefCell::default(),
+            team: unit.and_then(|unit| {
+                let policy = exec.team.as_ref().filter(|policy| !policy.offline)?;
+                let scope = exec.team_key(unit, &B3::of(b"test pass"))?;
+                Some((Arc::clone(&policy.remote), scope, Arc::clone(exec.operation.as_ref()?)))
+            }),
         }
     }
 
@@ -475,6 +491,56 @@ pub(super) struct Inputs<'i> {
 }
 
 impl Inputs<'_> {
+    /// A signed pass supplies missing history. The same validator checks local and signed inputs before reuse.
+    pub(super) async fn candidates(
+        &self,
+        runtime: &rt::Context,
+        store: &Store,
+        mut checks: Vec<Check>,
+        mode: (bool, bool, bool),
+    ) -> io::Result<Vec<(Decision, Verdict)>> {
+        let Some((team, scope, operation)) = &self.environment.team else {
+            return Ok(self.check(runtime, store, checks, mode).await);
+        };
+        let mut remote = Vec::new();
+        if mode == (false, false, false) && team.stage.is_none() {
+            // Bound the number of outstanding notes per binary as for a blob upload.
+            for (part, group) in checks.chunks_mut(4).enumerate() {
+                let reads = group.iter().map(|check| async move {
+                    if !matches!(check.history, Err(Reason::History | Reason::Missing | Reason::NoResult)) {
+                        return Ok(None);
+                    }
+                    let signed = store::key(scope, &check.first);
+                    let Some((observed, micros, measured)) = team.pass(runtime, &signed).await? else {
+                        return Ok(None);
+                    };
+                    let key = store::key(&signed, &observed.digest());
+                    let (held, op) = (store.clone(), Arc::clone(operation));
+                    runtime
+                        .blocking(0, move || {
+                            let record = Recorded::without_output(&op, observed, Purity::Tracked, micros);
+                            op.record(&held, (&key, &signed), record)
+                        })
+                        .await?;
+                    Ok::<_, io::Error>(Some((key, measured)))
+                });
+                for (at, result) in rt::all(reads.collect()).await.into_iter().enumerate() {
+                    if let Some((key, measured)) = result? {
+                        group[at].history = Ok(Key::Saved(key));
+                        remote.push((part * 4 + at, measured));
+                    }
+                }
+            }
+        }
+        let results = self.check(runtime, store, checks, mode).await;
+        for (at, measured) in remote {
+            if matches!(results[at].1, Verdict::Reuse(_)) {
+                *team.passes.lock() += measured;
+            }
+        }
+        Ok(results)
+    }
+
     fn variable(&self, name: &str) -> Option<&OsStr> {
         if temporary(name) {
             return Some(self.environment.temporary.as_os_str());
@@ -703,7 +769,11 @@ impl Inputs<'_> {
         let held = store.clone();
         let workspace = Arc::clone(&self.environment.workspace);
         // Validate records on their file workers. Keep only the observations that the launch can use.
-        let read = move |(key, first, timeout)| saved(&held, &workspace, key, first, timeout);
+        let scope = self.environment.team.as_ref().map(|(_, scope, _)| *scope);
+        let read = move |(key, first, timeout)| {
+            let signed = scope.map(|scope| store::key(&scope, &first));
+            saved(&held, &workspace, key, first, signed, timeout)
+        };
         let mut records = each_read((runtime, "records"), keys, read).await.into_iter();
         // Reject a changed launch before collecting any paths. Other records may still need the same paths.
         let mut misses = FastMap::<B3, Vec<usize>>::default();
@@ -896,7 +966,16 @@ impl Inputs<'_> {
             None
         };
         let bytes = note.as_ref().map_or(0, |(_, bytes)| bytes.len());
+        let team = self
+            .environment
+            .team
+            .as_ref()
+            .filter(|(team, _, _)| team.stage.is_some() && purity == Purity::Tracked)
+            .map(|(team, scope, _)| (Arc::clone(team), store::key(scope, &first)));
         let write = move || {
+            if let Some((team, signed)) = team {
+                team.stage_pass(signed, &observed, micros)?;
+            }
             if let Some((key, bytes)) = note {
                 store.write_note(store::Notes::Environment, &key, &bytes);
             }

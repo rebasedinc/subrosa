@@ -12,16 +12,20 @@ mod blake3;
 
 /// These files and the Rust sources under `tracer/src` determine what a run observes and records.
 /// Include each reader that converts records to observed sets. Exclude unrelated changes such as lock handling.
-const SOURCES: [&str; 43] = [
+const SOURCES: [&str; 49] = [
     "build.rs",
     "src/digest.rs",
     "src/exec/action.rs",
+    "src/exec/fmt.rs",
     "src/exec/home.rs",
+    "src/exec/library.rs",
     "src/exec/link.rs",
     "src/exec/link/windows.rs",
     "src/exec/mod.rs",
     "src/exec/programs.rs",
+    "src/exec/reuse.rs",
     "src/exec/run.rs",
+    "src/exec/runner/launch.rs",
     "src/exec/schedule.rs",
     "src/exec/shell.rs",
     "src/exec/team.rs",
@@ -33,6 +37,8 @@ const SOURCES: [&str; 43] = [
     "src/format/trace.rs",
     "src/format/trace/loader.rs",
     "src/plan/actions.rs",
+    "src/project/fmt.rs",
+    "src/project/rustflags.rs",
     "src/store/team.rs",
     "src/sys/fs.rs",
     "src/sys/fs/acl.rs",

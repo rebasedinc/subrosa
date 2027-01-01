@@ -26,6 +26,9 @@ With the native formatter:
 Inspect each `format` record by `package`, `crate`, `kind` and `path`.
 Null `drift` means no difference. Otherwise the value identifies the diff. `SR5018` reports formatting drift.
 A crate root with an error has a record only when another of its files drifts.
+A [signed check](store-publish.md) can serve `sr fmt --check` with the same formatter, settings and source inputs.
+Read `remote-cache` for verified hits. A check with changes or warnings needs local work.
+
 With write permission, run `sr fmt` to rewrite files. Review the diff and require a clean check with exit 0.
 
 For one buffer, use `sr --format json fmt --stdin PATH`. Send the source on stdin.

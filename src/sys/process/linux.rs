@@ -590,7 +590,11 @@ pub(super) fn landlock() -> i64 {
 /// exec. A path of `dirs` that another process removed allows nothing. `false` when the kernel serves no ABI 2.
 /// Landlock only allows, so it keeps no directory of `kept` among paths that stay writable.
 /// A team compiler also needs ABI 3. It can read the source tree and the listed inputs.
-pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf], compiler: Option<(&Path, &[PathBuf])>) -> io::Result<bool> {
+pub(super) fn contain(
+    dirs: &[PathBuf],
+    kept: &[PathBuf],
+    compiler: Option<(&Path, &[PathBuf], &[PathBuf])>,
+) -> io::Result<bool> {
     if !kept.is_empty() {
         return Err(io::Error::other(
             "Landlock keeps no directory read-only among writable ones",
@@ -646,6 +650,7 @@ pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf], compiler: Option<(&Pat
             Err(error) => return Err(error),
         };
         let rights = match entry.metadata()?.is_dir() {
+            true if access & EXECUTE != 0 => return Err(io::Error::other("a team tool is a directory")),
             true if access == READ_FILE => READ_DIR,
             true => access,
             false => access & (FILE_WRITES | READ_FILE | EXECUTE),
@@ -673,8 +678,11 @@ pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf], compiler: Option<(&Pat
     for dir in dirs {
         allow(dir, writes | reads)?;
     }
-    if let Some((program, inputs)) = compiler {
+    if let Some((program, inputs, tools)) = compiler {
         allow(program, EXECUTE | READ_FILE)?;
+        for tool in tools {
+            allow(tool, EXECUTE | READ_FILE)?;
+        }
         allow(Path::new(LOADER), EXECUTE | READ_FILE)?;
         allow(Path::new("."), reads)?;
         allow(Path::new("/dev/null"), READ_FILE | (1 << 1))?;

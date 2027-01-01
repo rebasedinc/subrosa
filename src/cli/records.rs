@@ -1064,7 +1064,7 @@ pub(super) fn case(
         Some(origin) => {
             w.object_start();
             w.key("origin");
-            w.string("this machine");
+            w.string(origin.source());
             w.key("time");
             w.u64(origin.time);
             w.key("micros");

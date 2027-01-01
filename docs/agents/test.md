@@ -84,6 +84,8 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
 1. Keep each `case` by `package`, `crate`, `kind`, `name`, `outcome` and `reused`. Preserve duplicates.
    Doctests that one macro writes can share a name. If one of them fails, each gets `failed`.
    For passes, null `reused` means fresh. An object gives `origin`, Unix `time` in seconds and duration in `micros`.
+   The origin is `this machine` or `team store`. For a [signed pass](store-publish.md), `time` gives the local import time.
+   Subrosa verifies the test program, launch inputs, file reads and variables before reuse. A machine-dependent pass stays local.
    Case `status`, `duration` and `seed` can be null.
    Cases follow plan order across run units and inventory order within each unit. Later cases and units can still run.
 2. Each `test` run unit has zero or more cases. Keep `harness`, `class`, `status` and `counters`.

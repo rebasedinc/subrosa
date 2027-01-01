@@ -14,7 +14,7 @@ use crate::{
         trace::OBSERVATION,
     },
     store::{Look, Node, Observed, directory},
-    toolchain::Found,
+    toolchain::{Found, Part, Symbol},
 };
 
 /// The maximum signed note, output entries, and total bytes of one transferable result.
@@ -39,18 +39,28 @@ pub struct Manifest {
     pub(crate) tree: B3,
     pub(crate) files: Vec<Output>,
     pub(crate) dirs: Vec<String>,
-    pub(crate) script: Option<Box<Script>>,
+    pub(crate) effects: Option<Box<Effects>>,
+    /// Only a successful check without outputs has a duration in microseconds.
+    pub(crate) pass: Option<u64>,
 }
+
+/// A traced action supplies its inputs. Only the run of a build script can issue directives.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Effects {
+    pub(crate) inputs: Observed,
+    pub(crate) script: Option<Script>,
+}
+
+state::persist!(Effects { inputs, script });
 
 /// The package link has a path and the digest of its relative target. Only the consumer's plan supplies the target.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Script {
-    pub(crate) inputs: Observed,
     pub(crate) found: Found,
-    pub(crate) link: (String, B3),
+    pub(crate) link: Option<(String, B3)>,
 }
 
-state::persist!(Script { inputs, found, link });
+state::persist!(Script { found, link });
 
 pub(crate) fn namespace_name(name: &str) -> bool {
     !name.is_empty()
@@ -76,20 +86,128 @@ pub(crate) fn path(name: &str) -> bool {
         })
 }
 
-/// Only tracked workspace reads and literal directives can travel. Reject a reference to a producer path.
-pub(crate) fn portable(inputs: &Observed, found: &Found) -> bool {
+pub(crate) fn empty_tree() -> B3 {
+    directory(&[] as &[(&str, Node)])
+}
+
+/// An input can name a sibling of its package. An output cannot. Preserve the exact path for revalidation.
+fn input(name: &str) -> bool {
+    if !name.contains("../") {
+        return path(name);
+    }
+    let mut depth = 0_usize;
+    name.len() <= 1024
+        && name.split('/').count() <= 32
+        && name.split('/').all(|part| {
+            if part == ".." {
+                let Some(parent) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = parent;
+                true
+            } else {
+                depth += 1;
+                path(part)
+            }
+        })
+}
+
+/// A compiler can probe a sibling of its bin directory. Check containment without changing the spelling of the lookup.
+fn tool_input(name: &str) -> bool {
+    if !cfg!(unix) || name.len() > 1024 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+.-".contains(&b)) {
+        return false;
+    }
+    let tool = |path: &std::path::Path| {
+        crate::toolchain::DEVELOPERS
+            .into_iter()
+            .chain([
+                "/usr/bin",
+                "/usr/sbin",
+                "/usr/include",
+                "/usr/lib",
+                "/usr/libexec",
+                "/usr/local/bin",
+                "/usr/local/sbin",
+                "/usr/local/include",
+                "/usr/x86_64-linux-gnu",
+                "/usr/aarch64-linux-gnu",
+                "/bin",
+                "/lib",
+                "/lib64",
+                "/Library/Frameworks",
+                "/Library/Preferences/Logging",
+                "/System/Library/CoreServices/SystemVersion.plist",
+                "/usr/share/terminfo",
+                "/etc/terminfo",
+                "/etc/_rjem_malloc.conf",
+                "/System/Library/Frameworks",
+                "/System/Library/SubFrameworks",
+            ])
+            .any(|root| path.starts_with(root))
+    };
+    let path = std::path::Path::new(name);
+    tool(path) && tool(&crate::sys::fs::normal(path))
+}
+
+/// A search below this run's own output cannot select a library from the producer's machine.
+pub(crate) fn native_dir(part: &Part) -> Option<&str> {
+    let suffix = part.text.strip_prefix("native=/")?;
+    matches!(part.at, Some((at, Symbol::Out)) if at as usize == "native=".len() && path(suffix)).then_some(suffix)
+}
+
+/// A static link needs a named archive from the script. The signed manifest must contain that archive.
+pub(crate) fn native_links(found: &Found) -> bool {
+    found.args.is_empty()
+        && found.search.iter().all(|part| native_dir(part).is_some())
+        && found.libs.iter().all(|part| {
+            part.at.is_none()
+                && !found.search.is_empty()
+                && part.text.strip_prefix("static=").is_some_and(namespace_name)
+        })
+}
+
+// The runtime can probe these files at startup. A note must never name the producer's home.
+pub(crate) const PREFERENCES: [&str; 2] = ["~/.CFUserTextEncoding", "~/.terminfo"];
+
+/// System tools retain their original names. The consumer must verify every observation before fetching outputs.
+pub(crate) fn portable(inputs: &Observed) -> bool {
+    inputs.env.iter().all(|(name, _)| !name.is_empty()) && portable_inputs(inputs)
+}
+
+fn portable_inputs(inputs: &Observed) -> bool {
     let plain = |s: &str| !s.chars().any(char::is_control);
     inputs.paths.iter().all(|(name, look, _)| {
-        name.to_str().is_some_and(path)
-            && matches!(
-                look,
-                Look::Content | Look::Tree | Look::Entries | Look::Kind | Look::Metadata(_)
-            )
-    }) && inputs.env.iter().all(|(name, _)| !name.is_empty() && plain(name))
-        && !found.private
-        && found.libs.is_empty()
-        && found.search.is_empty()
-        && found.args.is_empty()
+        let Some(name) = name.to_str() else { return false };
+        match look {
+            Look::Kind if name == "/etc/malloc.conf" => true,
+            Look::Metadata(_) if name == "/usr" => true,
+            Look::Metadata(crate::format::trace::Call::Link) if matches!(name, "/tmp" | "/var") => true,
+            Look::Kind | Look::Metadata(_) if PREFERENCES.contains(&name) => true,
+            Look::Content | Look::Entries | Look::Kind | Look::Metadata(_) | Look::Loader => {
+                input(name) || tool_input(name)
+            }
+            Look::Tree => input(name),
+            Look::Sdk => name == crate::toolchain::MACOSX,
+            Look::Search => path(name) && !name.contains('/'),
+            Look::Rights | Look::Answer | Look::Served => false,
+        }
+    }) && inputs.env.iter().all(|(name, _)| plain(name))
+}
+
+/// Only the first entry of a test can name the digest of its whole environment.
+pub(crate) fn portable_pass(inputs: &Observed) -> bool {
+    inputs
+        .env
+        .iter()
+        .enumerate()
+        .all(|(at, (name, value))| !name.is_empty() || at == 0 && value.is_some())
+        && portable_inputs(inputs)
+}
+
+fn directives(found: &Found) -> bool {
+    let plain = |s: &str| !s.chars().any(char::is_control);
+    !found.private
+        && native_links(found)
         && found
             .env
             .iter()
@@ -104,6 +222,10 @@ pub(crate) fn portable(inputs: &Observed, found: &Found) -> bool {
 }
 
 impl Manifest {
+    pub(crate) fn script(&self) -> Option<&Script> {
+        self.effects.as_ref()?.script.as_ref()
+    }
+
     /// Fold each directory into its parent in reverse path order. An empty directory has its own digest.
     fn output_tree(&self) -> Option<B3> {
         let mut children = BTreeMap::from([("", Vec::new())]);
@@ -114,8 +236,7 @@ impl Manifest {
             }
             children.insert(name.as_str(), Vec::new());
         }
-        if let Some(script) = &self.script {
-            let (name, digest) = &script.link;
+        if let Some((name, digest)) = self.script().and_then(|script| script.link.as_ref()) {
             if !name.starts_with("source/") || !path(name) || !names.insert(name.to_ascii_lowercase()) {
                 return None;
             }
@@ -146,11 +267,37 @@ impl Manifest {
     }
 
     fn valid(&self) -> bool {
+        if self.pass.is_some() {
+            return self.files.is_empty()
+                && self.dirs.is_empty()
+                && self.tree == empty_tree()
+                && self
+                    .effects
+                    .as_ref()
+                    .is_some_and(|effects| effects.script.is_none() && portable_pass(&effects.inputs));
+        }
         self.files.len() + self.dirs.len() <= FILES
             && self.files.windows(2).all(|pair| pair[0].name < pair[1].name)
             && self.dirs.windows(2).all(|pair| pair[0] < pair[1])
-            && match self.script.as_deref() {
-                Some(script) => !self.files.iter().any(|file| file.artifact) && portable(&script.inputs, &script.found),
+            && self.effects.as_ref().is_none_or(|effects| portable(&effects.inputs))
+            && match self.script() {
+                Some(script) => {
+                    !self.files.iter().any(|file| file.artifact)
+                        && directives(&script.found)
+                        && script.found.search.iter().all(|part| {
+                            native_dir(part)
+                                .is_some_and(|dir| self.dirs.binary_search_by(|s| s.as_str().cmp(dir)).is_ok())
+                        })
+                        && script.found.libs.iter().all(|part| {
+                            let Some(name) = part.text.strip_prefix("static=") else {
+                                return false;
+                            };
+                            script.found.search.iter().filter_map(native_dir).any(|dir| {
+                                let file = format!("{dir}/lib{name}.a");
+                                self.files.binary_search_by(|f| f.name.cmp(&file)).is_ok()
+                            })
+                        })
+                }
                 None => self.dirs.is_empty() && self.files.iter().any(|file| file.artifact),
             }
             && self.output_tree() == Some(self.tree)
@@ -166,12 +313,15 @@ impl Manifest {
             return Err(invalid());
         }
         let mut text = format!(
-            "subrosa-team-v2 {OBSERVATION} {namespace}\n{} {}\n",
+            "subrosa-team-v3 {OBSERVATION} {namespace}\n{} {}\n",
             self.action, self.tree
         );
-        if let Some(script) = &self.script {
-            let bytes = state::bounded(Vec::new(), NOTE, |w| script.encode(w)).ok_or_else(invalid)?;
-            writeln!(text, "script {}", base64::encode(&bytes)).expect("writing a String succeeds");
+        if let Some(micros) = self.pass {
+            writeln!(text, "pass {micros}").expect("writing a String succeeds");
+        }
+        if let Some(effects) = &self.effects {
+            let bytes = state::bounded(Vec::new(), NOTE, |w| effects.encode(w)).ok_or_else(invalid)?;
+            writeln!(text, "effects {}", base64::encode(&bytes)).expect("writing a String succeeds");
         }
         for dir in &self.dirs {
             writeln!(text, "dir {dir}").expect("writing a String succeeds");
@@ -198,7 +348,7 @@ impl Manifest {
             return Err(invalid());
         }
         let mut lines = text.strip_suffix('\n').ok_or_else(invalid)?.split('\n');
-        if lines.next() != Some(&format!("subrosa-team-v2 {OBSERVATION} {namespace}")) {
+        if lines.next() != Some(&format!("subrosa-team-v3 {OBSERVATION} {namespace}")) {
             return Err(invalid());
         }
         let (action, tree) = lines.next().and_then(|line| line.split_once(' ')).ok_or_else(invalid)?;
@@ -208,10 +358,19 @@ impl Manifest {
             return Err(invalid());
         }
         let mut lines = lines.peekable();
-        let script = if let Some(line) = lines.next_if(|line| line.starts_with("script ")) {
-            let data = base64::decode(line.strip_prefix("script ").ok_or_else(invalid)?).ok_or_else(invalid)?;
+        let pass = lines
+            .next_if(|line| line.starts_with("pass "))
+            .map(|line| {
+                line.strip_prefix("pass ")
+                    .ok_or_else(invalid)?
+                    .parse()
+                    .map_err(|_| invalid())
+            })
+            .transpose()?;
+        let effects = if let Some(line) = lines.next_if(|line| line.starts_with("effects ")) {
+            let data = base64::decode(line.strip_prefix("effects ").ok_or_else(invalid)?).ok_or_else(invalid)?;
             let mut d = Decoder::new(&data);
-            let value = Script::decode(&mut d).ok_or_else(invalid)?;
+            let value = Effects::decode(&mut d).ok_or_else(invalid)?;
             if !d.rest().is_empty() {
                 return Err(invalid());
             }
@@ -261,7 +420,8 @@ impl Manifest {
             tree,
             files,
             dirs,
-            script,
+            effects,
+            pass,
         };
         if record.text(namespace)? != text {
             return Err(invalid());

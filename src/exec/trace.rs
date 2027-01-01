@@ -583,6 +583,14 @@ fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, String, Vec<String>)
     let stores = lines.len();
     for sysroot in sysroots {
         spelled(sysroot, &mut lines);
+        // dyld can name a compiler under /private through the corresponding link, such as /tmp.
+        #[cfg(target_os = "macos")]
+        if let Ok(tail) = sysroot.strip_prefix("/private") {
+            let alias = Path::new("/").join(tail);
+            if fs::real(&alias).as_deref().is_ok_and(|real| real == sysroot) {
+                spelled(&alias, &mut lines);
+            }
+        }
     }
     let embedded = (lines[..stores].iter().cloned())
         .chain(lines[stores..].iter().map(|line| format!("{line}{RUSTLIB}")))

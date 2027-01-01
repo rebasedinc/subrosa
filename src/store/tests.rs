@@ -2858,7 +2858,7 @@ fn both_backends_keep_the_first_verified_blob() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let path = "/team-v2/ci/blobs/63b24a318813c47bce54f4e4dc1f052a586c63eeb96d20ed88bf1b86bd6d362c";
+    let path = "/team-v3/ci/blobs/63b24a318813c47bce54f4e4dc1f052a586c63eeb96d20ed88bf1b86bd6d362c";
     assert_eq!(*bytes.lock().unwrap(), b"answer");
     assert_eq!(
         *log.lock().unwrap(),

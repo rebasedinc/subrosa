@@ -11,12 +11,12 @@ use std::{
 
 use crate::{
     diagnostic::{Diagnostic, Severity},
-    digest::B3,
+    digest::{B3, Domain, Encoder},
     engine::{
         Cx, Failure, Query, Reads, Value,
-        inputs::{FileDigest, RealPath},
+        inputs::{Digest, FileDigest, RealPath},
     },
-    exec::{Format, Report},
+    exec::{Format, Report, team},
     format::{gitignore, state::persist},
     model::{Names, Sym, hash::FastMap},
     project::{
@@ -24,6 +24,7 @@ use crate::{
         modules::{Children, declared, module_dir},
         role,
     },
+    store::{Observed, team::Team},
     sys::{
         fs::{normal, slashed},
         rt,
@@ -149,6 +150,53 @@ impl Pending {
     }
 }
 
+/// One signed check covers the project. The native formatter reads its own code, root settings and the
+/// source inventory of each package. A missing or explicitly named module outside that inventory stays local.
+async fn shared(
+    cx: &mut Cx<'_>,
+    roots: &[(Format, Pending, Ignored)],
+) -> Result<Option<(Team, B3, BTreeSet<PathBuf>)>, Failure> {
+    let Some((team, false)) = team::connection(cx).await? else {
+        return Ok(None);
+    };
+    let Some(program) = crate::sys::process::program() else {
+        return Ok(None);
+    };
+    let Some(binary) = *cx.get::<Digest>(&program.to_owned()).await? else {
+        return Ok(None);
+    };
+    let mut key = Encoder::new(Domain::Invocation);
+    key.str("native format");
+    key.digest(&binary);
+    key.count(roots.len());
+    let mut packages = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    for (_, pending, ignored) in roots {
+        if !ignored.patterns.is_empty() {
+            return Ok(None);
+        }
+        key.str(&slashed(&pending.dir));
+        key.str(&slashed(&pending.file));
+        key.digest(&pending.settings);
+        if packages.insert(&pending.package) {
+            let sources = cx.get::<RustSources>(&pending.package).await?;
+            key.count(sources.len());
+            for (name, path) in &*sources {
+                if files.len() == FILES {
+                    return Ok(None);
+                }
+                let Some(digest) = *cx.get::<Digest>(path).await? else {
+                    return Ok(None);
+                };
+                key.str(name);
+                key.digest(&digest);
+                files.insert(path.clone());
+            }
+        }
+    }
+    Ok(Some((team, key.finish(), files)))
+}
+
 impl Query for Natively {
     const NAME: &'static str = "NativeFormatted";
     type Key = Root;
@@ -173,7 +221,37 @@ impl Query for Natively {
             };
             roots.push((format, pending, ignored));
         }
+        let shared = shared(cx, &roots).await?;
+        if let Some((team, key, _)) = &shared
+            && let Some((inputs, _, measured)) = team.pass(cx.runtime(), key).await.map_err(team::failed)?
+        {
+            if inputs != Observed::default() {
+                return Err(team::failed(crate::format::team::invalid()));
+            }
+            if let Some(report) = cx.lent::<Report>() {
+                report.remote += measured;
+            }
+            native.roots = roots.into_iter().map(|(format, ..)| format).collect();
+            return Ok(native);
+        }
         let mut checked = check_all(cx, roots.iter().map(|(_, pending, _)| pending.clone()).collect()).await?;
+        if let Some((team, key, files)) = shared
+            && team.stage.is_some()
+            && checked.iter().all(|(((package, path), ..), file)| {
+                file.drift.is_none()
+                    && file.reports.is_empty()
+                    && files.contains(&package.join(path))
+                    && file
+                        .children
+                        .iter()
+                        .all(|(_, child, _)| files.contains(&package.join(child)))
+            })
+        {
+            cx.runtime()
+                .blocking(0, move || team.stage_pass(key, &Observed::default(), 0))
+                .await
+                .map_err(team::failed)?;
+        }
         let real = cx.get::<RealPath>(&root.dir.to_path_buf()).await?;
         // A file that two crate roots declare drifts once, for the first root, as `cargo fmt` prints it.
         let (mut seen, mut edited) = (BTreeSet::new(), BTreeSet::new());

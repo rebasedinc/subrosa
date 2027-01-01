@@ -3048,14 +3048,16 @@ impl Exec<'_> {
         };
         demand.memory = demand.memory.max(bytes);
         let place = miss.and_then(|miss| miss.place.as_ref());
-        let incremental = place.is_some_and(|(unit, plan, _)| self.store.has_slot(unit, plan.mode));
-        let key = self.memory_key(unit, incremental);
+        let incremental = place.is_some_and(|(unit, plan, start)| {
+            *start != store::SlotStart::Fresh && self.store.has_slot(unit, plan.mode)
+        });
+        let key = self.memory_key(index, incremental);
         demand.unit = Some(crate::format::admission::Unit { key, work });
     }
 
     /// Keep the memory peaks of compiles that reuse state separate from those that start fresh.
-    fn memory_key(&self, unit: usize, incremental: bool) -> B3 {
-        let key = self.units.units[unit].id;
+    pub(super) fn memory_key(&self, index: usize, incremental: bool) -> B3 {
+        let key = self.identity(index).0;
         if !incremental {
             return key;
         }

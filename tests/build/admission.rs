@@ -438,7 +438,8 @@ fn own_machine_a_light_case_in_a_second_binary_finishes_during_the_first_binarys
 /// Contract: the actions of one command that wait for memory share one CPU place, so each other place runs tests.
 /// Catches a place for each waiting compile: at `-j 2`, two of them then stop each test until one gets its memory.
 /// Oracle: the history gives two libraries a peak above the capacity, so none compiles beside the held build of another
-/// project. The case of `util` leaves its file before that build goes on. The log names the wait of each library.
+/// project. A previous slot of `one` must not select the incremental estimate when the compiler needs current source lines.
+/// The case of `util` leaves its file before that build goes on. The log names the wait of each library.
 #[test]
 fn own_machine_a_test_starts_while_two_compiles_wait_for_memory() {
     let tests = Scratch::new("waiting-compiles");
@@ -456,6 +457,14 @@ fn own_machine_a_test_starts_while_two_compiles_wait_for_memory() {
     member("two", "test = false\n", "pub fn answer() -> u32 { 2 }\n");
     let source = "#[test] fn adds() { assert_eq!(one::answer() + two::answer(), 3); }\n";
     member("both", "[deps]\none = true\ntwo = true\n", source);
+    let built = bounded(&mut tests.command(&["build", "--profile", "test", "-p", "one", "--kind", "lib"]));
+    assert_eq!(
+        built.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    tests.write("one/src/lib.rs", "pub fn answer() -> u32 { 2 - 1 }\n");
     // A compile needs one of the two claims of `-j 2`, and the libraries hold both. So the harness of `util` exists first.
     let built = bounded(&mut tests.command(&["test", "-p", "util", "--no-run"]));
     let stderr = String::from_utf8_lossy(&built.stderr);

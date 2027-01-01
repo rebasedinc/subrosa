@@ -1336,7 +1336,7 @@ fn the_default_budget_holds_a_day_of_work() {
 
 /// Cancellation must charge the private copy of a file that the last collection found shared.
 /// An added session must not hide an edit that preserves the size and modification time of a file.
-/// Another worktree can copy the intact object after cancellation.
+/// Both a private copy and a local restore count as reuse after cancellation.
 /// The interrupted operation must release its private reports and keep its recovery marker.
 #[test]
 fn cancellation_returns_only_an_intact_compiler_snapshot() {
@@ -1388,12 +1388,14 @@ fn cancellation_returns_only_an_intact_compiler_snapshot() {
     drop(cancelled);
     assert_eq!(store.growth().unwrap().written, 5);
     let copy = take(&reader, "two/unit");
+    assert!(copy.reused);
     assert_eq!(fs::read(copy.state.join("crate/old/object")).unwrap(), b"saved");
     assert!(!copy.state.join("crate/new").exists());
     assert!(!copy.state.join("crate/new.lock").exists());
     drop(copy);
 
     let changed = take(&reader, "one/unit");
+    assert!(changed.reused);
     let path = changed.state.join("crate/old/object");
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
     fs::write(&path, b"wrong").unwrap();
@@ -1416,7 +1418,7 @@ fn cancellation_returns_only_an_intact_compiler_snapshot() {
 }
 
 /// A changed snapshot supplies no compiler state, even when the changed file keeps its length.
-/// Both worktrees start cold. Removing the damaged snapshot leaves room for a full replacement.
+/// Both worktrees start cold and charge a fresh compile. Removing the damaged snapshot leaves room for a full replacement.
 /// The fixture overwrites bytes without changing the file length. The cold restore has no cache until a new
 /// snapshot supplies `0123456789`.
 #[test]
@@ -1456,6 +1458,7 @@ fn a_damaged_snapshot_supplies_neither_worktree() {
     let next = store.begin(&crate::sys::fs::operation_id()).unwrap();
     for unit in ["other/unit", "first/unit"] {
         let cold = slot(&next, unit);
+        assert!(!cold.reused);
         assert_eq!(
             fs::read(cold.state.join("cache")).unwrap_err().kind(),
             std::io::ErrorKind::NotFound

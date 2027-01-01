@@ -65,6 +65,8 @@ pub(crate) struct Slot {
     pub(crate) dir: PathBuf,
     /// The writable `-C incremental` directory. Only this attempt receives its path.
     pub(crate) state: PathBuf,
+    /// A verified compiler session starts this attempt. A snapshot held only for recovery does not count.
+    pub(crate) reused: bool,
     /// The budgets of the first snapshot of the slot. One that replaces it needs no room.
     disk: Option<Budgets>,
     /// The store whose disk budget pays for the slot.
@@ -332,6 +334,7 @@ impl Operation {
             }
             let mut slot = Slot {
                 state,
+                reused: start != SlotStart::Fresh && (original.is_some() || copied),
                 dir,
                 store,
                 disk: original.is_none().then_some(disk),

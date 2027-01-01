@@ -2177,10 +2177,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     }
 
     /// Starts the process of node `index`, which its token readied, under the jobserver.
-    fn ready(&mut self, index: usize, mut miss: Miss, token: Token) {
+    fn ready(&mut self, index: usize, mut miss: Miss, mut token: Token) {
         let Some(serving) = &self.serving else {
             return;
         };
+        // Preparation can reject the local state or restore a verified copy from another worktree.
+        if let Some(slot) = &miss.slot {
+            token.sample_as(
+                &mut self.unpublished.paid[index],
+                self.exec.memory_key(index, slot.reused),
+            );
+        }
         let (runtime, shared) = (self.runtime, self.shared);
         miss.started = self.cx.moment();
         let work: Beside<'r> = match self.schedule.nodes[index].runs {

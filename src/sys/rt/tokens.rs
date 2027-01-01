@@ -282,6 +282,20 @@ impl Token {
         Paid(Arc::downgrade(&self.owner))
     }
 
+    /// The preparation helper drops its token before returning the compiler state. Only the cleanup handle
+    /// still refers to the owner. Restore that handle before launch and keep the original reservation.
+    pub(crate) fn sample_as(&mut self, cleanup: &mut Option<Paid>, key: crate::digest::B3) {
+        *cleanup = None;
+        let owner = Arc::get_mut(&mut self.owner).expect("a prepared compiler owns its token");
+        if let Some(Backing::Machine(lease)) = &mut owner.admission {
+            let lease = Arc::get_mut(lease).expect("a compiler owns its machine lease");
+            if let Some(unit) = &mut lease.unit {
+                unit.key = key;
+            }
+        }
+        *cleanup = Some(self.paid());
+    }
+
     pub(crate) fn observe(&self, memory: crate::sys::process::Memory) {
         if let Some(Backing::Machine(lease)) = &self.owner.admission {
             lease.observe(memory);

@@ -834,7 +834,7 @@ pub fn footprint(paths: &[impl AsRef<Path>]) -> io::Result<Footprint> {
     let mut size = Footprint::default();
     let mut scan = Scan::default();
     for path in paths {
-        visit_files(path.as_ref(), &mut |path, metadata| {
+        visit_files(path.as_ref(), None, &mut |path, metadata| {
             let (bytes, id, _) = crate::sys::fs::physical(path, &metadata);
             if id.is_none_or(|id| scan.seen.insert(id)) {
                 #[cfg(target_os = "macos")]
@@ -879,9 +879,9 @@ impl Store {
         for (path, index) in owners {
             go_on()?;
             #[cfg(target_os = "macos")]
-            let (_, size) = scan.walk_with(path, index, None);
+            let (_, size) = scan.walk_with(path, index, None, None);
             #[cfg(not(target_os = "macos"))]
-            scan.walk_with(path, index, allocations.get_mut(index));
+            scan.walk_with(path, index, allocations.get_mut(index), None);
             if let Some(error) = scan.failed.take() {
                 return Err(error);
             }
@@ -1035,7 +1035,7 @@ use crate::sys::fs::reclaim::remove as remove_counted;
 #[cfg(not(target_os = "macos"))]
 fn remove_counted(path: &Path, removed: &mut u64) -> io::Result<()> {
     let mut allocation = credits::Allocation::default();
-    visit_files(path, &mut |path, metadata| {
+    visit_files(path, None, &mut |path, metadata| {
         let (bytes, identity, names) = crate::sys::fs::physical(path, &metadata);
         allocation.add(bytes, identity, names);
         Ok(())
@@ -1127,7 +1127,7 @@ impl Scan {
             return self.walk(path);
         }
         let mut allocation = credits::Allocation::default();
-        let size = self.walk_with(path, self.items.len(), Some(&mut allocation));
+        let size = self.walk_with(path, self.items.len(), Some(&mut allocation), None);
         if allocation.bytes != 0
             && let Some(credits) = &mut self.credits
             && let Ok(relative) = path.strip_prefix(root)
@@ -1155,8 +1155,8 @@ impl Scan {
     }
 
     fn add(&mut self, path: &Path, name: String, class: Class, (batched, live, gone): (bool, bool, bool)) {
-        let changed = crate::sys::fs::metadata(path).map_or(0, |metadata| metadata.changed());
-        let (logical, bytes) = self.walk(path);
+        let mut changed = 0;
+        let (logical, bytes) = self.walk_with(path, self.items.len(), None, Some(&mut changed));
         self.items.push(Item {
             name,
             class,
@@ -1173,12 +1173,12 @@ impl Scan {
     /// The length and the physical bytes of each file at or below `path`, which the walk adds to the store. A file
     /// that the walk counted already has no physical bytes.
     fn walk(&mut self, path: &Path) -> (u64, u64) {
-        self.walk_with(path, self.items.len(), None)
+        self.walk_with(path, self.items.len(), None, None)
     }
 
     /// Entries outside a removable item still occupy store space.
     fn permanent(&mut self, path: &Path) {
-        self.walk_with(path, usize::MAX, None);
+        self.walk_with(path, usize::MAX, None, None);
     }
 
     /// The first item in this order goes first. Later items retain the blocks they share with it.
@@ -1228,7 +1228,13 @@ impl Scan {
         }
     }
 
-    fn walk_with(&mut self, path: &Path, owner: usize, mut allocation: Option<&mut credits::Allocation>) -> (u64, u64) {
+    fn walk_with(
+        &mut self,
+        path: &Path,
+        owner: usize,
+        mut allocation: Option<&mut credits::Allocation>,
+        changed: Option<&mut i64>,
+    ) -> (u64, u64) {
         #[cfg(not(target_os = "macos"))]
         let _ = owner;
         let (mut logical, mut physical) = (0u64, 0u64);
@@ -1236,7 +1242,7 @@ impl Scan {
         if self.failed.is_some() || crate::sys::rt::interrupted() {
             return (0, 0);
         }
-        let walked = visit_files(path, &mut |path, metadata| {
+        let walked = visit_files(path, changed, &mut |path, metadata| {
             let (bytes, identity, names) = crate::sys::fs::physical(path, &metadata);
             let first = identity.is_none_or(|id| self.seen.insert(id));
             #[cfg(target_os = "macos")]
@@ -1366,13 +1372,26 @@ fn demote(roots: &Roots, used: i64, next: &mut usize) {
 }
 
 /// Visits each file without following links. One open directory per level bounds the stack by the host descriptor limit.
-fn visit_files(path: &Path, visit: &mut impl FnMut(&Path, fs::Metadata) -> io::Result<()>) -> io::Result<()> {
+/// When a scan needs the age of the item, take it from the first lookup.
+fn visit_files(
+    path: &Path,
+    mut changed: Option<&mut i64>,
+    visit: &mut impl FnMut(&Path, fs::Metadata) -> io::Result<()>,
+) -> io::Result<()> {
     let mut directories = Vec::new();
     let mut next = Some(path.to_owned());
     loop {
         if let Some(current) = next.take() {
             match crate::sys::fs::vanished(fs::symlink_metadata(&current)) {
                 Ok(stat) => {
+                    if let Some(changed) = changed.take() {
+                        // A link takes the age of its target. On Windows the standard metadata lacks the change time.
+                        *changed = if cfg!(unix) && !stat.is_symlink() {
+                            crate::sys::fs::Metadata::of(&stat).changed()
+                        } else {
+                            crate::sys::fs::metadata(path).map_or(0, |metadata| metadata.changed())
+                        };
+                    }
                     if stat.is_dir() {
                         if let Some(reader) = read_directory(&current)? {
                             directories.push((current, reader));
@@ -1574,17 +1593,20 @@ impl Scanning<'_> {
             }
         }
         // A pass has no output, so no state holds it. The note of its test holds the 32 bytes of its key.
-        for area in [super::HISTORY_NOTES, super::LIST_NOTES] {
+        'search: for area in [super::HISTORY_NOTES, super::LIST_NOTES] {
+            if passes.is_empty() {
+                break;
+            }
             let notes = self.store.root.join(area);
             for entry in self.scan.entries(&notes) {
-                if passes.is_empty() {
-                    break;
-                }
                 // A note that does not read gives its test no pass.
                 for key in fs::read(notes.join(entry)).unwrap_or_default().array_windows() {
                     if let Some((at, invocation)) = passes.remove(&crate::digest::B3::from_bytes(*key)) {
                         self.scan.items[at].live = true;
                         invocations.insert(invocation);
+                        if passes.is_empty() {
+                            break 'search;
+                        }
                     }
                 }
             }
@@ -1655,9 +1677,9 @@ impl Scanning<'_> {
                 self.scan.add(&path, name, class, (batched, live, gone));
                 // The receipt of a tree counts with its tree, and goes before it.
                 if class == Class::Sources {
-                    let (logical, bytes) = self
-                        .scan
-                        .walk_with(&receipts.join(&entry), self.scan.items.len() - 1, None);
+                    let (logical, bytes) =
+                        self.scan
+                            .walk_with(&receipts.join(&entry), self.scan.items.len() - 1, None, None);
                     if let Some(item) = self.scan.items.last_mut() {
                         item.logical = item.logical.saturating_add(logical);
                         item.bytes = item.bytes.saturating_add(bytes);
@@ -2016,7 +2038,7 @@ impl Scanning<'_> {
         }
         // The old index and its interrupted replacement can share an inode or extents with another store name.
         for path in replaced {
-            let (_, bytes) = self.scan.walk_with(&path, INDEX_OWNER, None);
+            let (_, bytes) = self.scan.walk_with(&path, INDEX_OWNER, None, None);
             self.scan.index_bytes = self.scan.index_bytes.saturating_add(bytes);
         }
     }

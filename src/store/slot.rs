@@ -77,7 +77,7 @@ pub(crate) struct Slot {
     pub(crate) out: Option<PathBuf>,
     /// The root and relative link that verification created. Keep it until the compiler releases its slot.
     pub(crate) temporary_link: Option<(PathBuf, PathBuf)>,
-    /// The last output of this slot supplies blocks for the next compile on APFS.
+    /// The slot that supplied the session can also supply unchanged output blocks on APFS.
     #[cfg(target_os = "macos")]
     pub(super) previous: Option<PathBuf>,
     /// The directory beside the slot with a hard link of each library that the compile links, when it reads them there.
@@ -257,6 +257,7 @@ impl Operation {
             let (mut settled, mut pins) = (Vec::new(), Pins::default());
             let mut copied = false;
             let mut original = None;
+            let mut donor = None;
             let mut metadata = Vec::new();
             if let Ok(old) = store.sealed_charge(&dir, saved) {
                 if !bytes.is_empty() {
@@ -320,8 +321,8 @@ impl Operation {
                         ..Known::default()
                     };
                     match seed(&dir, &state, |id| eligible(id, true), (&store, disk), known) {
-                        Ok(Some((charge, files))) => {
-                            copied = true;
+                        Ok(Some((charge, files, source))) => {
+                            donor = Some(source);
                             settled = files;
                             paid = Some(charge);
                         }
@@ -335,6 +336,7 @@ impl Operation {
                 }
             }
             // A private file has no compiler writer yet. Its creation can follow the clock check of the take.
+            let copied = copied || donor.is_some();
             if copied {
                 let floor = change_now(&lock).ok();
                 settled.retain(|(tuple, _)| floor.is_some_and(|floor| tuple.4 < floor));
@@ -384,7 +386,9 @@ impl Operation {
                 let link = slot.dir.with_extension("out");
                 #[cfg(target_os = "macos")]
                 {
-                    slot.previous = fs::read_link(&link)
+                    // The output is a hint. The seal verifies its bytes against the new compiler file.
+                    let prior = donor.as_ref().map(|source| source.with_extension("out"));
+                    slot.previous = fs::read_link(prior.as_ref().unwrap_or(&link))
                         .ok()
                         .filter(|path| path.parent() == Some(slot.store.root().join("out").as_path()));
                 }
@@ -625,7 +629,7 @@ fn seed(
     ready: impl Fn(&str) -> bool,
     (store, disk): (&Store, Budgets),
     known: Known<'_>,
-) -> io::Result<Option<(Charge, Vec<Settled>)>> {
+) -> io::Result<Option<(Charge, Vec<Settled>, PathBuf)>> {
     let lock = dir.with_extension("lock");
     let (Some(workspace), Some(name), Some(lock)) = (dir.parent(), dir.file_name(), lock.file_name()) else {
         return Ok(None);
@@ -672,7 +676,7 @@ fn seed(
         files = copied;
         Ok(())
     })?;
-    Ok(Some((charge, files)))
+    Ok(Some((charge, files, source)))
 }
 
 /// Repair the library directory under the slot lock. Relinking an unchanged library invalidates its file stamp.

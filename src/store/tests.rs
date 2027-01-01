@@ -2613,7 +2613,7 @@ fn successive_seals_share_only_identical_object_data() {
 }
 
 #[cfg(target_os = "macos")]
-fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (String, super::Slot) {
+fn slot_output(store: &super::Store, op: &super::Operation, unit: &str, key: &[u8]) -> (String, super::Slot) {
     use super::Budgets;
     use crate::digest::B3;
     use std::path::Path;
@@ -2622,7 +2622,7 @@ fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (Stri
     let slot = op
         .slot(
             store.clone(),
-            (Path::new("workspace/unit"), "build", super::SlotStart::Local),
+            (Path::new(unit), "build", super::SlotStart::Seed),
             (Some(&dir), false),
             &[],
             Budgets { size: None, free: None },
@@ -2632,11 +2632,11 @@ fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (Stri
     (dir, slot)
 }
 
-/// A library edit must keep the encoding of an unchanged block even when its offset moves.
-/// A literal tail distinguishes reuse from encoding the same bytes again. The digest must cover the complete file.
+/// A first edit in another worktree must share an unchanged prefix and keep a shifted block encoded.
+/// Rewriting the whole fork loses shared pages. Encoding the same bytes again would shrink the literal tail.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
+fn a_seal_shares_a_literal_prefix_and_reuses_a_shifted_tail() {
     use std::{fs, os::fd::AsRawFd as _};
 
     use super::Store;
@@ -2644,15 +2644,15 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
 
     let scratch = crate::scratch::Scratch::new("compressed-edit").unwrap();
     let store = Store::new(scratch.join("store"));
-    let op = store.begin("compile").unwrap();
-    let (dir, slot) = slot_output(&store, &op, b"first");
+    let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let (dir, slot) = slot_output(&store, &op, "earlier/unit", b"first");
     let first = store.path(&dir).join("liba.rlib");
-    // Three full blocks precede a short tail. Each literal starts with a one-byte marker.
+    // Four full blocks precede a short tail. Each literal starts with a one-byte marker.
     let mut fork = Vec::new();
-    for offset in [20u32, 65557, 131094, 196631, 196888] {
+    for offset in [24u32, 65561, 131098, 196635, 262172, 262429] {
         fork.extend_from_slice(&offset.to_le_bytes());
     }
-    for _ in 0..3 {
+    for _ in 0..4 {
         fork.push(0xff);
         fork.resize(fork.len() + 65536, 1);
     }
@@ -2660,7 +2660,7 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
     fork.extend_from_slice(&[2; 256]);
     let file = fs::File::create(&first).unwrap();
     fs::write(first.join("..namedfork/rsrc"), &fork).unwrap();
-    let header = b"fpmc\x0e\0\0\0\0\x01\x03\0\0\0\0\0";
+    let header = b"fpmc\x0e\0\0\0\0\x01\x04\0\0\0\0\0";
     #[expect(unsafe_code, reason = "Darwin reads the fixture as a type 14 compressed file")]
     // SAFETY: the file stays open and the attribute has exactly the length of the header.
     unsafe {
@@ -2675,10 +2675,14 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
         let admission = (cx.tokens(), cx.buffers());
         op.seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
             .unwrap();
+        fs::create_dir_all(&slot.state).unwrap();
+        fs::write(slot.state.join("work-products.bin"), b"state").unwrap();
+        op.complete_slot(&slot, None).unwrap();
         drop(slot);
-        let (dir, slot) = slot_output(&store, &op, b"edit");
+        let (dir, slot) = slot_output(&store, &op, "workspace/unit", b"edit");
         let second = store.path(&dir).join("liba.rlib");
-        let mut edited = vec![3; 3 * 65536];
+        let mut edited = vec![1; 65536];
+        edited.resize(4 * 65536, 3);
         edited.extend_from_slice(&[2; 256]);
         fs::write(&second, &edited).unwrap();
         op.seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
@@ -2686,13 +2690,19 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
         assert_eq!(fs::read(&second).unwrap(), edited);
         assert_eq!(fs::read(first.join("..namedfork/rsrc")).unwrap(), fork);
         let stored = fs::read(second.join("..namedfork/rsrc")).unwrap();
-        assert!(stored.ends_with(&fork[196631..]));
+        assert!(stored.ends_with(&fork[262172..]));
+        let size = super::footprint(&[&first, &second]).unwrap();
+        if crate::sys::fs::cloned(&first, &scratch.join("control")).unwrap() {
+            assert!(size.physical < size.allocated, "{size:?}");
+        } else {
+            assert_eq!(size.physical, size.allocated);
+        }
         drop(slot);
 
-        // Two adjacent matches, an edit and the literal tail exercise both ends of each copied range.
-        let (dir, slot) = slot_output(&store, &op, b"next");
+        // Two adjacent short matches follow the literal prefix. The edit moves the tail again.
+        let (dir, slot) = slot_output(&store, &op, "workspace/unit", b"next");
         let third = store.path(&dir).join("liba.rlib");
-        edited[2 * 65536] = 4;
+        edited[3 * 65536] = 4;
         fs::write(&third, &edited).unwrap();
         let sealed = op
             .seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
@@ -2703,7 +2713,7 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
         assert!(
             fs::read(third.join("..namedfork/rsrc"))
                 .unwrap()
-                .ends_with(&fork[196631..])
+                .ends_with(&fork[262172..])
         );
     });
 }
@@ -2726,7 +2736,7 @@ fn a_linked_executable_shares_unchanged_pages_after_an_edit() {
     let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
     let mut bytes = vec![1; 1024 * 1024 + 7];
     let publish = |key: &[u8], bytes: &[u8]| {
-        let (dir, slot) = slot_output(&store, &op, key);
+        let (dir, slot) = slot_output(&store, &op, "workspace/unit", key);
         let file = store.path(&dir).join("app");
         fs::write(&file, bytes).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();

@@ -384,7 +384,10 @@ pub(crate) fn compact(
             // An open descriptor keeps the old inode alive after the collector takes its name.
             let _guard = hold(&slot.store, dir)?;
             let (file, old) = plain(&dir.join(path.file_name()?))?;
-            (old.st_flags() == libc::UF_COMPRESSED && old.len() == original.len() && old.permissions().readonly())
+            (old.st_flags() == libc::UF_COMPRESSED
+                && old.len() == original.len()
+                && old.permissions().readonly()
+                && attributes(&file)?.1 == extra)
                 .then_some(file)
         });
         let mut buffer = compression::write(&mut source, &temporary, original.len(), budget, previous)?;

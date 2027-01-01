@@ -7,7 +7,7 @@ use std::{
     io::Read as _,
     os::{
         fd::AsRawFd as _,
-        unix::fs::{FileExt as _, OpenOptionsExt as _},
+        unix::fs::{FileExt as _, OpenOptionsExt as _, PermissionsExt as _},
     },
     path::Path,
 };
@@ -111,18 +111,6 @@ pub(super) fn write(
     let mut offset = u32::try_from(table).ok()?;
     offsets.resize(table, 0u8);
 
-    let file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .ok()?;
-    let fd = file.as_raw_fd();
-    let set = |name: &CStr, bytes: &[u8], at| {
-        // SAFETY: the descriptor remains open. Darwin borrows the name and the given byte range.
-        let result = unsafe { libc::fsetxattr(fd, name.as_ptr(), bytes.as_ptr().cast(), bytes.len(), at, 0) };
-        (result == 0).then_some(())
-    };
     // XNU's decmpfs header holds the magic, type and logical length in little-endian order.
     let mut header = [0u8; 3802]; // MAX_DECMPFS_XATTR_SIZE
     header[..4].copy_from_slice(b"fpmc");
@@ -136,8 +124,35 @@ pub(super) fn write(
             && get(file, FORK, &mut offsets, 0)
             && offsets.starts_with(&offset.to_le_bytes())
     });
+    // A write to a compressed file makes Darwin expand it. Edit only the private clone's encoded fork.
+    let cloned = previous
+        .as_ref()
+        .is_some_and(|old| super::clone_file(old, path).is_some());
+    let file = if cloned {
+        let (file, _) = super::plain(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600)).ok()?;
+        // SAFETY: the open file is the new private clone. The completed fork gets its flag back below.
+        (unsafe { libc::fchflags(file.as_raw_fd(), 0) } == 0).then_some(())?;
+        file
+    } else {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .ok()?
+    };
+    let fd = file.as_raw_fd();
+    let set = |name: &CStr, bytes: &[u8], at| {
+        // SAFETY: the descriptor remains open. Darwin borrows the name and the given byte range.
+        let result = unsafe { libc::fsetxattr(fd, name.as_ptr(), bytes.as_ptr().cast(), bytes.len(), at, 0) };
+        (result == 0).then_some(())
+    };
     // Consecutive matches stay contiguous in both forks, even when their offsets differ.
     let copy = |end: u32, to: u32, size: u32, buffer: &mut [u8]| {
+        if cloned && end == to {
+            return Some(());
+        }
         let data = buffer.get_mut(..size as usize)?;
         get(previous.as_ref()?, FORK, data, end.checked_sub(size)?).then_some(())?;
         set(FORK, data, to.checked_sub(size)?)
@@ -213,7 +228,19 @@ pub(super) fn write(
     if used == 16 {
         set(FORK, &offsets, 0)?;
     }
-    set(HEADER, &header[..used], 0)?;
+    if cloned {
+        if offset < start {
+            // A shorter encoding must not leave the old tail in the resource fork.
+            File::options()
+                .write(true)
+                .open(path.join("..namedfork/rsrc"))
+                .ok()?
+                .set_len(u64::from(offset))
+                .ok()?;
+        }
+    } else {
+        set(HEADER, &header[..used], 0)?;
+    }
     // SAFETY: this descriptor owns the new file. Only the completed payload gets the compressed flag.
     (unsafe { libc::fchflags(fd, libc::UF_COMPRESSED) } == 0).then_some(buffers)
 }

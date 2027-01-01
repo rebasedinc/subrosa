@@ -1295,7 +1295,7 @@ impl Query for Plan {
                         }
                     };
                     if !request.fixtures {
-                        resolve::PlanLocks::publish(cx, root, &walk.files).await?;
+                        resolve::PlanLocks::publish(cx, &walk.files).await?;
                     }
                     return Ok(match mode {
                         _ if request.deps => units.third_party(),

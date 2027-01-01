@@ -1338,6 +1338,9 @@ async fn write<'e>(
         return Ok(());
     }
     let change = Publication {
+        state: cx
+            .store()
+            .map(|store| store.join("state").join(crate::store::workspace(&root.dir))),
         path,
         seen,
         text,
@@ -1353,7 +1356,7 @@ async fn write<'e>(
             return Ok(());
         }
     }
-    metadata.beside(runtime, change.publish(cx, root, file)).await
+    metadata.beside(runtime, change.publish(cx, file)).await
 }
 
 /// Lock replacements of an unlocked build. Only an acyclic plan publishes them.
@@ -1364,12 +1367,12 @@ pub(crate) struct PlanLocks {
 }
 
 impl PlanLocks {
-    pub(crate) async fn publish(cx: &mut Cx<'_>, root: &Root, files: &[String]) -> Result<(), Failure> {
+    pub(crate) async fn publish(cx: &mut Cx<'_>, files: &[String]) -> Result<(), Failure> {
         let Some(locks) = cx.lent::<Self>() else { return Ok(()) };
         locks.reads = crate::source::ImportReads::default();
         for file in files {
             if let Some(change) = cx.lent::<Self>().and_then(|locks| locks.pending.remove(file)) {
-                change.publish(cx, root, file).await?;
+                change.publish(cx, file).await?;
             }
         }
         Ok(())
@@ -1405,6 +1408,7 @@ pub(crate) async fn reconsider(
 
 /// The bytes of one settled lock and the evidence for that exact replacement.
 struct Publication {
+    state: Option<PathBuf>,
     path: PathBuf,
     seen: Option<B3>,
     text: String,
@@ -1414,8 +1418,20 @@ struct Publication {
 }
 
 impl Publication {
-    async fn publish(self, cx: &mut Cx<'_>, root: &Root, file: &str) -> Result<(), Failure> {
+    async fn publish(self, cx: &mut Cx<'_>, file: &str) -> Result<(), Failure> {
+        let path = self.write(cx.runtime(), cx.lent(), file).await?;
+        cx.renew::<Written>(&path).await?;
+        Ok(())
+    }
+
+    async fn write(
+        self,
+        runtime: &crate::sys::rt::Context,
+        round: Option<&mut crate::ops::edit::FixLocks>,
+        file: &str,
+    ) -> Result<PathBuf, Failure> {
         let Self {
+            state,
             path,
             seen,
             text,
@@ -1423,13 +1439,9 @@ impl Publication {
             checked,
             note,
         } = self;
-        let runtime = cx.runtime();
-        let state = cx
-            .store()
-            .map(|store| store.join("state").join(crate::store::workspace(&root.dir)));
         // The commit can wait for the lock of the workspace, so it runs on a file worker.
-        let intent = cx
-            .lent::<crate::ops::edit::FixLocks>()
+        let intent = round
+            .as_deref()
             .map(|round| round.intent(&path, seen, digest))
             .transpose()
             .map_err(|error| vec![unwritten(file, &error)])?
@@ -1441,14 +1453,13 @@ impl Publication {
             commit(path, seen, text, state.as_deref(), intent)
         });
         let path = written.await.map_err(|error| vec![unwritten(file, &error)])?;
-        if let Some(round) = cx.lent::<crate::ops::edit::FixLocks>() {
+        if let Some(round) = round {
             round.wrote(&path, digest);
         }
         if let Some((store, key)) = checked {
             store.check(&key);
         }
-        cx.renew::<Written>(&path).await?;
-        Ok(())
+        Ok(path)
     }
 }
 

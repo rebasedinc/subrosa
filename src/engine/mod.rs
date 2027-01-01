@@ -774,24 +774,7 @@ impl Cx<'_> {
     /// The failure of that query.
     pub async fn renew<Q: Query>(&mut self, key: &Q::Key) -> Result<Value<Q::Value>, Failure> {
         let id = self.dependency::<Q>(key)?;
-        if let Some(path) = self.engine.path_of(&self.engine.records[id]) {
-            self.wrote(&path)?;
-        }
-        if Q::INPUT && self.engine.records[id].verified_at == self.engine.revision {
-            // A reply taken ahead of the change is stale.
-            self.engine.natives.remove(&id);
-            // A first read defers its fingerprint. Compare it before a second writer renews the same output.
-            let read = if self.engine.records[id].valued() {
-                Some(self.engine.fingerprint_of(self.runtime, id).await)
-            } else {
-                None
-            };
-            execute::<Q>(self.engine, self.runtime, id, Some(key)).await?;
-            if read.is_none() || self.engine.records[id].fingerprint != read {
-                self.engine.unverify_readers(&[id]);
-            }
-        }
-        self.engine.fetch::<Q>(self.runtime, id, key).await
+        self.engine.renew_at::<Q>(self.runtime, id, key).await
     }
 
     /// The value of `Q` at `key`, recorded as a dependency, that this computation lowers into its own value.
@@ -1010,7 +993,7 @@ impl Cx<'_> {
 
     /// The report of type `T` that the operation lent.
     pub(crate) fn lent<T: 'static>(&mut self) -> Option<&mut T> {
-        self.engine.lent.iter_mut().find_map(|lent| lent.downcast_mut())
+        self.engine.lent_mut()
     }
 
     pub(crate) fn candidate(&self) -> Option<&Arc<inputs::Candidate>> {
@@ -1185,6 +1168,11 @@ impl Engine {
         self.lent.iter().find_map(|lent| lent.downcast_ref())
     }
 
+    /// The report that records the effects of this operation.
+    pub(crate) fn lent_mut<T: Any>(&mut self) -> Option<&mut T> {
+        self.lent.iter_mut().find_map(|lent| lent.downcast_mut())
+    }
+
     /// Takes back the report of type `T` that [`Engine::lend`] lent.
     pub fn reclaim<T: Any + Send>(&mut self) -> Option<T> {
         let at = self.lent.iter().position(|lent| lent.is::<T>())?;
@@ -1267,6 +1255,33 @@ impl Engine {
     /// The failure of that query.
     pub async fn get<Q: Query>(&mut self, runtime: &rt::Context, key: &Q::Key) -> Result<Value<Q::Value>, Failure> {
         let id = self.reach::<Q>(runtime, key).await?;
+        self.fetch::<Q>(runtime, id, key).await
+    }
+
+    /// Refresh the input after a write. Any earlier reader must check its result again.
+    async fn renew_at<Q: Query>(
+        &mut self,
+        runtime: &rt::Context,
+        id: NodeId,
+        key: &Q::Key,
+    ) -> Result<Value<Q::Value>, Failure> {
+        if let Some(path) = self.path_of(&self.records[id]) {
+            self.wrote(&path)?;
+        }
+        if Q::INPUT && self.records[id].verified_at == self.revision {
+            // A reply taken ahead of the change is stale.
+            self.natives.remove(&id);
+            // A first read defers its fingerprint. Compare it before a second writer renews the same output.
+            let read = if self.records[id].valued() {
+                Some(self.fingerprint_of(runtime, id).await)
+            } else {
+                None
+            };
+            execute::<Q>(self, runtime, id, Some(key)).await?;
+            if read.is_none() || self.records[id].fingerprint != read {
+                self.unverify_readers(&[id]);
+            }
+        }
         self.fetch::<Q>(runtime, id, key).await
     }
 

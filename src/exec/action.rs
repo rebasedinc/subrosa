@@ -2524,7 +2524,8 @@ impl Exec<'_> {
         };
         // A record from an earlier build can omit a source quoted in an expansion or suggestion.
         if !self
-            .missing_sources(index, &recorded.diagnostics, &recorded.observed.paths)
+            .missing_sources(cx, index, &recorded.diagnostics, &recorded.observed.paths)
+            .await
             .is_empty()
         {
             return Ok(None);
@@ -4067,8 +4068,9 @@ impl Exec<'_> {
 
     /// Files whose text a message can show without a corresponding input in the record.
     /// Use the same location as the report for a workspace lint at line zero of the private configuration.
-    fn missing_sources(
+    async fn missing_sources(
         &self,
+        cx: &mut Cx<'_>,
         index: usize,
         diagnostics: &[Reported],
         paths: &[(OsString, Look, Option<B3>)],
@@ -4092,14 +4094,19 @@ impl Exec<'_> {
                     _ => Path::new(name.as_ref()),
                 };
                 // A UI case compiles an absolute name. The standard library compiles relative names.
-                let case;
+                let resolved;
                 let file = if self.ui(index)
                     && let Ok(relative) = file.strip_prefix(super::CASE_ROOT)
                 {
-                    case = self.root.join(relative);
-                    &case
+                    resolved = self.root.join(relative);
+                    &resolved
                 } else if let Some(relative) = library.as_ref().and_then(|root| file.strip_prefix(root).ok()) {
                     relative
+                } else if cfg!(windows) && file.components().any(|part| part == std::path::Component::ParentDir) {
+                    // A span keeps the parent steps that Windows removed from the recorded dependency.
+                    let top = self.checkout(cx).await;
+                    resolved = trace::dependency((&self.root, top.as_deref()), &self.root, file).into();
+                    &resolved
                 } else {
                     file.strip_prefix(".").unwrap_or(file)
                 };
@@ -4123,7 +4130,7 @@ impl Exec<'_> {
         diagnostics: &[Reported],
         paths: &mut Vec<(OsString, Look, Option<B3>)>,
     ) -> Result<bool, Failure> {
-        let mut missing = self.missing_sources(index, diagnostics, paths);
+        let mut missing = self.missing_sources(cx, index, diagnostics, paths).await;
         if missing.is_empty() {
             return Ok(true);
         }

@@ -2191,12 +2191,9 @@ fn sr_fix_writes_each_suggestion_of_rustc_that_each_compile_confirms() {
     assert_eq!(skipped(&stdout), [unknown(1), unknown(2)]);
 }
 
-/// Contract: `sr fix` writes a suggestion of rustc only into a file
-/// below the root. A member can hold a module that is a file above the root, through `#[path]`. Its record names that
-/// file relative to the root, through `..`. `sr fix` leaves the file as it is, and writes the fix of the file below the
-/// root. Catches a name that is not absolute and is taken for a file below the root: `sr fix` then writes a file
-/// outside the workspace, which no recovery of its edit set can take back (`sys::fs::confined`). Oracle: the source,
-/// by hand, and the suggestion of the pinned rustc for an unused `mut`.
+/// `sr fix` must edit only the file below the root. A `#[path]` module above it also has an unused `mut`.
+/// A relative name with `..` must not permit an external write. Windows removes those steps from the recorded path.
+/// A mismatch with the compiler span must not discard the verified edit inside the project.
 #[test]
 fn sr_fix_writes_no_file_above_the_root() {
     let scratch = Scratch::new("fix-above");

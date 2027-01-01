@@ -1772,6 +1772,27 @@ impl Engine {
         self.held(runtime, id).await
     }
 
+    /// The saved input of a query, if the query read it and the input has not changed in the state since that read.
+    /// This starts no verification of either value.
+    #[cfg(feature = "toolchain")]
+    pub(crate) async fn saved_input<Q: Query, I: Query>(
+        &mut self,
+        runtime: &rt::Context,
+        key: &Q::Key,
+        input: &I::Key,
+    ) -> Option<Value<I::Value>> {
+        let reader = self.find::<Q>(key)?;
+        let id = self.find::<I>(input)?;
+        let record = &self.records[reader];
+        if !record.valued()
+            || self.records[id].changed_at > record.verified_at
+            || !self.deps[record.deps.range()].contains(&id)
+        {
+            return None;
+        }
+        self.held(runtime, id).await
+    }
+
     /// Each key at which the state holds a value of `Q`, the last verified first, with no verification. A
     /// plan of `sr ci` finds through them each build of a request with a selection, as a shard keys it.
     pub fn keys<Q: Query>(&self) -> Vec<Q::Key> {

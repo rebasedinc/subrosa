@@ -1367,9 +1367,9 @@ fn native_lint_comparison_shares_feature_links() {
     );
 }
 
-/// Contract: `sr lint` knows the code that a crate includes: a file that its build script wrote, and a file of its
-/// package. A crate that links the library knows this code too.
-/// Catches a type of such code that stays unknown, and a finding that stays after an edit of an included file.
+/// Contract: `sr lint` checks the build script and the code that a crate includes from the script and the package.
+/// A crate that links the library knows this code too.
+/// Catches an omitted script, an unknown type and a stale finding after an edit of an included file.
 /// Oracle: the pinned Clippy through the comparison, and the documentation of `clone_on_copy`, which needs the type of
 /// its receiver: `u32` is `Copy`, and `String` is not.
 #[test]
@@ -1380,7 +1380,7 @@ fn native_lint_types_the_code_that_a_crate_includes() {
     scratch.write("app/subrosa.toml", "[package]\nname = \"app\"\n\n[deps]\nutil = true\n");
     scratch.write(
         "util/build.rs",
-        "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+        "fn main() {\n    let _ = 1u32.clone();\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
          std::fs::write(out + \"/made.rs\", \"pub fn made() -> u32 { 1 }\").unwrap();\n}\n",
     );
     scratch.write(
@@ -1418,6 +1418,7 @@ fn native_lint_types_the_code_that_a_crate_includes() {
     assert_eq!(
         run(&["lint", "--check", "--format", "json"]),
         [
+            "1u32.clone()",
             "kept().clone()",
             "made().clone()",
             "util::kept().clone()",
@@ -1427,7 +1428,7 @@ fn native_lint_types_the_code_that_a_crate_includes() {
     scratch.write("util/src/kept.in", "pub fn kept() -> String { String::new() }\n");
     assert_eq!(
         run(&["lint", "--format", "json"]),
-        ["made().clone()", "util::made().clone()"]
+        ["1u32.clone()", "made().clone()", "util::made().clone()"]
     );
 }
 

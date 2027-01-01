@@ -336,7 +336,10 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
     let Some(key) = last else { return Ok(Vec::new()) };
     let store = engine.shared_store().unwrap_or(&root.dir).to_path_buf();
     // These take no verification: an edit can select another toolchain, and its plan starts its compiler.
-    let units = engine.saved::<Plan>(runtime, &Plan::key(root, &key.1, key.2)).await;
+    // A later request can replace the plan alone. Use only the plan that the saved lowering read.
+    let units = engine
+        .saved_input::<Lowered, Plan>(runtime, &key, &Plan::key(root, &key.1, key.2))
+        .await;
     let lowering = engine.saved::<Lowered>(runtime, &key).await;
     let (Some(units), Some(lowering)) = (units, lowering) else {
         return Ok(Vec::new());
@@ -346,15 +349,11 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
     let script = |run| built.as_deref()?.script(run);
     let linted = |index: usize| {
         let unit = &units.units[index];
-        // A build after the check can replace the plan alone. The package at the index then has no such crate.
-        let abi = (lowering.package.get(index)).and_then(|&package| lowering.abi.get(package as usize));
         let program = !matches!(
             unit.kind,
             CrateKind::Test | CrateKind::Bench | CrateKind::Ui | CrateKind::Fuzz
         );
-        program
-            && !unit.harness
-            && abi.is_some_and(|abi| lowering.runs_clippy(index) && abi.crates.contains(&(unit.kind, unit.krate)))
+        program && !unit.harness && lowering.runs_clippy(index)
     };
     let linted: Vec<usize> = (0..units.units.len()).filter(|&index| linted(index)).collect();
     let cx = &mut At { runtime, engine };

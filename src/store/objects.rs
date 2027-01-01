@@ -149,6 +149,15 @@ fn plain(path: &Path) -> Option<(File, fs::Metadata)> {
     stat.is_file().then_some((file, stat))
 }
 
+/// Clone the open file so a change of its name cannot select a different input.
+fn clone_file(source: &File, target: &Path) -> Option<()> {
+    let name = CString::new(target.as_os_str().as_encoded_bytes()).ok()?;
+    #[expect(unsafe_code, reason = "Darwin snapshots the open source before comparison")]
+    // SAFETY: the open source is a regular file. The destination name lives throughout the call.
+    let result = unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) };
+    (result == 0).then_some(())
+}
+
 /// A failed comparison leaves the compiler's object in place. Readers of the preceding object keep its inode.
 fn replace(
     operation: &Operation,
@@ -172,12 +181,7 @@ fn replace(
         return None;
     }
     let temporary = operation.file("object");
-    let name = CString::new(temporary.as_os_str().as_encoded_bytes()).ok()?;
-    #[expect(unsafe_code, reason = "Darwin snapshots the open source before comparison")]
-    // SAFETY: the open source is a regular file. The destination name lives throughout the call.
-    if unsafe { libc::fclonefileat(older.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) } != 0 {
-        return None;
-    }
+    clone_file(&older, &temporary)?;
     let placed = (|| {
         let (clone, copied) = plain(&temporary)?;
         let (other, cloned_extra, data, _) = attributes(&clone)?;

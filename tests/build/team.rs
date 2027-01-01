@@ -567,7 +567,7 @@ fn main() {
     let text = std::fs::read_to_string("../value").unwrap();
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::create_dir_all(out.join("nested/empty")).unwrap();
-    std::fs::write(out.join("nested/answer"), &text).unwrap();
+    std::fs::write(out.join("nested/c++"), &text).unwrap();
     println!("cargo::rustc-env=ANSWER={text}");
     println!("cargo::rustc-check-cfg=cfg(ready)");
     println!("cargo::rustc-cfg=ready");
@@ -581,7 +581,7 @@ fn main() {
 pub const ANSWER: &str = env!("ANSWER");
 pub const PACKAGE: &str = concat!(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION_PATCH"));
 const _: () = assert!(ANSWER.as_bytes()[1] == b'2');
-const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).as_bytes()[1] == b'2');
+const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/c++")).as_bytes()[1] == b'2');
 "#,
         );
         s

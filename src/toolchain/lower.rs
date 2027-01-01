@@ -1078,9 +1078,14 @@ impl Lowering {
     /// Includes `CARGO`, the cargo of the toolchain, compile package variables, build-script compile variables, the `OUT_DIR` of the build script of its
     /// package, and the artifact variables of its compile. A test crate also gets the binaries of its
     /// package (`CARGO_BIN_EXE_<name>`), as `cargo test` gives them. Each argument names a dynamic-library directory.
-    /// That is a search path of a run at or below the profile directory of its output directory. Cargo gives each one
-    /// below `target/<profile>`.
-    pub(crate) fn program(&self, units: &Units, names: &Interner, unit: usize, sink: &mut impl Sink) {
+    /// Only the linked packages supply search paths. An unrelated script can finish before or after this launch.
+    pub(crate) fn program(
+        &self,
+        units: &Units,
+        names: &Interner,
+        (unit, inputs): (usize, &[Input]),
+        sink: &mut impl Sink,
+    ) {
         let mut out = Parts {
             sink,
             text: String::new(),
@@ -1100,8 +1105,10 @@ impl Lowering {
         self.artifact_env(units, names, unit, &mut out);
         out.var_at("RUSTFMT", Symbol::Rustfmt, &[]);
         out.var_at("RUSTUP_TOOLCHAIN", Symbol::Sysroot, &[]);
-        for run in (self.package.len()..self.package.len() + self.runs.len()).filter_map(|run| u32::try_from(run).ok())
-        {
+        if self.runs.is_empty() {
+            return;
+        }
+        for run in self.to_link(units, names, (unit, inputs)) {
             let Some(found) = out.sink.found(run) else {
                 continue;
             };

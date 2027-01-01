@@ -82,7 +82,7 @@ pub(crate) fn path(name: &str) -> bool {
                 && crate::format::tar::differs(part, true).is_none()
                 && part
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-+".contains(&byte))
         })
 }
 

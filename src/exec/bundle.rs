@@ -409,7 +409,8 @@ impl Exec<'_> {
             vars: Vec::new(),
             args: Vec::new(),
         };
-        self.lowering.program(self.units, &names, unit, &mut symbols);
+        self.lowering
+            .program(self.units, &names, (unit, &u.inputs), &mut symbols);
         let mut trees = Vec::new();
         let mut env = Vec::new();
         for (name, piece) in symbols.vars {

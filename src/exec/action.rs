@@ -2254,7 +2254,7 @@ impl Exec<'_> {
     ) -> Resolved<'e> {
         Resolved {
             exec: self,
-            store: &self.store,
+            argument_store: &self.store,
             names,
             unit,
             out,
@@ -4605,7 +4605,7 @@ impl Exec<'_> {
         // Use the physical checkout prefix in rustdoc arguments even when the store has an alias.
         let store = Store::new(resolved(self.store.root()));
         let mut resolved = self.resolved((&names, lib.index()), (Path::new(""), None), Vec::new());
-        resolved.store = &store;
+        resolved.argument_store = &store;
         self.lowering
             .doctest(self.units, &names, (lib.index(), inputs), &mut resolved);
         let u = &self.units.units[lib.index()];
@@ -4889,7 +4889,8 @@ pub(super) fn dep_info(path: &Path) -> Result<depinfo::DepInfo, Failed> {
 /// A sink that gives each symbol its path on this machine: the invocation that runs.
 struct Resolved<'e> {
     exec: &'e Exec<'e>,
-    store: &'e Store,
+    /// Rustdoc arguments use the physical path. Environment paths must match the source of the private OUT_DIR copy.
+    argument_store: &'e Store,
     names: &'e Interner,
     unit: usize,
     out: &'e Path,
@@ -4902,13 +4903,17 @@ struct Resolved<'e> {
 
 impl Resolved<'_> {
     fn text(&self, value: Arg<'_>) -> OsString {
+        self.text_in(value, &self.exec.store)
+    }
+
+    fn text_in(&self, value: Arg<'_>, store: &Store) -> OsString {
         match value {
             Arg::Text(text) => OsString::from(text),
             Arg::At { before, at, after } => {
                 let mut text = OsString::from(before);
                 text.push(
                     self.exec
-                        .path((self.names, self.unit), at, (self.store, self.out), self.slot, after),
+                        .path((self.names, self.unit), at, (store, self.out), self.slot, after),
                 );
                 text
             }
@@ -4943,7 +4948,7 @@ impl Sink for Resolved<'_> {
             after,
         } = arg
         else {
-            let text = self.text(arg);
+            let text = self.text_in(arg, self.argument_store);
             self.args.push(text);
             return;
         };
@@ -4966,7 +4971,7 @@ impl Sink for Resolved<'_> {
                 self.args
                     .push(option.map(|at| self.args[at].clone()).unwrap_or_default());
             }
-            self.args.push(argument(&self.store.path(dir)));
+            self.args.push(argument(&self.argument_store.path(dir)));
         }
     }
 

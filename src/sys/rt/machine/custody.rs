@@ -253,7 +253,7 @@ pub(super) fn serve(endpoint: &str) -> io::Result<()> {
     let accept = crate::sys::rt::io_thread()
         .name("sr-custody-accept".to_owned())
         .spawn(move || {
-            while let Ok(stream) = listener.accept() {
+            while let Ok(stream) = listener.accept(None) {
                 if events.send(Event::Connected(stream, events.clone())).is_err() {
                     break;
                 }

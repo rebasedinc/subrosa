@@ -149,18 +149,32 @@ impl Namespace {
         Ok((listener, Stop { _writer: writer }))
     }
 
+    /// The pipe name belongs to the namespace. The last close frees the kernel buffer even after a crash.
     pub(super) fn wake(&self) -> io::Result<Wake> {
-        let name = format!("/tsm-{}", B3::of(self.dir.as_os_str().as_bytes()).hex().digits(24));
-        let name = CString::new(name).map_err(io::Error::other)?;
-        // SAFETY: the name ends with NUL. The variadic mode and count have the C promoted integer types.
-        #[expect(unsafe_code, reason = "a named semaphore for cross-process capacity refunds")]
-        let semaphore =
-            unsafe { libc::sem_open(name.as_ptr(), libc::O_CREAT, 0o600 as libc::c_int, 0 as libc::c_uint) };
-        if semaphore == libc::SEM_FAILED {
-            return Err(io::Error::last_os_error());
+        let path = self.dir.join("refund");
+        let name = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        // SAFETY: the path ends with NUL. The client and the service can create the same pipe.
+        #[expect(unsafe_code, reason = "create the private pipe for memory refunds")]
+        if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
         }
-        let semaphore = NonNull::new(semaphore).ok_or_else(io::Error::last_os_error)?;
-        Ok(Wake(Arc::new(Semaphore(semaphore))))
+        // Each end stays open across a service replacement. A refund must never wait for a reader.
+        let pipe = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let meta = pipe.metadata()?;
+        if !meta.file_type().is_fifo() || meta.uid() != self.uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the refund pipe is not private",
+            ));
+        }
+        Ok(Wake(Arc::new(pipe)))
     }
 }
 
@@ -307,17 +321,24 @@ impl Listener {
         self.removal = Removal::new(&namespace.dir).ok();
     }
 
-    pub(super) fn accept(&self) -> io::Result<Stream> {
+    pub(super) fn accept(&self, refunds: Option<(&Wake, &dyn Fn())>) -> io::Result<Stream> {
         let watched = self.removal.as_ref().map_or(-1, |removal| removal.events.as_raw_fd());
-        let mut polled = [self.socket.as_raw_fd(), self.stop.as_raw_fd(), watched].map(|fd| libc::pollfd {
+        let pipe = refunds.map_or(-1, |(wake, _)| wake.0.as_raw_fd());
+        let mut polled = [self.socket.as_raw_fd(), self.stop.as_raw_fd(), watched, pipe].map(|fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         });
-        let count = if self.removal.is_some() { 3 } else { 2 };
+        let count = if refunds.is_some() {
+            4
+        } else if self.removal.is_some() {
+            3
+        } else {
+            2
+        };
         loop {
-            // SAFETY: the array has `count` live descriptors and writable poll records for this call.
-            #[expect(unsafe_code, reason = "wait for a connection, a shutdown, or a namespace removal")]
+            #[expect(unsafe_code, reason = "wait for the native events of the listener")]
+            // SAFETY: the array holds `count` writable records. Each descriptor is live or -1 for an absent watch.
             let ready = unsafe { libc::poll(polled.as_mut_ptr(), count, -1) };
             if ready < 0 {
                 let error = io::Error::last_os_error();
@@ -337,6 +358,13 @@ impl Listener {
                 if removal.gone() {
                     return Err(io::ErrorKind::NotFound.into());
                 }
+            }
+            if let Some((wake, notify)) = refunds
+                && polled[3].revents != 0
+                && (&*wake.0).read(&mut [0; 4096])? != 0
+            {
+                // One read covers all these refunds. The service takes the current balance from the ledger.
+                notify();
             }
             if polled[0].revents != 0 {
                 match self.socket.accept() {
@@ -550,51 +578,14 @@ impl Drop for Mapping {
     }
 }
 
-#[derive(Debug)]
-struct Semaphore(NonNull<libc::sem_t>);
-
-// SAFETY: POSIX semaphore operations synchronize access and permit concurrent calls from threads and processes.
-#[expect(unsafe_code, reason = "a native semaphore handle")]
-unsafe impl Send for Semaphore {}
-// SAFETY: as above. Arc keeps its sem_close after the last call.
-#[expect(unsafe_code, reason = "a native semaphore handle")]
-unsafe impl Sync for Semaphore {}
-
-impl Drop for Semaphore {
-    fn drop(&mut self) {
-        // SAFETY: sem_open returns this live reference, which is closed once. The persistent name is never unlinked.
-        #[expect(unsafe_code, reason = "release one process's semaphore reference")]
-        unsafe {
-            libc::sem_close(self.0.as_ptr());
-        }
-    }
-}
-
-/// A kernel wake shared by this user's clients, including values that outlive a runtime.
+/// Each process can return capacity. Only the service reads the pipe.
 #[derive(Clone, Debug)]
-pub(super) struct Wake(Arc<Semaphore>);
+pub(super) struct Wake(Arc<File>);
 
 impl Wake {
     pub(super) fn post(&self) {
-        // SAFETY: Arc keeps the semaphore live. An already full wake count needs no further wake.
-        #[expect(unsafe_code, reason = "notify the service that capacity returns")]
-        unsafe {
-            libc::sem_post(self.0.0.as_ptr());
-        }
-    }
-
-    pub(super) fn wait(&self) -> io::Result<()> {
-        loop {
-            // SAFETY: Arc keeps the semaphore live through the wait.
-            #[expect(unsafe_code, reason = "a kernel wait for a cross-process refund")]
-            if unsafe { libc::sem_wait(self.0.0.as_ptr()) } == 0 {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
+        // A full pipe already signals the service. After any other error its next memory sample sees the refund.
+        drop((&*self.0).write_all(&[1]));
     }
 }
 

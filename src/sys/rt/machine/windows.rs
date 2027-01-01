@@ -49,10 +49,7 @@ use windows_sys::Win32::{
             WaitNamedPipeW,
         },
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-        Threading::{
-            CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
-            WaitForSingleObject,
-        },
+        Threading::{CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects},
     },
     UI::Shell::GetUserProfileDirectoryW,
 };
@@ -444,8 +441,8 @@ impl Listener {
     /// So the listener needs no watch of its namespace.
     pub(super) const fn watch(&mut self, _namespace: &Namespace) {}
 
-    #[expect(unsafe_code, reason = "accepts a pipe connection or service shutdown")]
-    pub(super) fn accept(&self) -> io::Result<Stream> {
+    #[expect(unsafe_code, reason = "waits for a pipe connection, a refund or service shutdown")]
+    pub(super) fn accept(&self, refunds: Option<(&Wake, &dyn Fn())>) -> io::Result<Stream> {
         let mut access = Access::new(&self.namespace.sid)?;
         let attributes = access.attributes();
         // SAFETY: the buffers and OVERLAPPED stay live until completion, including after cancellation.
@@ -474,8 +471,20 @@ impl Listener {
                     // read, as that of each client that dies.
                     Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => {}
                     Some(ERROR_IO_PENDING) => {
-                        let handles = [self.stop.as_raw_handle(), done.as_raw_handle()];
-                        let woke = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
+                        let event = refunds.map_or(std::ptr::null_mut(), |(wake, _)| wake.0.as_raw_handle());
+                        let handles = [self.stop.as_raw_handle(), done.as_raw_handle(), event];
+                        let count = if refunds.is_some() { 3 } else { 2 };
+                        // A refund leaves the same overlapped connection pending.
+                        let woke = loop {
+                            let reason = WaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE);
+                            if let Some((_, notify)) = refunds
+                                && reason == WAIT_OBJECT_0 + 2
+                            {
+                                notify();
+                            } else {
+                                break reason;
+                            }
+                        };
                         let mut bytes = 0;
                         if woke != WAIT_OBJECT_0 + 1 {
                             CancelIoEx(handle.as_raw_handle(), &raw const operation);
@@ -691,15 +700,6 @@ impl Wake {
         // SAFETY: Arc keeps the event live during this notification.
         unsafe {
             SetEvent(self.0.as_raw_handle());
-        }
-    }
-    #[expect(unsafe_code, reason = "waits for a native cross-process capacity wake")]
-    pub(super) fn wait(&self) -> io::Result<()> {
-        // SAFETY: Arc keeps this event live during the wait.
-        if unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
         }
     }
 }

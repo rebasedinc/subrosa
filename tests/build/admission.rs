@@ -680,12 +680,15 @@ fn own_machine_a_client_that_reads_its_replies_late_keeps_its_connection() {
 
 /// Contract: the admission service waits ten minutes for its next client, and exits at once when its namespace
 /// directory goes. Catches a service that exits two seconds after its last client, so that most commands start one.
-/// Also catches a service that outlives the removal of its root by its idle period. Oracle: a query in a new admission
+/// Also catches a service or a named wake object that outlives the removal of its root.
+/// The private refund pipe must lose its name with the directory. Oracle: a query in a new admission
 /// root starts one service. A second query three seconds later finds the same one service. After the test removes the
 /// root, the process ends within ten seconds. Unix only: Windows removes no namespace whose service runs.
 #[cfg(unix)]
 #[test]
 fn own_machine_the_admission_service_waits_for_its_next_client_and_ends_with_its_root() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+
     let scratch = Scratch::new("idle-service");
     let (_, root) = scratch::admission().unwrap();
     let query = || {
@@ -700,10 +703,20 @@ fn own_machine_the_admission_service_waits_for_its_next_client_and_ends_with_its
     query();
     let first = admission_services(&root);
     assert_eq!(first.len(), 1, "{first:?}");
+    let [namespace]: [PathBuf; 1] = admission_namespaces().try_into().unwrap();
+    let pipe = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(namespace.join("refund"))
+        .unwrap();
+    let named = pipe.metadata().unwrap();
+    assert!(named.file_type().is_fifo());
+    assert_eq!(named.mode() & 0o777, 0o600);
     std::thread::sleep(std::time::Duration::from_secs(3));
     query();
     assert_eq!(admission_services(&root), first);
     fs::remove_dir_all(&root).unwrap();
+    assert_eq!(pipe.metadata().unwrap().nlink(), 0);
     let start = std::time::Instant::now();
     while !admission_services(&root).is_empty() {
         assert!(

@@ -146,26 +146,6 @@ impl Drop for Peer {
     }
 }
 
-/// Joins the listener and wake driver after it closes their native stop handles.
-#[derive(Debug)]
-struct Drivers {
-    stop: Option<host::Stop>,
-    wake: host::Wake,
-    ended: Arc<AtomicBool>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-impl Drop for Drivers {
-    fn drop(&mut self) {
-        self.stop.take();
-        self.ended.store(true, Ordering::Release);
-        self.wake.post();
-        for thread in self.threads.drain(..) {
-            drop(thread.join());
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Watched {
     Slot(u16),
@@ -219,9 +199,13 @@ pub(super) fn serve() -> io::Result<()> {
     let (events, mut incoming) = rt::channel();
     let events = Arc::new(events);
     let accepted = Arc::clone(&events);
+    let runtime = Runtime::new()?;
     let accept = rt::io_thread().name("sr-admission-accept".to_owned()).spawn(move || {
         let mut next = 1usize;
-        while let Ok(stream) = listener.accept() {
+        let notify = || {
+            accepted.send(Event::Wake);
+        };
+        while let Ok(stream) = listener.accept(Some((&wake, &notify))) {
             if !accepted.send(Event::Connected(next, stream)) {
                 break;
             }
@@ -230,30 +214,13 @@ pub(super) fn serve() -> io::Result<()> {
         // A service that takes no connection ends, so each client reaches the next one.
         accepted.send(Event::Closed);
     })?;
-    let mut drivers = Drivers {
-        stop: Some(stop),
-        wake: wake.clone(),
-        ended: Arc::new(AtomicBool::new(false)),
-        threads: vec![accept],
-    };
-    let ended = Arc::clone(&drivers.ended);
-    let refunded = Arc::clone(&events);
-    let notified = wake;
-    drivers
-        .threads
-        .push(rt::io_thread().name("sr-admission-wake".to_owned()).spawn(move || {
-            while notified.wait().is_ok() {
-                if ended.load(Ordering::Acquire) || !refunded.send(Event::Wake) {
-                    break;
-                }
-            }
-        })?);
-    let runtime = Runtime::new()?;
     let result = runtime.run(async |context| {
         context.buffers.machine(credits)?;
         run(context, &namespace, bank, events, &mut incoming).await
     });
-    drop(drivers);
+    drop(stop);
+    // The service has its result. The listener has no more events to deliver.
+    drop(accept.join());
     drop(leader);
     result
 }

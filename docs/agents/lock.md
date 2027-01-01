@@ -13,6 +13,9 @@ Root `[policy] min-publish-age` defaults to seven days for new registry selectio
 Locked versions, staged versions, exact first-party requirements, exceptions and precise updates can bypass that filter.
 On `SR6001`, check the registry publication timestamps.
 
+For a new selection, the resolver can prefer an older compatible version to avoid a cycle of required library dependencies.
+An optional or development dependency does not cause this preference. Planning checks the actual build units for cycles.
+
 ## Read a resolution
 
 For `lock`, `add`, `remove` and `update`, read all JSON lines, stderr and exit status.

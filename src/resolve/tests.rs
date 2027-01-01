@@ -2082,8 +2082,8 @@ fn generated(
 /// oracle of Cargo says, within a bound of decisions. Registries come from Cargo's `resolve.rs`, `validated.rs`, and
 /// `pubgrub.rs`, including `pubgrub-crates-benchmark` RON-index cases. Each version's features use native semantics
 /// through the Cargo manifest mapping. `incomplete_information_skipping` 1 to 3 also resolve with the version that
-/// their answer does not hold removed. Where Cargo's resolver rejects oracle-accepted cycles (`test_06` to `test_08`),
-/// the answer retains the cycle. Resolution has no package-cycle rule. Planning reports unit cycles. The versions of
+/// their answer does not hold removed. Prefer a compatible version that avoids a required dependency cycle.
+/// Only planning rejects a cycle of active units. An optional or dev edge cannot force a downgrade. The versions of
 /// each answer are derived by hand: the newest first, and a bucket that the solution holds before a new one. Catches
 /// searches skipping solutions on incomplete information and features applied at incorrect versions or buckets.
 /// Catches weak entries enabling edges, dev edges applying, lost implicit features, and searches exceeding bounds.
@@ -2257,9 +2257,32 @@ fn the_named_regressions_of_cargo_resolve_as_its_oracle_says() {
         "test_06_cyclic_dependencies",
         &cycle,
         ("dep", "*"),
-        &["a 1.0.1", "dep 1.0.0"],
+        &["a 1.0.0", "dep 1.0.0"],
         20,
     );
+    for edge in ["dep * !dev", "dep * ?"] {
+        check(
+            "an inactive edge does not force an older version",
+            &["a 1.0.0", &format!("a 1.0.1 | {edge}"), "dep 1.0.0 | a *"],
+            ("dep", "*"),
+            &["a 1.0.1", "dep 1.0.0"],
+            20,
+        );
+    }
+    // This cycle crosses an intermediate package. Only the cyclic candidate needs the fourth index.
+    let (names, answer) = generated(
+        &[
+            "a 1.0.0",
+            "a 1.0.1 | dep *, extra *",
+            "dep 1.0.0 | mid *",
+            "mid 1.0.0 | a *",
+            "extra 1.0.0",
+        ],
+        &[("dep".to_owned(), "*".to_owned())],
+        false,
+    );
+    assert_eq!(rendered(&names, &answer.outcome), ["a 1.0.0", "dep 1.0.0", "mid 1.0.0"]);
+    assert_eq!(answer.stats.requests, 3);
     check(
         "test_07_self_dependency",
         &["dep 1.0.0 | dep *"],

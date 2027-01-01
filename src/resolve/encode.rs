@@ -25,7 +25,7 @@ use crate::{
     engine::exceeded,
     format::semver::{Bucket, Version, VersionReq},
     model::{
-        Id, Names, Sym,
+        BitSet, Id, Names, Sym,
         hash::{FastMap, FastSet},
     },
     project::{Dep, DepClass, Entry, Patch, Source},
@@ -144,6 +144,26 @@ struct Groups {
 
 /// An edge that stated its facts: the term that turns it on, the buckets that it matches, its choice, and its cause.
 type Sibling = (Term, Run, Option<u32>, Cause);
+
+/// Walk at least one edge. Each variable enters the stack at most once, also on a cyclic graph.
+fn reaches<I: Iterator<Item = u32>>(count: usize, start: u32, end: u32, edges: impl Fn(u32) -> I) -> bool {
+    let mut pending = Vec::new();
+    let mut seen = None;
+    let mut from = start;
+    loop {
+        for to in edges(from) {
+            if to == end {
+                return true;
+            }
+            let seen = seen.get_or_insert_with(|| BitSet::<Var>::new(count));
+            if seen.insert(Id::from_index(to as usize).expect("a variable fits in u32")) {
+                pending.push(to);
+            }
+        }
+        let Some(next) = pending.pop() else { return false };
+        from = next;
+    }
+}
 
 /// One conditional feature request, with the terms and want that own its facts.
 struct Conditional {
@@ -712,26 +732,56 @@ impl<'a, I: Index> Encoding<'a, I> {
 
     /// Whether the edges that `decided` holds lead from the package variable `start` to `end`.
     fn leads(&self, start: u32, end: u32, decided: &[Option<u32>]) -> bool {
-        let (mut found, mut next) = (vec![start], 0);
-        while let Some(&from) = found.get(next) {
-            if from == end {
-                return true;
-            }
-            next += 1;
-            for (when, (first, _), choice, _) in
-                self.siblings.range((from, 0, 0)..(from + 1, 0, 0)).flat_map(|(_, e)| e)
-            {
-                let on = decided[when.var as usize].is_some_and(|at| when.set.contains(solve::value(at as usize)));
-                let bucket = choice.map_or(Some(0), |choice| decided[choice as usize]);
-                if let Some(bucket) = bucket.filter(|_| on) {
-                    let to = self.sets[(first + bucket) as usize].0;
-                    if !found.contains(&to) {
-                        found.push(to);
-                    }
+        start == end
+            || reaches(decided.len(), start, end, |from| {
+                self.siblings
+                    .range((from, 0, 0)..(from + 1, 0, 0))
+                    .flat_map(|(_, e)| e)
+                    .filter_map(|(when, (first, _), choice, _)| {
+                        let at = decided[when.var as usize]?;
+                        let bucket = choice.map_or(Some(0), |choice| decided[choice as usize])?;
+                        when.set
+                            .contains(solve::value(at as usize))
+                            .then(|| self.sets[(first + bucket) as usize].0)
+                    })
+            })
+    }
+
+    /// A proposed version has no facts yet. Follow only unconditional library edges with a single known bucket.
+    /// This changes preference only. Planning still decides which units must build together.
+    fn closes(&self, var: u32, proposed: usize, decided: &[Option<u32>]) -> bool {
+        let version = |at: u32| {
+            let index = if at == var {
+                proposed
+            } else {
+                decided[at as usize]? as usize
+            };
+            let package = &self.packages[self.bucket(at).0 as usize];
+            Some(&package.candidates[self.list(at)[index] as usize])
+        };
+        reaches(decided.len(), var, var, |from| {
+            version(from).into_iter().flat_map(|c| &c.deps).filter_map(|dep| {
+                let spec = dep.spec();
+                if dep.class != DepClass::Normal
+                    || dep.krate.is_some()
+                    || spec.optional
+                    || spec.when.is_some()
+                    || spec.artifact.is_some()
+                {
+                    return None;
                 }
-            }
-        }
-        false
+                let (source, name, req, ..) = validate::want(dep)?;
+                let source = self.target((source, name, req), self.patch(source, name)).ok()??;
+                let package = self.known(source, name)?;
+                let [(bucket, _)] = self.packages[package as usize].buckets.as_slice() else {
+                    return None;
+                };
+                let &to = self.lookup.get(&Key::Package(package, *bucket))?;
+                self.prefer
+                    .takes((source, name), req, &version(to)?.version)
+                    .then_some(to)
+            })
+        })
     }
 
     /// Rule 10 for the requirements of the edges `first` and `second` of the root on one package: when they apply
@@ -1183,10 +1233,24 @@ impl<I: Index> Problem for Encoding<'_, I> {
                 };
                 held.or_else(locked).map_or_else(|| fallback(package), Id::index)
             }
-            // A package takes its newest preferred version that is left, else its newest.
-            Key::Package(package, _) => (self.preferred.get(&var))
-                .and_then(|set| set.iter().filter(|&index| left.contains(index)).last())
-                .map_or_else(|| fallback(package), Id::index),
+            // Keep a lock preference. For a fresh selection prefer the newest version without a required cycle.
+            Key::Package(package, _) => {
+                if let Some(held) = self
+                    .preferred
+                    .get(&var)
+                    .and_then(|set| set.iter().filter(|&i| left.contains(i)).last())
+                {
+                    return held.index();
+                }
+                let first = fallback(package);
+                if first != newest || newest == 0 || left.len() == 1 || !self.closes(var, newest, decided) {
+                    return first;
+                }
+                (0..newest)
+                    .rev()
+                    .find(|&at| left.contains(solve::value(at)) && !self.closes(var, at, decided))
+                    .unwrap_or(newest)
+            }
             _ => newest,
         }
     }

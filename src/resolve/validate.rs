@@ -478,8 +478,7 @@ impl<'a, I: Index> Validator<'a, I> {
         })
     }
 
-    /// Checks the solution that `decided` gives, the value of each variable that the solver decided, against each rule,
-    /// and makes the accepted [`Solution`].
+    /// Checks the package and choice decisions against each rule and makes the accepted [`Solution`].
     ///
     /// # Errors
     ///
@@ -838,8 +837,11 @@ impl<'a, I: Index> Validator<'a, I> {
         if source != self.target((other, named, y))? {
             return Ok(false);
         }
+        if !tested(a, b) {
+            return Ok(true);
+        }
         let xs = self.buckets(&source, name, x)?.to_vec();
-        Ok(!tested(a, b) || self.buckets(&source, name, y)?.iter().any(|bucket| xs.contains(bucket)))
+        Ok(self.buckets(&source, name, y)?.iter().any(|bucket| xs.contains(bucket)))
     }
 
     /// Whether `terms` follow from rule 10 for the requirements `first` and `second`, which apply together and differ in
@@ -1385,16 +1387,26 @@ impl<I: Index> Check<'_, I> {
     fn finish(mut self, requirements: &[Option<usize>]) -> Result<Solution, Stop> {
         // Rule 10 reads the buckets of each requirement, so it comes before the shared use of the validator.
         let request = self.validator.request;
+        // Rules 9 and 10 compare requirements of one member on the same resolved package, including aliases.
+        let mut bound: Vec<_> = request
+            .requirements
+            .iter()
+            .zip(requirements)
+            .filter_map(|(requirement, &to)| Some((requirement, to?)))
+            .collect();
+        let key = |&(requirement, to): &(&Requirement, usize)| {
+            let (source, name, _) = &self.held[to].package;
+            (requirement.member, source, *name)
+        };
+        bound.sort_unstable_by_key(key);
+        let groups = || bound.chunk_by(|a, b| key(a) == key(b));
         let mut apart = false;
-        for (requirement, to) in request.requirements.iter().zip(requirements) {
-            for (other, held) in request.requirements.iter().zip(requirements) {
-                let two = (to.zip(*held)).is_some_and(|(to, held)| {
-                    let ((source, name, bucket), (from, named, taken)) =
-                        (&self.held[to].package, &self.held[held].package);
-                    source == from && name == named && bucket != taken
-                });
-                if two {
-                    apart |= self.validator.unites(requirement, other)?;
+        for group in groups() {
+            for (i, &(requirement, to)) in group.iter().enumerate() {
+                for &(other, held) in &group[..i] {
+                    if to != held {
+                        apart |= self.validator.unites(requirement, other)?;
+                    }
                 }
             }
         }
@@ -1421,12 +1433,10 @@ impl<I: Index> Check<'_, I> {
                     .any(|&(_, other)| stale(&deps[edge as usize], Some(candidate), to as usize, other as usize))
             })
         });
-        let bound = || (validator.request.requirements.iter()).zip(requirements);
-        let members = bound().any(|(requirement, to)| {
-            bound().any(|(other, newer)| {
-                requirement.member == other.member
-                    && (to.zip(*newer)).is_some_and(|(to, newer)| stale(&requirement.dep, None, to, newer))
-            })
+        let members = groups().any(|group| {
+            group
+                .iter()
+                .any(|&(requirement, to)| group.iter().any(|&(_, newer)| stale(&requirement.dep, None, to, newer)))
         });
         if edges || members {
             return Err(broken(

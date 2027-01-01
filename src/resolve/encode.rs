@@ -129,9 +129,9 @@ struct Var {
     direct: bool,
 }
 
-/// Shared edges of a package variable's candidates. Each has a want, candidate set, first matching candidate and
+/// Shared edges of a package variable's candidates. Each has a want index, candidate set, first matching candidate and
 /// edge, and a flag for existing facts.
-type Group = (Arc<Want>, Set, (u32, u32), bool);
+type Group = (u32, Set, (u32, u32), bool);
 
 /// A package variable's edge groups and each candidate's groups, in group order. One list holds candidate `c`'s
 /// groups at `of[starts[c]..starts[c + 1]]`.
@@ -714,6 +714,9 @@ impl<'a, I: Index> Encoding<'a, I> {
     fn leads(&self, start: u32, end: u32, decided: &[Option<u32>]) -> bool {
         let (mut found, mut next) = (vec![start], 0);
         while let Some(&from) = found.get(next) {
+            if from == end {
+                return true;
+            }
             next += 1;
             for (when, (first, _), choice, _) in
                 self.siblings.range((from, 0, 0)..(from + 1, 0, 0)).flat_map(|(_, e)| e)
@@ -728,7 +731,7 @@ impl<'a, I: Index> Encoding<'a, I> {
                 }
             }
         }
-        found.contains(&end)
+        false
     }
 
     /// Rule 10 for the requirements of the edges `first` and `second` of the root on one package: when they apply
@@ -921,10 +924,9 @@ impl<'a, I: Index> Encoding<'a, I> {
             groups.starts.push(narrow(begin));
             for (edge, shared) in versions.edges(index, name) {
                 let group = local[shared as usize].get_or_insert_with(|| {
-                    let want = Arc::clone(versions.want(shared));
                     groups
                         .all
-                        .push((want, Set::new(size + 1), (narrow(position), edge), false));
+                        .push((shared, Set::new(size + 1), (narrow(position), edge), false));
                     NonZeroU32::new(narrow(groups.all.len())).expect("a group was just added")
                 });
                 let group = group.get() - 1;
@@ -956,22 +958,24 @@ impl<'a, I: Index> Encoding<'a, I> {
         };
         let at = slot.get() as usize - 1;
         let package = self.of(var);
+        let versions = Arc::clone(&self.packages[self.bucket(package).0 as usize].versions);
         let mut groups = std::mem::take(&mut self.groups[at]);
         let (start, end) = (groups.starts[candidate], groups.starts[candidate + 1]);
         let current = &groups.of[start as usize..end as usize];
         for &group in current {
-            self.soon(groups.all[group as usize].0.written());
+            self.soon(versions.want(groups.all[group as usize].0));
         }
         let extra = if requested == 2 { groups.all.len() } else { 0 };
         // Finish the requested candidate first. Then expose the other groups without reading a new index file.
         let indices = current.iter().map(|&id| id as usize);
         for (position, group) in indices.chain(0..extra).enumerate() {
-            let (want, set, (first, edge), done) = &mut groups.all[group];
+            let (shared, set, (first, edge), done) = &mut groups.all[group];
             if *done {
                 continue;
             }
+            let want = versions.want(*shared);
             if position >= current.len() {
-                let (source, name, requirement, ..) = want.written();
+                let (source, name, requirement, ..) = want;
                 let target = self
                     .target((source, name, requirement), self.patch(source, name))
                     .ok()
@@ -984,7 +988,7 @@ impl<'a, I: Index> Encoding<'a, I> {
             let (candidates, index) = self.candidates(package, *first as usize);
             let cause = self.fact(Fact::Edge(candidates[index].version.clone(), *edge));
             let when = [Term { var, set: set.clone() }];
-            match self.want(&when, package, want.written(), cause, out) {
+            match self.want(&when, package, want, cause, out) {
                 Ok(bound) => self.siblings((package, 0), &when[0], bound, cause, out),
                 Err(stop) => {
                     self.groups[at] = groups;
@@ -1201,10 +1205,14 @@ impl<I: Index> Encoding<'_, I> {
         (0..self.vars.len()).map(|var| self.subject(narrow(var))).collect()
     }
 
-    /// The subject and the value of each variable that `values` decides.
+    /// The package and choice decisions. The validator derives features and dependencies independently.
     pub(super) fn decided(&self, values: &[Option<u32>]) -> Vec<(Subject, u32)> {
         (values.iter().enumerate())
-            .filter_map(|(var, value)| Some((self.subject(narrow(var)), (*value)?)))
+            .filter_map(|(var, value)| {
+                let value = (*value)?;
+                matches!(self.vars[var].key, Key::Package(..) | Key::Choice(..))
+                    .then(|| (self.subject(narrow(var)), value))
+            })
             .collect()
     }
 

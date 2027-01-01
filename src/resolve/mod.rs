@@ -622,7 +622,10 @@ fn checked(
     let mut diagnostics = request.policy.expired(now);
     diagnostics.append(&mut encoding.warnings);
     let answer = match solve.outcome {
-        Ok(values) => Ok(encoding.decided(&values)),
+        Ok(values) => {
+            drop(solve.incompatibilities);
+            Ok(encoding.decided(&values))
+        }
         Err(root) => Err(Conflict {
             root,
             subjects: encoding.subjects(),

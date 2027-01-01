@@ -125,7 +125,7 @@ pub(super) type Matches = Arc<BitSet<Candidate>>;
 pub struct Versions {
     candidates: Arc<[Candidate]>,
     /// The want of each edge group.
-    wants: Vec<Arc<Want>>,
+    wants: Vec<Want>,
     /// The edges of each version outside the workspace and the dev table.
     /// Required edges come first, then optional edges by name. Each run keeps the written order.
     /// The count ends the required run. Each edge holds its index in the version and its group.
@@ -155,7 +155,7 @@ impl Versions {
                     continue;
                 }
                 let group = *found.entry(written).or_insert_with(|| {
-                    wants.push(Arc::new(Want::new(written)));
+                    wants.push(Want::new(written));
                     narrow(wants.len() - 1)
                 });
                 grouped.push((narrow(edge), group));
@@ -186,6 +186,16 @@ impl Versions {
     #[must_use]
     pub fn candidates(&self) -> &Arc<[Candidate]> {
         &self.candidates
+    }
+
+    /// Bytes in the main tables of an index for the read-ahead budget. Shared names and nested strings stay out.
+    pub(crate) fn table_bytes(&self) -> usize {
+        use std::mem::size_of_val;
+        let mut bytes = size_of_val(&*self.candidates) + size_of_val(&*self.wants) + size_of_val(&*self.edges);
+        for (candidate, (edges, _)) in self.candidates.iter().zip(&self.edges) {
+            bytes += size_of_val(&*candidate.deps) + size_of_val(&*candidate.features) + size_of_val(&**edges);
+        }
+        bytes
     }
 
     /// The edges of the version that a resolve likely takes, with each requested feature.
@@ -252,7 +262,7 @@ impl Versions {
                     .filter(|(of, _)| *of == dep)
                     .map(|&(_, wanted)| wanted)
                     .collect();
-                (self.wants[group as usize].written(), wanted)
+                (self.want(group), wanted)
             })
             .collect())
     }
@@ -278,8 +288,8 @@ impl Versions {
         self.wants.len()
     }
 
-    pub(super) fn want(&self, group: u32) -> &Arc<Want> {
-        &self.wants[group as usize]
+    pub(super) fn want(&self, group: u32) -> Written<'_> {
+        self.wants[group as usize].written()
     }
 
     /// The versions that `requirement` matches, each version with no requirement. Made once for each requirement.
@@ -353,13 +363,13 @@ impl Persist for Versions {
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
         let candidates: Vec<Candidate> = d.seq(Candidate::decode)?;
         let wants = d.seq(|d| {
-            Some(Arc::new(Want {
+            Some(Want {
                 source: Persist::decode(d)?,
                 name: Persist::decode(d)?,
                 version: Persist::decode(d)?,
                 features: Persist::decode(d)?,
                 default: Persist::decode(d)?,
-            }))
+            })
         })?;
         let mut edges: Vec<(Vec<(u32, u32)>, usize)> =
             d.seq(|d| Some((d.seq(|d| Some((d.u32()?, d.u32()?)))?, d.u32()? as usize)))?;

@@ -210,6 +210,10 @@ type Writing<'e> = Pin<Box<dyn Future<Output = ()> + 'e>>;
 /// one read, and the budget bounds how many a wrong branch of the graph starts.
 const GUESSES: usize = 256;
 
+/// Stop starting guesses at 32 MiB of unused index tables. Reads in flight can finish.
+/// The solver can ask for any key, including a guess that the budget deferred.
+const GUESS_BYTES: usize = 32 << 20;
+
 /// The most reads whose records and notes one write takes. A batch moves its owned
 /// bytes to a file worker, so the root copies no record, and no read starts a write of its own.
 const BATCH: usize = 64;
@@ -323,8 +327,11 @@ impl Queue {
     }
 
     /// The next key to read and its class: the first key of the soonest class.
-    fn pop(&mut self) -> Option<(Key, Class)> {
+    fn pop(&mut self, guesses: bool) -> Option<(Key, Class)> {
         for (at, keys) in self.keys.iter_mut().enumerate() {
+            if !guesses && at == Class::Guess as usize {
+                return None;
+            }
             while let Some(key) = keys.pop_front() {
                 if self.class.get(&key).is_some_and(|&class| class as usize == at) {
                     let class = self.class.remove(&key)?;
@@ -395,7 +402,7 @@ pub(crate) struct ImportReads(FastMap<usize, FastMap<Key, Answer>>);
 impl ImportReads {
     pub(crate) fn keep(&mut self, domain: usize, metadata: &mut Metadata<'_>) {
         let mut reads = std::mem::take(&mut metadata.answered);
-        reads.retain(|key, answer| answer.is_ok() && !metadata.guessed.contains(key));
+        reads.retain(|key, answer| answer.is_ok() && !metadata.guessed.contains_key(key));
         self.0.insert(domain, reads);
     }
 
@@ -429,12 +436,13 @@ pub(crate) struct Metadata<'e> {
     writing: Option<Writing<'e>>,
     /// Each answer, frozen for the operation: the same key gets the same answer.
     answered: FastMap<Key, Answer>,
-    /// The index bytes of a translated lock. A read from another source ends collection.
+    /// The index bytes of a solve that a later run can reuse. A read from another source ends collection.
     pub(crate) indexes_read: Option<BTreeMap<String, B3>>,
     /// Each read that ended before the `config.json` of its index.
     held: Vec<(Key, Result<Read, Diagnostic>)>,
-    /// Each key read or queued as a guess that no solve asked yet.
-    guessed: FastSet<Key>,
+    /// Each guess that no solve asked for yet, with its table size when the answer arrived.
+    guessed: FastMap<Key, usize>,
+    ahead: usize,
     /// Guesses that wait for the budget, deduplicated through the same queue as reads.
     deferred: Queue,
     /// What the edges that name each key ask of its likely version.
@@ -477,8 +485,9 @@ enum Done {
     Written,
 }
 
-/// What the service takes next while a solve runs: work that ended, or an ask of the solve.
+/// A solver request takes priority over starting more work.
 enum Ready {
+    Start(Key, Class),
     Done(Done),
     Ask(Option<Ask>),
 }
@@ -491,13 +500,11 @@ impl<'e> Metadata<'e> {
         (net, credentials): (Option<Arc<Net>>, Arc<Credentials>),
         jobs: usize,
     ) -> Self {
-        let jobs = match indexes
-            .iter()
-            .any(|(_, location, _)| matches!(location, Location::Url(_)))
-        {
-            true => REQUESTS.max(jobs),
-            false => jobs.max(1),
-        };
+        let online = net.as_ref().is_some_and(|net| !net.offline())
+            && indexes
+                .iter()
+                .any(|(_, location, _)| matches!(location, Location::Url(_)));
+        let jobs = jobs.max(if online { REQUESTS } else { 1 });
         let registries = (indexes.into_iter())
             .map(|(name, location, log)| Registry {
                 name: name.into(),
@@ -524,7 +531,8 @@ impl<'e> Metadata<'e> {
             answered: FastMap::default(),
             indexes_read: None,
             held: Vec::new(),
-            guessed: FastSet::default(),
+            guessed: FastMap::default(),
+            ahead: 0,
             deferred: Queue::default(),
             asked: FastMap::default(),
             guesses: 0,
@@ -706,7 +714,7 @@ impl<'e> Metadata<'e> {
     /// The guesses read that no solve asked: each one that ended, and each one still in flight, which [`Self::end`]
     /// stops.
     pub(crate) fn wasted(&self) -> u32 {
-        let read = self.guessed.iter().filter(|key| self.started(key));
+        let read = self.guessed.keys().filter(|key| self.started(key));
         u32::try_from(read.count()).unwrap_or(u32::MAX)
     }
 
@@ -731,46 +739,50 @@ impl<'e> Metadata<'e> {
         answers: Sender<(Key, Answer)>,
     ) {
         let (mut queue, mut wanted) = (Queue::default(), FastSet::default());
-        // A lock names each package that a solve likely reads, so each one is a guess at once. These reads start before
-        // the solve starts (`rt::Context::ask`).
+        // Start reads of locked packages before the solve (`rt::Context::ask`), within the same guess budget.
         for key in prefer.keys() {
-            self.guess(key, &mut queue, &wanted, usize::MAX);
+            self.guess(key, &mut queue, &wanted);
         }
         let mut ended = Vec::new();
         loop {
             self.write(cx.runtime(), false);
-            while self.reading.len() < self.jobs
-                && self.kept.len() < RETAINED
-                && let Some((key, class)) = queue.pop()
-            {
-                if let Some(answer) = self.answered.get(&key).cloned() {
-                    self.settle(key, answer, prefer, (&mut queue, &mut wanted), &answers);
-                    continue;
+            let ready = std::future::poll_fn(|context| {
+                if let Poll::Ready(ask) = asks.poll_next(context) {
+                    return Poll::Ready(Ready::Ask(ask));
                 }
-                // In-flight reads can retain runtime queue turns released only by polling. Reads and writes continue
-                // during startup waits, as plan downloads continue beside walks.
-                let (mut reading, mut writing) = (std::mem::take(&mut self.reading), self.writing.take());
-                let start = self.start(cx, &key, class, prefer);
-                let started = starting(start, (&mut reading, &mut writing), &mut ended).await;
-                (self.reading, self.writing) = (reading, writing);
-                match started {
-                    Ok(Some(read)) => {
-                        self.guesses += u32::from(class == Class::Guess);
-                        self.reading.push((key, read));
-                    }
-                    Ok(None) => {}
-                    Err(answer) => self.settle(key, Err(answer), prefer, (&mut queue, &mut wanted), &answers),
+                if self.reading.len() < self.jobs
+                    && self.kept.len() < RETAINED
+                    && let Some((key, class)) = queue.pop(self.ahead < GUESS_BYTES)
+                {
+                    return Poll::Ready(Ready::Start(key, class));
                 }
-            }
-            for (key, read) in std::mem::take(&mut ended) {
-                self.ended(key, read, prefer, (&mut queue, &mut wanted), &answers);
-            }
-            let ready = std::future::poll_fn(|context| match self.poll_work(context) {
-                Poll::Ready(done) => Poll::Ready(Ready::Done(done)),
-                Poll::Pending => asks.poll_next(context).map(Ready::Ask),
+                self.poll_work(context).map(Ready::Done)
             })
             .await;
             match ready {
+                Ready::Start(key, class) => {
+                    if let Some(answer) = self.answered.get(&key).cloned() {
+                        self.settle(key, answer, prefer, (&mut queue, &mut wanted), &answers);
+                        continue;
+                    }
+                    // In-flight reads can retain runtime queue turns released only by polling. Reads and writes continue
+                    // during startup waits, as plan downloads continue beside walks.
+                    let (mut reading, mut writing) = (std::mem::take(&mut self.reading), self.writing.take());
+                    let start = self.start(cx, &key, class, prefer);
+                    let started = starting(start, (&mut reading, &mut writing), &mut ended).await;
+                    (self.reading, self.writing) = (reading, writing);
+                    match started {
+                        Ok(Some(read)) => {
+                            self.guesses += u32::from(class == Class::Guess);
+                            self.reading.push((key, read));
+                        }
+                        Ok(None) => {}
+                        Err(answer) => self.settle(key, Err(answer), prefer, (&mut queue, &mut wanted), &answers),
+                    }
+                    for (key, read) in ended.drain(..) {
+                        self.ended(key, read, prefer, (&mut queue, &mut wanted), &answers);
+                    }
+                }
                 Ready::Done(Done::Read(at, read)) => {
                     let (key, read) = *read;
                     drop(self.reading.swap_remove(at));
@@ -800,7 +812,8 @@ impl<'e> Metadata<'e> {
                         }
                         wanted.insert(key);
                     }
-                    if freed {
+                    if let Some(bytes) = freed {
+                        self.ahead -= bytes;
                         self.resume(&mut queue, &wanted);
                     }
                 }
@@ -1026,6 +1039,10 @@ impl<'e> Metadata<'e> {
             if read.record.is_some() || read.note.is_some() {
                 self.kept.push((read.record, read.note));
             }
+            if let Some(bytes) = self.guessed.get_mut(&key) {
+                *bytes = read.versions.table_bytes();
+                self.ahead += *bytes;
+            }
             Arc::new(read.versions)
         });
         self.answered.insert(key, answer.clone());
@@ -1041,6 +1058,9 @@ impl<'e> Metadata<'e> {
         (queue, wanted): (&mut Queue, &mut FastSet<Key>),
         answers: &Sender<(Key, Answer)>,
     ) {
+        if wanted.remove(&key) {
+            answers.send((key.clone(), answer.clone()));
+        }
         if let Ok(versions) = &answer {
             let none = Asked::default();
             let asked = self.asked.get(&key).unwrap_or(&none);
@@ -1049,11 +1069,8 @@ impl<'e> Metadata<'e> {
             for (written, features) in likely.unwrap_or_default() {
                 let guess = (written.0.clone(), written.1);
                 self.named(&guess, &Asked::of(written).with(features), queue, Class::Guess);
-                self.guess(&guess, queue, wanted, GUESSES);
+                self.guess(&guess, queue, wanted);
             }
-        }
-        if wanted.remove(&key) {
-            answers.send((key.clone(), answer.clone()));
         }
         self.answered.entry(key).or_insert(answer);
     }
@@ -1073,24 +1090,24 @@ impl<'e> Metadata<'e> {
     }
 
     /// Queues a new guess, or keeps it until a solve frees its budget slot.
-    fn guess(&mut self, key: &Key, queue: &mut Queue, wanted: &FastSet<Key>, limit: usize) {
-        if self.answered.contains_key(key) || wanted.contains(key) || self.guessed.contains(key) {
+    fn guess(&mut self, key: &Key, queue: &mut Queue, wanted: &FastSet<Key>) {
+        if self.answered.contains_key(key) || wanted.contains(key) || self.guessed.contains_key(key) {
             return;
         }
-        if self.guessed.len() >= limit {
+        if self.guessed.len() >= GUESSES {
             self.deferred.push(key, Class::Guess);
             return;
         }
-        self.guessed.insert(key.clone());
+        self.guessed.insert(key.clone(), 0);
         queue.push(key, Class::Guess);
     }
 
     /// Queues deferred guesses in order while the budget has space.
     fn resume(&mut self, queue: &mut Queue, wanted: &FastSet<Key>) {
         while self.guessed.len() < GUESSES
-            && let Some((key, _)) = self.deferred.pop()
+            && let Some((key, _)) = self.deferred.pop(true)
         {
-            self.guess(&key, queue, wanted, GUESSES);
+            self.guess(&key, queue, wanted);
         }
     }
 
@@ -1329,7 +1346,7 @@ impl<'e> Metadata<'e> {
         self.parked.clear();
         // Here, not at the end of the asks: a solve can end before its service sees that end.
         let guessed = std::mem::take(&mut self.guessed);
-        self.guessed = guessed.into_iter().filter(|key| self.started(key)).collect();
+        self.guessed = guessed.into_iter().filter(|(key, _)| self.started(key)).collect();
         self.write(runtime, true);
     }
 }

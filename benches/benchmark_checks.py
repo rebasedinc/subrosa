@@ -7,6 +7,7 @@ import sys
 import tomllib
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -138,13 +139,24 @@ def cases(project, edit=""):
     return sorted((package, harness, name, "passed") for name in names)
 
 
+def cargo_target(artifact):
+    """Cargo can omit the package name when it equals the last directory of the source."""
+    source, _, spec = artifact["package_id"].rpartition("#")
+    package = spec.split("@")[0] if "@" in spec else unquote(source.rsplit("/", 1)[-1])
+    target = artifact["target"]
+    kind = target["kind"][0]
+    if kind in ("rlib", "dylib", "staticlib", "cdylib", "proc-macro"):
+        kind = "lib"
+    return package, kind, target["name"]
+
+
 def workspace_cases(sr, events, text):
     if sr:
         observed = [
             (
                 r["package"],
                 r["kind"],
-                "lib" if r["kind"] == "lib" else r["crate"],
+                r["crate"],
                 r["name"],
                 r["outcome"],
             )
@@ -164,18 +176,11 @@ def workspace_cases(sr, events, text):
         for r in events:
             if r.get("reason") != "compiler-artifact":
                 continue
-            target = r["target"]
-            path, _, spec = r["package_id"].rpartition("#")
-            package = spec.split("@")[0] if "@" in spec else path.split("/")[-1]
-            kind = target["kind"][0]
-            if kind in ("lib", "proc-macro"):
-                owners[target["name"]] = (package, "lib", "lib")
+            identity = cargo_target(r)
+            if identity[1] == "lib":
+                owners[identity[2]] = identity
             if r["executable"] and r["profile"]["test"]:
-                owners[Path(r["executable"]).name] = (
-                    package,
-                    kind,
-                    "lib" if kind == "lib" else target["name"],
-                )
+                owners[Path(r["executable"]).name] = identity
         runs = re.findall(
             r"^ +(?:Running .*? \((.+)\)|Doc-tests (\S+))$", text, re.MULTILINE
         )
@@ -217,7 +222,7 @@ def check_cases(project, sr, events, text, edit):
         observed = [
             (
                 r["package"],
-                "lib" if r["kind"] == "lib" else r["crate"],
+                r["crate"],
                 r["name"],
                 r["outcome"],
             )

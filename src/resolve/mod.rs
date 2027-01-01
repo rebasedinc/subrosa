@@ -30,9 +30,9 @@ pub use lock::{
     Resolved, Solved, Update, Updated, file, holds, instant, lowest, unsolved,
 };
 pub(crate) use lock::{
-    CargoLock, Stable, ToolBindings, ToolDeclaration, ToolSolution, allowance, cargo_source, dist, duplicates, gone,
-    identity, identity_of, keeps_cargo_lock, needs_each_lock, pinned, published as published_toolchain, span,
-    translate, unbound, unmatched,
+    CargoLock, Stable, ToolBindings, ToolDeclaration, ToolSolution, allowance, cargo_records, cargo_source, dist,
+    duplicates, gone, identity, identity_of, keeps_cargo_lock, needs_each_lock, pinned,
+    published as published_toolchain, span, translate, unbound, unmatched,
 };
 pub(crate) use lock::{UpdateEdits, Withdrawal, YankRequest, YankStatus};
 pub use policy::{Exclusion, Filter, Filtered};

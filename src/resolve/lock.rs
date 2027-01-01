@@ -2688,6 +2688,11 @@ pub(crate) fn cargo_source(
     }
 }
 
+/// Read the original Cargo records before translation removes workspace versions and local edges.
+pub(crate) fn cargo_records(bytes: &[u8]) -> Result<Vec<lock::cargo::Locked>, Diagnostic> {
+    lock::cargo::read(bytes).map_err(|error| unreadable("Cargo.lock", bytes, &error))
+}
+
 /// The translation of the `Cargo.lock` `bytes`: a lock without inputs, which `sr import` writes as `subrosa.lock`.
 /// Keep the registry, Git and patched path records of Cargo and the edges of each workspace member.
 /// A path dependency has no source either. Only the declared name and version identify a member.
@@ -2702,7 +2707,7 @@ pub(crate) fn translate<'a>(
     registries: &[(String, String)],
 ) -> Result<Lock, Diagnostic> {
     let workspace: FastMap<_, _> = declared.into_iter().collect();
-    let locked = lock::cargo::read(bytes).map_err(|error| unreadable("Cargo.lock", bytes, &error))?;
+    let locked = cargo_records(bytes)?;
     let paths: FastMap<_, _> = paths.into_iter().collect();
     let records: Vec<_> = locked
         .iter()
@@ -3915,7 +3920,10 @@ pub(crate) fn keeps_cargo_lock(file: &str, cargo: &[u8], completed: &[u8]) -> Re
     let Read::One(completed) = read(completed)? else {
         return Ok(false);
     };
-    Ok(cargo_locked(moves_of(Some(&read(cargo)?), &completed).0, "--locked").is_none())
+    // An unlocked trial can drop a dependency and lose Cargo's selection when the manifest restores it.
+    // Start from the translation for a removed package too. Toolchain records belong only to the trial.
+    let (changes, _) = moves_of(Some(&read(cargo)?), &completed);
+    Ok(!changes.iter().any(|change| identity_of(&change.identity).is_some()))
 }
 
 /// Each record that differs between `old` and `new`: the build toolchain, then each package by identity.

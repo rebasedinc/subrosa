@@ -3,6 +3,22 @@
 Run one comparison on one native host. Each pair runs Cargo once and Subrosa once.
 The [project table](../xtask/src/bench.rs) pins the inputs. The [plan](../xtask/src/lab/plan.rs) selects each pair once.
 
+## Measure the first test before import
+
+Use the release archive for the signing Mac. Keep its `.revision` and `.sha256` files beside it.
+The trial runs upstream code with network access. It uses the installed compiler and takes at most 30 minutes.
+
+1. Check out the candidate on the signing Mac. Connect AC power.
+2. Run `cargo xtask lab trial /path/to/archive.tar.gz`.
+3. Look for `Verified first test` and the directory of the measurements. Inspect each command and its output there.
+
+The trial runs `sr test --locked` and `cargo test --locked` in separate copies of ripgrep.
+Both start with the upstream lock and empty caches. Output options select JSON. Both tools get eight jobs.
+The time includes dependency downloads. The trial records the repeat and `sr test --locked --verify-reuse` separately.
+It checks the identity and outcome of each test. It rejects missing work and changes to the Cargo files.
+A failure leaves the logs in the directory that the command prints at startup.
+The release report accepts a completed trial only for the matching archive.
+
 ## Select the work
 
 1. Check the plan before you reserve machines. Review the disk, time, job and memory budgets for each host.

@@ -40,7 +40,7 @@ use workspace::{
 };
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
@@ -145,12 +145,64 @@ impl Query for KeepsCargoLock {
 
     async fn compute(cx: &mut Cx<'_>, (root, file, completed): &Self::Key) -> Result<bool, Failure> {
         let lowering = cx.get::<TrialLowering>(root).await?;
+        if file == crate::LOCK
+            && let Some(bytes) = cx.read(&root.join("Cargo.lock")).await?
+        {
+            check_cargo_members(cx, root, &bytes).await?;
+        }
         let translated = lowering.files.iter().find(|(path, _)| path == file);
         let (Some((_, cargo)), Some(completed)) = (translated, cx.read(completed).await?) else {
             return Ok(false);
         };
         crate::resolve::keeps_cargo_lock(file, cargo.as_bytes(), &completed)
     }
+}
+
+/// The native translation omits the versions and local edges of workspace members. Check the Cargo records
+/// before a locked trial can install that translation or replay a previous unlocked trial.
+async fn check_cargo_members(cx: &mut Cx<'_>, root: &PathBuf, bytes: &[u8]) -> Result<(), Failure> {
+    let records = crate::resolve::cargo_records(bytes).map_err(|error| vec![error])?;
+    let graph = lock::cargo::edges(&records);
+    let local: BTreeMap<_, _> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record.source.is_none())
+        .map(|(index, record)| ((record.name.as_str(), &record.version), index))
+        .collect();
+    let workspace = cx.get::<CargoShared>(root).await?;
+    let membership = cx.get::<CargoMembership>(root).await?;
+    for member in membership.declared() {
+        let stale = |why: String| {
+            vec![
+                Diagnostic::error("SR6008", "`Cargo.lock` needs a change, and `--locked` forbids it")
+                    .note(why)
+                    .help("update `Cargo.lock` with Cargo, or run the command without `--locked`"),
+            ]
+        };
+        let Some(&index) = local.get(&(member.name.as_str(), &member.version)) else {
+            return Err(stale(format!(
+                "missing workspace member `{}` {}",
+                member.name, member.version
+            )));
+        };
+        let manifest = cargo::load(cx, root, Path::new(&member.dir)).await?;
+        let expected: BTreeSet<_> = manifest
+            .deps
+            .iter()
+            .map(|dep| {
+                let source = cargo::shared(dep, workspace.0.workspace.as_ref()).unwrap_or(dep);
+                source.package.as_deref().unwrap_or(&dep.name)
+            })
+            .collect();
+        let locked: BTreeSet<_> = graph[index].iter().map(|&at| records[at].name.as_str()).collect();
+        if graph[index].len() != records[index].dependencies.len() || expected != locked {
+            return Err(stale(format!(
+                "the dependencies of workspace member `{}` changed",
+                member.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The profiles with which `cargo install` builds the program of a package, in the native form, and the directory of the
@@ -208,11 +260,8 @@ async fn cargo_lock(
         };
     };
     let membership = r.get::<CargoMembership>(&dir).await?;
-    let members::Membership { members, visits, .. } = membership.as_ref();
-    // The index includes a detached fuzz package. Only its own Cargo lock can name it as a member.
-    let declared = members
-        .iter()
-        .filter(|member| member.dir != FUZZ || members.len() == visits.len())
+    let declared = membership
+        .declared()
         .map(|member| (member.name.as_str(), &member.version));
     let paths = cargo::patches([&config.patches, &manifest.patches]).filter_map(|(origin, patch)| {
         let base = if origin == 0 { "" } else { relative };

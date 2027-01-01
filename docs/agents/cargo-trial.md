@@ -24,4 +24,5 @@ Compare `artifact.path`, `crate`, `kind`, `target` and `profile` against expecte
 Compare each `case` by package, crate, kind, name and outcome. Include ignored cases and check doctest runs.
 
 Reject missing results, late errors and unstarted or omitted work. Report every unsupported setting and mismatch before import.
+Check that `Cargo.lock` lists each workspace member at its current version with its direct dependencies.
 On `SR6008`, resolve the Cargo lock discrepancy before you retry. Keep `--locked`.

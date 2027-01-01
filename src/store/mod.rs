@@ -9,6 +9,7 @@
 //!   out/<name>/source/<tree>/<dir>/       the private copy of the package of a run, or a link to its tree
 //!   out/<digest>-metadata-v1/            verified provisional metadata shared by active consumers
 //!   results-v<N>/<key>                    result records
+//!   results-v<N>/<key>.revoked            the last disputed record of that key, outside the lookup path
 //!   formats-v<N>/<key>                    the result of the format check of a crate root
 //!   empty-v<N>/clippy.toml                an empty configuration of Clippy
 //!   invocations-v<N>/<digest>             observed path sets of an invocation
@@ -709,6 +710,26 @@ impl Store {
     /// Removes the result record of `key`, so that the next record of the key takes its place.
     pub(crate) fn forget(&self, key: &B3) {
         fs::remove_file(self.result_path(key)).unwrap_or_default();
+    }
+
+    pub(crate) fn revoked_path(&self, key: &B3) -> PathBuf {
+        self.result_path(key).with_extension("revoked")
+    }
+
+    /// Move the disputed record out of lookup. Its output still roots it in a sweep.
+    /// Leave both output directories for inspection.
+    /// Serialize verifiers so a late verdict cannot remove a replacement for the same key.
+    pub(crate) fn revoke(&self, key: &B3, saved: &Recorded) -> io::Result<()> {
+        let path = self.result_path(key);
+        let mut claim = self.path_claim("revoke", &path)?;
+        claim.take(crate::sys::fs::try_lock).at(&path)?;
+        match self.result_record(key) {
+            Ok(Some((_, current))) if current.operation != saved.operation || current.dir != saved.dir => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+        fs::rename(&path, self.revoked_path(key)).at(&path)
     }
 
     pub(crate) fn blob_path(&self, digest: &B3) -> PathBuf {

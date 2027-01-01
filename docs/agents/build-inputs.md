@@ -145,7 +145,7 @@ The second runs change no saved result and no file in `target/`.
    An unverified unit adds `reason`.
 3. Read the final `verification` counts: `matched`, `differed`, `unverified`, compared `bytes` and `us` of the second runs.
 
-- On `SR5084` or positive `differed`, stop. Keep both directories. Investigate before trusting the saved result.
+- On `SR5084` or positive `differed`, stop. Subrosa revokes reuse across worktrees. Inspect both output directories before you remove them.
 - Report full agreement only on exit 0 with `matched > 0`, `differed = 0` and `unverified = 0`.
 - An unverified unit fails nothing and proves nothing. Causes include a changed input, an incomplete trace, a team store result,
   a second run that a signal or the memory limit ended, a Windows link from another worktree and a Linux link with split debug files.

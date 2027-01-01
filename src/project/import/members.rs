@@ -65,6 +65,15 @@ pub(in crate::project) struct Membership {
     pub(in crate::project) visits: Vec<String>,
 }
 
+impl Membership {
+    /// A detached fuzz package belongs only to its own Cargo lock.
+    pub(super) fn declared(&self) -> impl Iterator<Item = &cargo::Member> {
+        self.members
+            .iter()
+            .filter(|member| member.dir != FUZZ || self.members.len() == self.visits.len())
+    }
+}
+
 persist!(Membership {
     members,
     defaults,

@@ -42,6 +42,18 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         ("sample", _) => return sample::run(args),
+        ("trial", [archive]) => {
+            let project = bench::CORPUS
+                .iter()
+                .find(|p| p.name == "ripgrep")
+                .ok_or("missing ripgrep pin")?;
+            let mut command = crate::compat::python("first_test.py");
+            command
+                .env("XTASK", std::env::current_exe().map_err(|error| error.to_string())?)
+                .env("SUBROSA_BENCH_ARCHIVE", archive)
+                .args([project.url, project.rev, subrosa::VERSION]);
+            return step("first test before import", run::qualified(&mut command));
+        }
         ("machine", []) => {
             print!("{}", bench::host_json());
             return Ok(());

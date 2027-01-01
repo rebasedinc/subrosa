@@ -382,9 +382,9 @@ Then it builds and tests 50 crates whose graphs differ, the popular ones first. 
 decides the graph of both tools. So the worker deletes that lock, and each tool makes its own graph from the same versions.
 
 Builds runs `cargo build` and `sr build` in two copies of the project, before an import. Both start with the same source and lock.
-When both builds work, it runs `cargo test` and `sr test` and compares the outcome of each test by name.
+When both builds work, it runs `cargo test` and `sr test` and compares each case by package, target kind, target name, case name and outcome.
 A difference counts when two more runs of both tools repeat it. The report names a test that fails only sometimes under one tool as flaky.
-Cargo runs no test when one test program does not compile. The report then says that it compared no tests.
+Cargo runs no test when one test program does not compile. An incomplete run gives no compatibility verdict. A late error or unexplained exit invalidates the result.
 A test run stops after 10 minutes. When only `sr` gives no test result, the tests differ. `sr` replaces a trybuild test with one test for each of its files, and Cargo prints the same names.
 Both tools use the repository compiler. The worker sets that channel in each root toolchain file in the two copies.
 The `toolchain_overrides` field of `summary.json` lists each affected project and file. Migration retains the original toolchain files.

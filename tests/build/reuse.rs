@@ -1511,7 +1511,7 @@ fn answer() -> [u8; 1] {
         assert!(first.contains(failure) && !last.contains("panicked"), "{first}\n{last}");
     }
 
-    /// The build script of [`a_second_run_that_differs_keeps_the_saved_result`]: it writes the answer of the server. It
+    /// The build script of [`a_second_run_that_differs_revokes_the_saved_result`]: it writes the answer of the server. It
     /// fails for the answer `c`, and a signal ends it for the answer `d`.
     const WRITES: &str = r#"
 fn main() {
@@ -1527,7 +1527,7 @@ fn main() {
 }
 "#;
 
-    /// The macro of [`a_second_run_that_differs_keeps_the_saved_result`]: it fails for each answer but `a`.
+    /// The macro of [`a_second_run_that_differs_revokes_the_saved_result`]: it fails for each answer but `a`.
     const EXPANDS: &str = r#"
 #[proc_macro]
 pub fn asks(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -1536,25 +1536,25 @@ pub fn asks(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
 }
 "#;
 
-    /// Contract: a second run of `sr build --verify-reuse` that gives another result than the saved one is SR5084, which
-    /// names each difference and both directories. A second run that fails is SR5084 too, of a build script and of a
-    /// compile. One that a signal ends is unverified, because a signal can come from outside. The saved result stays: the
-    /// next build reuses it. The build script and the macro ask a server through calls that the tracer does not see, so a
-    /// result stands after the server changes its answer. Catches a second run that ends with the saved result, a
-    /// difference with no name, a failure that reads as an error of the build, a signal that reads as a difference, a
-    /// failed compile with no second directory, and a second result that takes the place of the saved one. Oracle: the
-    /// answers of the server, set by hand, and the number of SIGABRT.
+    /// SR5084 preserves both directories and revokes reuse even in a checkout with a warm result. A signal
+    /// leaves the result unverified. The server changes its answer through calls that the tracer cannot see.
+    /// A new compile or build script must fail on the same answer that contradicted the saved pass.
     #[test]
-    fn a_second_run_that_differs_keeps_the_saved_result() {
+    fn a_second_run_that_differs_revokes_the_saved_result() {
         let scratch = Scratch::new("verify-differs");
         scratch.repeatable();
         scratch.write("util/build.rs", &format!("{UNSEEN}{WRITES}"));
         let (port, answers) = serve();
         let answer = |given: &[u8]| *answers.lock().unwrap() = given.to_vec();
         // The exit code, the counts, and the first error or unverified unit.
-        let build = |scratch: &Scratch, args: &[&str]| {
+        let build = |scratch: &Scratch, dir: &std::path::Path, args: &[&str]| {
             let mut command = scratch.command(&[&["--format", "json", "build"][..], args].concat());
-            let output = command.env("ANSWER_PORT", &port).env("ROUND", "1").output().unwrap();
+            let output = command
+                .current_dir(dir)
+                .env("ANSWER_PORT", &port)
+                .env("ROUND", "1")
+                .output()
+                .unwrap();
             let stdout = String::from_utf8(output.stdout).unwrap();
             let one = |kind: &str| records(&stdout, kind).first().map(|line| Json::parse(line));
             let unverified = (records(&stdout, "verified").into_iter().map(Json::parse))
@@ -1568,10 +1568,10 @@ pub fn asks(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
             (output.status.code(), counts, one("diagnostic").or(unverified))
         };
         let verify = &["--verify-reuse"][..];
-        assert_eq!(build(&scratch, &[]), (Some(0), None, None));
+        assert_eq!(build(&scratch, &scratch.0, &[]), (Some(0), None, None));
         answer(b"b");
-        assert_eq!(build(&scratch, &[]), (Some(0), None, None));
-        let (code, counts, error) = build(&scratch, verify);
+        assert_eq!(build(&scratch, &scratch.0, &[]), (Some(0), None, None));
+        let (code, counts, error) = build(&scratch, &scratch.0, verify);
         assert_eq!((code, counts), (Some(1), Some([3, 1, 0])), "{error:?}");
         let error = error.unwrap();
         let message = "a second run of the build script of `util` gave another result";
@@ -1597,7 +1597,11 @@ pub fn asks(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let texts = [("the saved", "is a".to_owned()), ("the second", "is b".to_owned())];
         assert_eq!(written.collect::<Vec<_>>(), texts);
         answer(b"c");
-        let (code, counts, error) = build(&scratch, verify);
+        assert_eq!(build(&scratch, &scratch.0, &[]).0, Some(1));
+        answer(b"a");
+        assert_eq!(build(&scratch, &scratch.0, &[]), (Some(0), None, None));
+        answer(b"c");
+        let (code, counts, error) = build(&scratch, &scratch.0, verify);
         assert_eq!((code, counts), (Some(1), Some([3, 1, 0])), "{error:?}");
         let error = error.unwrap();
         let first = error.get("notes").texts()[0].to_owned();
@@ -1605,29 +1609,43 @@ pub fn asks(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
             error.get("code").text() == "SR5084" && first.starts_with("the second run failed: "),
             "{first}"
         );
+        assert_eq!(build(&scratch, &scratch.0, &[]).0, Some(1));
+        answer(b"a");
+        assert_eq!(build(&scratch, &scratch.0, &[]), (Some(0), None, None));
         answer(b"d");
-        let (code, counts, unit) = build(&scratch, verify);
+        let (code, counts, unit) = build(&scratch, &scratch.0, verify);
         assert_eq!((code, counts), (Some(0), Some([3, 0, 1])), "{unit:?}");
         let reason = "its second run did not finish: signal 6 ended it";
         assert_eq!(unit.unwrap().get("reason").text(), reason);
         answer(b"a");
-        assert_eq!(build(&scratch, verify), (Some(0), Some([4, 0, 0]), None));
+        assert_eq!(build(&scratch, &scratch.0, verify), (Some(0), Some([4, 0, 0]), None));
 
         let scratch = Scratch::new("verify-macro");
         let given = format!("\n[env]\nANSWER_PORT = \"{port}\"\nROUND = \"1\"\n");
         scratch.root(&["mac", "util"], &given);
         scratch.repeatable();
         let mac = "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n";
-        scratch.write("mac/subrosa.toml", mac);
-        scratch.write("mac/src/lib.rs", &format!("{UNSEEN}{EXPANDS}"));
-        scratch.write(
-            "util/subrosa.toml",
-            "[package]\nname = \"util\"\n\n[deps]\nmac = true\n",
+        let [first, other] = super::checkouts(
+            &scratch,
+            &[
+                (
+                    "subrosa.toml",
+                    &fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap(),
+                ),
+                ("mac/subrosa.toml", mac),
+                ("mac/src/lib.rs", &format!("{UNSEEN}{EXPANDS}")),
+                (
+                    "util/subrosa.toml",
+                    "[package]\nname = \"util\"\n\n[deps]\nmac = true\n",
+                ),
+                ("util/src/lib.rs", "mac::asks!();\n"),
+            ],
         );
-        scratch.write("util/src/lib.rs", "mac::asks!();\n");
-        assert_eq!(build(&scratch, &[]), (Some(0), None, None));
+        assert_eq!(build(&scratch, &first, &[]), (Some(0), None, None));
         answer(b"b");
-        let (code, counts, error) = build(&scratch, verify);
+        // A fresh compile now fails. Only the shared publication can make this checkout succeed.
+        assert_eq!(build(&scratch, &other, &[]), (Some(0), None, None));
+        let (code, counts, error) = build(&scratch, &first, verify);
         assert_eq!((code, counts), (Some(1), Some([1, 1, 0])), "{error:?}");
         let error = error.unwrap();
         let notes = error.get("notes").texts();
@@ -1637,8 +1655,10 @@ pub fn asks(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
             (which, std::path::Path::new(dir.trim_end_matches('`')).is_dir())
         });
         assert_eq!(dirs.collect::<Vec<_>>(), [("the saved", true), ("the second", true)]);
+        assert_eq!(build(&scratch, &other, &[]).0, Some(1));
         answer(b"a");
-        assert_eq!(build(&scratch, verify), (Some(0), Some([2, 0, 0]), None));
+        assert_eq!(build(&scratch, &first, &[]), (Some(0), None, None));
+        assert_eq!(build(&scratch, &first, verify), (Some(0), Some([2, 0, 0]), None));
     }
 
     /// The cases of [`a_verification_runs_a_run_of_one_process_again`]. `asks` passes when the answer is `a`, and looks

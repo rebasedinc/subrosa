@@ -97,6 +97,7 @@ Commands
                       Compare Cargo and Subrosa. Use comma-separated names, groups or all.
   lab deep hd-lang [--from CRATE]   Check four successive edits
   lab observer PROJECT              Measure the cost of collecting counters
+  lab trial ARCHIVE                 Compare the first locked test before import on the signing Mac
   lab study [--count N]             Compare concurrent builds of registry crates
   soak --seed N --hours H [--until STEP] [--least N] [--sr PATH] [--project NAME]
                       The weighted soak of parallel agent work: sr in worktrees of one corpus project, with

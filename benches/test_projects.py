@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import buck2
+import first_test
 from format import difference, layout, lost, reasons, spread, switch
 from migration import changed_files, policy_changes, same_errors
 from project_report import EXCEPTIONS, assigned, collect, judged, label, losses, report, verdict
@@ -246,6 +247,61 @@ class Projects(unittest.TestCase):
         command = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {server!r}], stdout=sys.stdout); print('done')"
         self.assertEqual(execute([sys.executable, "-c", command], seconds=20, merged=True), "done")
 
+    @staticmethod
+    def cargo_stream(targets, output):
+        artifacts = [{"reason": "compiler-artifact", "package_id": f"path+file:///workspace/{package}#0.1.0",
+                      "target": {"kind": [kind], "name": name}, "profile": {"test": True},
+                      "executable": f"/workspace/target/debug/deps/{binary}"} for package, kind, name, binary in targets]
+        return "\n".join([*map(json.dumps, artifacts), '{"reason":"build-finished","success":true}', output])
+
+    def test_test_identity_and_completion(self):
+        """Two packages can run the same target and test. Swapping failures loses a pass. A late error voids the run."""
+        packages = ["left", "right"]
+        targets = [(name, "test", "shared", f"shared-{i}") for i, name in enumerate(packages)]
+
+        def cargo(outcomes):
+            log = "    Finished test\n"
+            for i, outcome in enumerate(outcomes):
+                passed = outcome == "passed"
+                log += (f"     Running tests/shared.rs (target/debug/deps/shared-{i})\n"
+                        f"test same ... {'ok' if passed else 'FAILED'}\n"
+                        f"test result: {'ok' if passed else 'FAILED'}. {int(passed)} passed; {int(not passed)} failed; 0 ignored;\n")
+            return (101 if "failed" in outcomes else 0), self.cargo_stream(targets, log), ""
+
+        def sr(outcomes):
+            events = [{"type": "build", "failed": []}]
+            events.extend({"type": "case", "package": package, "kind": "test", "crate": "shared", "name": "same", "outcome": end}
+                          for package, end in zip(packages, outcomes))
+            events.extend({"type": "test", "status": "exit 0" if end == "passed" else "exit 101"} for end in outcomes)
+            events.append({"type": "tests", "selected": 2, "unstarted": 0, "runs": 2, "filtered": 0, "passed": outcomes.count("passed"),
+                           "failed": outcomes.count("failed"), "ignored": 0})
+            return "\n".join(map(json.dumps, events))
+
+        green, red = ["passed", "passed"], ["passed", "failed"]
+        with tempfile.TemporaryDirectory() as tree:
+            tools = ("cargo", Path(tree)), ("sr", Path(tree))
+            for theirs, ours, lost in [(green, green, []), (red, red, []), (green, red, ["right/test:shared same"]),
+                                       (red, red[::-1], ["left/test:shared same"]), (red, green, [])]:
+                row = {"cargo": "works", "sr": "works", "issues": []}
+                compare_tests(row, *tools, lambda *_, merged=False, **kw:
+                              cargo(theirs) if merged else (int("failed" in ours), sr(ours), ""))
+                self.assertEqual(losses(row), lost)
+                self.assertEqual(bool(row["issues"]), theirs != ours)
+            late = json.dumps({"type": "diagnostic", "severity": "error", "code": "SR5009", "message": "late error"})
+            complete = sr(green)
+            for code, text in [(1, complete), (0, complete + "\n" + late), (1, complete + "\n" + late),
+                               (0, complete.rsplit("\n", 1)[0]), (0, complete.replace('"unstarted": 0', '"unstarted": 1')),
+                               (0, complete.replace('"passed": 2', '"passed": 3')),
+                               (0, complete.replace('"runs": 2', '"runs": 1')), (0, complete.replace('"runs": 2', '"runs": 2, "omitted": 1'))]:
+                row = {"cargo": "works", "sr": "works", "issues": []}
+                with self.assertRaises(RuntimeError):
+                    compare_tests(row, *tools, lambda *_, merged=False, **kw: cargo(green) if merged else (code, text, ""))
+                self.assertEqual(losses(row), ["each test"])
+            log = cargo(green)[1]
+            for code, text in [(101, log), (0, log.rsplit("test result:", 1)[0]), (0, log.replace("shared-1)", "missing)"))]:
+                with self.assertRaises(RuntimeError):
+                    cargo_tests(text, set(), code)
+
     def test_outcomes(self):
         """Each test counts by its name, also in a program without libtest, after a print of a child, for a file of trybuild on
         Windows, and for the example of a generated file with another line. A target with its own harness is one test, also when
@@ -285,6 +341,9 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 error: 1 target failed:
     `--test ui`
 """
+        artifacts = [("lib", "demo", "demo-0123456789abcdef"), ("test", "no-libtest", "no_libtest-0123456789abcdef"),
+                     ("test", "demo", "demo-fedcba9876543210"), ("test", "ui", "ui-0123456789abcdef")]
+        log = self.cargo_stream([("demo", *target) for target in artifacts], log)
         cases = [("tests::add", "passed"), ("tests::panics", "passed"), ("tests::slow", "ignored"), ("no_libtest", "passed"),
                  ("demo", "passed"), ("tests/ui/one.rs", "failed"), ("OUT_DIR/lib.rs -", "passed")]
 
@@ -293,10 +352,19 @@ error: 1 target failed:
             replaced = {"type": "diagnostic", "code": "SR1018" if ("ui", "failed") in cases else "SR3004", "severity": "warning",
                         "message": "tests/ui.rs: the trybuild test `ui` is not imported as written"}
             failure = {"type": "diagnostic", "code": "SR5077", "severity": "error", "message": "a text with \u2028"}
-            filtered = {"type": "case", "name": "ui", "outcome": "filtered"}
+            filtered = {"type": "case", "package": "demo", "kind": "test", "crate": "ui", "name": "ui", "outcome": "filtered"}
             events = [replaced, {"type": "build", "failed": []}, failure, filtered]
             names = {"no_libtest": "no-libtest", "OUT_DIR/lib.rs -": "sr-generated/60ae/build/demo-87f7/out/lib.rs - (line 7)"}
-            events += [{"type": "case", "name": names.get(name, name), "outcome": end} for name, end in cases]
+            for name, end in cases:
+                kind, target = ("lib", "demo") if name.startswith(("tests::", "OUT_DIR")) else ("test", names.get(name, name))
+                if name.endswith(".rs"):
+                    kind, target = "ui", "ui-ui"
+                events.append({"type": "case", "package": "demo", "kind": kind, "crate": target,
+                               "name": names.get(name, name), "outcome": end})
+            outcomes = [end for _, end in cases]
+            events.extend({"type": "test", "status": "exit 101" if end == "failed" else "exit 0"} for end in outcomes)
+            events.append({"type": "tests", "selected": len(cases), "unstarted": 0, "runs": len(cases), "filtered": 1,
+                           **{key: outcomes.count(key) for key in ("passed", "failed", "ignored")}})
             return "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
 
         red = [("tests::add", "failed"), *cases[1:]]
@@ -304,12 +372,12 @@ error: 1 target failed:
         lost = {"stage": "tests", "error": "Only cargo: tests::add passed (1)", "cargo": ["tests::add passed"], "sr": []}
         whole = [("ui", "failed") if name.endswith("one.rs") else (name, end) for name, end in cases]
         def run(*_, merged=False, **__):
-            return 0, next(logs) if merged else stream(next(answers)), ""
+            return (101, next(logs), "") if merged else (1, stream(next(answers)), "")
 
         with tempfile.TemporaryDirectory() as tree:
             (Path(tree) / "fixture").mkdir()
             (Path(tree) / "fixture/Cargo.toml").write_text("test = [")
-            (Path(tree) / "Cargo.toml").write_text('[[test]]\nname = "ui"\n[[test]]\nname = "demo"\nharness = false\n')
+            (Path(tree) / "Cargo.toml").write_text('[package]\nname = "demo"\n[[test]]\nname = "no-libtest"\nharness = false\n[[test]]\nname = "ui"\n[[test]]\nname = "demo"\nharness = false\n')
             tools = ["cargo", Path(tree)], ["sr", tree]
             for runs, issues in (([whole], []), ([cases], []), ([red, cases], [flaky]), ([red, cases[1:], red], [lost, flaky])):
                 logs, answers, row = repeat(log), iter(runs), {"issues": []}
@@ -657,6 +725,63 @@ error: 1 target failed:
             "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",
             "sha256": "3d163a3e60f0f0ebb07cc77fa9cf79bc2e602ff2ced2e86af39d13a5d2bcb7e7"})
         self.assertEqual(found["supplyChain"]["advisories"], {"checked": "now", "open": 0})
+
+    def test_first_test_release(self):
+        """An imported timing cannot fill the first test. A different archive or unverified repeat voids the study."""
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}):
+            root = Path(tmp)
+            (root / "passes.txt").write_text("")
+            args = root, root, root / "out", "0.4.0", "current", "0.3.0", "previous", "https://runs", "7", "now"
+            archive = root / "subrosa-mac.tar.gz"
+            with tarfile.open(archive, "w:gz") as bundle:
+                binary = tarfile.TarInfo("subrosa-mac/sr")
+                binary.size = 2
+                bundle.addfile(binary, io.BytesIO(b"sr"))
+            publish(*args)
+            report = root / "out/report.json"
+            self.assertIsNone(json.loads(report.read_text())["performance"])
+            receipt = json.loads((root / "out/evidence.json").read_text())["supplyChain"]["files"][0]
+            folder = first_test.evidence("current")
+            folder.mkdir(parents=True)
+            candidate = {"revision": "current", "version": "subrosa 0.4.0 (current)", "archive": archive.name,
+                         "archive_sha256": "sha256:" + receipt["sha256"]}
+            (folder / "binaries.json").write_text(json.dumps({"candidate": candidate}))
+            host = {"model": "Mac", "cpu": "arm64", "kernel": "Darwin", "cores": "8", "memory_bytes": "17179869184"}
+            (folder / "host-run.json").write_text(json.dumps(host))
+            for i, name in enumerate(["cargo", "first", "repeat", "verify"], 1):
+                stage = folder / name
+                stage.mkdir()
+                cost = {"wall_ns": 1000000 * i, "cpu_ns": 2, "peak_bytes": None, "retained_bytes": 3, "status": ["ok"]}
+                for filename in ("measurement.json", "cost.json"):
+                    (stage / filename).write_text(json.dumps(cost))
+                if name == "cargo":
+                    text = self.cargo_stream([("ripgrep", "test", "integration", "integration-0")],
+                                             "    Finished test\n     Running tests/tests.rs (target/debug/deps/integration-0)\n"
+                                             "test smoke ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n")
+                else:
+                    events = [{"type": "build", "failed": []}, {"type": "test", "status": "exit 0"},
+                              {"type": "case", "package": "ripgrep", "kind": "test", "crate": "integration",
+                               "name": "smoke", "outcome": "passed"},
+                              {"type": "tests", "selected": 1, "unstarted": 0, "runs": 1, "filtered": 0, "ignored": 0,
+                               "failed": 0, "passed": 1, "reused": int(name == "repeat"), "differed": 0, "unconfirmed": 0,
+                               "matched": 1, "verified": 1, "candidates": 1}]
+                    text = "\n".join(map(json.dumps, events))
+                (stage / "0.stdout").write_text(text)
+            publish(*args)
+            data = json.loads(report.read_text())
+            self.assertEqual(data["machines"], {"first-test-macos": {"cores": 8, "memory": 17179869184}})
+            times = [(row["workflow"], row["current"]["median"], row["cargo"] and row["cargo"]["median"])
+                     for row in data["performance"]["rows"] if row["metric"] == "time"]
+            self.assertEqual(times, [("first test before import", 2, 1), ("repeat before import", 3, None),
+                                     ("verify before import", 4, None)])
+            (folder / "verify/0.stdout").write_text(text.replace('"verified": 1', '"verified": 0'))
+            with self.assertRaisesRegex(ValueError, "verification incomplete"):
+                publish(*args)
+            self.assertFalse(report.exists())
+            candidate["archive_sha256"] = "sha256:" + "0" * 64
+            (folder / "binaries.json").write_text(json.dumps({"candidate": candidate}))
+            with self.assertRaisesRegex(ValueError, "does not match the release archive"):
+                publish(*args)
 
     def test_empty_release(self):
         """An official release with no studies has no observations. A missing job artifact is a failure instead."""

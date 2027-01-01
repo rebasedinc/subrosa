@@ -1742,9 +1742,9 @@ pub(super) const CODES: &[Code] = &[
                       build script again beside its saved result. The second run failed, or it gave other files, \
                       inputs, diagnostics or directives. So a build script, a proc macro or a tool gives more than \
                       one result for equal inputs, or it reads an input that subrosa does not observe. The notes \
-                      name each difference and both directories. The saved result stays, and the command fails. Give \
-                      the tool a fixed order, time and seed. Declare each file and variable that a build script \
-                      reads.",
+                      name each difference and both directories. Subrosa revokes reuse across worktrees and keeps \
+                      both directories. The command fails. Give the tool a fixed order, time and seed. Declare \
+                      each file and variable that a build script reads.",
     },
     Code {
         code: "SR5085",

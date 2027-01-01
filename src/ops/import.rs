@@ -98,7 +98,7 @@ pub(crate) async fn with_fixes(
 /// workspace, in [`project::Root::native`]. A file is written when the lowering gives other bytes for it than at the
 /// last trial. So a lock that a resolve of the trial completed stays while the translation of its `Cargo.lock` stays,
 /// also when a manifest changes, and also with no `Cargo.lock` (owner, 2026-12-02). A locked trial starts from the
-/// Cargo translation again if an unlocked trial moved a package version. The reads join the ledger of
+/// Cargo translation again if an unlocked trial moved or removed a package. The reads join the ledger of
 /// `engine`. Gives the report of the import, and whether a new revision of `engine` must read the files: this trial wrote
 /// one, or another command wrote them after `engine` read the root manifest.
 ///
@@ -163,14 +163,14 @@ pub(crate) async fn trial_native(
     let mut files = Vec::new();
     for (index, ((path, _), line)) in lowering.files.iter().zip(stamp.lines()).enumerate() {
         let target = native.join(path);
-        if last.contains(line) {
-            if !locked || !path.ends_with(".lock") {
-                continue;
-            }
+        let unchanged = last.contains(line);
+        if locked && path.ends_with(".lock") {
             let lock = (root.dir.to_path_buf(), path.clone(), target.clone());
-            if *engine.get::<import::KeepsCargoLock>(runtime, &lock).await? {
+            if *engine.get::<import::KeepsCargoLock>(runtime, &lock).await? && unchanged {
                 continue;
             }
+        } else if unchanged {
+            continue;
         }
         files.push((target, index));
     }

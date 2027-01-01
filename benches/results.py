@@ -15,6 +15,7 @@ from itertools import groupby
 from pathlib import Path
 from statistics import median
 
+import first_test
 from project_report import EXCEPTIONS, GROUPS, MIGRATION
 
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
@@ -25,8 +26,8 @@ TOOLS = ("sr", "cargo", "buck2")
 
 def machine(host):
     """What a page shows of a machine. Linux and Windows give the memory in KiB."""
-    return {"name": host["model"], "cpu": host["cpu"], "cores": int(host["cores"]),
-            "memory": int(re.search(r"\d+", host["memory"])[0]) * 1024, "os": host["kernel"]}
+    memory = int(host["memory_bytes"]) if "memory_bytes" in host else int(re.search(r"\d+", host["memory"])[0]) * 1024
+    return {"name": host["model"], "cpu": host["cpu"], "cores": int(host["cores"]), "memory": memory, "os": host["kernel"]}
 
 
 def resolution(item, graphs):
@@ -305,6 +306,8 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     speeds = {}
     for path in sorted(results.rglob("speed.json")):
         run = measured(path) | {"run": run_of(path)}
+        if any(row["workflow"] in first_test.WORKFLOWS.values() for row in run["rows"]):
+            raise ValueError("An imported benchmark cannot supply the first test")
         # Two machines of one type can share the projects of a platform.
         first = speeds.setdefault(f"speed-{run['platform']}", run)
         if first is not run:
@@ -331,6 +334,19 @@ def main(results, archives, out, version, revision, last_version, last_revision,
                    "builder": BUILDER} for path in files],
         # The release stops at an advisory, so a report exists only without one.
         "advisories": {"checked": checked, "open": 0}}
+    trial = first_test.evidence(revision)
+    if trial.is_dir():
+        receipt = json.loads((trial / "binaries.json").read_text(encoding="utf-8"))["candidate"]
+        if (receipt["revision"] != revision or receipt["version"] != f"subrosa {version} ({revision})"
+                or not any(item["name"] == receipt["archive"] and "sha256:" + item["sha256"] == receipt["archive_sha256"]
+                           for item in report["supplyChain"]["files"])):
+            raise ValueError("First test does not match the release archive")
+        name = "first-test-macos"
+        report["machines"][name] = machine(json.loads((trial / "host-run.json").read_text(encoding="utf-8")))
+        if report["performance"] is None:
+            report["performance"] = {"rows": []}
+        report["performance"]["rows"] += ranges(name, first_test.rows(trial))
+
     last = {}
     if eligible(last_version):
         prior = out / "previous.json"

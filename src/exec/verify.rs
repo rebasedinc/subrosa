@@ -1,6 +1,6 @@
 //! The second run of each reused action of a build with `--verify-reuse`. It runs beside its saved result, in an output
 //! directory and an incremental slot of its own, on the saved results of its producers. The two results then compare
-//! byte for byte. A second run publishes nothing, and each saved result stays.
+//! byte for byte. A second run publishes nothing. A contradiction revokes the saved publication.
 
 use std::{
     collections::BTreeMap,
@@ -169,6 +169,9 @@ impl Query for Repeated {
                 None => {
                     unverified.insert(index, "the store holds no record of it");
                 }
+                Some(saved) if exec.done[index].as_ref().is_none_or(|done| done.dir != saved.dir) => {
+                    unverified.insert(index, "the store replaced the saved result");
+                }
                 // Another machine built it, and the record of the team store names no file that it read.
                 Some(saved) if !run && matches!(saved.observed.paths[..], [(_, Look::Tree, _)]) => {
                     unverified.insert(index, "it came from the team store, which `verify-sample` verifies");
@@ -217,12 +220,21 @@ impl Query for Repeated {
                 }
                 (
                     Some(Again {
+                        saved,
                         compared: Some((dir, Ok((verdict, read)))),
-                        ..
                     }),
                     _,
                 ) => {
-                    again = matches!(verdict, Verdict::Differed(_)).then(|| exec.store.path(&dir));
+                    if matches!(verdict, Verdict::Differed(_)) {
+                        again = Some(exec.store.path(&dir));
+                        if let Some(key) = saved.publication_key(&done.invocation, &exec.workspace) {
+                            let store = exec.store.clone();
+                            let revoke = move || store.revoke(&key, &saved);
+                            if let Err(error) = cx.runtime().blocking(0, revoke).await {
+                                errors.push(store_error(&error));
+                            }
+                        }
+                    }
                     bytes = read;
                     verdict
                 }
@@ -241,7 +253,7 @@ impl Query for Repeated {
         match errors.is_empty() {
             true => Ok(count),
             false => Err((errors.into_iter())
-                .map(|error| error.note("this is a second run of `--verify-reuse`, and the saved result stays"))
+                .map(|error| error.note("this is a second run of `--verify-reuse`"))
                 .collect()),
         }
     }

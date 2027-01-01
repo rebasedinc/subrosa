@@ -24,7 +24,7 @@ use crate::{
         Cx, Failure, Mark, Moment, Query,
         inputs::{
             Digest, DirEntries, Drift, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes,
-            kind_value,
+            Written, kind_value,
         },
     },
     evidence::collected::Collected,
@@ -2686,8 +2686,8 @@ impl Exec<'_> {
     }
 
     /// Reads `recorded` for `key` as outcome inputs: the output directory, each other one that the record names, and
-    /// the record when it holds diagnostics. So a warm build runs an action again when one of them is gone, and the
-    /// state of the workspace roots each one in a sweep (`Engine::watched`). Gives whether each directory lists. `ran`
+    /// the record when it holds diagnostics. The state of the workspace roots each one in a sweep
+    /// (`Engine::watched`). Gives whether each directory lists. `ran`
     /// holds after the run of the action, which can make again a directory that this build read before.
     pub(super) async fn kept(
         &self,
@@ -2711,6 +2711,8 @@ impl Exec<'_> {
                 return Ok(false);
             }
         }
+        // A missing record leaves a warm result unverified. A revocation invalidates it in every worktree.
+        cx.get::<Written>(&self.store.revoked_path(key)).await?;
         if recorded.diagnostics.iter().any(Reported::renders) {
             cx.get::<Digest>(&self.store.result_path(key)).await?;
         }

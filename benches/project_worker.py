@@ -21,7 +21,7 @@ from pathlib import Path
 
 import buck2
 from benchmark import diagnostics, stop
-from benchmark_checks import EXE, ROOT
+from benchmark_checks import EXE, ROOT, cargo_target
 from migration import migrate, records, twin, workspaces
 from project_report import BUILDS, EXCEPTIONS, GROUPS, MIGRATION, TOOLS, ranks, verdict
 from supply_chain import DATABASE, supply_chain
@@ -172,69 +172,158 @@ def shared_name(test):
 
 
 def own_harnesses(tree):
-    """The crate names of the test targets that have a harness of their own. A fixture can hold an invalid manifest."""
+    """Identify harness-free targets by package. Unrelated fixtures can contain invalid manifests."""
     names = set()
     for path in tree.rglob("Cargo.toml"):
-        with suppress(OSError, ValueError, TypeError, AttributeError):
-            targets = tomllib.loads(path.read_text(encoding="utf-8")).get("test", [])
-            names |= {str(target.get("name")).replace("-", "_") for target in targets if target.get("harness") is False}
+        with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
+            manifest = tomllib.loads(path.read_text(encoding="utf-8"))
+            for kind in ("lib", "bin", "test", "example", "bench"):
+                targets = [manifest.get("lib", {})] if kind == "lib" else manifest.get(kind, [])
+                for target in targets:
+                    if target.get("harness") is False:
+                        package = manifest["package"]["name"]
+                        names.add((package, kind, target.get("name", package.replace("-", "_"))))
     return names
 
 
-def cargo_tests(log, own):
-    """Count each test of `cargo test` with its outcome. Cargo runs none when one program does not compile. A program that has
-    no libtest, or that is in `own`, is one test with the name of its crate, whatever it prints."""
-    if not re.search("^ *Finished ", log, re.M):
-        raise RuntimeError("cargo does not compile the tests. " + " · ".join(re.findall("^error.*", log, re.M)[:3]))
+def cargo_targets(log):
+    """Map each executable and doctest to its Cargo package, kind and target before reading test output."""
+    programs, libraries = {}, {}
+    for line in log.split("\n"):
+        if not line.startswith("{"):
+            continue
+        artifact = json.loads(line)
+        if artifact.get("reason") == "build-finished":
+            if artifact.get("success") is True:
+                return programs, libraries
+            break
+        if artifact.get("reason") != "compiler-artifact":
+            continue
+        identity = cargo_target(artifact)
+        if identity[1] == "lib" and artifact["target"].get("doctest", True) and artifact["package_id"].startswith("path+"):
+            libraries.setdefault(identity[2], set()).add(identity)
+        if artifact["profile"]["test"] and artifact["executable"]:
+            programs[Path(artifact["executable"]).name] = identity
+    raise RuntimeError("cargo does not compile the tests. " + " · ".join(re.findall("^error.*", log, re.M)[:3]))
+
+
+def cargo_tests(log, own, status=0):
+    """Count completed Cargo cases. Resolve each program from the artifacts of this command."""
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    programs, libraries = cargo_targets(log)
     found = Counter()
-    log = re.sub(r"\x1b\[[0-9;]*m", "", log)  # trybuild prints colors on Windows.
-    for program in re.split("^ +(?:Running|Doc-tests) ", log, flags=re.M)[1:]:
+    for program in re.split(r"^ +(?=Running |Doc-tests )", log, flags=re.M)[1:]:
         head = program.splitlines()[0]
-        crate = re.sub(r"^.*[/\\]|-[0-9a-f]+(\.exe)?\)$", "", head)
-        # The unit tests and the documentation tests of a crate can have the name of such a target.
-        alone = crate in own and head.endswith(")") and not head.startswith("unittests ")
-        if "test result: " in program and not alone:
-            for name, word in re.findall(r"test (\S.*?)(?: - should panic)? \.\.\. (\w+)", program):
-                found[shared_name(name), {"ok": "passed", "ignored": "ignored"}.get(word, "failed")] += 1
+        if head.startswith("Doc-tests "):
+            choices = libraries.get(head.removeprefix("Doc-tests ").strip(), set())
+            identity = next(iter(choices)) if len(choices) == 1 else None
         else:
-            found[crate, "failed" if "test failed, to rerun" in program else "passed"] += 1
+            binary = re.split(r"[/\\]", head.rsplit(" (", 1)[-1].removesuffix(")"))[-1]
+            identity = programs.pop(binary, None)
+        if not identity:
+            raise RuntimeError(f"Cargo did not identify the test target: {head}")
+        if identity in own and head.startswith("Running "):
+            outcome = "failed" if "test failed, to rerun" in program else "passed"
+            found[(*identity, shared_name(identity[2])), outcome] += 1
+            continue
+        counts = Counter()
+        for name, word in re.findall(r"test (\S.*?)(?: - should panic)? \.\.\. (\w+)", program):
+            outcome = {"ok": "passed", "ignored": "ignored"}.get(word, "failed")
+            name = shared_name(name)
+            found[(*identity, name), outcome] += 1
+            if not name.endswith(".rs"):
+                counts[outcome] += 1
+        totals = re.findall(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", program, re.M)
+        if not totals or [sum(map(int, column)) for column in zip(*totals)] != [counts[k] for k in OUTCOMES]:
+            raise RuntimeError(f"Incomplete Cargo test results: {head}")
+    if programs or status != (101 if any(end == "failed" for _, end in found) else 0):
+        raise RuntimeError(f"Incomplete Cargo test run (exit {status})")
     return found
 
 
-def sr_tests(text):
-    """Count each test of `sr test` with its outcome. Name the trybuild tests that it replaces with one test for each file. The
-    failure of a build script is an error, and no failed crate of the build."""
+OUTCOMES = ("passed", "failed", "ignored")
+
+
+def counts(tests):
+    return {outcome: sum(count for (_, end), count in tests.items() if end == outcome) for outcome in OUTCOMES}
+
+
+def sr_tests(text, status=0):
+    """Only complete test failures can explain a nonzero exit. A later error invalidates earlier passes."""
     events = records(text)
-    cases = [(shared_name(event["name"]), event["outcome"]) for event in events if event["type"] == "case"]
-    errors = [f"{e['code']} {e['message']}" for e in events if e["type"] == "diagnostic" and e.get("severity") == "error"]
-    if errors and not cases or not any(event["type"] == "build" and event["failed"] == [] for event in events):
-        raise RuntimeError("sr does not build the tests. " + " · ".join(errors[:3]))
+    builds = [event for event in events if event["type"] == "build"]
+    errors = [e for e in events if e["type"] == "diagnostic" and e.get("severity") == "error"]
+    failed = [e for e in errors if e["code"] not in ("SR5077", "SR5017")]
+    compiler_error = any(e.get("reason") == "compiler-message" and e["message"]["level"] == "error" for e in events)
+    if not builds or any(e["failed"] != [] for e in builds) or failed or compiler_error:
+        reasons = [f"{e['code']} {e['message']}" for e in errors[:3]]
+        raise RuntimeError("sr does not build the tests. " + " · ".join(reasons))
+    runs = [event for event in events if event["type"] == "test"]
+    filtered = sum(e["type"] == "case" and e["outcome"] == "filtered" for e in events)
+    cases = Counter()
+    for event in events:
+        if event["type"] != "case" or event["outcome"] == "filtered":
+            continue
+        identity = tuple(event.get(field) for field in ("package", "kind", "crate", "name"))
+        if not all(isinstance(part, str) and part for part in identity) or event["outcome"] not in OUTCOMES:
+            raise RuntimeError("Invalid sr test identity or outcome")
+        cases[(*identity[:3], shared_name(identity[3])), event["outcome"]] += 1
+    totals = [event for event in events if event["type"] == "tests"]
+    actual = counts(cases)
+    if (len(totals) != 1 or totals[0].get("unstarted") != 0 or totals[0].get("selected") != cases.total()
+            or totals[0].get("omitted", 0) or totals[0].get("filtered") != filtered or totals[0].get("runs") != len(runs)
+            or any(e.get("status") != "exit 0" for e in runs) and not actual["failed"]
+            or any(totals[0].get(k) != v for k, v in actual.items())
+            or status != (1 if actual["failed"] else 0) or errors and not actual["failed"]):
+        raise RuntimeError(f"Incomplete sr test results (exit {status})")
     replaced = {name for e in events if e.get("code") == "SR3004" for name in re.findall("the trybuild test `(.*?)`", e["message"])}
-    return Counter(case for case in cases if case[1] != "filtered"), replaced
+    return cases, replaced
 
 
 def compare_tests(row, cargo, sr, run):
-    """Compare each test by name. When the tools differ, repeat both runs, because a flaky test is no difference. The row holds
-    the tests of Cargo first, so a run of `sr` that gives none is a difference."""
-    def kept(tests, replaced=()):
-        # trybuild prints a line for each file. The files are tests of `sr` only when it replaces a trybuild test.
-        outside = "|".join(map(re.escape, replaced)) or r".*\.rs"
-        return Counter({test: count for test, count in tests.items() if not re.fullmatch(outside, test[0])})
-
-    def counts(tests):
-        return {outcome: sum(count for (_, end), count in tests.items() if end == outcome) for outcome in ("passed", "failed", "ignored")}
+    """Compare complete test identities. Keep the one-way loss policy separate from equality."""
+    def kept(tests, ours=None, replaced=()):
+        # A converted trybuild test gives one UI case for each file in that test's package.
+        result = Counter()
+        for (identity, end), count in tests.items():
+            package, kind, target, name = identity
+            if name.endswith(".rs"):
+                matches = {key for key, _ in ours or () if key[0] == package and key[1] == "ui"
+                           and key[2].startswith(target + "-ui") and key[3] == name}
+                if not replaced:
+                    continue
+                if len(matches) == 1:
+                    identity, = matches
+            elif name in replaced and any(key[0] == package and key[1] == "ui"
+                                          and key[2].startswith(target + "-ui") for key, _ in ours):
+                continue
+            result[identity, end] += count
+        return result
 
     runs, own = [], own_harnesses(cargo[1])
     while len(runs) < 3 and (not runs or runs[-1][0] != runs[-1][1]):
-        theirs = cargo_tests(run(*cargo, seconds=600, merged=True)[1], own)
+        status, log, _ = run(*cargo, seconds=600, merged=True)
+        theirs = cargo_tests(log, own, status)
         row["tests"] = {"cargo": counts(kept(theirs))}
-        ours, replaced = sr_tests(run(*sr, seconds=600)[1])
-        runs.append((kept(theirs, replaced), ours))
+        status, log, _ = run(*sr, seconds=600)
+        ours, replaced = sr_tests(log, status)
+        runs.append((kept(theirs, ours, replaced), ours))
         row["tests"] = dict(zip(TOOLS, map(counts, runs[-1])))
     only = reduce(and_, (a - b for a, b in runs)), reduce(and_, (b - a for a, b in runs))
     flaky = [Counter(test for test in reduce(or_, tests) - reduce(and_, tests) if test[1] == "failed") for tests in zip(*runs)]
+    targets = {}
+    for pair in runs:
+        for tests in pair:
+            for identity, _ in tests:
+                targets.setdefault(identity[-1], set()).add(identity[:3])
+
+    def describe(test):
+        (package, kind, target, name), outcome = test
+        prefix = f"{package}/{kind}:{target} " if len(targets[name]) > 1 else ""
+        return f"{prefix}{name} {outcome}"
+
     for stage, sides in (("tests", only), ("flaky tests", flaky)):
-        names = {tool: [" ".join(test) for test in sorted(tests.elements())] for tool, tests in zip(TOOLS, sides)}
+        names = {tool: [describe(test) for test in sorted(tests.elements())] for tool, tests in zip(TOOLS, sides)}
         if any(sides):
             text = ". ".join(f"Only {tool}: {', '.join(tests[:3])} ({len(tests)})" for tool, tests in names.items() if tests)
             row["issues"].append({"stage": stage, "error": text, **names})
@@ -337,9 +426,11 @@ def build(row, plan, operation, tree, cargo, sr, env, run):
         try:
             if row["project"].endswith(" build"):
                 raise RuntimeError("The tests of this project take longer than the limit of a test command")
-            compare_tests(row, ([cargo, "test", "--no-fail-fast", *options], tree),
+            compare_tests(row, ([cargo, "test", "--no-fail-fast", "--message-format=json", *options], tree),
                           ([*sr, "--format", "json", "test", *ours], native), run)
-        except (RuntimeError, TimeoutError) as error:
+        except (RuntimeError, TimeoutError, ValueError, KeyError, TypeError, IndexError) as error:
+            if not row["project"].endswith(" build") and ("tests" not in row or "sr" in row["tests"]):
+                row["unavailable"] = True
             row["issues"].append({"stage": "tests", "error": str(error)})
 
 

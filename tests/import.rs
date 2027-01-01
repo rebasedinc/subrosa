@@ -6566,6 +6566,31 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
         "[package.\"alpha 1\"]\nversion = \"1.0.0\"\n",
     ];
     assert!(records.iter().all(|record| completed.contains(record)), "{completed}");
+    // Translation drops a stale member. Check its version and edges even after an unlocked trial.
+    for (changed, reason) in [
+        (
+            manifest("", "1").replace("0.1.0", "0.2.0"),
+            "missing workspace member `app` 0.2.0",
+        ),
+        (
+            manifest("", "1").split("[dependencies]").next().unwrap().to_owned(),
+            "the dependencies of workspace member `app` changed",
+        ),
+    ] {
+        fs::write(ws.join("Cargo.toml"), changed).unwrap();
+        let refused = (
+            "SR6008: `Cargo.lock` needs a change, and `--locked` forbids it".to_owned(),
+            vec![reason.to_owned()],
+        );
+        let (code, errors, _) = trial(&["test", "--locked"]);
+        assert_eq!((code, errors), (Some(1), vec![refused.clone()]));
+        let (code, errors, held) = trial(&["check"]);
+        assert_eq!((code, errors), (Some(0), Vec::new()));
+        assert_eq!(trial(&locked), (Some(1), vec![refused], held));
+        assert_eq!(fs::read_to_string(ws.join("Cargo.lock")).unwrap(), cargo_lock);
+    }
+    fs::write(ws.join("Cargo.toml"), manifest("", "1")).unwrap();
+    assert_eq!(trial(&locked), (Some(0), Vec::new(), completed.clone()));
     // A change of a manifest alone: the completed lock replays, with no index.
     fs::rename(&index, scratch.join("away")).unwrap();
     fs::write(ws.join("Cargo.toml"), manifest("description = \"a trial\"\n", "1")).unwrap();

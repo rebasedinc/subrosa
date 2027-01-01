@@ -40,7 +40,7 @@ sr test --locked --no-run --verify-reuse
 
 `sr build` and `sr check` take the same option.
 Subrosa counts the units that matched, differed or stayed unverified, and it names the reason for each unverified unit.
-If a unit differs, the command fails with `SR5084` and names both results. The saved result stays.
+If a unit differs, the command fails with `SR5084` and names both results. Subrosa keeps both output directories. No worktree can reuse the disputed result.
 A build script that writes the time is a common cause.
 
 [Find out why a test ran again](explain-test-reuse.md) · [Change a test input without editing Rust](change-a-test-input.md)

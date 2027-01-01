@@ -360,19 +360,22 @@ impl Facts {
     /// SR5001 without a store, SR8302 when the decoded facts exceed the buffers of the runtime, and the errors of the
     /// project and of its plan.
     pub(crate) async fn read(
-        held: Option<Self>,
+        held: &mut Option<Self>,
         runtime: &rt::Context,
         request: &Request<'_>,
         (file, others): (&Path, &[PathBuf]),
     ) -> Result<Self, Failure> {
         let start = (file.parent()).ok_or_else(|| vec![Diagnostic::error("SR0004", "give a Rust file path")])?;
         let plan = (start.to_owned(), others.to_vec());
-        let mut facts = match held {
-            Some(mut facts) if facts.engine.work().computed.len() < COMPUTED => {
+        let mut facts = match held.as_mut() {
+            Some(facts) if facts.engine.work().computed.len() < COMPUTED => {
+                // Keep the last complete plan during metadata reads. Take it before verification can change a record.
+                let check = facts.engine.recheck(runtime, false).await;
+                let mut facts = held.take().expect("the checked facts are still present");
                 // Only a check can give a result to a unit that has none. A unit with a result gives no new file
                 // while its inputs hold.
                 let held = facts.files.contains_key(file) || !facts.waiting;
-                match facts.engine.drifted(runtime).await? {
+                match facts.engine.moved(runtime, check).await? {
                     None if facts.plan == plan && !facts.checked && held => return Ok(facts),
                     // Only a check gives a unit a new result, so the revision of the reads plans other documents.
                     None if !facts.checked && held => facts,
@@ -384,7 +387,7 @@ impl Facts {
                     Some(_) => Self::open(runtime, request, Some(facts)).await?,
                 }
             }
-            held => Self::open(runtime, request, held).await?,
+            _ => Self::open(runtime, request, held.take()).await?,
         };
         if facts.key.is_none() || facts.plan.1 != others {
             facts.wide.clear();

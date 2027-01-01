@@ -918,6 +918,47 @@ fn a_drift_check_stats_an_input_of_two_trees_once() {
     });
 }
 
+/// An interrupted metadata read must leave every input in the next check.
+/// Catch a lost revision that hides an edit after the editor cancels a request.
+#[test]
+fn a_cancelled_metadata_read_keeps_the_full_set_of_inputs() {
+    let scratch = crate::scratch::Scratch::new("cancel-stat").unwrap();
+    let dir = scratch.join("src");
+    std::fs::create_dir(&dir).unwrap();
+    for index in 0..=rt::BATCH {
+        std::fs::write(dir.join(index.to_string()), "first").unwrap();
+    }
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let mut engine = Engine::new(runtime, Default::default());
+        engine
+            .get::<inputs::Tree>(runtime, &(dir.clone(), false))
+            .await
+            .unwrap();
+
+        // Occupy the file workers so the check suspends before it can verify the tree.
+        let mut gates = Vec::new();
+        let mut waits = (0..rt::INPUT_BATCH).map(|_| {
+            let (release, wait) = std::sync::mpsc::channel();
+            gates.push(release);
+            wait
+        });
+        let jobs = runtime
+            .start_batch("hold", 1, &mut waits, |wait| {
+                wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            })
+            .await;
+        let stopped = rt::until(engine.drifted(runtime), std::future::ready(())).await;
+        for release in gates {
+            release.send(()).unwrap();
+        }
+        jobs.finish().await;
+        assert!(matches!(stopped, Ok(())), "the metadata read did not suspend");
+        let edited = dir.join(rt::BATCH.to_string());
+        std::fs::write(&edited, "second").unwrap();
+        assert_eq!(engine.drifted(runtime).await.unwrap(), Some(edited));
+    });
+}
+
 /// A new request can reach a saved subtree outside the initial verification batch.
 /// Catch one metadata job per file and a batch that hides a change at its last path.
 #[test]

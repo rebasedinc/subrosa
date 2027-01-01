@@ -787,6 +787,7 @@ enum Engine {
     H1 {
         connection: Box<h1::Connection>,
         request: Option<u64>,
+        block: Block,
     },
     H2(Box<h2::Connection>),
 }
@@ -797,6 +798,7 @@ impl Engine {
         Ok(Self::H1 {
             connection: Box::new(connection),
             request: None,
+            block: Block::default(),
         })
     }
 
@@ -1745,7 +1747,9 @@ impl Service {
                 };
                 let skipped = usize::try_from(pending.skip).unwrap_or(usize::MAX).min(bytes.len());
                 pending.skip -= skipped as u64;
-                bytes.drain(..skipped);
+                if skipped > 0 {
+                    bytes = bytes[skipped..].to_vec();
+                }
                 pending.received += bytes.len() as u64;
                 pending.since += bytes.len() as u64;
                 if pending.since >= PROGRESS {
@@ -1907,28 +1911,64 @@ fn jittered(id: u64, wait: Duration) -> Instant {
     Instant::now() + wait + wait * spread / 2048
 }
 
+/// The parser borrows the input allocation. A whole body block can move to the reader after the parser releases it.
+#[derive(Clone, Debug, Default)]
+struct Block(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Block {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Block {
+    fn region(&mut self, bytes: &[u8]) -> Result<rsnetwork::buffer::Lease, Error> {
+        *Arc::make_mut(&mut self.0) = bytes.to_vec();
+        rsnetwork::buffer::Lease::from_owner(self.clone(), self.0.capacity()).map_err(|_| {
+            Error::Http1(h1::Error {
+                rule: "no memory for the HTTP response",
+            })
+        })
+    }
+
+    fn finish(&mut self, whole: bool) -> Option<Vec<u8>> {
+        if let Some(block) = Arc::get_mut(&mut self.0) {
+            return whole.then_some(mem::take(block));
+        }
+        // A remaining view still needs the input. Release our reference even for a partial response.
+        let shared = mem::take(&mut self.0);
+        whole.then(|| Arc::unwrap_or_clone(shared))
+    }
+}
+
 /// Gives the plaintext of the server to `engine`, and each event as a delivery for its request.
 fn feed(engine: &mut Engine, plaintext: &[u8], deliveries: &mut Vec<Delivery>) -> Result<(), Error> {
     match engine {
         Engine::Handshake => Ok(()),
         Engine::H1 {
-            connection, request, ..
+            connection,
+            request,
+            block,
         } => {
             let Some(id) = *request else {
                 return connection.receive(plaintext, &mut |_| {}).map_err(Error::Http1);
             };
-            let mut ended = false;
-            let result = connection.receive(plaintext, &mut |event| match event {
+            let (mut whole, mut ended) = (false, false);
+            let region = block.region(plaintext)?;
+            let result = connection.receive_region(region, &mut |event| match event {
                 h1::Event::Head { status, fields } => {
                     deliveries.push(Delivery::Part(id, Part::Head { status, fields }));
                 }
+                h1::Event::Data(bytes) if std::ptr::eq(bytes, block.as_ref()) => whole = true,
                 h1::Event::Data(bytes) => deliveries.push(Delivery::Part(id, Part::Body(bytes.to_vec()))),
-                h1::Event::End => {
-                    ended = true;
-                    deliveries.push(Delivery::End(id));
-                }
+                h1::Event::End => ended = true,
             });
+            // A block with framing or more than one event cannot be a whole body chunk.
+            if let Some(bytes) = block.finish(whole) {
+                deliveries.push(Delivery::Part(id, Part::Body(bytes)));
+            }
             if ended {
+                deliveries.push(Delivery::End(id));
                 *request = None;
             }
             result.map_err(Error::Http1)

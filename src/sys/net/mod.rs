@@ -113,10 +113,10 @@ impl Queues {
         Ok((queues, budget))
     }
 
-    /// Gives `bytes` of the server to the engine.
-    fn push(&mut self, bytes: &[u8]) {
+    /// Give the engine a region from the server.
+    fn push(&mut self, region: Lease) {
         let received = Received {
-            region: Lease::from(bytes.to_vec()),
+            region,
             endpoint: ENDPOINT,
             capacity: u64::MAX,
         };

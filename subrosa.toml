@@ -263,3 +263,5 @@ fuzzing = []
 [test]
 timeout = 600
 slow = 60
+# The caller assigns a new identifier to each command. It is not an input of this test suite.
+unset-env = ["CODEX_TOOL_CALL_ID"]

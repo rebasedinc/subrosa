@@ -265,7 +265,7 @@ impl Facts {
             // tells a check that failed: a unit of it still has no result.
             drop(Box::pin(super::super::checked(runtime, &saved, &wide, None, None)).await);
             self.checked();
-            self = Self::read(Some(self), runtime, request, (file, others)).await?;
+            self = Self::read(&mut Some(self), runtime, request, (file, others)).await?;
             self.widen(runtime, definition, proof).await?;
         }
         if proof {

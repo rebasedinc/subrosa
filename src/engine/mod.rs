@@ -593,6 +593,15 @@ pub struct Engine {
 
 type Ownership = (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>, Option<Vec<PathBuf>>);
 
+/// The complete input set for a check. File metadata is ready. No input record has changed yet.
+#[must_use]
+pub(crate) struct Recheck {
+    before: (i64, Option<Ownership>),
+    sources: bool,
+    inputs: Vec<NodeId>,
+    read: Vec<NodeId>,
+}
+
 impl fmt::Debug for Engine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Engine")
@@ -1299,7 +1308,8 @@ impl Engine {
     ///
     /// The failure of an input that does not read now.
     pub async fn drifted(&mut self, runtime: &rt::Context) -> Result<Option<PathBuf>, Failure> {
-        self.moved(runtime, false).await
+        let check = self.recheck(runtime, false).await;
+        self.moved(runtime, check).await
     }
 
     /// The first input of [`Engine::drifted`] whose change ends the command ([`Engine::foreign`]).
@@ -1308,7 +1318,8 @@ impl Engine {
     ///
     /// The failure of an input that does not read now.
     pub(crate) async fn torn(&mut self, runtime: &rt::Context) -> Result<Option<PathBuf>, Failure> {
-        self.moved(runtime, true).await
+        let check = self.recheck(runtime, true).await;
+        self.moved(runtime, check).await
     }
 
     /// Each input that this revision read and that a change of the host can move.
@@ -1322,7 +1333,9 @@ impl Engine {
             .collect()
     }
 
-    async fn moved(&mut self, runtime: &rt::Context, sources: bool) -> Result<Option<PathBuf>, Failure> {
+    /// Gather file metadata before verification. Cancellation here leaves the previous revision intact.
+    /// Pass the result directly to [`Self::moved`] on this engine.
+    pub(crate) async fn recheck(&mut self, runtime: &rt::Context, sources: bool) -> Recheck {
         let inputs = self.inputs_read();
         // Each path needs its ownership once. A repeated check of the same inputs takes the last answer.
         let read: Vec<NodeId> = match self.drift.take() {
@@ -1337,6 +1350,22 @@ impl Engine {
                 .collect(),
         };
         let before = self.look_again(runtime, &read).await;
+        Recheck {
+            before,
+            sources,
+            inputs,
+            read,
+        }
+    }
+
+    /// Verify the prepared inputs. A cancelled verification can leave partially updated records.
+    pub(crate) async fn moved(&mut self, runtime: &rt::Context, check: Recheck) -> Result<Option<PathBuf>, Failure> {
+        let Recheck {
+            before,
+            sources,
+            inputs,
+            read,
+        } = check;
         for &id in &read {
             self.verify(runtime, id, None).await?;
             let record = &self.records[id];
@@ -1374,10 +1403,32 @@ impl Engine {
     /// Takes a revision of its own, in which the caller verifies each of `inputs`, which this revision read, against the
     /// host as it is now. Gives what [`Engine::go_back`] restores.
     async fn look_again(&mut self, runtime: &rt::Context, inputs: &[NodeId]) -> (i64, Option<Ownership>) {
+        struct Looking<'a> {
+            engine: &'a mut Engine,
+            before: Option<(i64, Option<Ownership>)>,
+        }
+
+        impl Drop for Looking<'_> {
+            fn drop(&mut self) {
+                if let Some(before) = self.before.take() {
+                    // Metadata reads only fill scratch space. The next request must repeat all of them.
+                    self.engine.drop_ahead();
+                    self.engine.go_back(before, &[]);
+                }
+            }
+        }
+
         let before = (self.started, self.owned.take());
         self.next_revision();
-        self.stat_ahead(runtime, inputs).await;
-        before
+        let mut looking = Looking {
+            engine: self,
+            before: Some(before),
+        };
+        looking.engine.stat_ahead(runtime, inputs).await;
+        looking
+            .before
+            .take()
+            .expect("only cancellation restores the previous revision")
     }
 
     /// Goes back to the revision before [`Engine::look_again`], which then holds the value of now of each of `inputs`.

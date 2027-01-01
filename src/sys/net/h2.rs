@@ -247,7 +247,7 @@ impl Connection {
     ///
     /// The [`Error`] of a broken rule of the connection. The connection then takes no more bytes.
     pub fn receive(&mut self, bytes: &[u8], sink: &mut impl FnMut(Event)) -> Result<(), Error> {
-        self.queues.push(bytes);
+        self.queues.push(Lease::from(bytes.to_vec()));
         self.drive(sink)
     }
 

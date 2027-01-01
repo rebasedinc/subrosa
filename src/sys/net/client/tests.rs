@@ -65,7 +65,10 @@ async fn read(mut response: Response) -> Result<(u16, Vec<u8>), Error> {
     while let Some(part) = response.next().await? {
         match part {
             Part::Head { status: code, .. } => status = code,
-            Part::Body(bytes) => body.extend(bytes),
+            Part::Body(bytes) => {
+                assert_eq!(bytes.capacity(), bytes.len(), "a queued body retained discarded bytes");
+                body.extend(bytes);
+            }
         }
     }
     Ok((status, body))
@@ -1855,8 +1858,8 @@ fn a_request_tries_again_after_a_close_or_a_stall() {
 /// missing validators, or three consecutive stops less than 1 MiB apart end downloads. Stops 1.1 MB apart resume
 /// with no end. Each resume waits twice as long as the resume before it. Returns the error that stopped a download.
 /// Catches incorrect resume offsets, duplicate heads or bytes, resumed mismatching entities, and unbounded resumes.
-/// Catches skipped bytes that stay held, a count of resumes that progress does not reset, and a backoff that does not
-/// double. Oracle: the bytes and the requests of the origins, and the resume waits of 0.5 s, 1 s, and 2 s.
+/// Catches retained space for a skipped prefix, stale flow credit, a resume count that progress does not reset and
+/// a backoff that does not double. Oracle: the bytes and the requests of the origins, and the resume waits of 0.5 s, 1 s, and 2 s.
 #[test]
 fn a_download_that_stops_resumes_from_its_offset() {
     // An origin of an entity of `length` bytes, whose first response stops after `cut` of them.

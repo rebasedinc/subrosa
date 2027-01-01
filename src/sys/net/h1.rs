@@ -139,7 +139,11 @@ impl Connection {
     ///
     /// The [`Error`] of a broken rule. The connection then takes no more bytes.
     pub fn receive(&mut self, bytes: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), Error> {
-        self.queues.push(bytes);
+        self.receive_region(Lease::from(bytes.to_vec()), sink)
+    }
+
+    pub(super) fn receive_region(&mut self, region: Lease, sink: &mut impl FnMut(Event<'_>)) -> Result<(), Error> {
+        self.queues.push(region);
         self.drive(sink)
     }
 

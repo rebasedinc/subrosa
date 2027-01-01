@@ -491,10 +491,10 @@ impl<'s> Client<'s> {
 
     /// Give completion the public names of this check and the types of the saved crate.
     async fn publish(&mut self, start: &Path) {
-        let held = self.facts.take();
+        let mut held = self.facts.take();
         let Some(file) = self.saving(start).next() else { return };
         let others = dirs(&self.open);
-        let read = Facts::read(held, self.runtime, &self.request, (file, &others)).await;
+        let read = Facts::read(&mut held, self.runtime, &self.request, (file, &others)).await;
         if let Ok(mut facts) = read {
             facts.publish(self.runtime, &self.request.env.vars, file).await;
             self.facts = Some(facts);
@@ -797,7 +797,7 @@ impl<'s> Client<'s> {
             return Ok("[]".to_owned());
         }
         let others = dirs(&self.open);
-        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let read = Facts::read(&mut self.facts, self.runtime, &self.request, (&buffer.path, &others)).await;
         let mut imports = Vec::new();
         // A project with no current facts has no import, and still has its checked edits.
         if let Ok(facts) = read {
@@ -940,7 +940,7 @@ impl<'s> Client<'s> {
                 .ahead(&open, (&buffer.path, &buffer.text, Some(&buffer.document)), at)
                 .await;
         }
-        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let read = Facts::read(&mut self.facts, self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
         let mut document = (buffer.path.as_path(), buffer.text.as_str(), Some(&buffer.document));
         let (file, saved);
@@ -978,7 +978,7 @@ impl<'s> Client<'s> {
         let open: Vec<_> = (self.open.values())
             .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
             .collect();
-        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let read = Facts::read(&mut self.facts, self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
         let target = facts.renamable(self.runtime, &open, document).await;
         let mut target = target.map_err(|error| self.declined(error))?;
@@ -1258,7 +1258,7 @@ pub(super) async fn code(
             &saved
         };
         let text = str::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
-        let mut facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
+        let mut facts = Facts::read(&mut None, runtime, &request, (&path, &[])).await?;
         if let Some(toolchain) = facts.lacking() {
             let shown = async |begin| {
                 if begin {
@@ -1275,7 +1275,7 @@ pub(super) async fn code(
             let start = path.parent().unwrap_or(&path);
             // A crate with errors gives facts too, so the verdict of the check does not end the query.
             check(runtime, &Request { start, ..request }).await.result?;
-            facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
+            facts = Facts::read(&mut None, runtime, &request, (&path, &[])).await?;
         }
         let answer = coded
             .answer(

@@ -545,6 +545,9 @@ struct ScriptGroup {
     waiting: VecDeque<usize>,
 }
 
+/// Longest remaining path first, then requested crates, then plan order.
+type Rank = (u64, bool, Reverse<usize>);
+
 /// The phases of the actions and run units, and their queues for the lane and tokens.
 struct Schedule<'p> {
     nodes: Vec<Node>,
@@ -561,14 +564,14 @@ struct Schedule<'p> {
     doomed: Vec<(usize, Phase)>,
     lane: VecDeque<Step>,
     /// Each action that must run, by priority, then roots first, then plan order.
-    queue: BinaryHeap<(u64, bool, Reverse<usize>)>,
+    queue: BinaryHeap<Rank>,
     /// Each run unit that waits for the preceding list to assign its threads: each one that failed last, then by
     /// priority, then plan order.
     lists: BinaryHeap<(bool, u64, Reverse<usize>)>,
     /// The run unit that lists its cases.
     listing: Option<usize>,
     /// Each action that needs a claim, in the same priority order as the CPU queue.
-    claims: BinaryHeap<(u64, bool, Reverse<usize>)>,
+    claims: BinaryHeap<Rank>,
     /// Full-result checks follow metadata readiness, so upstream checks precede dependent checks.
     completions: VecDeque<usize>,
     /// Actions whose old work must end before they restart.
@@ -808,6 +811,16 @@ impl<'p> Schedule<'p> {
             Runs::Action => Step::Prepare(index, None),
             Runs::Doc(node) => Step::Doc(index, doc::Work::Ready(node)),
         };
+        self.prepare(step);
+    }
+
+    fn rank(&self, index: usize) -> Rank {
+        let node = &self.nodes[index];
+        (node.priority, node.root, Reverse(index))
+    }
+
+    fn prepare(&mut self, step: Step) {
+        let index = step.action();
         self.nodes[index].phase = Phase::Keying;
         self.event(index, Kind::Wait(Wait::Lane));
         self.lane.push_back(step);
@@ -918,7 +931,7 @@ impl<'p> Schedule<'p> {
     /// Queues `index` for its next admission: a claim or a CPU token.
     fn ready(&mut self, index: usize) {
         let node = &self.nodes[index];
-        let key = (node.priority, node.root, Reverse(index));
+        let key = self.rank(index);
         match (&node.phase, node.runs) {
             (Phase::Unclaimed(_), _) => self.claims.push(key),
             (Phase::Due, Runs::Test(test)) => self.lists.push((self.first[test], node.priority, Reverse(index))),
@@ -2166,13 +2179,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.beside.push(Some(index), work);
         } else {
             self.schedule.nodes[index].publisher = claim.held().publisher();
-            self.schedule.nodes[index].phase = Phase::Keying;
-            self.schedule.event(index, Kind::Wait(Wait::Lane));
             let step = match self.schedule.nodes[index].runs {
                 Runs::Doc(_) => Step::Doc(index, doc::Work::Claimed(claim)),
                 Runs::Action | Runs::Test(_) => Step::Prepare(index, Some((invocation, claim))),
             };
-            self.schedule.lane.push_back(step);
+            self.schedule.prepare(step);
         }
     }
 
@@ -2695,7 +2706,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         {
             self.token_for = None;
             let node = &self.schedule.nodes[index];
-            let key = (node.priority, node.root, Reverse(index));
+            let key = self.schedule.rank(index);
             if self.schedule.queue.peek() == Some(&key) {
                 self.schedule.queue.pop();
             } else if matches!(node.phase, Phase::Queued(_)) {
@@ -2720,8 +2731,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             return ControlFlow::Continue(());
         };
         if self.exclusive {
-            let node = &self.schedule.nodes[index];
-            self.schedule.queue.push((node.priority, node.root, Reverse(index)));
+            self.schedule.queue.push(self.schedule.rank(index));
             return ControlFlow::Continue(());
         }
         self.start(index, None)
@@ -2730,8 +2740,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     /// Starts node `index`, on its token `acquired` when it needs one, when the filesystem of the store has room. Breaks
     /// when the turn ends at once.
     fn start(&mut self, index: usize, acquired: Option<Token>) -> ControlFlow<()> {
-        let node = &self.schedule.nodes[index];
-        let key = (node.priority, node.root, Reverse(index));
+        let key = self.schedule.rank(index);
         // After the floor stopped the build, a run unit can still reach the queue, from a list or from a binary that
         // linked since. It does not start. A stop of `--fail-fast` lets it start, so it lists its cases.
         if self.floor.floored {

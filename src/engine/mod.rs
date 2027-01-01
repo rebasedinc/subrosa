@@ -1210,6 +1210,17 @@ impl Engine {
             .read_state(source, size)
             .await
             .map_err(|error| Discard::Read(error.to_string()))?;
+        Self::from_state(runtime, bytes, build, kinds, env).await
+    }
+
+    /// Check the admitted state and keep its buffer for deferred decoding.
+    pub(crate) async fn from_state(
+        runtime: &rt::Context,
+        bytes: rt::Bytes,
+        build: &str,
+        kinds: &[Kind],
+        env: inputs::Variables,
+    ) -> Result<Self, Discard> {
         let size = bytes.len();
         let build = build.to_owned();
         let open = move || {

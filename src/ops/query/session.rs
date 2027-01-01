@@ -77,8 +77,8 @@ pub(in crate::ops) struct Session {
     targets: Vec<(PathBuf, crate::sys::fs::Lock)>,
     /// The import report of the lowering of a trial, by class ([`crate::project::import::ordered`]).
     trial_report: Vec<Diagnostic>,
-    /// The part of the build worker in the command.
-    worker: Worker,
+    /// Whether the command can start a worker for a build script.
+    offered: bool,
     /// Whether that worker goes on with this session ([`Build::handed`]).
     handed: bool,
 }
@@ -195,7 +195,7 @@ impl Session {
             active,
             targets: Vec::new(),
             trial_report: Vec::new(),
-            worker: request.worker,
+            offered: matches!(request.worker, Worker::Offered),
             handed: false,
         };
         // The command holds its store operation from here to its close. A store that cannot begin one now begins it at
@@ -1032,7 +1032,7 @@ impl Session {
             remote_error: ahead.remote_error,
             asked: ahead.asked,
             warnings: ahead.warnings,
-            offer: matches!(self.worker, Worker::Offered).then_some(offer),
+            offer: self.offered.then_some(offer),
             fail_fast,
             feed,
             tests,

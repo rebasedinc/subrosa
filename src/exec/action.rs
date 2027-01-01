@@ -429,6 +429,12 @@ pub(super) struct Released {
 /// A cacheable invocation's native claim and metadata publisher.
 pub(super) type InvocationClaim = rt::Claim<store::claim::Acquired>;
 
+/// The next step on a cache miss, before or after taking the publication lock.
+pub(super) enum Pending {
+    Claim(B3),
+    Run(Box<Miss>, Why),
+}
+
 /// An action that must run: its invocation, its new output directory, and the digests that its key consumed.
 #[derive(Debug)]
 pub(super) struct Miss {
@@ -459,7 +465,7 @@ pub(super) struct Miss {
     /// of the store goes on ([`crate::sys::fs::stamp`]).
     pub(super) copy: Option<B3>,
     /// The place of the incremental slot of a compile, and what the plan decides for it.
-    pub(super) place: Option<(PathBuf, SlotPlan)>,
+    pub(super) place: Option<(PathBuf, SlotPlan, store::SlotStart)>,
     /// The incremental slot of a compile. Its process also holds it until native cleanup ends.
     pub(super) slot: Option<Arc<Slot>>,
     /// The workspace-relative output link that the compiler receives. Its kind is no input of the action.
@@ -921,13 +927,8 @@ impl Exec<'_> {
             && self.team.is_none()
             && self.candidate.is_none()
             && !self.dependencies.consumed(index)
-            && self
-                .lowering
-                .slot_unit(self.units, &self.names.read(), index)
-                .is_some_and(|unit| {
-                    let unit = &self.units.units[unit];
-                    unit.kind == CrateKind::Lib && !unit.harness
-                })
+            && self.library_producer(index)
+            && self.lowering.slot_unit(self.units, &self.names.read(), index).is_some()
     }
 
     /// Looks up the invocation digest `invocation` of action `index`, and before it that of a result of the team store
@@ -1320,7 +1321,7 @@ impl Exec<'_> {
     /// it has now. So builds of equal inputs compile the unit once (P8-1), also in two worktrees, and a build after an
     /// edit waits for no compile of the earlier text. With no path set yet, the prediction is the invocation. An action
     /// whose result serves its workspace alone takes its claim in that workspace ([`Exec::bound_key`]).
-    pub(super) async fn cached(&mut self, cx: &mut Cx<'_>, index: usize) -> Result<Result<Done, B3>, Failed> {
+    async fn cached(&mut self, cx: &mut Cx<'_>, index: usize) -> Result<Result<Done, B3>, Failed> {
         let identity = self.identity(index);
         // A second run claims its prediction too, which no other run has ([`Exec::lookup`]).
         let slot =
@@ -1392,7 +1393,10 @@ impl Exec<'_> {
         cx: &mut Cx<'_>,
         index: usize,
         claim: Option<InvocationClaim>,
-    ) -> Result<Result<Done, (Miss, Why)>, Failed> {
+    ) -> Result<Result<Done, Pending>, Failed> {
+        let Some(claim) = claim else {
+            return Ok(self.cached(cx, index).await?.map_err(Pending::Claim));
+        };
         self.case_project(cx, index).await;
         let mut source_files = Vec::new();
         if !self.units.source_files.is_empty() && self.lowering.unit(index).1 {
@@ -1490,6 +1494,8 @@ impl Exec<'_> {
         } else {
             None
         };
+        let producer = self.library_producer(index);
+        let fresh = producer && !self.retains(index, &invocation);
         let place = {
             let names = self.names.read();
             self.lowering.slot(self.units, &names, index).map(|mut plan| {
@@ -1516,9 +1522,17 @@ impl Exec<'_> {
                 // The next save continues from the state of a rename check, so that check takes the slot of the saved
                 // workspace. A state that names its worktree stays in the slot of the copy.
                 let saved = (self.candidate.as_ref().filter(|_| plan.seed)).and_then(|view| view.rename.as_deref());
+                let start = if fresh {
+                    store::SlotStart::Fresh
+                } else if !producer && plan.seed && plan.mode != super::verify::AGAIN {
+                    store::SlotStart::Seed
+                } else {
+                    store::SlotStart::Local
+                };
                 (
                     Path::new(saved.unwrap_or(&self.workspace)).join(plan.unit.hex().digits(64)),
                     plan,
+                    start,
                 )
             })
         };
@@ -1551,11 +1565,11 @@ impl Exec<'_> {
                 return Err(error);
             }
         };
-        Ok(Err((
-            Miss {
+        Ok(Err(Pending::Run(
+            Box::new(Miss {
                 team,
                 invocation,
-                claim,
+                claim: Some(claim),
                 left: Writes::default(),
                 started: Moment::default(),
                 dir,
@@ -1579,9 +1593,15 @@ impl Exec<'_> {
                 workspace: self.workspace.clone(),
                 sets,
                 proof: self.proves(index),
-            },
+            }),
             why,
         )))
+    }
+
+    fn library_producer(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        let unit = &self.units.units[unit];
+        !run && unit.kind == CrateKind::Lib && !unit.harness
     }
 
     /// Readies the start of `miss` once the action has its token: it takes the incremental slot of a compile, and
@@ -1596,13 +1616,13 @@ impl Exec<'_> {
         disk: store::Budgets,
     ) -> impl Future<Output = (Miss, std::io::Result<()>)> + use<'r> {
         let libraries = match &miss.place {
-            Some((_, plan)) if plan.libraries => self.library_files(self.lowering.unit(index).0),
+            Some((_, plan, _)) if plan.libraries => self.library_files(self.lowering.unit(index).0),
             _ => Vec::new(),
         };
         let (unit, run) = self.lowering.unit(index);
         let stored = run && crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Store;
         let copy = stored.then(|| self.copy(index, &self.store.path(&miss.dir)));
-        let relative = miss.place.as_ref().and_then(|(_, plan)| {
+        let relative = miss.place.as_ref().and_then(|(_, plan, _)| {
             if !plan.seed || !plan.through {
                 return None;
             }
@@ -1622,12 +1642,11 @@ impl Exec<'_> {
             let stable = stable || self.lowering.msvc_debug(self.units, unit);
             stable.then(|| self.root.clone()).zip(self.project.links())
         });
-        let producer = self.units.units[unit].kind == CrateKind::Lib && !self.units.units[unit].harness && !run;
-        let fresh = producer && !self.retains(index, &miss.invocation);
+        let producer = self.library_producer(index);
         let slot = miss
             .place
             .take()
-            .map(|(place, plan)| (place, plan, self.store.clone(), token.retained()));
+            .map(|(place, plan, start)| (place, plan, start, self.store.clone(), token.retained()));
         async move {
             if let Some((tree, package, copy)) = copy {
                 let copied = move || {
@@ -1642,7 +1661,7 @@ impl Exec<'_> {
                     Err(error) => (miss, Err(error)),
                 };
             }
-            let Some((place, plan, store, token)) = slot else {
+            let Some((place, plan, start, store, token)) = slot else {
                 return (miss, Ok(()));
             };
             let tokens = runtime.tokens().clone();
@@ -1650,13 +1669,6 @@ impl Exec<'_> {
             let taken = token
                 .prepare(runtime, move || {
                     let out = plan.through.then_some(dir.as_str());
-                    let start = if fresh {
-                        store::SlotStart::Fresh
-                    } else if !producer && plan.seed && plan.mode != super::verify::AGAIN {
-                        store::SlotStart::Seed
-                    } else {
-                        store::SlotStart::Local
-                    };
                     let mut slot = operation.slot(
                         store,
                         (&place, plan.mode, start),
@@ -3024,17 +3036,22 @@ impl Exec<'_> {
             bytes
         };
         demand.memory = demand.memory.max(bytes);
-        let mut key = self.units.units[unit].id;
-        // rustc needs far less memory to reuse its incremental state than to make it, so such a compile is another unit
-        // of work.
         let place = miss.and_then(|miss| miss.place.as_ref());
-        if place.is_some_and(|(unit, plan)| self.store.has_slot(unit, plan.mode)) {
-            let mut warm = Encoder::new(Domain::Fingerprint);
-            warm.str("incremental");
-            warm.digest(&key);
-            key = warm.finish();
-        }
+        let incremental = place.is_some_and(|(unit, plan, _)| self.store.has_slot(unit, plan.mode));
+        let key = self.memory_key(unit, incremental);
         demand.unit = Some(crate::format::admission::Unit { key, work });
+    }
+
+    /// Keep the memory peaks of compiles that reuse state separate from those that start fresh.
+    fn memory_key(&self, unit: usize, incremental: bool) -> B3 {
+        let key = self.units.units[unit].id;
+        if !incremental {
+            return key;
+        }
+        let mut warm = Encoder::new(Domain::Fingerprint);
+        warm.str("incremental");
+        warm.digest(&key);
+        warm.finish()
     }
 
     /// The process of action `index` in the directory of `miss`, and its argument file, when its arguments fit one.

@@ -311,7 +311,7 @@ impl Query for Install {
             return Ok(None);
         }
         let set = match &selection.pin {
-            Some(pin) => base(cx, pin).await?,
+            Some(pin) => components(cx, pin, &[], &[]).await?,
             None => vec![whole(selection)?],
         };
         let (_, place) = installer(cx).await?;
@@ -319,8 +319,13 @@ impl Query for Install {
     }
 }
 
-/// The host compiler, standard library and available default tools for one distribution.
-pub(super) async fn base(cx: &mut Cx<'_>, pin: &lock::Toolchain) -> Result<Vec<Component>, Failure> {
+/// Resolve the host compiler, standard library, default tools and requested components before installation.
+async fn components(
+    cx: &mut Cx<'_>,
+    pin: &lock::Toolchain,
+    targets: &[String],
+    requested: &[String],
+) -> Result<Vec<Component>, Failure> {
     let name = discover::named(pin);
     let Some(host) = host() else {
         let message = format!("subrosa installs no toolchain on this host, and `subrosa.lock` records `{name}`");
@@ -336,7 +341,9 @@ pub(super) async fn base(cx: &mut Cx<'_>, pin: &lock::Toolchain) -> Result<Vec<C
         return Err(vec![lacks(&name, "rust-std", &host)]);
     };
     let mut set: Vec<Component> = [rustc, std].into_iter().chain(tools.into_iter().flatten()).collect();
+    set.extend(super::extras(cx, pin, &name, &host, targets.iter().map(String::as_str), requested).await?);
     set.sort_by_cached_key(Component::id);
+    set.dedup();
     Ok(set)
 }
 
@@ -1316,22 +1323,7 @@ impl Query for Requested {
                 "the project has no Rust distribution record",
             )]);
         };
-        let mut set = base(cx, pin).await?;
-        let host = host().ok_or_else(|| vec![Diagnostic::error("SR2001", "no distribution for this host")])?;
-        set.extend(
-            super::extras(
-                cx,
-                pin,
-                &discover::named(pin),
-                &host,
-                selection.std.iter().map(String::as_str),
-                &selection.components,
-            )
-            .await?,
-        );
-        set.sort_by_cached_key(Component::id);
-        set.dedup();
-        Ok(set)
+        components(cx, pin, &selection.std, &selection.components).await
     }
 }
 

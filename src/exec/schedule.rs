@@ -19,7 +19,7 @@ use std::{
 
 use super::{
     Asked, Done, Feed, Header, Report, Weights,
-    action::{Exec, Failed, Heard, InvocationClaim, Miss, Publication, Ran, Released, Stage, Stop, dep_info},
+    action::{Exec, Failed, Heard, InvocationClaim, Miss, Pending, Publication, Ran, Released, Stage, Stop, dep_info},
     doc, report, reuse,
     runner::{self, Class, Slots, Tested, Tests},
     store_error,
@@ -3246,14 +3246,10 @@ impl<'p> Exec<'p> {
         record: bool,
     ) -> Stepped<'r> {
         match step {
-            Step::Prepare(index, None) => match self.cached(cx, index).await {
-                Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
-                Ok(Err(claim)) => Stepped::Unclaimed(index, claim),
-                Err(failure) => Stepped::Failed(index, failure),
-            },
             Step::Prepare(index, claim) => match self.prepare(cx, index, claim).await {
                 Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
-                Ok(Err((miss, why))) => Stepped::Miss(index, Box::new(miss), why),
+                Ok(Err(Pending::Claim(key))) => Stepped::Unclaimed(index, key),
+                Ok(Err(Pending::Run(miss, why))) => Stepped::Miss(index, miss, why),
                 Err(failure) => Stepped::Failed(index, failure),
             },
             Step::Observe(index, mut miss, (emitted, timing), (result, token)) => {

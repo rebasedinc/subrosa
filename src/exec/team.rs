@@ -33,8 +33,8 @@ use std::{
 pub(super) struct Policy {
     pub(super) remote: Arc<Team>,
     host: Option<B3>,
-    /// The team key and compiler identity, further restricted to one locked tool graph.
-    tool: Option<(B3, Arc<Vec<PathBuf>>)>,
+    /// The linker and SDK of a host executable or procedural macro.
+    link: Option<(B3, Arc<Vec<PathBuf>>)>,
     pub(super) offline: bool,
     sample: std::num::NonZeroU32,
     tools: Arc<Vec<PathBuf>>,
@@ -47,6 +47,7 @@ pub(super) async fn policy(
     compiler: &crate::toolchain::Toolchain,
     sysroot: &Path,
     (root, request): (&crate::project::Root, &crate::plan::Request),
+    units: &crate::plan::Units,
 ) -> Result<Option<Policy>, Failed> {
     let setting = cx.get::<config::Machine>(&"remote".to_owned()).await?;
     let required = cx.get::<config::Machine>(&"remote-required".to_owned()).await?;
@@ -160,15 +161,17 @@ pub(super) async fn policy(
             "team builds need a locked distribution compiler and a supported native runtime. Building locally",
         ));
     }
-    let tool = if let (Some(host), Some(selector)) = (host, &request.tool) {
-        let lock = cx
-            .get::<crate::resolve::ToolSolution>(&(root.clone(), selector.clone()))
-            .await?;
+    let link = if let Some(host) = host.filter(|_| cfg!(target_os = "macos") && units.units.iter().any(host_link)) {
         let mut key = Encoder::new(Domain::Fingerprint);
-        key.str("team tool v1");
+        key.str("team link");
         key.digest(&host);
-        key.str(&crate::format::lock::write(&lock));
-        tool_inputs(
+        if let Some(selector) = &request.tool {
+            let lock = cx
+                .get::<crate::resolve::ToolSolution>(&(root.clone(), selector.clone()))
+                .await?;
+            key.str(&crate::format::lock::write(&lock));
+        }
+        link_inputs(
             cx,
             key,
             sysroot
@@ -182,7 +185,7 @@ pub(super) async fn policy(
     };
     Ok(Some(Policy {
         remote: Arc::new(remote),
-        tool,
+        link,
         offline,
         host,
         sample,
@@ -192,8 +195,16 @@ pub(super) async fn policy(
     }))
 }
 
-/// The protected tool link uses the SDK and the native linker directly. Give it no compiler driver or shell.
-async fn tool_inputs(
+/// The linked products that have one loadable file. A test result has a separate execution contract.
+fn host_link(unit: &crate::plan::Unit) -> bool {
+    matches!(
+        unit.kind,
+        CrateKind::Build | CrateKind::ProcMacro | CrateKind::Bin | CrateKind::Test
+    ) || unit.kind == CrateKind::Lib && unit.harness
+}
+
+/// The protected link uses the SDK and the native linker directly. Give it no compiler driver or shell.
+async fn link_inputs(
     cx: &mut Cx<'_>,
     mut key: Encoder<crate::digest::Hashing>,
     objcopy: PathBuf,
@@ -423,21 +434,32 @@ impl Exec<'_> {
         let (unit, run) = self.lowering.unit(index);
         let u = &self.units.units[unit];
         let code = &self.units.codegen[u.codegen.index()];
-        let tool = self.tool == Some(index) && u.kind == CrateKind::Bin;
-        let library = u.kind == CrateKind::Lib
-            && !self.lowering.final_link(self.units, index)
-            && u.crate_types.of(u.kind).all(|kind| matches!(kind, "lib" | "rlib"));
-        if run || !tool && !library {
-            return Err("with another output than a Rust library");
+        let link = host_link(u) && !self.lowering.checks(unit);
+        let library = u.kind == CrateKind::Lib && !crate::toolchain::lower::linked(u);
+        if run {
+            return Err("that run a build script");
         }
-        if self.lowering.run_of[unit].is_some() {
-            return Err("with the output of a build script");
+        if !link && !library {
+            return Err("with an unsupported output type");
+        }
+        if let Some(run) = self.lowering.run_of[unit]
+            && let Some(done) = &self.done[run as usize]
+            && (done.impure.is_some()
+                || done
+                    .found
+                    .as_ref()
+                    .is_none_or(|found| found.private || !found.libs.is_empty() || !found.args.is_empty()))
+        {
+            return Err("with an unverified build script output");
+        }
+        if self.lowering.searches(self.units, names, index, |run| self.found(run)) {
+            return Err("with unverified native search paths");
         }
         if self.lowering.expands[unit] {
-            return Err("with a macro");
+            return Err("with a procedural macro dependency");
         }
-        if !code.rustflags.is_empty() {
-            return Err("with `rustflags`");
+        if !crate::project::rustflags::portable(code.flags(names)) {
+            return Err("with nonportable `rustflags`");
         }
         // The policy admits the compiler of the request alone. A lock domain that names only a profile has the same one.
         if self.lowering.compiler(u).identity != self.lowering.compilers[0].identity
@@ -451,18 +473,20 @@ impl Exec<'_> {
         if crate::toolchain::lower::package_dir(names, u, None).0 == crate::toolchain::Symbol::ExternalRoot {
             return Err("outside the workspace");
         }
-        if u.harness
-            || u.set.is_some()
+        if u.set.is_some()
             || self.lowering.runs_clippy(unit)
             || self.lowering.opaque_backend(self.units, names, unit)
             || self.lowering.backend_library(self.units, names, unit).is_some()
             || code.coverage
-            || tool && code.linker.is_some()
+            || link && (code.linker.is_some() || code.debug != "none")
         {
-            return Err("with a test harness, Clippy, coverage, a custom backend or a custom linker");
+            return Err("with a test set, Clippy, coverage, a custom backend, debug link or custom linker");
         }
-        let (true, Some((host, _))) = (tool, &policy.tool) else {
-            return policy.host.filter(|_| !tool).ok_or("with no supported compiler");
+        if !link {
+            return policy.host.ok_or("with no supported compiler");
+        }
+        let Some((host, _)) = &policy.link else {
+            return Err("with no verified host linker");
         };
         let mut key = Encoder::new(Domain::Fingerprint);
         key.digest(host);
@@ -592,7 +616,7 @@ impl Exec<'_> {
             }
             match lookup {
                 Ok(Lookup::Hit(manifest, _))
-                    if self.tool == Some(index) && {
+                    if host_link(&self.units.units[unit]) && {
                         let mut artifacts = manifest.files.iter().filter(|file| file.artifact);
                         !artifacts
                             .next()
@@ -783,9 +807,9 @@ impl Exec<'_> {
             notices: cx.runtime().notices(),
             #[cfg(target_os = "macos")]
             link: policy
-                .tool
+                .link
                 .as_ref()
-                .filter(|_| self.tool == Some(index))
+                .filter(|_| host_link(&self.units.units[unit]))
                 .map(|(_, files)| Arc::clone(files)),
             #[cfg(unix)]
             tools: Arc::clone(&policy.tools),
@@ -1040,7 +1064,9 @@ impl Build {
                     *value = fs::canonicalize(&*value)?.into_os_string();
                 }
             }
-            spec.args.extend([arg, "-Clinker-flavor=ld".into()]);
+            // The debug map of an unstripped host tool lists the local path of each toolchain archive.
+            spec.args
+                .extend([arg, "-Clinker-flavor=ld".into(), "-Clink-arg=-S".into()]);
         }
         let file = super::action::argument_file(op, &mut spec.args);
         let argfile = file.as_ref().map(|(path, _)| path.as_path());

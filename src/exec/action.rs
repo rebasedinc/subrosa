@@ -3340,6 +3340,14 @@ impl Exec<'_> {
                 }
             }
             let mut strict = spec.clone();
+            #[cfg(target_os = "macos")]
+            if self.units.units[unit].kind == CrateKind::ProcMacro {
+                // The default install name is the absolute output path of the producer.
+                self.lowering.file(self.units, &names, unit, false, |parts| {
+                    strict.args.push("-Clink-arg=-install_name".into());
+                    strict.args.push(format!("-Clink-arg=@rpath{}", parts.concat()).into());
+                });
+            }
             let policy = build
                 .confine(
                     &mut strict,
@@ -3651,9 +3659,14 @@ impl Exec<'_> {
             .as_ref()
             .is_some_and(|team| team.portable.load(std::sync::atomic::Ordering::Relaxed));
         if let Some(team) = &miss.team {
-            // Dep-info reports every source and environment read of a compiler without procedural macros.
-            // Absolute source names and runtime values can identify the producer even in remapped output.
-            let mut foreign = !info.env.is_empty();
+            // Lowering keys each literal script directive. A path or a value from the shell can identify the producer.
+            let script = self.lowering.run_of[index].and_then(|run| self.found(run));
+            let mut foreign = info.env.iter().any(|(name, value)| {
+                !script
+                    .iter()
+                    .flat_map(|found| &found.env)
+                    .any(|(key, part)| key == name && part.at.is_none() && value.as_ref() == Some(&part.text))
+            });
             for path in &mut info.paths {
                 let snapshot = (team.stored.as_ref())
                     .and_then(|(snapshot, package)| Some(package.join(Path::new(path).strip_prefix(snapshot).ok()?)));

@@ -152,6 +152,30 @@ pub(crate) fn searches<'a>(args: impl Iterator<Item = &'a str>) -> bool {
     options(args).any(|flag| flag.dashes == "-" && matches!(flag.name, "L" | "l"))
 }
 
+/// Only explicit CPU models travel with the target. Account for every argument, including response files and `--`.
+pub(crate) fn portable<'a>(args: impl ExactSizeIterator<Item = &'a str>) -> bool {
+    let count = args.len();
+    let mut next = 0;
+    for flag in options(args) {
+        let Some((value, last)) = flag.value else { return false };
+        let Some(("target-cpu" | "target_cpu", cpu)) = value.split_once('=') else {
+            return false;
+        };
+        if flag.at != next
+            || !matches!((flag.dashes, flag.name), ("-", "C") | ("--", "codegen"))
+            || cpu.is_empty()
+            || cpu.eq_ignore_ascii_case("native")
+            || !cpu
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        {
+            return false;
+        }
+        next = last + 1;
+    }
+    next == count
+}
+
 /// Whether the project sets which source paths the compiler remaps.
 pub(crate) fn remaps<'a>(args: impl Iterator<Item = &'a str>) -> bool {
     options(args).any(|flag| {

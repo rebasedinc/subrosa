@@ -992,7 +992,7 @@ async fn executor<'p>(
     }
     let documented = (lowering.steps.first()).map_or(0, |step| lowering.compiler_at(&units.units[step.unit.index()]));
     let toolchain = &toolchains[documented];
-    let team = team::policy(cx, &toolchains[0], &compilers[0].sysroot, (root, request)).await?;
+    let team = team::policy(cx, &toolchains[0], &compilers[0].sysroot, (root, request), units).await?;
     let mut exec = scope(cx, (root, request, store), (units, lowering), compilers).await?;
     exec.team = team;
     if let Some(warning) = exec.left_out() {

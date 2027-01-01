@@ -84,6 +84,14 @@ fn signer(scratch: &Scratch, remote: &str) -> Command {
     signer
 }
 
+fn release(s: &Scratch, compiler: &str, remote: &str) -> Command {
+    let mut cmd = s.command(&["--set", compiler, "build", "--release", "--format", "json"]);
+    if !remote.is_empty() {
+        cmd.env("SUBROSA_REMOTE", remote);
+    }
+    cmd
+}
+
 /// Use the pinned distribution files for the signed action vector. Extra host components change its compiler inputs.
 #[cfg(target_os = "macos")]
 fn compiler(scratch: &Scratch) -> String {
@@ -382,11 +390,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     let (url, objects, log) = bucket();
     let setting = format!("{url} {}", verifier(&first));
     let compiler = compiler(&first);
-    let build = |s: &Scratch, remote: &str| {
-        let mut command = s.command(&["--set", &compiler, "build", "--release", "--format", "json"]);
-        command.env("SUBROSA_REMOTE", remote);
-        command
-    };
+    let build = |s: &Scratch, remote: &str| release(s, &compiler, remote);
     let a = staged(&first, build(&first, &setting));
     let second = project("team-second");
     let b = staged(&second, build(&second, &setting));
@@ -524,6 +528,130 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     assert!(!outside.0.join("handoff/results").exists());
 }
 
+/// The team key covers the selected CPU and script directives. A fresh store must reuse the library,
+/// and a change outside its package must not restore a stale value.
+#[test]
+fn team_libraries_follow_the_cpu_and_script_outputs() {
+    let checkout = |name, flags: &str, value: &str| {
+        let s = Scratch::new(name);
+        s.root(&["util"], &format!("\n[target.'cfg(all())']\nrustflags = [{flags}]\n"));
+        s.write("subrosa.lock", &super::sources::util_lock(""));
+        s.write("value", value);
+        s.write(
+            "util/build.rs",
+            r#"
+fn main() {
+    let text = std::fs::read_to_string("../value").unwrap();
+    println!("cargo::rustc-env=ANSWER={text}");
+    println!("cargo::rustc-check-cfg=cfg(ready)");
+    println!("cargo::rustc-cfg=ready");
+}
+"#,
+        );
+        s.write(
+            "util/src/lib.rs",
+            r#"
+#[cfg(ready)]
+pub const ANSWER: &str = env!("ANSWER");
+const _: () = assert!(ANSWER.as_bytes()[1] == b'2');
+"#,
+        );
+        s
+    };
+    let flags = "'-C', 'target-cpu=generic'";
+    let first = checkout("team-generated", flags, "42");
+    let (url, _, _) = bucket();
+    let setting = format!("{url} {}", verifier(&first));
+    let compiler = compiler(&first);
+    let build = |s: &Scratch| release(s, &compiler, &setting);
+    let built = output(
+        protected(&mut build(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
+        0,
+    );
+    let fresh = checkout("team-generated-fresh", flags, "42");
+    output(&mut signer(&first, &setting), 0);
+    let hit = output(&mut build(&fresh), 0);
+    let hits = if cfg!(target_os = "macos") { 2 } else { 1 };
+    assert!(
+        hit.contains(&format!("\"type\":\"remote-cache\",\"hits\":{hits}")),
+        "{built}\n{hit}"
+    );
+    assert!(
+        !hit.lines()
+            .any(|line| line.contains("\"event\":\"start\"") && line.contains("\"crate\":\"util\"")),
+        "{hit}"
+    );
+    let changed = checkout("team-generated-changed", flags, "41");
+    let error = output(&mut build(&changed), 1);
+    assert!(error.contains("ANSWER.as_bytes()"), "{error}");
+    let other = checkout("team-generated-flags", "", "42");
+    let miss = output(&mut build(&other), 0);
+    assert!(miss.contains("\"compiled\":3,\"reused\":0"), "{miss}");
+    let native = checkout(
+        "team-generated-native",
+        "'-Ctarget-cpu=generic', '-L', 'native=.'",
+        "42",
+    );
+    let local = output(
+        protected(&mut build(&native)).env("SUBROSA_REMOTE_STAGE", native.0.join("handoff")),
+        0,
+    );
+    assert!(local.contains("with unverified native search paths"), "{local}");
+}
+
+/// A shared macro binary must read the consumer's file. A re-export must also use the local expansion.
+#[cfg(target_os = "macos")]
+#[test]
+fn team_macro_binaries_do_not_authorize_expansions() {
+    let checkout = |name, value: &str| {
+        let s = Scratch::new(name);
+        s.root(&["mac", "util", "outer"], "");
+        s.write(
+            "subrosa.lock",
+            &super::sources::util_lock("\n[member.mac]\ndir = 'mac'\n\n[member.outer]\ndir = 'outer'\n"),
+        );
+        s.write(
+            "mac/subrosa.toml",
+            "[package]\nname='mac'\n[crates.mac]\nkind='proc-macro'\n",
+        );
+        s.write(
+            "mac/src/lib.rs",
+            r#"
+#[proc_macro]
+pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    std::fs::read_to_string("value").unwrap().parse().unwrap()
+}
+"#,
+        );
+        s.write("value", value);
+        s.write("util/subrosa.toml", "[package]\nname='util'\n[deps]\nmac=true\n");
+        s.write("util/src/lib.rs", "pub use mac::number;");
+        s.write("outer/subrosa.toml", "[package]\nname='outer'\n[deps]\nutil=true\n");
+        s.write("outer/src/lib.rs", "const _: () = assert!(util::number!() == 42);");
+        s
+    };
+    let first = checkout("team-macro", "42");
+    let (url, _, _) = bucket();
+    let setting = format!("{url} {}", verifier(&first));
+    let compiler = compiler(&first);
+    let build = |s: &Scratch| release(s, &compiler, &setting);
+    let built = output(
+        protected(&mut build(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
+        0,
+    );
+    assert_eq!(
+        output(&mut signer(&first, &setting), 0).trim(),
+        "Published 1 team build records",
+        "{built}"
+    );
+    let fresh = checkout("team-macro-fresh", "42");
+    let hit = output(&mut build(&fresh), 0);
+    assert!(hit.contains("\"compiled\":2,\"reused\":1"), "{hit}");
+    let changed = checkout("team-macro-changed", "41");
+    let error = output(&mut build(&changed), 1);
+    assert!(error.contains("util::number!() == 42"), "{error}");
+}
+
 /// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent. Their lock
 /// domain names only a profile, so the compiler of the project, which the policy admits, builds them. `util` names only
 /// `mid`, and rustc finds `leaf` in the directory of its library. A policy that hides the names in that directory gives
@@ -628,13 +756,7 @@ fn a_local_result_serves_a_build_with_the_team_store_and_without_it() {
     let first = checkout("team-switch");
     let setting = format!("{url} {}", verifier(&first));
     let compiler = compiler(&first);
-    let build = |s: &Scratch, remote: &str| {
-        let mut command = s.command(&["--set", &compiler, "build", "--release", "--format", "json"]);
-        if !remote.is_empty() {
-            command.env("SUBROSA_REMOTE", remote);
-        }
-        command
-    };
+    let build = |s: &Scratch, remote: &str| release(s, &compiler, remote);
     let counts = |s: &Scratch, remote: &str, counts: &str| {
         let text = output(&mut build(s, remote), 0);
         assert!(text.contains(counts), "{text}");
@@ -652,16 +774,25 @@ fn a_local_result_serves_a_build_with_the_team_store_and_without_it() {
         protected(&mut build(&producer, &setting)).env("SUBROSA_REMOTE_STAGE", producer.0.join("handoff")),
         0,
     );
-    let summary = "the team store leaves out 1 of 2 units";
-    assert_eq!(staged.matches(summary).count(), 1, "{staged}");
-    assert!(staged.contains("1 with another output than a Rust library"), "{staged}");
-    assert_eq!(
-        output(&mut signer(&producer, &setting), 0).trim(),
-        "Published 1 team build records"
-    );
     let consumer = checkout("team-switch-consumer");
-    counts(&consumer, &setting, "\"compiled\":1,\"reused\":1");
-    counts(&consumer, "", "\"compiled\":1,\"reused\":1");
+    let signed = output(&mut signer(&producer, &setting), 0);
+    if cfg!(target_os = "macos") {
+        assert_eq!(signed.trim(), "Published 2 team build records", "{staged}");
+        let hit = output(&mut build(&consumer, &setting), 0);
+        assert!(hit.contains(reused) && !hit.contains("\"event\":\"start\""), "{hit}");
+        assert_eq!(
+            output(&mut Command::new(consumer.0.join("target/release/app")), 0),
+            "hi\n"
+        );
+        counts(&consumer, "", compiled);
+    } else {
+        let summary = "the team store leaves out 1 of 2 units";
+        assert_eq!(staged.matches(summary).count(), 1, "{staged}");
+        assert!(staged.contains("1 with no verified host linker"), "{staged}");
+        assert_eq!(signed.trim(), "Published 1 team build records");
+        counts(&consumer, &setting, "\"compiled\":1,\"reused\":1");
+        counts(&consumer, "", "\"compiled\":1,\"reused\":1");
+    }
     counts(&consumer, &setting, reused);
 }
 

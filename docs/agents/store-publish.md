@@ -1,6 +1,6 @@
 # sr store publish
 
-Publish signed library records only from an authorized signing job after a protected branch push in GitHub Actions.
+Publish signed build records only from an authorized signing job after a protected branch push in GitHub Actions.
 
 1. Keep `SUBROSA_REMOTE_SIGNING_KEY` (64 hex digits) in the signer.
    `sr --format json store publish --verifier NAMESPACE` returns `remote-verifier.verifier` without publishing.
@@ -9,7 +9,11 @@ Publish signed library records only from an authorized signing job after a prote
 3. Give each protected build a private `SUBROSA_REMOTE_STAGE` directory. Require a locked compiler and enforced input restrictions.
    Share eligible native `lib` or `rlib` units on macOS Arm64, GNU/Linux x64 or Arm64, or Windows x64 MSVC.
    Linux producers need Landlock ABI 3 or later.
-   The producer leaves out a unit with a build script, a macro, `rustflags`, a test harness, incremental state or a custom backend.
+   Use an explicit `-Ctarget-cpu` model for both jobs. Other `rustflags`, including `target-cpu=native`, keep the unit local.
+   Each machine runs build scripts and expands procedural macros locally. The key includes script directives and the output tree.
+   A compile can share a literal script value. Unverified native search paths, incremental state and custom backends prevent sharing.
+   On macOS Arm64, the producer can also share executables and procedural macro libraries without debug information.
+   These links require the same verified linker and SDK. A shared test binary still needs a test run.
    One `SR5080` gives the number of units for each reason. Report it with the records.
    The root `[env]` is part of each key. Give producers and consumers the same values.
    A release from rustup and the same release from Subrosa have one key. A file that changed after its installation gives another key.

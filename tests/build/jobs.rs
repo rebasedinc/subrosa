@@ -777,7 +777,7 @@ fn a_command_and_its_worker_build_one_state_of_the_project() {
     set.push(("store".to_owned(), scratch.0.join("store").display().to_string()));
     let env = subrosa::engine::inputs::Variables::of_process();
     // Each program keeps its own state file, so one process runs each command of the test.
-    let check = |worker| {
+    let check = |worker: Worker<'_>| {
         let request = Request {
             start: &scratch.0,
             env: &env,
@@ -800,8 +800,8 @@ fn a_command_and_its_worker_build_one_state_of_the_project() {
         let first = check(Worker::Offered);
         assert!(first.result.unwrap().handed);
         edit();
-        let moved = Box::leak(Box::new(first.run.moved.unwrap()));
-        let build = check(Worker::Continues(moved)).result.unwrap();
+        let moved = first.run.moved.unwrap();
+        let build = check(Worker::Continues(&moved)).result.unwrap();
         let codes =
             |errors: Vec<subrosa::diagnostic::Diagnostic>| Vec::from_iter(errors.iter().map(|error| error.code));
         (

@@ -556,6 +556,47 @@ fn reads_on_worker_threads_match_each_file() {
     assert_eq!(files_read, ["FileDigest(R/crates/p037/subrosa.toml)"]);
 }
 
+/// The worker can open a large revision with space for exactly one copy. A second read discards
+/// the state under pressure. The charge must outlive loading and end with the last reader.
+#[test]
+fn a_worker_uses_one_state_buffer() {
+    let lint = format!(
+        "#![allow(unused_crate_dependencies, reason = \"{}\")]",
+        "x".repeat(65536)
+    );
+    let scratch = Scratch::new(&[("subrosa.toml", "[package]\nname = \"app\"\n"), ("src/lib.rs", &lint)]);
+    let file = (scratch.root.join("src/lib.rs"), project::Edition::E2024);
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let mut first = Engine::new(runtime, Variables::default());
+        first.get::<project::CratePrelude>(runtime, &file).await.unwrap();
+        let build = crate::store::build();
+        let state = first.save(runtime, &build, 0, project::QUERIES).await.unwrap();
+        let size = state.len();
+        let moved = Moved::new(state, first.started());
+        drop(first);
+        let budget = runtime.state_buffers();
+        let _held = rt::tests::leave(budget, 0);
+        let request = Request {
+            worker: Worker::Continues(&moved),
+            ..scratch.request()
+        };
+        let (mut session, _) = Session::start(runtime, &request).await.unwrap();
+        let path = state_path(&scratch.root.join("store/state"), &scratch.root, &build);
+        let prelude = session
+            .engine
+            .get::<project::CratePrelude>(runtime, &file)
+            .await
+            .unwrap();
+        assert_eq!(budget.reserve(1).unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+        let (run, warnings, ended) = session.close(runtime, None, false).await;
+        ended.unwrap();
+        assert_eq!(run.state, State::Loaded(path));
+        assert!(warnings.is_empty());
+        assert_eq!(*prelude, (vec![lint], None));
+        drop(budget.reserve(size).unwrap());
+    });
+}
+
 /// When two clients read a crate root, only the winner encodes the workspace state.
 /// Catch a second allocation and checksum after another command already saved the same revision.
 #[test]

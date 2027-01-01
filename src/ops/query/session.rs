@@ -3,7 +3,7 @@
 use super::{
     Answer, Build, Fmt, Held, INLINE_NODES, Locks, Moved, Named, Planned, Refused, Request, Run, State, StateWriter,
     Storage, Vendor, Worker, accept, discard, log, machine, members, recover, selected, stale, state, state_path,
-    unsaved,
+    storage::Source, unsaved,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -99,15 +99,15 @@ impl Session {
         let (start, set) = (request.start.to_path_buf(), request.set.to_vec());
         let env = request.env.without_tokens();
         let buffers = runtime.buffers().clone();
-        let moved = match request.worker {
-            Worker::Continues(moved) => Some(moved),
-            Worker::Never | Worker::Offered => None,
+        let (state, started) = match request.worker {
+            Worker::Continues(moved) => (moved.state.lock().take(), moved.started),
+            Worker::Never | Worker::Offered => (None, None),
         };
+        let moved = state.is_some();
         let (storage, loaded, start, env, set, mut machine, active) = runtime
             .blocking(0, move || -> Result<_, Vec<Diagnostic>> {
                 let machine = machine(&env, &set, &buffers)?;
                 let start = std::path::absolute(&start).unwrap_or(start);
-                let state = moved.map(|moved| moved.state.as_ref());
                 let (storage, loaded) = Storage::open(machine.store.clone(), &start, state);
                 // Hold existing workspace states before headroom collection. New states take the lock before publication.
                 let active = (storage.seen.iter())
@@ -138,8 +138,13 @@ impl Session {
             )
         };
         let (mut engine, state) = match loaded {
-            Some((path, (file, size))) => {
-                match Engine::load(runtime, file, size, &storage.build, project::QUERIES, env).await {
+            Some((path, source)) => {
+                let build = &storage.build;
+                let loaded = match source {
+                    Source::File(file, size) => Engine::load(runtime, file, size, build, project::QUERIES, env).await,
+                    Source::Moved(bytes) => Engine::from_state(runtime, bytes, build, project::QUERIES, env).await,
+                };
+                match loaded {
                     // Earlier-boot state can name crash-lost outputs while an operation from that boot has an
                     // unfinished flush.
                     Ok(engine)
@@ -162,8 +167,8 @@ impl Session {
                 },
             ),
         };
-        if let (Some(moved), State::Loaded(_)) = (moved, &state) {
-            engine.resume(moved.started);
+        if moved && matches!(state, State::Loaded(_)) {
+            engine.resume(started);
         }
         engine.count_into(Arc::clone(request.counts));
         if let Some(store) = &storage.store {
@@ -218,7 +223,7 @@ impl Session {
                 runtime.blocking(0, move || store.hold_reached(&watched)).await;
             }
             // No operation held the store while the worker started, so a sweep can have taken what its command found.
-            if moved.is_some() {
+            if moved {
                 session.engine.compare_stored(runtime).await?;
             }
         }
@@ -1983,7 +1988,7 @@ impl Session {
                 .await;
             let started = self.engine.started();
             // With no memory for these bytes, the worker starts from the state file, as a new command does.
-            moved = state.ok().map(|state| Moved { state, started });
+            moved = state.ok().map(|state| Moved::new(state, started));
         } else if let Some(root) = root {
             warnings.extend(self.save_state(runtime, root).await);
         }

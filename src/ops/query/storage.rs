@@ -13,8 +13,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The bytes of a state, with their count.
-pub(super) type Source = (Box<dyn Read + Send>, u64);
+/// A file with its header prefix, or a buffer that the worker already charged.
+pub(super) enum Source {
+    File(io::Chain<io::Cursor<Vec<u8>>, fs::File>, u64),
+    Moved(rt::Bytes),
+}
 
 /// State-file I/O, independent of the engine's local query values.
 pub(super) struct Storage {
@@ -32,7 +35,7 @@ impl Storage {
     pub(super) fn open(
         store: Option<PathBuf>,
         start: &Path,
-        moved: Option<&'static [u8]>,
+        moved: Option<rt::Bytes>,
     ) -> (Self, Option<(PathBuf, Source)>) {
         let mut storage = Self {
             build: store.is_some().then(crate::store::build).unwrap_or_default(),
@@ -40,7 +43,7 @@ impl Storage {
             store,
             seen: Vec::new(),
         };
-        let mut loaded: Option<(PathBuf, Source)> = None;
+        let mut loaded = None;
         if let Some(dir) = &storage.dir {
             // A Cargo project with no `subrosa.toml` is the root of a trial, which keeps its state too.
             let root = |dir: &&Path| dir.join(crate::MANIFEST).is_file() || dir.join("Cargo.toml").is_file();
@@ -55,15 +58,15 @@ impl Storage {
                     && let Some(file) = file
                     && let Ok(metadata) = file.metadata()
                 {
-                    let file = Box::new(io::Cursor::new(prefix).chain(file));
-                    loaded = Some((path.clone(), (file, metadata.len())));
+                    let file = io::Cursor::new(prefix).chain(file);
+                    loaded = Some((path.clone(), Source::File(file, metadata.len())));
                 }
                 storage.seen.push((path, candidate.to_path_buf(), seen));
             }
         }
         if let (Some(moved), Some((nearest, ..))) = (moved, storage.seen.first()) {
             let path = loaded.map_or_else(|| nearest.clone(), |(path, ..)| path);
-            loaded = Some((path, (Box::new(moved), moved.len() as u64)));
+            loaded = Some((path, Source::Moved(moved)));
         }
         (storage, loaded)
     }

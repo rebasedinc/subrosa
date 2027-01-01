@@ -157,7 +157,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
                 static MOVED: OnceLock<Moved> = OnceLock::new();
                 let started = started.first().map(|started| started.cast_signed());
                 match crate::sys::process::sent_state(runtime, size).await {
-                    Ok(state) => part = Worker::Continues(MOVED.get_or_init(|| Moved { state, started })),
+                    Ok(state) => part = Worker::Continues(MOVED.get_or_init(|| Moved::new(state, started))),
                     Err(cause) => return Exit::Code(error(args, &unworked(&cause))),
                 }
             }
@@ -402,12 +402,12 @@ fn environment(args: &[OsString]) -> Environment {
 async fn worked(runtime: &rt::Context, ran: Duration, moved: Option<Moved>) -> Result<u8, Diagnostic> {
     let flags = terminal_flags() | (u8::from(live::WORKING.swap(false, Ordering::AcqRel)) << 3);
     let mut facts = vec![flags.into(), u64::try_from(ran.as_micros()).unwrap_or(u64::MAX)];
-    let mut sent: &[u8] = &[];
-    if let Some(Moved { state, started }) = &moved {
-        sent = state;
-        facts.push(sent.len() as u64);
+    let sent = moved.and_then(|Moved { state, started }| {
+        let state = state.into_inner()?;
+        facts.push(state.len() as u64);
         facts.extend(started.map(i64::cast_unsigned));
-    }
+        Some(state)
+    });
     (crate::sys::process::build_worker(runtime, &facts, sent).await).map_err(|cause| unworked(&cause))
 }
 
@@ -431,7 +431,7 @@ fn terminal_flags() -> u8 {
 
 /// The environment of the command `args`, with the part `worker` of a build worker in it. In that worker, `caller`
 /// holds the facts that [`worked`] gave.
-fn rendering(args: &[OsString], caller: Option<&[u64]>, worker: Worker) -> Environment {
+fn rendering(args: &[OsString], caller: Option<&[u64]>, worker: Worker<'static>) -> Environment {
     let color = ColorChoice::parse(early_value(args, &surface::COLOR).unwrap_or("auto")).unwrap_or(ColorChoice::Auto);
     // The variables of the terminal. `Variables::of_process` reads those of an operation.
     let env = |name: &str| std::env::var_os(name);
@@ -543,7 +543,7 @@ pub(crate) struct Environment {
     /// The GitHub output of human output, when `GITHUB_ACTIONS` is `true`.
     pub(crate) github: Option<&'static github::Github>,
     /// The part of the build worker in `sr build` and `sr check`.
-    pub(crate) worker: Worker,
+    pub(crate) worker: Worker<'static>,
     /// The time that the command ran before this process took it.
     pub(crate) before: Duration,
 }

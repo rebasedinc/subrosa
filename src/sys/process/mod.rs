@@ -247,7 +247,7 @@ pub(crate) async fn sent_state(context: &Context, size: u64) -> io::Result<rt::B
 ///
 /// Only the caller owns the downstream pipes. The worker sees EOF on its input
 /// when the caller is interrupted or killed, even if the caller cannot send a message.
-pub(crate) async fn build_worker(context: &Context, facts: &[u64], state: &[u8]) -> io::Result<u8> {
+pub(crate) async fn build_worker(context: &Context, facts: &[u64], state: Option<rt::Bytes>) -> io::Result<u8> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let process = u64::from(std::process::id());
     let words: Vec<_> = std::iter::once(&process).chain(facts).map(u64::to_string).collect();
@@ -268,12 +268,13 @@ pub(crate) async fn build_worker(context: &Context, facts: &[u64], state: &[u8])
         }))?;
         worker_exit(status)
     });
-    let mut rest = state;
-    let sent = poll_fn(|cx| {
-        caller
-            .as_mut()
-            .map_or(Poll::Ready(()), |pipe| feed(cx, pipe, &mut rest))
-    });
+    // The send owns the bytes. The caller keeps the pipe open while the worker replies.
+    let sent = async {
+        if let (Some(pipe), Some(state)) = (caller.as_mut(), state) {
+            let mut rest = &state[..];
+            poll_fn(|cx| feed(cx, pipe, &mut rest)).await;
+        }
+    };
     rt::both(output, sent).await.0
 }
 

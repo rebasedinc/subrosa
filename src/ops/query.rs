@@ -73,7 +73,7 @@ pub struct Request<'a> {
     /// The session that `sr ci` keeps from one command to the next. `None` for a command alone.
     pub held: Option<&'a Held>,
     /// The part of the build worker in the command.
-    pub worker: Worker,
+    pub worker: Worker<'a>,
     /// `--verify-reuse` of a build that runs no test: each reused action runs again beside its saved result.
     pub verify_reuse: bool,
 }
@@ -82,25 +82,34 @@ pub struct Request<'a> {
 /// build script for its other readers. So a build takes one only when it starts a build script whose result they can
 /// take.
 #[derive(Clone, Copy, Debug, Default)]
-pub enum Worker {
+pub enum Worker<'a> {
     /// The command has none.
     #[default]
     Never,
     /// A worker takes the build before a build script starts ([`Build::handed`]).
     Offered,
     /// This process is the worker. It goes on with the session of its command.
-    Continues(&'static Moved),
+    Continues(&'a Moved),
 }
 
 /// A session that its command gives to the build worker. No other command sees it, and it changes no state file, so a
 /// stopped build still leaves the state of the build before it.
 #[derive(Debug)]
 pub struct Moved {
-    /// The facts of the session, in the format of a state file.
-    pub(crate) state: rt::Bytes,
+    /// The first session takes the buffer. Copies of the worker role retain no bytes.
+    pub(crate) state: Mutex<Option<rt::Bytes>>,
     /// When the revision of the session started, in nanoseconds since the epoch. With `None`, the worker takes the next
     /// revision, which verifies each input again.
     pub(crate) started: Option<i64>,
+}
+
+impl Moved {
+    pub(crate) const fn new(state: rt::Bytes, started: Option<i64>) -> Self {
+        Self {
+            state: Mutex::new(Some(state)),
+            started,
+        }
+    }
 }
 
 /// The session of `sr ci`, which each of its commands takes at its start and leaves at its close. So each

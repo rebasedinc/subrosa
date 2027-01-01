@@ -27,6 +27,14 @@ use crate::{
 
 pub(super) const AREA: &str = "incr-v1";
 
+/// Which previous compiler files this compile may read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SlotStart {
+    Local,
+    Seed,
+    Fresh,
+}
+
 /// Each verified snapshot pins its split debug files here, each by the name that its object holds.
 const DEBUG_NAMES: &str = ".subrosa-names";
 
@@ -208,7 +216,7 @@ impl Operation {
     pub(crate) fn slot(
         &self,
         store: Store,
-        (unit, mode, seeded): (&Path, &str, bool),
+        (unit, mode, start): (&Path, &str, SlotStart),
         (out, splits): (Option<&str>, bool),
         libraries: &[PathBuf],
         disk: Budgets,
@@ -264,7 +272,12 @@ impl Operation {
                     let mut branches = Branches::default();
                     let known = Known {
                         files: &stats(&dir, saved.digest),
-                        kind: WalkKind::Take(&mut branches, &mut copied, &mut metadata),
+                        // A fresh compiler never reads this tree. Verify it for recovery without copying shared files.
+                        kind: if start == SlotStart::Fresh {
+                            WalkKind::Read
+                        } else {
+                            WalkKind::Take(&mut branches, &mut copied, &mut metadata)
+                        },
                         pins: split.is_some().then_some(&mut pins),
                         floor: change_now(&lock).ok(),
                         tokens: None,
@@ -296,7 +309,7 @@ impl Operation {
                     }
                     false
                 };
-                if seeded && !restored && (!splits || split.is_some()) {
+                if start == SlotStart::Seed && !restored && (!splits || split.is_some()) {
                     let names = splits.then_some(&mut pins);
                     match seed(&dir, &state, |id| eligible(id, true), (&store, disk), names, tokens) {
                         Ok(Some((charge, files))) => {
@@ -337,13 +350,6 @@ impl Operation {
                 metadata,
                 saved: false,
             };
-            // A seed grants access before it copies. A take keeps the grant of the stable slot name.
-            #[cfg(windows)]
-            if !copied || slot.original.is_some() {
-                fs::create_dir_all(&slot.state)
-                    .and_then(|()| crate::sys::fs::grant_as(&slot.state, &slot.dir))
-                    .at(&slot.state)?;
-            }
             if slot.split.is_some() {
                 let names = slot.state.join(DEBUG_NAMES);
                 match fs::rename(&names, slot.state.with_extension("dwo")) {
@@ -351,6 +357,18 @@ impl Operation {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error).at(&names),
                 }
+            }
+            if start == SlotStart::Fresh && slot.original.is_some() {
+                let saved = slot.state.with_extension("saved");
+                rename_unheld(&slot.state, &saved).at(&saved)?;
+                slot.saved = true;
+            }
+            // A seed grants access before it copies. A take keeps the grant of the stable slot name.
+            #[cfg(windows)]
+            if !copied || slot.original.is_some() {
+                fs::create_dir_all(&slot.state)
+                    .and_then(|()| crate::sys::fs::grant_as(&slot.state, &slot.dir))
+                    .at(&slot.state)?;
             }
             slot.out = out.filter(|_| !splits || slot.split.is_some()).and_then(|out| {
                 let link = slot.dir.with_extension("out");
@@ -417,22 +435,6 @@ impl Operation {
 }
 
 impl Slot {
-    /// Keep the verified tree available for recovery while rustc generates new source information.
-    pub(crate) fn refresh(&mut self) -> io::Result<()> {
-        if self.original.is_some() {
-            let saved = self.state.with_extension("saved");
-            rename_unheld(&self.state, &saved).at(&saved)?;
-            self.saved = true;
-            self.metadata.clear();
-            #[cfg(windows)]
-            {
-                fs::create_dir_all(&self.state)?;
-                crate::sys::fs::grant_as(&self.state, &self.dir)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Installs the private directory and its record under the exclusive slot lock.
     fn publish(&self, operation: &str, digest: B3, bytes: u64, charge: Charge) -> io::Result<()> {
         let mut frame = [0; MAX];

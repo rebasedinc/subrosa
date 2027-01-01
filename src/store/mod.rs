@@ -2308,7 +2308,7 @@ pub(crate) fn executable(_: &fs::Metadata) -> bool {
 }
 
 mod slot;
-pub(crate) use slot::Slot;
+pub(crate) use slot::{Slot, SlotStart};
 
 #[cfg(target_os = "macos")]
 mod objects;

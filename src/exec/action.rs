@@ -1625,21 +1625,22 @@ impl Exec<'_> {
             let taken = token
                 .prepare(runtime, move || {
                     let out = plan.through.then_some(dir.as_str());
+                    let start = if fresh {
+                        store::SlotStart::Fresh
+                    } else if !producer && plan.seed && plan.mode != super::verify::AGAIN {
+                        store::SlotStart::Seed
+                    } else {
+                        store::SlotStart::Local
+                    };
                     let mut slot = operation.slot(
                         store,
-                        (
-                            &place,
-                            plan.mode,
-                            !producer && plan.seed && plan.mode != super::verify::AGAIN,
-                        ),
+                        (&place, plan.mode, start),
                         (out, plan.split),
                         &libraries,
                         disk,
                         Some(&tokens),
                     )?;
-                    if fresh {
-                        slot.refresh()?;
-                    } else if !producer {
+                    if !producer {
                         slot.metadata.clear();
                     }
                     let relative_out = match (relative, &slot.out) {

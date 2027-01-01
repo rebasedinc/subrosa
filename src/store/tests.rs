@@ -265,7 +265,7 @@ fn a_reused_split_debug_file_keeps_its_first_name_while_a_later_output_holds_it(
         let slot = operation
             .slot(
                 store.clone(),
-                (Path::new("work/unit"), "build", false),
+                (Path::new("work/unit"), "build", super::SlotStart::Local),
                 (Some(&dir), true),
                 &[],
                 Default::default(),
@@ -313,7 +313,7 @@ fn a_reused_split_debug_file_keeps_its_first_name_while_a_later_output_holds_it(
     let peer = operation
         .slot(
             store,
-            (Path::new("peer/unit"), "build", true),
+            (Path::new("peer/unit"), "build", super::SlotStart::Seed),
             (None, true),
             &[],
             Default::default(),
@@ -630,7 +630,7 @@ fn a_slot_that_cannot_be_emptied_is_no_slot() {
         let error = operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "build", false),
+                (Path::new(unit), "build", super::SlotStart::Local),
                 (None, false),
                 &[],
                 Default::default(),
@@ -654,7 +654,7 @@ fn a_slot_repairs_only_changed_library_links() {
     let root = crate::scratch::Scratch::new("slot-links").unwrap();
     let store = super::Store::new(root.join("store"));
     let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
-    let unit = (Path::new("work/app"), "build", false);
+    let unit = (Path::new("work/app"), "build", super::SlotStart::Local);
     let take = |files: &[_]| {
         op.slot(store.clone(), unit, (None, false), files, Default::default(), None)
             .unwrap()
@@ -688,7 +688,8 @@ fn a_slot_repairs_only_changed_library_links() {
 /// A compiler can reuse a slot from an older installation without changing a sealed work product.
 /// Older installations kept another name for the same file in the slot.
 /// The fixture supplies hard-linked metadata from an old slot. Restoring it must leave the sealed file's
-/// contents and permissions intact. The next compile must see the replacement in the private slot.
+/// contents and permissions intact. A failed fresh compile must not copy that metadata into its empty directory.
+/// The next compile must see the replacement in the private slot.
 #[test]
 fn a_restored_slot_detaches_a_published_work_product() {
     use super::{Budgets, Store};
@@ -697,10 +698,10 @@ fn a_restored_slot_detaches_a_published_work_product() {
     let scratch = crate::scratch::Scratch::new("linked-slot").unwrap();
     let store = Store::new(scratch.join("store"));
     let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
-    let take = || {
+    let take = |start| {
         op.slot(
             store.clone(),
-            (Path::new("work/unit"), "check", false),
+            (Path::new("work/unit"), "check", start),
             (None, false),
             &[],
             Budgets {
@@ -711,7 +712,7 @@ fn a_restored_slot_detaches_a_published_work_product() {
         )
         .unwrap()
     };
-    let writer = take();
+    let writer = take(super::SlotStart::Local);
     fs::create_dir_all(&writer.state).unwrap();
     let cache = writer.state.join("metadata.rmeta");
     fs::write(&cache, b"previous metadata").unwrap();
@@ -730,7 +731,17 @@ fn a_restored_slot_detaches_a_published_work_product() {
     op.complete_slot(&writer, None).unwrap();
     drop(writer);
 
-    let restored = take();
+    let fresh = take(super::SlotStart::Fresh);
+    assert!(!fresh.state.join("metadata.rmeta").try_exists().unwrap());
+    assert_eq!(
+        crate::sys::fs::links(&sealed, &fs::metadata(&sealed).unwrap()).unwrap(),
+        2
+    );
+    fs::create_dir_all(&fresh.state).unwrap();
+    fs::write(fresh.state.join("metadata.rmeta"), b"failed").unwrap();
+    drop(fresh);
+
+    let restored = take(super::SlotStart::Local);
     let cache = restored.state.join("metadata.rmeta");
     assert_eq!(fs::read(&cache).unwrap(), b"previous metadata");
     let metadata = fs::metadata(&sealed).unwrap();
@@ -746,7 +757,10 @@ fn a_restored_slot_detaches_a_published_work_product() {
     assert!(fs::metadata(sealed).unwrap().permissions().readonly());
     op.complete_slot(&restored, None).unwrap();
     drop(restored);
-    assert_eq!(fs::read(take().state.join("metadata.rmeta")).unwrap(), b"next metadata");
+    assert_eq!(
+        fs::read(take(super::SlotStart::Local).state.join("metadata.rmeta")).unwrap(),
+        b"next metadata"
+    );
 }
 
 /// A new worktree can copy a sealed compiler snapshot while its producer builds the next unit.
@@ -765,11 +779,11 @@ fn a_seed_comes_from_a_completed_compile() {
     use super::Store;
     let root = crate::scratch::Scratch::new("store-seed").unwrap();
     let store = Store::new(root.clone());
-    let slot = |operation: &super::Operation, unit: &str, seeded| {
+    let slot = |operation: &super::Operation, unit: &str, start| {
         operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "check", seeded),
+                (Path::new(unit), "check", start),
                 (None, false),
                 &[],
                 Default::default(),
@@ -788,13 +802,13 @@ fn a_seed_comes_from_a_completed_compile() {
     };
     let finished_id = crate::sys::fs::operation_id();
     let finished = store.begin(&finished_id).unwrap();
-    let earlier = slot(&finished, "earlier/unit", false);
+    let earlier = slot(&finished, "earlier/unit", super::SlotStart::Local);
     fs::create_dir_all(&earlier.state).unwrap();
     fs::write(earlier.state.join("cache"), b"finished").unwrap();
     finished.complete_slot(&earlier, None).unwrap();
     drop(earlier);
     let peer = store.begin(&crate::sys::fs::operation_id()).unwrap();
-    let copy = slot(&peer, "peer/unit", true);
+    let copy = slot(&peer, "peer/unit", super::SlotStart::Seed);
     assert_eq!(fs::read(copy.state.join("cache")).unwrap(), b"finished");
     fs::write(copy.state.join("cache"), b"changed").unwrap();
     assert_eq!(
@@ -806,14 +820,14 @@ fn a_seed_comes_from_a_completed_compile() {
 
     let pending_id = crate::sys::fs::operation_id();
     let pending = store.begin(&pending_id).unwrap();
-    let latest = slot(&pending, "later/unit", false);
+    let latest = slot(&pending, "later/unit", super::SlotStart::Local);
     fs::create_dir_all(&latest.state).unwrap();
     fs::write(latest.state.join("cache"), b"tentative").unwrap();
     drop(latest);
     finish(pending);
 
     let aborted = store.begin(&crate::sys::fs::operation_id()).unwrap();
-    let discarded = slot(&aborted, "aborted/unit", false);
+    let discarded = slot(&aborted, "aborted/unit", super::SlotStart::Local);
     fs::create_dir_all(&discarded.state).unwrap();
     fs::write(discarded.state.join("cache"), b"aborted").unwrap();
     aborted.complete_slot(&discarded, None).unwrap();
@@ -821,7 +835,7 @@ fn a_seed_comes_from_a_completed_compile() {
 
     let reader = store.begin(&crate::sys::fs::operation_id()).unwrap();
     let seal = crate::sys::fs::Lock::shared(&root.join("incr-v1/earlier/unit-check.lock")).unwrap();
-    let private = slot(&reader, "reader/unit", true);
+    let private = slot(&reader, "reader/unit", super::SlotStart::Seed);
     assert_eq!(fs::read(private.state.join("cache")).unwrap(), b"finished");
     fs::write(private.state.join("cache"), b"reader").unwrap();
     assert_eq!(
@@ -1333,7 +1347,7 @@ fn cancellation_returns_only_an_intact_compiler_snapshot() {
     let take = |op: &super::Operation, unit: &str| {
         op.slot(
             store.clone(),
-            (Path::new(unit), "build", true),
+            (Path::new(unit), "build", super::SlotStart::Seed),
             (None, false),
             &[],
             Default::default(),
@@ -1419,7 +1433,7 @@ fn a_damaged_snapshot_supplies_neither_worktree() {
         operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "check", true),
+                (Path::new(unit), "check", super::SlotStart::Seed),
                 (None, false),
                 &[],
                 budget,
@@ -1477,7 +1491,7 @@ fn a_seal_reads_only_the_files_that_the_compile_wrote() {
         operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "build", false),
+                (Path::new(unit), "build", super::SlotStart::Local),
                 (None, false),
                 &[],
                 Default::default(),
@@ -1553,7 +1567,7 @@ fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
     let slot = |operation: &super::Operation| {
         (operation.slot(
             store.clone(),
-            (Path::new("ws/unit"), "build", false),
+            (Path::new("ws/unit"), "build", super::SlotStart::Local),
             (None, false),
             &[],
             Default::default(),
@@ -1649,7 +1663,7 @@ fn a_seed_on_spare_tokens_gives_each_file_the_bytes_of_its_source() {
         let slot = |operation: &super::Operation, unit: &str| {
             (operation.slot(
                 store.clone(),
-                (Path::new(unit), "build", true),
+                (Path::new(unit), "build", super::SlotStart::Seed),
                 (None, false),
                 &[],
                 Default::default(),
@@ -1714,7 +1728,7 @@ fn a_take_reads_only_the_files_that_its_stat_record_does_not_settle() {
         operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "build", false),
+                (Path::new(unit), "build", super::SlotStart::Local),
                 (None, false),
                 &[],
                 Default::default(),
@@ -1896,7 +1910,7 @@ fn each_take_of_a_slot_keeps_its_one_ace_on_windows() {
         let slot = operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "build", true),
+                (Path::new(unit), "build", super::SlotStart::Seed),
                 (None, false),
                 &[],
                 Default::default(),
@@ -1932,7 +1946,7 @@ fn a_slot_of_an_untrusted_operation_is_emptied() {
         operation
             .slot(
                 store.clone(),
-                (Path::new(unit), "check", false),
+                (Path::new(unit), "check", super::SlotStart::Local),
                 (None, false),
                 &[],
                 Default::default(),
@@ -2025,7 +2039,7 @@ fn a_compile_keeps_its_state_beside_a_seal_and_a_collection() {
         free: Some(0),
     };
     let take = || {
-        let unit = (Path::new("one/unit"), "check", true);
+        let unit = (Path::new("one/unit"), "check", super::SlotStart::Seed);
         operation
             .slot(store.clone(), unit, (None, false), &[], disk, None)
             .unwrap()
@@ -2074,7 +2088,7 @@ fn a_volume_keeps_compiler_state_until_a_build_frees_space() {
             size: None,
             free: Some(level),
         };
-        let unit = (Path::new(unit), "check", false);
+        let unit = (Path::new(unit), "check", super::SlotStart::Local);
         let slot = operation
             .slot(store.clone(), unit, (None, false), &[], disk, None)
             .unwrap();
@@ -2107,7 +2121,7 @@ fn snapshot_admission_charges_only_the_retained_bytes() {
     let slot = |op: &super::Operation, name: &str| {
         op.slot(
             store.clone(),
-            (Path::new(name), "check", true),
+            (Path::new(name), "check", super::SlotStart::Seed),
             (None, false),
             &[],
             disk,
@@ -2130,7 +2144,7 @@ fn snapshot_admission_charges_only_the_retained_bytes() {
     let constrained = first
         .slot(
             store.clone(),
-            (Path::new("one/unit"), "check", true),
+            (Path::new("one/unit"), "check", super::SlotStart::Seed),
             (None, false),
             &[],
             super::Budgets {
@@ -2196,7 +2210,14 @@ fn cleaning_a_worktree_releases_its_snapshot_reservation() {
     for bytes in [b"first", b"later"] {
         let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
         let slot = op
-            .slot(store.clone(), (&unit, "build", true), (None, false), &[], budget, None)
+            .slot(
+                store.clone(),
+                (&unit, "build", super::SlotStart::Seed),
+                (None, false),
+                &[],
+                budget,
+                None,
+            )
             .unwrap();
         fs::create_dir_all(&slot.state).unwrap();
         fs::write(slot.state.join("cache"), bytes).unwrap();
@@ -2260,7 +2281,7 @@ fn a_swept_snapshot_cannot_refund_another_worktree() {
     let slot = |op: &super::Operation, unit: &str| {
         op.slot(
             store.clone(),
-            (Path::new(unit), "check", false),
+            (Path::new(unit), "check", super::SlotStart::Local),
             (None, false),
             &[],
             Default::default(),
@@ -2318,7 +2339,7 @@ fn cancelling_a_slot_after_collection_releases_its_own_allocation() {
         let slot = op
             .slot(
                 store.clone(),
-                (std::path::Path::new(unit), "build", false),
+                (std::path::Path::new(unit), "build", super::SlotStart::Local),
                 (None, false),
                 &[],
                 super::Budgets {
@@ -2365,7 +2386,7 @@ fn a_failed_compile_gives_its_state_back_after_a_collection() {
     let store = super::Store::new(root.join("store"));
     let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
     let take = || {
-        let unit = (Path::new("work/unit"), "check", true);
+        let unit = (Path::new("work/unit"), "check", super::SlotStart::Seed);
         let disk = super::Budgets {
             size: Some(1 << 20),
             free: Some(0),
@@ -2598,7 +2619,7 @@ fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (Stri
     let slot = op
         .slot(
             store.clone(),
-            (Path::new("workspace/unit"), "build", false),
+            (Path::new("workspace/unit"), "build", super::SlotStart::Local),
             (Some(&dir), false),
             &[],
             Budgets { size: None, free: None },

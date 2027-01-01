@@ -5630,7 +5630,7 @@ fn only_a_pass_that_a_build_asked_for_takes_its_compiler_state() {
     let unit = Path::new(&id).join("unit");
     let slot = operation.slot(
         store.clone(),
-        (&unit, "check", false),
+        (&unit, "check", crate::store::SlotStart::Local),
         (None, false),
         &[],
         Budgets::default(),

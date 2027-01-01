@@ -20,6 +20,11 @@ impl Facts {
         // The first byte of each name in the header of an impl, by its file, so each file is read one time.
         let mut headers = BTreeMap::new();
         for (collected, named) in self.same(first, definition) {
+            for generated in collected.implementations() {
+                if named.contains(&generated.ty) || generated.of.is_some_and(|of| named.contains(&of)) {
+                    places.push(self.located(collected, generated.place));
+                }
+            }
             for reference in collected.references() {
                 if !matches!(reference.target, Target::Definition(target) if named.contains(&target)) {
                     continue;

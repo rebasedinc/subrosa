@@ -3,7 +3,7 @@
 use subrosa::evidence::collected::{Collected, Place, Target};
 
 /// The numbers of a row of each table, in the order of the file.
-const WIDTHS: [usize; 7] = [6, 1, 2, 16, 6, 5, 4];
+const WIDTHS: [usize; 8] = [6, 1, 2, 16, 6, 5, 4, 5];
 /// The file of a place that a definition lacks.
 const NONE: u32 = 0xffff_ffff;
 
@@ -11,7 +11,7 @@ const NONE: u32 = 0xffff_ffff;
 const TEXT: &str = "src/lib.rsdemo::Point::xShapéu32";
 
 /// A file with a row of each kind. The words of the first `DefPathHash` have the bytes from 1 to 16.
-fn tables() -> [Vec<u32>; 7] {
+fn tables() -> [Vec<u32>; 8] {
     let hash = [0x0403_0201, 0x0807_0605, 0x0c0b_0a09, 0x100f_0e0d];
     [
         vec![0, 10, 0, 3, 0, 2],
@@ -33,17 +33,18 @@ fn tables() -> [Vec<u32>; 7] {
         vec![0, 15, 16, 2, 1, 0, 0, 20, 21, 6, 4, 1],
         vec![0, 26, 27, 30, 3],
         vec![0, 16, 5, 1],
+        vec![3, 1, 0, 7, 12, NONE, 1, 0, 30, 34],
     ]
 }
 
 /// The bytes of a file with `tables` and `text`.
-fn file(tables: &[Vec<u32>; 7], text: &[u8]) -> Vec<u8> {
+fn file(tables: &[Vec<u32>; 8], text: &[u8]) -> Vec<u8> {
     let number = |number: usize| u32::try_from(number).unwrap();
     let counts = tables
         .iter()
         .zip(WIDTHS)
         .map(|(rows, width)| number(rows.len() / width));
-    let numbers = [6].into_iter().chain(counts).chain([number(text.len())]);
+    let numbers = [7].into_iter().chain(counts).chain([number(text.len())]);
     let numbers = numbers.chain(tables.iter().flatten().copied());
     let bytes = numbers.flat_map(u32::to_le_bytes);
     b"sr-facts"
@@ -108,6 +109,11 @@ fn a_facts_file_reads_in_place() {
         .map(|held| (held.parent, held.name, held.target))
         .collect();
     assert_eq!(exports, [(0, "Point", 1)]);
+    let generated: Vec<_> = facts
+        .implementations()
+        .map(|row| (row.of, row.ty, Some(row.place)))
+        .collect();
+    assert_eq!(generated, [(Some(3), 1, place(7, 12)), (None, 1, place(30, 34))]);
 }
 
 /// Contract: a reader refuses a file that a damage or another version of the collector left, with the first bad row. No
@@ -125,9 +131,9 @@ fn a_damaged_facts_file_names_its_damage() {
         decode(bytes)
     };
     assert_eq!(decode(Vec::new()), format);
-    assert_eq!(decode(good[..43].to_vec()), format);
+    assert_eq!(decode(good[..47].to_vec()), format);
     assert_eq!(edited(0, b'S'), format);
-    assert_eq!(edited(8, 5), format);
+    assert_eq!(edited(8, 6), format);
     assert_eq!(decode(good[..good.len() - 1].to_vec()), length);
     assert_eq!(decode([&good[..], b" "].concat()), length);
     // The high byte of the count of files.
@@ -166,6 +172,11 @@ fn a_damaged_facts_file_names_its_damage() {
         (6, 0, 0, 6, "export 0"),
         (6, 0, 2, NONE, "export 0"),
         (6, 0, 3, 6, "export 0"),
+        (7, 0, 0, 6, "implementation 0"),
+        (7, 1, 1, NONE, "implementation 1"),
+        (7, 0, 2, 1, "implementation 0"),
+        (7, 0, 3, 12, "implementation 0"),
+        (7, 1, 4, 20, "implementation 1"),
     ] {
         let mut tables = tables();
         tables[table][row * WIDTHS[table] + at] = value;

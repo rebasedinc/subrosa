@@ -68,8 +68,9 @@ rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). I
   An application edit preserves library hovers and definitions when the build plan proves the library does not use the application.
   The reverse edit can change answers in the application.
 - References, callers and implementations leave out a package that no check covered since its last change.
-- Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
-  of dependencies.
+- For a generated implementation of a named type, navigation uses the type argument or the macro invocation.
+  The compiler must identify the implementation and its project source. The invocation gives no rename edit.
+  Lookup omits implementations in dependencies and the standard library.
 - Save each open file before a rename. The first rename of a field or method can ask rustc for the public names of dependencies.
   A name that is new to the project usually needs no compile.
   For another name, the compiler first checks the renamed code in a copy of the project.

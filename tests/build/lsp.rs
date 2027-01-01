@@ -2515,6 +2515,56 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
     server.close();
 }
 
+/// Implementation lookup includes generated impls of a project trait. An argument names the
+/// self type directly. An invented name points to its invocation and gives no editable token.
+#[test]
+fn generated_implementations_lead_to_their_project_source() {
+    let root = Scratch::new("impl-expansion");
+    root.root(&["util", "generate"], "");
+    root.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n[deps]\ngenerate = true\n",
+    );
+    root.write(
+        "generate/subrosa.toml",
+        "[package]\nname = \"generate\"\n[crates.generate]\nkind = \"proc-macro\"\n",
+    );
+    root.write(
+        "generate/src/lib.rs",
+        r#"extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(Marked)]
+pub fn marked(_: TokenStream) -> TokenStream { "impl Shape for Derived {}".parse().unwrap() }
+#[proc_macro]
+pub fn make(_: TokenStream) -> TokenStream { "impl Shape for Generated {}".parse().unwrap() }
+"#,
+    );
+    let util = "pub trait Shape {}\npub struct Written;\nimpl Shape for Written {}\npub struct Local;\n\
+                macro_rules! make_shape { ($t:ty) => { impl Shape for $t {} } }\nmake_shape!(Local);\n\
+                #[derive(generate::Marked)]\npub struct Derived;\npub struct Generated;\ngenerate::make!();\n";
+    let mut server = saved_util(&root, util);
+    let lib = uri(&root, "util/src/lib.rs");
+    let places = [(2, (15, 22)), (5, (12, 17)), (6, (9, 25)), (9, (0, 17))];
+    for (line, expected) in [
+        (0, &places[..]),
+        (3, &places[1..2]),
+        (7, &places[2..3]),
+        (8, &places[3..]),
+    ] {
+        let found = server.call("textDocument/implementation", &format!("{{{}}}", at(&lib, line, 11)));
+        let locations: Vec<_> = expected
+            .iter()
+            .map(|&(row, columns)| format!(r#"{{"uri":"{lib}","range":{}}}"#, range(row, columns)))
+            .collect();
+        assert_eq!(
+            found.get("result"),
+            &Json::parse(&format!("[{}]", locations.join(","))),
+            "{line}"
+        );
+    }
+    server.close();
+}
+
 /// Contract: after a check, the implementations of a trait are its impls in each member that can name it, also in a
 /// member with no open document. Those of a type are its impls, also behind a reference, and those of an item of a trait
 /// are the items of its impls. The place of an impl is the name of its self type, or the first token of a type with no

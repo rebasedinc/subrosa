@@ -87,9 +87,19 @@ const DEFINITIONS: Table = table(3, "definition", 16);
 const REFERENCES: Table = table(4, "reference", 6);
 const BINDINGS: Table = table(5, "binding", 5);
 const EXPORTS: Table = table(6, "export", 4);
+const IMPLEMENTATIONS: Table = table(7, "implementation", 5);
 
 /// The tables in the order of the file. The text comes after them.
-const TABLES: [Table; 7] = [FILES, LINES, CHARACTERS, DEFINITIONS, REFERENCES, BINDINGS, EXPORTS];
+const TABLES: [Table; 8] = [
+    FILES,
+    LINES,
+    CHARACTERS,
+    DEFINITIONS,
+    REFERENCES,
+    BINDINGS,
+    EXPORTS,
+    IMPLEMENTATIONS,
+];
 
 /// The bytes before the tables: the magic, the version, the count of rows of each table and the bytes of the text.
 const HEAD: usize = 8 + 4 + (TABLES.len() + 1) * 4;
@@ -411,6 +421,28 @@ impl<'a> Row<'a> for Export<'a> {
     }
 }
 
+/// A generated implementation with a source location for navigation.
+#[derive(Clone, Copy, Debug)]
+pub struct Implementation {
+    /// The trait definition index. An inherent implementation has none.
+    pub of: Option<u32>,
+    /// The definition index of the self type.
+    pub ty: u32,
+    /// The self type in an argument or the invocation that generated the implementation.
+    pub place: Place,
+}
+
+impl<'a> Row<'a> for Implementation {
+    const WORDS: usize = IMPLEMENTATIONS.words;
+    fn read(_: &'a Collected, row: &'a [Word]) -> Self {
+        Self {
+            of: (row[0] != NOWHERE).then(|| number(row[0])),
+            ty: number(row[1]),
+            place: Place::of(&row[2..]),
+        }
+    }
+}
+
 /// A local binding and its type.
 #[derive(Clone, Copy, Debug)]
 pub struct Binding<'a> {
@@ -474,7 +506,7 @@ impl Collected {
             .first_chunk::<HEAD>()
             .and_then(|head| head.strip_prefix(b"sr-facts"));
         let (words, _) = head.ok_or(Damage::Format)?.as_chunks::<4>();
-        if number(words[0]) != 6 {
+        if number(words[0]) != 7 {
             return Err(Damage::Format);
         }
         let mut starts = [HEAD; TABLES.len() + 1];
@@ -535,7 +567,10 @@ impl Collected {
         self.every(BINDINGS, |_, last, row| {
             place(row) && text(&row[3..]) && ordered(last, row)
         })?;
-        self.every(EXPORTS, |_, _, row| def(row[0]) && text(&row[1..]) && def(row[3]))
+        self.every(EXPORTS, |_, _, row| def(row[0]) && text(&row[1..]) && def(row[3]))?;
+        self.every(IMPLEMENTATIONS, |_, _, row| {
+            (row[0] == NOWHERE || def(row[0])) && def(row[1]) && place(&row[2..]) && row[3] != row[4]
+        })
     }
 
     /// Finds the first row of `table` that is not `valid`: a function of its index, the row before it and its words.
@@ -610,6 +645,12 @@ impl Collected {
     #[must_use]
     pub fn exports(&self) -> Rows<'_, Export<'_>> {
         self.rows(self.words(EXPORTS))
+    }
+
+    /// The generated implementations that have a source location.
+    #[must_use]
+    pub fn implementations(&self) -> Rows<'_, Implementation> {
+        self.rows(self.words(IMPLEMENTATIONS))
     }
 
     /// The bytes that this process alone holds, which their reader charges to its budget. A map has none.

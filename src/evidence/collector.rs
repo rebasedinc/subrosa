@@ -6,7 +6,7 @@
 //! type checking gives: a name that it could not resolve or type has no reference.
 //!
 //! A process maps the file and reads it in place, so each row has a fixed length. Each number has 32 bits, little-endian.
-//! The file starts with the magic `sr-facts` (8 bytes) and the version, 6. Then come the count of the rows of each table
+//! The file starts with the magic `sr-facts` (8 bytes) and the version, 7. Then come the count of the rows of each table
 //! below, in this order, and the count of the bytes of the text. The tables follow, then the text, which is UTF-8.
 //!
 //! | Table | Numbers of a row |
@@ -18,6 +18,7 @@
 //! | references | place of the name (3), target, owner, call |
 //! | bindings | place of the name (3), printed type (2) |
 //! | exports | holder, name (2), definition |
+//! | generated implementations | trait definition or `0xffff_ffff` for an inherent impl, self type definition, place (3) |
 //!
 //! A pair is a range. A text gives its first byte in the text of the file and its bytes. Lines and wide characters give
 //! their first row and their rows. A place is a file, a start and an end, which count the bytes of the file on disk. No
@@ -163,6 +164,7 @@ fn facts(tcx: TyCtxt<'_>) {
         binding: HashMap::new(),
         placed: HashMap::new(),
         exports: Vec::new(),
+        implementations: Vec::new(),
         exported: HashSet::new(),
         walked: HashSet::new(),
         canonical: api.is_some(),
@@ -233,6 +235,7 @@ struct Facts<'tcx> {
     /// The place of the name of each callee.
     calls: HashSet<Place>,
     exports: Vec<[u32; 4]>,
+    implementations: Vec<[u32; 5]>,
     exported: HashSet<(u32, rustc_span::Symbol, u32)>,
     /// Each module, enum, trait and type whose public names the collector wrote.
     walked: HashSet<DefId>,
@@ -392,8 +395,58 @@ impl<'tcx> Facts<'tcx> {
         })
     }
 
+    /// An expansion can invent every name of an impl. Its invocation is a navigation
+    /// target only. It must never enter the references that a rename edits.
+    fn implementation(&mut self, item: &hir::Item<'_>) {
+        let hir::ItemKind::Impl(block) = &item.kind else { return };
+        if !item.span.from_expansion() {
+            return;
+        }
+        let hir::TyKind::Path(hir::QPath::Resolved(None, path)) = block.self_ty.kind else {
+            return;
+        };
+        let Res::Def(DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias, ty) = path.res else {
+            return;
+        };
+        let of = match block.of_trait {
+            None => None,
+            Some(header) => {
+                let Res::Def(DefKind::Trait, id) = header.trait_ref.path.res else {
+                    return;
+                };
+                if !matches!(header.polarity, hir::ImplPolarity::Positive) {
+                    return;
+                }
+                Some(id)
+            }
+        };
+        let call = item.span.source_callsite();
+        let map = self.tcx.sess.source_map();
+        if call.is_dummy()
+            || call.is_empty()
+            || map.lookup_source_file(call.lo()).cnum != LOCAL_CRATE
+            || map.span_to_snippet(call).is_err()
+        {
+            return;
+        }
+        let site = path
+            .segments
+            .last()
+            .filter(|last| call.contains(last.ident.span))
+            .and_then(|last| self.place(last.ident, true))
+            .or_else(|| self.span(call));
+        let Some([file, start, end]) = site else { return };
+        if self.refs.len() + self.defs.len() + self.bindings.len() + self.implementations.len() + 3 > LIMIT {
+            self.full = true;
+            return;
+        }
+        let of = of.map_or(u32::MAX, |id| self.def(id));
+        let ty = self.def(ty);
+        self.implementations.push([of, ty, file, start, end]);
+    }
+
     fn reference(&mut self, ident: Ident, target: Target, owner: hir::OwnerId) {
-        if self.refs.len() + self.defs.len() + self.bindings.len() >= LIMIT {
+        if self.refs.len() + self.defs.len() + self.bindings.len() + self.implementations.len() >= LIMIT {
             self.full = true;
             return;
         }
@@ -616,7 +669,7 @@ impl<'tcx> Facts<'tcx> {
             .collect();
         refs.sort_unstable();
         self.bindings.sort_unstable();
-        let tables: [(usize, &[u32]); 7] = [
+        let tables: [(usize, &[u32]); 8] = [
             (6, &files),
             (1, &lines),
             (2, wide.as_flattened()),
@@ -624,10 +677,11 @@ impl<'tcx> Facts<'tcx> {
             (6, refs.as_flattened()),
             (5, self.bindings.as_flattened()),
             (4, self.exports.as_flattened()),
+            (5, self.implementations.as_flattened()),
         ];
         let counts = tables.map(|(width, table)| (table.len() / width) as u32);
         let mut bytes = b"sr-facts".to_vec();
-        for table in [&[6][..], &counts, &[self.text.len() as u32]]
+        for table in [&[7][..], &counts, &[self.text.len() as u32]]
             .into_iter()
             .chain(tables.map(|(_, table)| table))
         {
@@ -643,6 +697,11 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
 
     fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
         self.tcx
+    }
+
+    fn visit_item(&mut self, item: &'tcx hir::Item<'tcx>) {
+        self.implementation(item);
+        intravisit::walk_item(self, item);
     }
 
     fn visit_nested_body(&mut self, id: hir::BodyId) {

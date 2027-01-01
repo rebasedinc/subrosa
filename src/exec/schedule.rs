@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     cmp::Reverse,
-    collections::{BinaryHeap, VecDeque},
+    collections::{BTreeSet, BinaryHeap, VecDeque},
     future::{Future, poll_fn},
     io,
     ops::ControlFlow,
@@ -563,6 +563,8 @@ struct Schedule<'p> {
     /// The loop stops its process or removes its output.
     doomed: Vec<(usize, Phase)>,
     lane: VecDeque<Step>,
+    /// Only preparation can overlap a new claim or launch. Keep its order without scanning the lane on each turn.
+    preparing: BTreeSet<Rank>,
     /// Each action that must run, by priority, then roots first, then plan order.
     queue: BinaryHeap<Rank>,
     /// Each run unit that waits for the preceding list to assign its threads: each one that failed last, then by
@@ -765,6 +767,7 @@ impl<'p> Schedule<'p> {
             resumed: Vec::new(),
             doomed: Vec::new(),
             lane: VecDeque::new(),
+            preparing: BTreeSet::new(),
             queue: BinaryHeap::new(),
             lists: BinaryHeap::new(),
             listing: None,
@@ -821,9 +824,25 @@ impl<'p> Schedule<'p> {
 
     fn prepare(&mut self, step: Step) {
         let index = step.action();
+        if matches!(step, Step::Prepare(..)) {
+            self.preparing.insert(self.rank(index));
+        }
         self.nodes[index].phase = Phase::Keying;
         self.event(index, Kind::Wait(Wait::Lane));
         self.lane.push_back(step);
+    }
+
+    fn next_step(&mut self) -> Option<Step> {
+        let step = self.lane.pop_front()?;
+        if let Step::Prepare(index, _) = step {
+            self.preparing.remove(&self.rank(index));
+        }
+        Some(step)
+    }
+
+    /// A step that can publish, reject or cancel work must run first. An action being keyed competes by rank.
+    fn precedes_lane(&self, index: usize) -> bool {
+        self.preparing.len() == self.lane.len() && self.preparing.last().is_none_or(|key| self.rank(index) > *key)
     }
 
     /// Records the event `kind` of node `index`. A node that the log does not name has no event.
@@ -1625,7 +1644,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     /// Runs turns until no work is left. Returns the coded errors.
     async fn run(mut self) -> Vec<Diagnostic> {
         loop {
-            if let Some(step) = self.schedule.lane.pop_front()
+            if let Some(step) = self.schedule.next_step()
                 && self.step(step).await.is_break()
             {
                 continue;
@@ -2531,6 +2550,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 Phase::Unclaimed(_) => schedule.claims.retain(|&(_, _, Reverse(queued))| queued != index),
                 Phase::Keying | Phase::Observing => {
                     schedule.lane.retain(|step| step.action() != index);
+                    schedule.preparing.remove(&schedule.rank(index));
                     self.discard(index);
                 }
                 Phase::Queued(_) => {
@@ -2563,10 +2583,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     /// Starts the claim waits and the completion waits.
     fn claim(&mut self) {
         let (runtime, shared) = (self.runtime, self.shared);
-        // Claim waits run beside the lane. They hold neither a CPU token nor a file-worker slot. They start once the
-        // lane is empty: each action that is ready then waits for its claim, so the claims go in the order of the queue.
-        while self.schedule.lane.is_empty()
-            && let Some(&(_, _, Reverse(index))) = self.schedule.claims.peek()
+        // Claim waits hold neither a CPU token nor a file-worker slot.
+        while let Some(&(_, _, Reverse(index))) = self.schedule.claims.peek()
+            && self.schedule.precedes_lane(index)
         {
             let node = &self.schedule.nodes[index];
             let Phase::Unclaimed(invocation) = node.phase else {
@@ -2699,10 +2718,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 grant.send.send(held);
             }
         }
-        // A token goes out only when the lane is empty, so each ready action is keyed and queued by its priority.
-        if self.schedule.lane.is_empty()
-            && let Some(Ok(Acquired::Action(index, acquired))) = self.granted.take()
-            && self.serving.is_some()
+        // Check the selected action. A smaller action can have the grant while the head waits for memory.
+        if self.serving.is_some()
+            && let Some(Ok(Acquired::Action(index, acquired))) = self
+                .granted
+                .take_if(|grant| matches!(grant, Ok(Acquired::Action(index, _)) if self.schedule.precedes_lane(*index)))
         {
             self.token_for = None;
             let node = &self.schedule.nodes[index];

@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::RefCell,
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, VecDeque},
     future::{Future, poll_fn},
@@ -11,7 +11,6 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     pin::{Pin, pin},
-    rc::{self, Rc},
     sync::{Arc, Weak},
     task::{Context, Poll, Wake, Waker},
     time::Instant,
@@ -31,6 +30,7 @@ use crate::{
     digest::B3,
     engine::Cx,
     format::{
+        admission::{CHOICES, Choice},
         depinfo::DepInfo,
         events::{Action, End, Event, Kind, Log, Wait, Why},
         rustc::{Message, Reported},
@@ -42,7 +42,7 @@ use crate::{
     sys::{
         fs::At,
         process::{self, ProcessResult, Status},
-        rt::{self, Listing, Mutex, Owner, Paid, Token},
+        rt::{self, Listing, Mutex, Paid, Token},
     },
     toolchain::{lower::artifact_variables, portable},
 };
@@ -1535,6 +1535,8 @@ pub(super) async fn run(
         heard: Heard::default(),
         dispatch: runtime.tokens().owns_test_quota().then(runner::Dispatch::default),
         admission: RefCell::new(Vec::new()),
+        alternatives: RefCell::default(),
+        offered: tokio::sync::Notify::new(),
         listed: RefCell::default(),
         requests: reuse::Requests::default(),
         stops: (0..count).map(|_| Stop::default()).collect(),
@@ -1547,7 +1549,6 @@ pub(super) async fn run(
         token_for: None,
         granted: None,
         token: None,
-        place: rc::Weak::new(),
         finished: Vec::new(),
         preparing_metadata: FastMap::default(),
         script_environment: None,
@@ -1576,6 +1577,9 @@ struct Shared {
     dispatch: Option<runner::Dispatch>,
     /// Why each admission request waits.
     admission: RefCell<Vec<(usize, Option<crate::format::admission::Wait>)>>,
+    /// Alternatives for the current CPU place, in the order of the ready queue.
+    alternatives: RefCell<Vec<(usize, Choice)>>,
+    offered: tokio::sync::Notify,
     /// Each run unit that listed its cases and asks for the tokens of their run.
     listed: RefCell<Vec<runner::Ready>>,
     /// Each request of a run unit for the tracer of its cases, which the build took before its first action.
@@ -1614,8 +1618,6 @@ struct Turn<'x, 'e, 'c, 'r> {
     token_for: Option<usize>,
     granted: Option<io::Result<Acquired>>,
     token: Option<Admission<'r>>,
-    /// The CPU place of the admission request while it waits for the machine.
-    place: rc::Weak<Cell<Option<Owner>>>,
     finished: Vec<Finished>,
     /// The file worker protects each announced metadata file before its producer can seal the output directory.
     preparing_metadata: FastMap<usize, Option<(Miss, Ran)>>,
@@ -2668,14 +2670,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             let reason = match reason {
                 crate::format::admission::Wait::Cpu => Wait::Cpu,
-                crate::format::admission::Wait::Memory => {
-                    self.memory_wait |= self.token_for == Some(index);
-                    Wait::Memory
-                }
+                crate::format::admission::Wait::Memory => Wait::Memory,
                 crate::format::admission::Wait::Pressure => Wait::Pressure,
                 crate::format::admission::Wait::Exclusive => Wait::Exclusive,
             };
             self.schedule.event(index, Kind::Wait(reason));
+            if self.token_for == Some(index) {
+                self.memory_wait = reason == Wait::Memory;
+                for &(offered, _) in self.shared.alternatives.borrow().iter() {
+                    self.schedule.event(offered, Kind::Wait(reason));
+                }
+            }
         }
     }
 
@@ -2883,6 +2888,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if self.token.is_some() || self.granted.is_some() || self.serving.is_none() || self.floor.waiting {
             return;
         }
+        if matches!(self.schedule.nodes[index].runs, Runs::Action) && !self.schedule.precedes_lane(index) {
+            return;
+        }
         let (runtime, shared) = (self.runtime, self.shared);
         let slots = self
             .grants
@@ -2913,8 +2921,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             .filter(|_| threads.is_some())
             .map(|(_, cap)| Arc::clone(cap));
         let admission = &shared.admission;
-        let place = Rc::new(Cell::new(None));
-        self.place = Rc::downgrade(&place);
+        shared.alternatives.borrow_mut().clear();
         self.token_for = Some(index);
         (self.memory_wait, self.backfilled) = (false, false);
         self.token = Some(Box::pin(async move {
@@ -2969,8 +2976,29 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     Ok(Acquired::Threads(runner::Grant { tokens, cap, count }))
                 }
                 None => {
-                    place.set(Some(runtime.tokens().local_slot().await?));
-                    let token = runtime.tokens().admit(&place, demand, wait).await?;
+                    let offers = |offset| {
+                        shared
+                            .alternatives
+                            .borrow()
+                            .iter()
+                            .skip(offset)
+                            .take(CHOICES)
+                            .map(|&(_, choice)| choice)
+                            .collect()
+                    };
+                    let (token, selected) = runtime
+                        .tokens()
+                        .choose(demand, offers, Some(&shared.offered), wait)
+                        .await?;
+                    let index = selected.map_or(index, |selected| {
+                        shared
+                            .alternatives
+                            .borrow()
+                            .iter()
+                            .find(|&&(_, choice)| choice == selected)
+                            .expect("the client accepts only an offered choice")
+                            .0
+                    });
                     let token = token.with_reservation(reservation.await?);
                     Ok(match slots {
                         Some(Slots::Process) => Acquired::Threads(runner::Grant {
@@ -2985,11 +3013,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         }));
     }
 
-    /// When the first action waits for memory, lets the machine admit another ready action that fits. Each request
-    /// needs its full reservation. A later link must leave room for a waiting link. The requests share the CPU place of
-    /// the first action, so tests can start on each other place.
+    /// Offer smaller actions on the same CPU place. A later link must leave room for a waiting link.
     fn backfill(&mut self) {
-        if !self.memory_wait || self.backfilled {
+        if !self.memory_wait || self.backfilled || self.token.is_none() {
             return;
         }
         let Some(head) = self.token_for else {
@@ -2998,9 +3024,6 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if !matches!(self.schedule.nodes[head].runs, Runs::Action) || self.schedule.queue.len() <= 1 {
             return;
         }
-        let Some((primary, place)) = self.token.take().zip(self.place.upgrade()) else {
-            return;
-        };
         let exec = &*self.exec;
         let link_waits = exec.lowering.listing(exec.units, head).is_some();
         let nodes = &self.schedule.nodes;
@@ -3013,29 +3036,20 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             })
             .collect();
         ready.sort_unstable_by(|a, b| b.cmp(a));
-        let (runtime, notices) = (self.runtime, &self.shared.admission);
-        let mut requests = vec![primary];
+        let mut alternatives = self.shared.alternatives.borrow_mut();
         for (priority, _, Reverse(index)) in ready {
-            let mut demand = runtime.tokens().demand(self.schedule.nodes[index].memory);
-            self.exec
-                .admission(index, self.schedule.nodes[index].miss(), &mut demand);
-            demand.priority = priority;
-            let place = Rc::clone(&place);
-            requests.push(Box::pin(async move {
-                let wait = |reason| notices.borrow_mut().push((index, Some(reason)));
-                let token = runtime.tokens().admit(&place, demand, wait).await?;
-                Ok(Acquired::Action(index, token))
-            }));
+            let mut demand = self.runtime.tokens().demand(nodes[index].memory);
+            exec.admission(index, nodes[index].miss(), &mut demand);
+            let choice = Choice {
+                unit: demand.unit.expect("each action has a unit"),
+                memory: demand.memory,
+                priority,
+            };
+            alternatives.push((index, choice));
         }
-        self.token = Some(Box::pin(poll_fn(move |cx| {
-            requests
-                .iter_mut()
-                .find_map(|request| match request.as_mut().poll(cx) {
-                    Poll::Ready(result) => Some(result),
-                    Poll::Pending => None,
-                })
-                .map_or(Poll::Pending, Poll::Ready)
-        })));
+        if !alternatives.is_empty() {
+            self.shared.offered.notify_one();
+        }
         self.backfilled = true;
     }
 

@@ -41,7 +41,7 @@ pub(crate) use interrupt::{arrived as interrupted, ended as end_interrupted};
 pub(crate) use mutex::Mutex;
 #[cfg(unix)]
 pub(crate) use tokens::start_case;
-pub(crate) use tokens::{CaseStart, Owner, Paid};
+pub(crate) use tokens::{CaseStart, Paid};
 pub use tokens::{MOST_TOKENS, Serving, Token, Tokens};
 
 pub(crate) use trace::Trace;

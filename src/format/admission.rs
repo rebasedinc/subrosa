@@ -9,10 +9,10 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 29;
+pub const WIRE: u32 = 30;
 
-/// The most additional case identities in one offer for a waiting local place.
-pub const CASES: usize = 64;
+/// The most additional choices in one offer for a waiting local place.
+pub const CHOICES: usize = 64;
 
 /// A private child-jobserver directory name. Native paths and separators are never accepted as names.
 #[must_use]
@@ -36,6 +36,8 @@ pub const MAX_BYTES: usize = 128 * 1024;
 /// has 689 units. A full history fits one message: a sample has at most 44 bytes.
 pub const HISTORY: usize = 2048;
 const _: () = assert!(16 + 44 * HISTORY <= MAX_BYTES);
+// An acknowledgement holds the last choice and each retained choice. A unit and two integers take at most 53 bytes.
+const _: () = assert!(25 + 53 * (HISTORY + 2) <= MAX_BYTES);
 /// Bytes of the shared ledger header. Counter rows follow it at 64-byte boundaries.
 pub const LEDGER_HEADER: usize = 64;
 /// The shared ledger ABI. All supported hosts store its integer fields in little-endian order.
@@ -383,6 +385,17 @@ pub struct Demand {
     pub unit: Option<Unit>,
 }
 
+/// An alternative for one waiting place. It shares the CPU count, class and limits of the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The unit whose history supplies the estimate.
+    pub unit: Unit,
+    /// The minimum number of bytes for this unit.
+    pub memory: u64,
+    /// The remaining critical path of this unit, in microseconds.
+    pub priority: u64,
+}
+
 /// One completed unit's observed peak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample {
@@ -405,12 +418,12 @@ pub enum Message {
     Ask(u64, Demand),
     /// A request ID, its native slot indices, and its admitted memory estimate.
     Granted(u64, Vec<u16>, u64),
-    /// Further test case identities in preference order for one waiting memory request.
-    Offer(u64, Vec<B3>),
-    /// A memory grant for an alternative case. It names its one native row and the selected case.
-    CaseGrant(u64, u16, u64, B3),
-    /// The last identity of an offer and the alternatives that still improve its request.
-    Offered(u64, B3, Vec<B3>),
+    /// Alternatives in preference order for one waiting request.
+    Offer(u64, Vec<Choice>),
+    /// The selected alternative, its native slot and its memory reservation.
+    Selected(u64, u16, u64, Choice),
+    /// The last choice of an offer and the choices that still improve its request.
+    Offered(u64, Choice, Vec<Choice>),
     /// A returned grant's request ID. Its native locks close before this message is sent.
     Returned(u64),
     /// A cancelled request ID. An already granted request returns its grant.
@@ -468,23 +481,23 @@ pub fn write(message: &Message) -> Option<Vec<u8>> {
     }
     let mut w = Writer::into(HEADER.to_vec());
     match message {
-        Message::Offer(id, keys) | Message::Offered(id, _, keys) => {
+        Message::Offer(id, choices) | Message::Offered(id, _, choices) => {
             w.u8(if matches!(message, Message::Offer(..)) { 21 } else { 23 });
             w.u64(*id);
             if let Message::Offered(_, last, _) = message {
-                w.digest(last);
+                choice_write(&mut w, *last);
             }
-            w.count(keys.len());
-            for key in keys {
-                w.digest(key);
+            w.count(choices.len());
+            for choice in choices {
+                choice_write(&mut w, *choice);
             }
         }
-        Message::CaseGrant(id, slot, memory, key) => {
+        Message::Selected(id, slot, memory, choice) => {
             w.u8(22);
             w.u64(*id);
             w.u32(u32::from(*slot));
             w.u64(*memory);
-            w.digest(key);
+            choice_write(&mut w, *choice);
         }
         Message::Caller(id) => {
             w.u8(24);
@@ -613,18 +626,18 @@ pub fn read(bytes: &[u8]) -> Option<Message> {
     let message = match tag {
         21 | 23 => {
             let id = d.u64()?;
-            let last = if tag == 23 { Some(d.digest()?) } else { None };
+            let last = if tag == 23 { Some(choice_read(&mut d)?) } else { None };
             let count = d.count()?;
-            if count > if last.is_some() { HISTORY + 1 } else { CASES } {
+            if count > if last.is_some() { HISTORY + 1 } else { CHOICES } {
                 return None;
             }
-            let keys = (0..count).map(|_| d.digest()).collect::<Option<_>>()?;
+            let choices = (0..count).map(|_| choice_read(&mut d)).collect::<Option<_>>()?;
             match last {
-                Some(last) => Message::Offered(id, last, keys),
-                None => Message::Offer(id, keys),
+                Some(last) => Message::Offered(id, last, choices),
+                None => Message::Offer(id, choices),
             }
         }
-        22 => Message::CaseGrant(d.u64()?, u16::try_from(d.u32()?).ok()?, d.u64()?, d.digest()?),
+        22 => Message::Selected(d.u64()?, u16::try_from(d.u32()?).ok()?, d.u64()?, choice_read(&mut d)?),
         24 => Message::Caller(d.digest()?),
         25 => Message::Worker(d.digest()?),
         26 => Message::Need(d.digest()?),
@@ -715,9 +728,9 @@ fn valid(message: &Message) -> bool {
         Message::Custody(process, job, completion) => {
             *process != 0 && ((*job == 0 && delegation_name(completion)) || (*job != 0 && completion.is_empty()))
         }
-        Message::Offer(_, keys) => (1..=CASES).contains(&keys.len()),
-        Message::Offered(_, _, keys) => keys.len() <= HISTORY + 1,
-        Message::CaseGrant(_, slot, ..) => usize::from(*slot) < MOST_TOKENS,
+        Message::Offer(_, choices) => (1..=CHOICES).contains(&choices.len()),
+        Message::Offered(_, _, choices) => choices.len() <= HISTORY + 1,
+        Message::Selected(_, slot, ..) => usize::from(*slot) < MOST_TOKENS,
         Message::Welcome(cores, ..) => valid_cores(*cores),
         Message::Ask(_, demand) | Message::Try(_, demand) => {
             valid_cores(demand.cores)
@@ -741,6 +754,20 @@ fn valid(message: &Message) -> bool {
 fn cores(d: &mut Decoder<'_>) -> Option<u16> {
     let cores = u16::try_from(d.u32()?).ok()?;
     (cores > 0 && usize::from(cores) <= MOST_TOKENS).then_some(cores)
+}
+
+fn choice_write(w: &mut Writer<'_>, choice: Choice) {
+    unit_write(w, choice.unit);
+    w.u64(choice.memory);
+    w.u64(choice.priority);
+}
+
+fn choice_read(d: &mut Decoder<'_>) -> Option<Choice> {
+    Some(Choice {
+        unit: unit_read(d)?,
+        memory: d.u64()?,
+        priority: d.u64()?,
+    })
 }
 
 fn unit_write(w: &mut Writer<'_>, unit: Unit) {

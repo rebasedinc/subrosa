@@ -207,16 +207,22 @@ fn admission_messages_have_one_bounded_encoding() {
     let memory_only = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x00\x01"[..], &[0; 32], &[4]].concat();
     let exclusive_memory = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x02\x01"[..], &[0; 32], &[4]].concat();
     let compile_without_cpu = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x00\x01"[..], &[0; 32], &[1]].concat();
-    let offer = [&b"sr-admit\x01\x15\x07\x01"[..], &[1; 32]].concat();
-    let reviewed = [&b"sr-admit\x01\x17\x07"[..], &[1; 32], &[0]].concat();
-    let choice = [&b"sr-admit\x01\x16\x07\x02\x40"[..], &[1; 32]].concat();
+    let action = Choice {
+        unit: Unit {
+            key: B3::from_bytes([1; 32]),
+            work: Work::Compile,
+        },
+        memory: 64,
+        priority: 300,
+    };
+    let entry = [&[1; 32][..], &[1, 64, 0xac, 2]].concat();
+    let offer = [&b"sr-admit\x01\x15\x07\x01"[..], &entry].concat();
+    let reviewed = [&b"sr-admit\x01\x17\x07"[..], &entry, &[0]].concat();
+    let choice = [&b"sr-admit\x01\x16\x07\x02\x40"[..], &entry].concat();
     let cases = [
-        (
-            reviewed.as_slice(),
-            Message::Offered(7, B3::from_bytes([1; 32]), vec![]),
-        ),
-        (offer.as_slice(), Message::Offer(7, vec![B3::from_bytes([1; 32])])),
-        (choice.as_slice(), Message::CaseGrant(7, 2, 64, B3::from_bytes([1; 32]))),
+        (reviewed.as_slice(), Message::Offered(7, action, vec![])),
+        (offer.as_slice(), Message::Offer(7, vec![action])),
+        (choice.as_slice(), Message::Selected(7, 2, 64, action)),
         (
             memory_only.as_slice(),
             Message::Ask(

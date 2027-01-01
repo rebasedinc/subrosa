@@ -697,27 +697,80 @@ fn a_waiting_place_grants_one_fitting_case_or_ends() {
         assert!(policy.next(&room(64 * MIB), false).is_none());
         policy
     };
+    let choice = Choice {
+        unit: light,
+        memory: 0,
+        priority: 1,
+    };
     let ends = |mut policy: Policy, rows: &[u16]| {
         assert_eq!(policy.release(key(1)), rows);
-        assert_eq!(policy.offer(key(1), &[light.key]), None);
+        assert_eq!(policy.offer(key(1), &[choice]), None);
         assert!(policy.next(&room(256 * MIB), false).is_none());
     };
     ends(waiting(), &[]);
     let mut offered = waiting();
-    assert_eq!(offered.offer(Key { client: 2, request: 1 }, &[light.key]), None);
-    assert_eq!(offered.offer(key(1), &[light.key]), Some(vec![light.key]));
+    assert_eq!(offered.offer(Key { client: 2, request: 1 }, &[choice]), None);
+    assert_eq!(offered.offer(key(1), &[choice]), Some(vec![choice]));
     ends(offered, &[]);
     let mut started = waiting();
-    started.offer(key(1), &[light.key]).unwrap();
+    started.offer(key(1), &[choice]).unwrap();
     let grant = started.next(&room(64 * MIB), false).unwrap();
     assert_eq!(
-        (grant.case, grant.memory, &grant.slots[..]),
-        (Some(light.key), 16 * MIB, &[1][..])
+        (grant.choice, grant.memory, &grant.slots[..]),
+        (Some(choice), 16 * MIB, &[1][..])
     );
     started.start(&grant);
-    assert_eq!(started.offer(key(1), &[light.key]), None);
+    assert_eq!(started.offer(key(1), &[choice]), None);
     assert!(started.next(&room(256 * MIB), false).is_none());
     ends(started, &[1]);
+}
+
+/// A waiting compile offers one CPU place. Catches a small compile that inherits the priority or memory of the head.
+/// With 64 MiB free, the other command at priority 5 beats priority 3. The 8 MiB peak needs the 32 MiB minimum.
+#[test]
+fn a_fitting_action_keeps_its_own_priority_and_reservation() {
+    const MIB: u64 = 1 << 20;
+    let unit = |byte| Unit {
+        key: B3::from_bytes([byte; 32]),
+        work: Work::Compile,
+    };
+    let mut policy = Policy::new(1, Vec::new(), 256 * MIB);
+    for (byte, peak) in [(1, 160), (2, 80), (3, 8)] {
+        policy.observe(Sample {
+            unit: unit(byte),
+            peak: peak * MIB,
+            measure: Measure::ResidentSample,
+        });
+    }
+    let head = Demand {
+        unit: Some(unit(1)),
+        ..demand(Class::Ordinary, 10, 0)
+    };
+    policy.ask(key(1), head, Vec::new()).unwrap();
+    let larger = Choice {
+        unit: unit(2),
+        priority: 8,
+        memory: 0,
+    };
+    let small = Choice {
+        unit: unit(3),
+        priority: 3,
+        memory: 32 * MIB,
+    };
+    assert_eq!(policy.offer(key(1), &[larger, small]), Some(vec![larger, small]));
+    let other = Key { client: 2, request: 2 };
+    policy.ask(other, demand(Class::Ordinary, 5, 0), Vec::new()).unwrap();
+    assert_eq!(take(&mut policy, 64 * MIB), (2, vec![0], 0));
+    assert_eq!(policy.release(other), [0]);
+    assert!(policy.next(&room(31 * MIB), false).is_none());
+    let grant = policy.next(&room(64 * MIB), false).unwrap();
+    assert_eq!(
+        (grant.choice, grant.memory, &grant.slots[..]),
+        (Some(small), 32 * MIB, &[0][..])
+    );
+    policy.start(&grant);
+    assert_eq!(policy.release(key(1)), [0]);
+    assert!(policy.next(&room(256 * MIB), false).is_none());
 }
 
 /// Contract: the end of a client returns its slot, and the request of another client with the same number stays. Catches a

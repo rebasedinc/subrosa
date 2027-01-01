@@ -1,7 +1,6 @@
 //! The machine queue. The driver supplies memory availability and native slot ownership.
 
-use crate::digest::B3;
-use crate::format::admission::{Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Unit, Wait, Work};
+use crate::format::admission::{Choice, Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Wait, Work};
 
 use super::{QUANTUM, Resource};
 use crate::sys::rt::MOST_TOKENS;
@@ -20,8 +19,8 @@ struct Queued {
     demand: Demand,
     /// The estimate before the action capacity limits it.
     estimate: u64,
-    /// Each later case needs fewer bytes than every earlier choice for this place.
-    alternatives: Vec<(B3, u64)>,
+    /// Each later choice needs fewer bytes than every earlier choice for this place.
+    alternatives: Vec<(Choice, u64)>,
     /// The enforced limit of the root that asks, and its action capacity.
     limits: Vec<Limit>,
     capacity: u64,
@@ -36,14 +35,17 @@ impl Queued {
         self.estimate.min(self.capacity.max(self.demand.memory))
     }
 
-    /// The first case that fits. Every choice has the same root, CPU demand and queue position.
-    fn choice(&self, free: u64, idle: bool) -> Option<(Option<B3>, u64)> {
+    /// The first unit that fits. Every choice has the same root, CPU demand and queue position.
+    fn choice(&self, free: u64, idle: bool) -> Option<(Option<Choice>, u64)> {
         if (idle || !self.alone()) && self.needed(idle) <= free {
             return Some((None, self.memory().min(free)));
         }
+        let index = self
+            .alternatives
+            .partition_point(|&(_, bytes)| bytes >= self.capacity || bytes > free);
         self.alternatives
-            .iter()
-            .find_map(|&(key, bytes)| (bytes < self.capacity && bytes <= free).then_some((Some(key), bytes)))
+            .get(index)
+            .map(|&(choice, bytes)| (Some(choice), bytes))
     }
 
     /// Whether this request runs alone: its bytes reach the capacity, so they never fit beside the credits of live
@@ -107,7 +109,7 @@ pub(super) struct Grant {
     /// The enforced limit of the root that asks.
     pub(super) limits: Vec<Limit>,
     pub(super) resource: Resource,
-    pub(super) case: Option<B3>,
+    pub(super) choice: Option<Choice>,
     fair: bool,
 }
 
@@ -222,27 +224,41 @@ impl Policy {
         Ok(())
     }
 
-    /// Adds alternatives to the same request. A grant racing the offer has already selected its case.
-    pub(super) fn offer(&mut self, key: Key, cases: &[B3]) -> Option<Vec<B3>> {
-        let index = self.pending.iter().position(|q| q.key == key && q.demand.cores == 0)?;
-        let mut demand = self.pending[index].demand.clone();
-        for &case in cases {
-            demand.unit = Some(Unit {
-                key: case,
-                work: Work::Test,
-            });
+    /// Keep only choices that can fit when every earlier choice waits. A late offer has no request to change.
+    pub(super) fn offer(&mut self, key: Key, choices: &[Choice]) -> Option<Vec<Choice>> {
+        let index = self.pending.iter().position(|q| q.key == key)?;
+        let head = &self.pending[index].demand;
+        let test = head.cores == 0;
+        if head.cores > 1
+            || head.class == Class::Exclusive
+            || (head.unit?.work == Work::Test) != test
+            || choices
+                .iter()
+                .any(|choice| (choice.unit.work == Work::Test) != test || choice.priority > head.priority)
+        {
+            return None;
+        }
+        let mut demand = head.clone();
+        for &choice in choices {
+            demand.unit = Some(choice.unit);
+            demand.memory = choice.memory;
             let estimate = self.estimate(&demand);
             let queued = &mut self.pending[index];
             if estimate < queued.alternatives.last().map_or(queued.estimate, |&(_, bytes)| bytes) {
-                // The history has at most HISTORY distinct peaks, plus the default. Keep the lightest
-                // offer even when a concurrent history change introduces an additional estimate.
+                // Bound the replay list even when each action has a different minimum. Always keep the lightest choice.
                 if queued.alternatives.len() == HISTORY + 1 {
                     queued.alternatives.pop();
                 }
-                queued.alternatives.push((case, estimate));
+                queued.alternatives.push((choice, estimate));
             }
         }
-        Some(self.pending[index].alternatives.iter().map(|&(case, _)| case).collect())
+        Some(
+            self.pending[index]
+                .alternatives
+                .iter()
+                .map(|&(choice, _)| choice)
+                .collect(),
+        )
     }
 
     /// Whether the command of the connection `client` holds a grant.
@@ -273,9 +289,18 @@ impl Policy {
             true => other.demand.cores > 0,
             false => !self.holds(other.key.client),
         });
-        let kept = waiting.any(|other| match other.alone() {
-            true => tests == self.held.len(),
-            false => other.memory() > room.free(&other.limits) && other.memory() <= after.free(&other.limits),
+        let kept = waiting.any(|other| {
+            let now = room.free(&other.limits);
+            let later = after.free(&other.limits);
+            let blocked = |bytes| bytes > now && bytes <= later;
+            (if other.alone() {
+                tests == self.held.len()
+            } else {
+                blocked(other.memory())
+            }) || other
+                .alternatives
+                .iter()
+                .any(|&(_, bytes)| bytes < other.capacity && blocked(bytes))
         });
         if kept { 0 } else { free }
     }
@@ -290,72 +315,55 @@ impl Policy {
         let idle = self.idle();
         let free_cpu = self.free_cpu();
         let free_rows = self.free_rows();
-        let fits = |queued: &&Queued| {
-            let count = match queued.demand.class {
-                Class::Exclusive => self.cores,
-                _ => usize::from(queued.demand.cores),
-            };
-            // Free memory excludes the byte credits of each live runtime, also those of the client that asks. So a
-            // request at the capacity never fits beside them. It runs once no other grant runs, with at most the free
-            // bytes, so it never waits for those credits and leaves the runtime reserve to them. An explicit demand
-            // below the capacity keeps its bytes, and fits only when they are free.
-            let free = self.free(queued, room);
-            count.max(1) <= free_rows
-                && count <= free_cpu
-                && (idle || queued.demand.class != Class::Exclusive)
-                && queued.choice(free, idle).is_some()
-        };
-        // After eight other grants, the oldest waiter that fits wins one grant. Then the oldest waiter that fits and
-        // needs the whole machine wins, as it fits only while the machine is free.
-        let whole = || {
-            (self.pending.iter().filter(fits))
-                .filter(|queued| queued.demand.class == Class::Exclusive || idle && queued.alone())
-                .min_by_key(|queued| queued.sequence)
-        };
-        let fair = self
+        // The oldest fair waiter wins, then the oldest request that needs the whole machine.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Rank {
+            Ready(bool, bool, u64),
+            Whole,
+            Fair,
+        }
+        let (rank, picked, count, choice, memory) = self
             .pending
             .iter()
-            .filter(|queued| {
-                self.grants.saturating_sub(queued.before) >= 8 && self.grants.saturating_sub(self.last_fair) >= 8
-            })
-            .filter(fits)
-            .min_by_key(|queued| queued.sequence);
-        let picked = fair.or_else(whole).or_else(|| {
-            let ordinary = self
-                .pending
-                .iter()
-                .filter(fits)
-                .any(|queued| queued.demand.class != Class::Interactive);
-            self.pending.iter().filter(fits).max_by_key(|queued| {
-                let preferred = match ordinary && self.interactive >= 4 {
-                    true => queued.demand.class != Class::Interactive,
-                    false => queued.demand.class == Class::Interactive,
+            .filter_map(|queued| {
+                let exclusive = queued.demand.class == Class::Exclusive;
+                let count = if exclusive {
+                    self.cores
+                } else {
+                    usize::from(queued.demand.cores)
                 };
-                // The critical path of a small command is always the shorter one. So a command that holds no grant goes
-                // before each command that holds one, and only then does the longest path win.
-                let first = !self.holds(queued.key.client);
-                (
-                    preferred,
-                    first,
-                    queued.demand.priority,
-                    std::cmp::Reverse(queued.sequence),
-                )
+                if count.max(1) > free_rows || count > free_cpu || exclusive && !idle {
+                    return None;
+                }
+                let (choice, memory) = queued.choice(self.free(queued, room), idle)?;
+                let rank = if self.grants.saturating_sub(queued.before) >= 8
+                    && self.grants.saturating_sub(self.last_fair) >= 8
+                {
+                    Rank::Fair
+                } else if exclusive || choice.is_none() && queued.alone() {
+                    Rank::Whole
+                } else {
+                    // Give a command with no grant a turn before a longer path in a command that already runs.
+                    let preferred = (queued.demand.class == Class::Interactive) == (self.interactive < 4);
+                    let first = !self.holds(queued.key.client);
+                    Rank::Ready(
+                        preferred,
+                        first,
+                        choice.map_or(queued.demand.priority, |unit| unit.priority),
+                    )
+                };
+                Some((rank, queued, count, choice, memory))
             })
-        })?;
-        let count = match picked.demand.class {
-            Class::Exclusive => self.cores,
-            _ => usize::from(picked.demand.cores),
-        };
+            .max_by_key(|&(rank, queued, ..)| (rank, std::cmp::Reverse(queued.sequence)))?;
         let resource = Resource::of(&picked.demand);
         let slots = (0..u16::try_from(MOST_TOKENS).expect("each native row fits u16"))
             .filter(|slot| !self.held.contains_key(slot))
             .take(count.max(1))
             .collect();
-        let (case, memory) = picked.choice(self.free(picked, room), idle)?;
         Some(Grant {
             resource,
-            case,
-            fair: fair.is_some(),
+            choice,
+            fair: rank == Rank::Fair,
             key: picked.key,
             slots,
             memory,
@@ -435,7 +443,7 @@ impl Policy {
                 Wait::Pressure
             } else if requested > available {
                 Wait::Memory
-            } else if !idle && queued.alone() {
+            } else if !idle && queued.alone() && queued.choice(available, idle).is_none() {
                 Wait::Exclusive
             } else {
                 Wait::Cpu

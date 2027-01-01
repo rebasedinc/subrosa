@@ -3,7 +3,6 @@
 //! action tokens in the same way.
 
 use std::{
-    cell::Cell,
     future::poll_fn,
     io,
     mem::DropGuard,
@@ -22,7 +21,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 mod children;
 
 use super::{Jobs, Lease, Mutex, Running, claims::Waiter, machine};
-use crate::format::admission::{Class, Demand, Wait};
+use crate::format::admission::{Choice, Class, Demand, Wait};
 
 /// The most tokens that a jobserver serves. A fifo holds them all at once, far below the pipe capacity of each host.
 pub const MOST_TOKENS: usize = 4096;
@@ -138,7 +137,7 @@ pub struct Token {
 
 /// The local quota, native lease, invocation lock, and child account return together.
 #[derive(Debug)]
-pub(crate) struct Owner {
+struct Owner {
     paying: Mutex<Paying>,
     admission: Option<Backing>,
     reservation: Option<machine::Exclusive>,
@@ -532,7 +531,7 @@ impl Tokens {
         &self,
         demand: (crate::format::admission::Unit, u64),
         cap: Option<&Arc<Semaphore>>,
-        mut offers: impl FnMut(usize) -> Vec<crate::digest::B3>,
+        mut offers: impl FnMut(usize) -> Vec<Choice>,
         changed: &Notify,
         mut wait: impl FnMut(Wait),
     ) -> io::Result<(crate::digest::B3, Token, Token)> {
@@ -553,7 +552,7 @@ impl Tokens {
                 })),
             };
             let mut place = Some(cpu(cap_place));
-            let memory = client
+            let (memory, _) = client
                 .choose(
                     self.case_demand(demand.0, demand.1),
                     &mut offers,
@@ -808,26 +807,31 @@ impl Tokens {
 
     /// Waits for local job quota, then machine capacity. A wait owns no native machine slot.
     pub(crate) async fn request(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Token> {
-        let place = Cell::new(Some(self.local_slot().await?));
-        self.admit(&place, demand, wait).await
+        self.choose(demand, |_| Vec::new(), None, wait)
+            .await
+            .map(|(token, _)| token)
     }
 
-    /// Waits for machine capacity. Several requests can share the local job quota in `place`: the first one that the
-    /// machine admits takes it, and the caller then drops each other one.
-    pub(crate) async fn admit(
+    /// One local place waits for one machine grant, also when a smaller action can take it.
+    pub(crate) async fn choose(
         &self,
-        place: &Cell<Option<Owner>>,
         demand: Demand,
+        alternatives: impl FnMut(usize) -> Vec<Choice>,
+        changed: Option<&tokio::sync::Notify>,
         wait: impl FnMut(Wait),
-    ) -> io::Result<Token> {
-        let admission = match (self.machine.get(), self.inherited.get()) {
+    ) -> io::Result<(Token, Option<Choice>)> {
+        let mut owner = self.local_slot().await?;
+        let mut selected = None;
+        owner.admission = match (self.machine.get(), self.inherited.get()) {
             (None, _) => None,
             (Some(client), Some(parent)) => Some(Backing::Inherited(Arc::clone(parent), Arc::clone(client))),
-            (Some(client), None) => Some(Backing::Machine(Arc::new(client.acquire(demand, wait).await?))),
+            (Some(client), None) => {
+                let (lease, choice) = client.choose(demand, alternatives, changed, wait).await?;
+                selected = choice;
+                Some(Backing::Machine(Arc::new(lease)))
+            }
         };
-        let mut owner = place.take().expect("one admitted request takes the quota");
-        owner.admission = admission;
-        Ok(Token { owner: Arc::new(owner) })
+        Ok((Token { owner: Arc::new(owner) }, selected))
     }
 
     /// A preview runs a complete `sr` command. It takes its own machine leases for its actions.
@@ -842,7 +846,7 @@ impl Tokens {
     }
 
     /// Waits for the local job quota of one token.
-    pub(crate) async fn local_slot(&self) -> io::Result<Owner> {
+    async fn local_slot(&self) -> io::Result<Owner> {
         if self.machine_enabled() && self.machine.get().is_none() {
             return Err(io::Error::other("machine admission is not initialized"));
         }

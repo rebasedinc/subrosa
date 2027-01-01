@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use super::TestAdmission;
 use crate::{
     digest::B3,
-    format::admission::{CASES, Unit},
+    format::admission::{CHOICES, Choice, Unit},
     sys::rt::{self, Token},
 };
 
@@ -67,7 +67,7 @@ impl Dispatch {
                     if offset == 0 {
                         cursor = (0, 0);
                     }
-                    self.offers(preferred, &mut cursor)
+                    self.offers(preferred, admission.priority, &mut cursor)
                 };
                 let unit = Unit {
                     key: preferred,
@@ -105,8 +105,8 @@ impl Dispatch {
         }
     }
 
-    /// A frame names at most CASES keys. The cursor also visits binaries that register during this wait.
-    fn offers(&self, preferred: B3, cursor: &mut (u64, usize)) -> Vec<B3> {
+    /// A frame names at most CHOICES keys. The cursor also visits binaries that register during this wait.
+    fn offers(&self, preferred: B3, priority: u64, cursor: &mut (u64, usize)) -> Vec<Choice> {
         let pending = self.pending.borrow();
         let mut offered = Vec::new();
         for (&id, candidate) in pending.range(cursor.0..) {
@@ -114,8 +114,15 @@ impl Dispatch {
             let cases = candidate.cases.borrow();
             for (at, &(_, key)) in cases.iter().enumerate().skip(skip) {
                 if key != preferred {
-                    offered.push(key);
-                    if offered.len() == CASES {
+                    offered.push(Choice {
+                        unit: Unit {
+                            key,
+                            work: crate::format::admission::Work::Test,
+                        },
+                        memory: 0,
+                        priority,
+                    });
+                    if offered.len() == CHOICES {
                         *cursor = (id, at + 1);
                         return offered;
                     }

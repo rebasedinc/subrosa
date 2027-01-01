@@ -14,8 +14,7 @@ use std::{
 use tokio::sync::{Notify, mpsc as replies};
 
 use crate::{
-    digest::B3,
-    format::admission::{CASES, Class, Decision, Demand, Ledger, Message, Sample, Unit, Wait},
+    format::admission::{CHOICES, Choice, Class, Decision, Demand, Ledger, Message, Sample, Unit, Wait},
     model::hash::FastMap,
     sys::{fs, rt::Mutex},
 };
@@ -38,8 +37,8 @@ enum Command {
 #[derive(Debug)]
 enum Reply {
     Unavailable,
-    Granted(Lease),
-    MoreCases,
+    Granted(Lease, Option<Choice>),
+    MoreChoices,
     Waiting(Decision),
     Failed(io::Error),
 }
@@ -49,8 +48,8 @@ struct Pending {
     reply: replies::UnboundedSender<Reply>,
     demand: Demand,
     /// The decreasing estimates retained by the service and the one frame it is examining.
-    alternatives: Vec<B3>,
-    offering: Vec<B3>,
+    alternatives: Vec<Choice>,
+    offering: Vec<Choice>,
     /// An optional request (`Try`), which never waits in the machine queue.
     optional: bool,
     /// The writer sent the request. A service that takes over gets it again.
@@ -218,7 +217,7 @@ impl Core {
             asked.extend(
                 pending
                     .alternatives
-                    .chunks(CASES)
+                    .chunks(CHOICES)
                     .map(|part| Message::Offer(request, part.to_vec())),
             );
             if !pending.offering.is_empty() {
@@ -318,10 +317,10 @@ impl Client {
         let (mut waiting, mut receive) = self.request(demand.clone(), true)?;
         self.core.send(Message::Try(waiting.request, demand));
         let result = match receive.recv().await {
-            Some(Reply::Granted(lease)) => Ok(Some(lease)),
+            Some(Reply::Granted(lease, _)) => Ok(Some(lease)),
             Some(Reply::Unavailable) => Ok(None),
             Some(Reply::Failed(error)) => Err(error),
-            Some(Reply::Waiting(_) | Reply::MoreCases) => Err(io::Error::new(
+            Some(Reply::Waiting(_) | Reply::MoreChoices) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "an optional grant waits in the machine queue",
             )),
@@ -553,29 +552,31 @@ impl Client {
     }
 
     pub(in crate::sys::rt) async fn acquire(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Lease> {
-        self.choose(demand, |_| Vec::new(), None, wait).await
+        self.choose(demand, |_| Vec::new(), None, wait)
+            .await
+            .map(|(lease, _)| lease)
     }
 
-    /// Adds choices only after the preferred case waits. The service grants at most one case.
+    /// Offers alternatives only when the preferred unit waits. The service grants at most one unit.
     pub(in crate::sys::rt) async fn choose(
         &self,
         demand: Demand,
-        mut alternatives: impl FnMut(usize) -> Vec<B3>,
+        mut alternatives: impl FnMut(usize) -> Vec<Choice>,
         changed: Option<&tokio::sync::Notify>,
         mut wait: impl FnMut(Wait),
-    ) -> io::Result<Lease> {
+    ) -> io::Result<(Lease, Option<Choice>)> {
         let (mut offset, mut offered, mut ready) = (0, false, false);
         let (mut waiting, mut receive) = self.request(demand.clone(), false)?;
         self.core.send(Message::Ask(waiting.request, demand));
         loop {
             if ready {
-                let cases = alternatives(offset);
-                if !cases.is_empty() {
-                    offset += cases.len();
+                let choices = alternatives(offset);
+                if !choices.is_empty() {
+                    offset += choices.len();
                     if let Some(pending) = self.core.pending.lock().get_mut(&waiting.request) {
-                        pending.offering.clone_from(&cases);
+                        pending.offering.clone_from(&choices);
                     }
-                    self.core.send(Message::Offer(waiting.request, cases));
+                    self.core.send(Message::Offer(waiting.request, choices));
                     ready = false;
                 }
             }
@@ -588,9 +589,9 @@ impl Client {
                 receive.recv().await
             };
             match reply.ok_or_else(lost)? {
-                Reply::Granted(lease) => {
+                Reply::Granted(lease, choice) => {
                     waiting.done = true;
-                    return Ok(lease);
+                    return Ok((lease, choice));
                 }
                 Reply::Waiting(reason) => {
                     waiting.reason(Some(reason));
@@ -600,7 +601,7 @@ impl Client {
                         ready = true;
                     }
                 }
-                Reply::MoreCases => ready = true,
+                Reply::MoreChoices => ready = true,
                 Reply::Failed(error) => {
                     waiting.done = true;
                     return Err(error);
@@ -742,7 +743,7 @@ fn welcome(stream: &mut host::Stream, ledger: crate::format::admission::Ledger) 
 
 fn answer(core: &Arc<Core>, message: Message) -> bool {
     let (message, selected) = match message {
-        Message::CaseGrant(id, slot, memory, key) => (Message::Granted(id, vec![slot], memory), Some(key)),
+        Message::Selected(id, slot, memory, choice) => (Message::Granted(id, vec![slot], memory), Some(choice)),
         other => (other, None),
     };
     match message {
@@ -772,7 +773,7 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
                 pending.alternatives = keep;
                 pending.offering.clear();
                 // A cancelled request needs no remaining candidates.
-                drop(pending.reply.send(Reply::MoreCases));
+                drop(pending.reply.send(Reply::MoreChoices));
             }
         }
         Message::Waiting(request, wait) => {
@@ -794,17 +795,16 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
                 demand.cores
             };
             let held = (|| {
-                if let Some(case) = selected {
-                    if demand.cores != 0 || !pending.alternatives.contains(&case) && !pending.offering.contains(&case) {
+                if let Some(choice) = selected {
+                    if memory < choice.memory
+                        || !pending.alternatives.contains(&choice) && !pending.offering.contains(&choice)
+                    {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "the service selected an unoffered test case",
+                            "the service selected an unoffered or underfunded unit",
                         ));
                     }
-                    demand.unit = Some(Unit {
-                        key: case,
-                        work: crate::format::admission::Work::Test,
-                    });
+                    demand.unit = Some(choice.unit);
                 }
                 if slots.len() != usize::from(expected.max(1)) {
                     return Err(io::Error::new(
@@ -827,7 +827,7 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
                         memory,
                     };
                     // A cancelled request drops the grant, which returns the lease.
-                    drop(pending.reply.send(Reply::Granted(lease)));
+                    drop(pending.reply.send(Reply::Granted(lease, selected)));
                 }
                 Err(error) => {
                     core.send(Message::Returned(request));

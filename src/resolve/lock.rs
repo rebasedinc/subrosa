@@ -1127,8 +1127,8 @@ impl Completion {
         store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.0), &indexes);
     }
 
-    /// The completed lock, whose proof covers `release` too ([`Beside`]).
-    fn read(self, store: &Store, release: Option<&Version>) -> Option<(Lock, Vec<Diagnostic>)> {
+    /// Each registry file must still have the bytes that supplied the solve.
+    fn indexes(self, store: &Store) -> Option<Vec<u8>> {
         let indexes = store.note(Notes::CargoLock, &format!("Cargo indexes {}", self.0))?;
         let mut reader = Decoder::new(&indexes);
         for (url, expected) in Vec::<(String, B3)>::decode(&mut reader)? {
@@ -1137,10 +1137,12 @@ impl Completion {
                 return None;
             }
         }
-        if !reader.rest().is_empty() {
-            return None;
-        }
-        let key = self.key(&indexes);
+        reader.rest().is_empty().then_some(indexes)
+    }
+
+    /// The completed lock, whose proof covers `release` too ([`Beside`]).
+    fn read(self, store: &Store, release: Option<&Version>) -> Option<(Lock, Vec<Diagnostic>)> {
+        let key = self.key(&self.indexes(store)?);
         let bytes = store.note(Notes::CargoLock, &key)?;
         let digest = B3::of(&bytes);
         if !store.checked(&proof_key(digest, (None, release))) {

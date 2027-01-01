@@ -1874,56 +1874,64 @@ impl Engine {
     /// Prepare the requested inputs. Each node occurs once. The native lookups start first, so the root prepares the
     /// stats while the workers make them.
     async fn stat_inputs(&mut self, runtime: &rt::Context, jobs: &[NodeId]) {
-        let longest = (jobs.iter())
-            .map(|&node| self.keys.resolve(self.records[node].key).len())
-            .max()
-            .unwrap_or(0);
-        self.ahead.resize(self.stamps.len(), Ahead::Unknown);
         let (mut natives, mut stamped) = (Vec::new(), Vec::new());
+        let mut path_bytes = 0_usize;
         for &node in jobs {
-            let kind = &self.kinds[usize::from(self.records[node].kind)];
+            let record = &self.records[node];
+            let kind = &self.kinds[usize::from(record.kind)];
             if !kind.verify_value {
+                path_bytes = path_bytes.saturating_add(self.keys.resolve(record.key).len());
                 stamped.push(node);
             } else if kind.name == inputs::NativeMetadata::NAME {
                 natives.push(node);
             }
         }
-        // The index holds each path once, and a batch holds its requests, their copies in jobs, and their results. A
-        // path is never longer than its key. Without this capacity, verification stats each input itself.
-        let batch = |inputs: &[NodeId]| inputs.len().min(rt::STAT_INPUT_BATCH);
+        if stamped.is_empty() && natives.is_empty() {
+            return;
+        }
+        // A path moves from the index to a worker and back. Its encoded key bounds the allocation.
+        // Two native batches can overlap. Each key buffer pays for its own bytes until the last worker drops it.
+        let stats = stamped.len().min(rt::STAT_INPUT_BATCH);
+        let native = natives.len().min(2 * rt::STAT_INPUT_BATCH);
         let Ok(_space) = runtime.graph().reserve(
-            jobs.len() * (size_of::<Watch>() + size_of::<NodeId>() + longest)
-                + batch(&stamped) * (3 * size_of::<(Watch, io::Result<Metadata>)>() + longest)
+            size_of_val(jobs)
+                + stamped.len() * size_of::<Watch>()
+                + stats * 3 * size_of::<(Watch, io::Result<Metadata>)>()
                 + self.records.len().div_ceil(64) * size_of::<u64>()
                 + natives.len() * 4 * size_of::<(NodeId, Option<B3>)>()
-                + 2 * batch(&natives) * (3 * size_of::<(NodeId, Range<usize>, Option<Option<B3>>)>() + longest),
+                + native * 3 * size_of::<(NodeId, Range<usize>, Option<Option<B3>>)>(),
         ) else {
             return;
         };
         let mut lookups = self.start_natives(runtime, &natives).await;
-        if !stamped.is_empty() {
-            self.taken.extend(self.fresh.drain(..));
-        }
+        let Some(mut paths_space) = runtime.graph().reserve(path_bytes).ok().filter(|_| !stamped.is_empty()) else {
+            return self.take_natives(lookups).await;
+        };
+        self.ahead.resize(self.stamps.len(), Ahead::Unknown);
+        self.taken.extend(self.fresh.drain(..));
         // Each stamp row occurs once. Link rows that watch the same path in the space for their pending replies.
         let mut paths = FastMap::default();
+        let mut retained = 0_usize;
         for node in stamped {
             let record = &self.records[node];
             let watched = self.kinds[usize::from(record.kind)].watched;
             let (Some(path), Some(row)) = (watched(self.keys.resolve(record.key)), record.stamp) else {
                 continue;
             };
+            let bytes = path.capacity() + size_of::<(PathBuf, io::Result<Metadata>)>();
             if let Some(metadata) = self.taken.get(&path) {
                 self.ahead[row.index()] = Ahead::of(self.stamps[row], metadata, self.started);
             } else if let Some(previous) = paths.insert(path, row) {
                 self.ahead[row.index()] = Ahead::Next(previous);
+            } else {
+                retained = retained.saturating_add(bytes);
             }
         }
-        // A pass whose stats find no capacity keeps none of them, and a later pass stats those paths again.
-        let kept = runtime
-            .graph()
-            .reserve(paths.len() * (size_of::<(PathBuf, io::Result<Metadata>)>() + longest))
-            .map(|capacity| self.taken_capacity.push(capacity))
-            .is_ok();
+        // Keep only distinct paths and their replies. A failed growth still covers the paths until the jobs finish.
+        let kept = retained != 0 && paths_space.resize(retained).is_ok();
+        if kept {
+            self.taken_capacity.push(paths_space);
+        }
         let mut requests = paths.into_iter().map(|(path, row)| Watch { row, path });
         loop {
             let stats = runtime.start_lookups("stat", &mut requests, |watch| {
@@ -1961,8 +1969,12 @@ impl Engine {
         }
         let mut running = rt::Batch::default();
         for nodes in nodes.chunks(rt::STAT_INPUT_BATCH) {
-            let size = (nodes.iter()).map(|&node| self.keys.resolve(self.records[node].key).len());
-            let mut keys = Vec::with_capacity(size.sum());
+            let size = nodes
+                .iter()
+                .map(|&node| self.keys.resolve(self.records[node].key).len());
+            let Ok(mut keys) = runtime.graph().vec(size.fold(0, usize::saturating_add)) else {
+                break;
+            };
             let mut inputs = (nodes.iter())
                 .map(|&node| {
                     let record = &self.records[node];

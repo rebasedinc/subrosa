@@ -361,8 +361,7 @@ pub(super) async fn observed_paths(
             }
             _ => None,
         });
-        let longest = chunk.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
-        let mut batch = NativeBatch::read(cx, lookups, real.as_os_str().len() + 1 + longest).await;
+        let mut batch = NativeBatch::read(cx, lookups).await;
         for (at, (name, look)) in chunk.iter().enumerate() {
             let value = match batch.as_mut().and_then(|batch| batch.take(at)) {
                 Some((key, reply)) => NativeMetadata::observed(cx, key, Some(reply)).await?,

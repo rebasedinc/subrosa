@@ -960,7 +960,7 @@ fn a_cancelled_metadata_read_keeps_the_full_set_of_inputs() {
 }
 
 /// A new request can reach a saved subtree outside the initial verification batch.
-/// Catch one metadata job per file and a batch that hides a change at its last path.
+/// One long name must not force individual reads of the other files or hide a change at the last path.
 #[test]
 fn a_new_request_batches_the_inputs_of_a_saved_subtree() {
     let scratch = crate::scratch::Scratch::new("nested-stamps").unwrap();
@@ -969,7 +969,7 @@ fn a_new_request_batches_the_inputs_of_a_saved_subtree() {
     std::fs::create_dir_all(&dir).unwrap();
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     for n in 0..128 {
-        let path = dir.join(format!("file{n:03}"));
+        let path = dir.join(if n == 0 { "a".repeat(240) } else { format!("file{n:03}") });
         std::fs::write(&path, "first").unwrap();
         std::fs::File::options()
             .write(true)
@@ -985,10 +985,14 @@ fn a_new_request_batches_the_inputs_of_a_saved_subtree() {
         let before = *engine.get::<inputs::Tree>(runtime, &subtree).await.unwrap();
         engine.next_revision();
         runtime.start_trace(&trace).unwrap();
+        // Leave room for the common prefix of each path and 96 KiB for the names and metadata.
+        let room = 129 * dir.as_os_str().len() + (96 << 10);
+        let held = rt::tests::leave(runtime.graph(), room);
         engine
             .get::<inputs::Tree>(runtime, &(root.clone(), true))
             .await
             .unwrap();
+        drop(held);
         assert!(runtime.end_trace().is_none());
         assert_eq!(*engine.get::<inputs::Tree>(runtime, &subtree).await.unwrap(), before);
         let edited = dir.join("file127");
@@ -1492,9 +1496,8 @@ impl Query for Natives {
     async fn compute(cx: &mut Cx<'_>, paths: &Vec<PathBuf>) -> Result<Vec<Option<B3>>, Failure> {
         let mut replies = Vec::with_capacity(paths.len());
         for chunk in paths.chunks(rt::STAT_INPUT_BATCH) {
-            let longest = chunk.iter().map(|path| path.as_os_str().len()).max().unwrap_or(0);
             let keys = chunk.iter().map(|path| (path.clone(), LOOKUP)).enumerate();
-            let mut batch = inputs::NativeBatch::read(cx, keys, longest).await;
+            let mut batch = inputs::NativeBatch::read(cx, keys).await;
             for (at, path) in chunk.iter().enumerate() {
                 let reply = match batch.as_mut().and_then(|batch| batch.take(at)) {
                     Some((key, reply)) => inputs::NativeMetadata::observed(cx, key, Some(reply)).await?,
@@ -1527,21 +1530,33 @@ fn native_verification_preserves_a_trailing_slash() {
 
 /// A first read and each verification batch native lookups. A changed file supplies its new reply.
 /// Distinct worktrees used to dispatch one job for each of thousands of compiler header lookups.
-/// Both reads must use native batches. The filesystem supplies the expected reply after an edit.
+/// A deep header path must not exhaust the budget of the short paths. Only the first eight need an initial read.
+/// The filesystem supplies the expected reply after an edit.
 #[test]
 fn a_verification_makes_the_native_lookups_of_its_inputs_ahead() {
     let scratch = crate::scratch::Scratch::new("natives-ahead").unwrap();
-    let paths: Vec<PathBuf> = (0..40).map(|n| scratch.join(format!("f{n}"))).collect();
+    let mut paths: Vec<PathBuf> = (0..128).map(|n| scratch.join(format!("f{n}"))).collect();
+    let deep = scratch
+        .join("a".repeat(200))
+        .join("b".repeat(200))
+        .join("c".repeat(200));
+    std::fs::create_dir_all(&deep).unwrap();
+    paths[0] = deep.join("header.h");
     for path in &paths {
         std::fs::write(path, "f").unwrap();
     }
     let trace = scratch.join("trace.json");
     let replies = rt::Runtime::new().unwrap().run(async |runtime| {
         let mut engine = Engine::new(runtime, Default::default());
+        engine.get::<Natives>(runtime, &paths[8..].to_vec()).await.unwrap();
         runtime.start_trace(&trace).unwrap();
+        let room = paths.len() * scratch.as_os_str().len() + (96 << 10);
+        let held = rt::tests::leave(runtime.graph(), room);
         let before = engine.get::<Natives>(runtime, &paths).await.unwrap()[7];
+        drop(held);
         std::fs::write(&paths[7], "longer").unwrap();
         engine.next_revision();
+        let _held = rt::tests::leave(runtime.graph(), room);
         let after = engine.get::<Natives>(runtime, &paths).await.unwrap()[7];
         assert!(runtime.end_trace().is_none());
         (before, after)

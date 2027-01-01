@@ -12,7 +12,7 @@ use std::{
     ffi::{OsStr, OsString},
     future, io,
     io::Read as _,
-    iter::{Peekable, Zip},
+    iter::Peekable,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -1261,7 +1261,7 @@ pub(super) type NativeReply = (<NativeMetadata as Query>::Key, Option<B3>);
 /// The native replies for one read of an ordered path set. Dropping the batch releases unused replies and their capacity.
 #[derive(Debug)]
 pub(crate) struct NativeBatch {
-    replies: Peekable<Zip<IntoIter<usize>, IntoIter<NativeReply>>>,
+    replies: Peekable<IntoIter<(usize, NativeReply)>>,
     _space: rt::Reservation,
 }
 
@@ -1270,30 +1270,30 @@ impl NativeBatch {
     pub(crate) async fn read(
         cx: &mut Cx<'_>,
         lookups: impl Iterator<Item = (usize, <NativeMetadata as Query>::Key)>,
-        longest: usize,
     ) -> Option<Self> {
         let mut unread = lookups
             .take(rt::STAT_INPUT_BATCH)
             .filter(|(_, key)| cx.engine.unread::<NativeMetadata>(key))
             .peekable();
         unread.peek()?;
-        let count = unread.size_hint().1.unwrap_or(rt::STAT_INPUT_BATCH);
-        let bytes = longest
-            .checked_add(3 * size_of::<NativeReply>() + size_of::<usize>())?
-            .checked_mul(count)?;
-        let space = cx.runtime.graph().reserve(bytes).ok()?;
-        let mut positions = Vec::with_capacity(count);
-        let mut keys = unread.map(|(position, key)| {
-            positions.push(position);
-            key
-        });
-        let replies = cx.runtime.start_lookups("native", &mut keys, |(path, call)| {
-            let reply = fs::observed(&path, call);
-            ((path, call), reply)
-        });
-        let replies = replies.await.finish().await;
+        let mut keys = cx.runtime.graph().empty();
+        let mut space = cx.runtime.graph().reserve(0).ok()?;
+        // Only unread paths need space. Admit the whole batch before any lookup so a refusal repeats no work.
+        for (at, key) in unread {
+            let bytes = key.0.capacity().checked_add(3 * size_of::<(usize, NativeReply)>())?;
+            space.grow(bytes).ok()?;
+            rt::Charge::grow(&mut keys, 1).ok()?;
+            keys.push((at, key));
+        }
+        let replies = cx
+            .runtime
+            .start_lookups("native", &mut keys.into_iter(), |(at, (path, call))| {
+                let reply = fs::observed(&path, call);
+                (at, ((path, call), reply))
+            })
+            .await;
         Some(Self {
-            replies: positions.into_iter().zip(replies).peekable(),
+            replies: replies.finish().await.into_iter().peekable(),
             _space: space,
         })
     }

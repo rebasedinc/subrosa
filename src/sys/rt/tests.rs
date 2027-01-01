@@ -809,7 +809,7 @@ impl crate::engine::Query for Named {
 
 /// The largest reservation that `budget` admits now.
 fn free(budget: &Budget) -> usize {
-    let (mut low, mut high) = (0_usize, 1 << 30);
+    let (mut low, mut high) = (0_usize, super::GRAPH_BYTES);
     while low < high {
         let probe = low + (high - low).div_ceil(2);
         if budget.reserve(probe).is_ok() {
@@ -819,6 +819,11 @@ fn free(budget: &Budget) -> usize {
         }
     }
     low
+}
+
+/// Hold all but `bytes` of the free capacity without allocating the held memory.
+pub(crate) fn leave(budget: &Budget, bytes: usize) -> Reservation {
+    budget.reserve(free(budget) - bytes).unwrap()
 }
 
 /// Contract (root account): interned engine names charge the graph class until their final owner drops.

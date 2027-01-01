@@ -87,6 +87,7 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
    The origin is `this machine` or `team store`. For a [signed pass](store-publish.md), `time` gives the local import time.
    Subrosa verifies the test program, launch inputs, file reads and variables before reuse.
    Local and signed passes require matching processor capabilities and available processor count. A failed processor check forces execution.
+   For a shared process, the signed record includes the names and outcomes of passed and ignored cases.
    A machine-dependent pass stays local.
    Case `status`, `duration` and `seed` can be null.
    Cases follow plan order across run units and inventory order within each unit. Later cases and units can still run.

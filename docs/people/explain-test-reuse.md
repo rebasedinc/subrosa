@@ -1,6 +1,6 @@
 # Find out why a test ran again
 
-Inspect the last recorded test run before another terminal replaces it.
+Use the last run to explain test reuse and find which inputs changed. Inspect it before another terminal replaces it.
 
 1. In the same workspace, run `sr why reuse`. Look for a group of tests with the same changed inputs.
 2. For one test, run `sr why reuse test:NAME`. Replace `NAME` with the exact test name.

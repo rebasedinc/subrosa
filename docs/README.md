@@ -68,7 +68,7 @@ rsc is the Rust frontend of Subrosa. You run each part with a command of `sr`.
 - [Run the same checks locally and in CI](people/run-ci.md)
 - [Split a CI run across jobs](people/split-ci.md)
 - [Build tests once for another runner](people/test-bundle.md)
-- [Share library builds between jobs](people/share-builds.md)
+- [Share builds and test results between jobs](people/share-builds.md)
 
 ## Releases
 

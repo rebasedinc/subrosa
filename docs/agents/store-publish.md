@@ -10,6 +10,8 @@ Publish signed build records only from an authorized signing job after a protect
    Use macOS Arm64, GNU/Linux x64 or Arm64, or Windows x64 MSVC. Linux producers need Landlock ABI 3 or later.
    Match the compiler, target libraries, flags and root `[env]` across jobs. Use an explicit CPU model.
    Subrosa rejects `target-cpu=native` with `SR1008`. Incremental state, custom backends and unverified search paths keep results local.
+   For signed version and host queries, match the locked distribution, compiler binary, libraries, host and query arguments.
+   The signer counts these records in `remote-published.records`. Only action hits count in `remote-cache.hits`.
    For Rust libraries, match the lock domain and package sources. This includes guest libraries and libraries built from Rust sources.
    A workspace or dependency script can share directives, generated files and native objects.
    The consumer verifies the executable, tools, headers, library inputs, observed reads and variables before transfer.

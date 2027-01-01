@@ -24,7 +24,7 @@ Keep separate jobs for any checks that Subrosa omits. Once the results match, us
 
 The action can restore the store between jobs. The test summary shows which passes Subrosa reused.
 
-[Split a slow job](split-ci.md) or [share library builds](share-builds.md).
+[Split a slow job](split-ci.md) or [share builds and test results](share-builds.md).
 
 ## Choose the checks
 

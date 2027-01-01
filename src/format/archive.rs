@@ -34,9 +34,14 @@ pub(super) fn suffix_at(bytes: &[u8], place: usize) -> Option<Range<usize>> {
 /// The archive has invalid link records, or the host cannot read or write it. A failed write can leave a part of the
 /// changes, so discard the archive on an error.
 pub fn stabilize<F: Read + Write + Seek>(file: &mut F) -> io::Result<()> {
-    for (at, bytes) in patches(file)? {
-        file.seek(SeekFrom::Start(at as u64))?;
-        file.write_all(&bytes)?;
+    let changes = patches(file)?;
+    apply(file, &changes)
+}
+
+fn apply(file: &mut (impl Write + Seek), changes: &[(usize, Vec<u8>)]) -> io::Result<()> {
+    for (at, bytes) in changes {
+        file.seek(SeekFrom::Start(*at as u64))?;
+        file.write_all(bytes)?;
     }
     Ok(())
 }

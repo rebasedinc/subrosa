@@ -321,7 +321,7 @@ impl Operation {
                         ..Known::default()
                     };
                     match seed(&dir, &state, |id| eligible(id, true), (&store, disk), known) {
-                        Ok(Some((charge, files, source))) => {
+                        Ok(Some(Seed { charge, files, source })) => {
                             donor = Some(source);
                             settled = files;
                             paid = Some(charge);
@@ -619,6 +619,13 @@ fn discard(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// A verified copy and the directory that supplied it.
+struct Seed {
+    charge: Charge,
+    files: Vec<Settled>,
+    source: PathBuf,
+}
+
 /// Fills the new slot `dir` with a copy of the newest slot of its unit and mode in another workspace, by the time of
 /// its lock, with no writer and a last operation that `ready` accepts. The copy holds the shared lock, so no writer
 /// changes the source. It copies and reads the files of a directory at once on the spare tokens of `tokens`. With no
@@ -629,7 +636,7 @@ fn seed(
     ready: impl Fn(&str) -> bool,
     (store, disk): (&Store, Budgets),
     known: Known<'_>,
-) -> io::Result<Option<(Charge, Vec<Settled>, PathBuf)>> {
+) -> io::Result<Option<Seed>> {
     let lock = dir.with_extension("lock");
     let (Some(workspace), Some(name), Some(lock)) = (dir.parent(), dir.file_name(), lock.file_name()) else {
         return Ok(None);
@@ -676,7 +683,7 @@ fn seed(
         files = copied;
         Ok(())
     })?;
-    Ok(Some((charge, files, source)))
+    Ok(Some(Seed { charge, files, source }))
 }
 
 /// Repair the library directory under the slot lock. Relinking an unchanged library invalidates its file stamp.

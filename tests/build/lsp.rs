@@ -3207,6 +3207,7 @@ fn main() {
 /// Catches a method or the type of a local that declines after each new line of its function, after a new import or after
 /// a new function, in its own document and in another one. Also catches the old target of a call whose receiver names a
 /// new local, and of a call that a new method can take, and the saved documentation in a hover.
+/// A glob import in the consumer can change references there. It cannot change the method in the library.
 /// Oracle: the line and column of `Square::area`, counted by hand, and the scope rules of Rust.
 #[test]
 fn an_edit_that_only_adds_code_keeps_the_answers() {
@@ -3225,6 +3226,24 @@ fn an_edit_that_only_adds_code_keeps_the_answers() {
     server.notify("textDocument/didOpen", &opened(&lib, util));
     let name = |uri: &str, line: u8, column: u8| format!("{{{}}}", at(uri, line, column));
     let area = |line: u8| Json::parse(&format!(r#"[{{"uri":"{lib}","range":{}}}]"#, range(line, (11, 15))));
+    let consumer = format!("use util::*;\n{app}");
+    server.notify("textDocument/didChange", &changed(&main, 2, &consumer));
+    let method = name(&lib, 15, 20);
+    let found = server.call("textDocument/definition", &method);
+    assert_eq!(found.get("result"), &area(3), "{found:?}");
+    let shown = server.call("textDocument/hover", &method);
+    assert_eq!(
+        shown.get("result").get("contents").get("value").text(),
+        "```rust\nutil::Square\n```\n\n```rust\npub fn area(&self) -> u32\n```"
+    );
+    let path = ["app", "src", "main.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    refused(
+        &mut server,
+        "textDocument/references",
+        format!(r#"{{{},"context":{{"includeDeclaration":false}}}}"#, at(&lib, 15, 20)),
+        &format!("an edit of {path} can change this name").replace('\\', "\\\\"),
+    );
+    server.notify("textDocument/didChange", &changed(&main, 3, app));
     let before = |code: &str, new: &str| util.replacen(code, &format!("{new}\n    {code}"), 1);
     let after = |new: &str| format!("{util}{new}");
     // The text of each edit, then the line of the last `area` in it, and the line of the method that it names.

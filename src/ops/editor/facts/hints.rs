@@ -15,7 +15,7 @@ use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use super::{
     super::syntax::Document,
-    Answer, Change, Changes, Edit, Facts, Open, Position, Symbol, bodies,
+    Answer, Asked, Change, Changes, Edit, Facts, Open, Position, Symbol, bodies,
     edit::{head, header, holds, members, significant, type_name, words},
     edit_of,
 };
@@ -505,7 +505,7 @@ impl Facts {
         self.refresh(runtime, open, file, &mut changes).await;
         if !matches!(changes.get(file), Some(Change::Other(_))) {
             let edit = edit_of(&changes, file);
-            let typed = self.others((file, text), true, &[]).is_ok();
+            let typed = self.others((file, text), Asked::Type, true, &[]).is_ok();
             found.extend(self.types(runtime, open, &source, edit, typed).await);
             let calls = self.called_in(&source, edit, typed);
             found.extend(self.names(runtime, open, changes, &calls).await);
@@ -609,7 +609,11 @@ impl Facts {
             let words: Vec<&[u8]> = (names.iter())
                 .filter_map(|name| source.text.as_bytes().get(name.clone()))
                 .collect();
-            if method && !typed || self.others((source.file, source.text), false, &words).is_err() {
+            if method && !typed
+                || self
+                    .others((source.file, source.text), Asked::Definition, false, &words)
+                    .is_err()
+            {
                 return None;
             }
             let saved = match edit {
@@ -629,7 +633,13 @@ impl Facts {
                     let definition = collected.definitions().at(index);
                     let function = definition.name;
                     let free = edit.is_none_or(|edit| edit.target(Some(function), false, false).is_ok())
-                        && (self.others((source.file, source.text), false, &[function.as_bytes()])).is_ok();
+                        && (self.others(
+                            (source.file, source.text),
+                            Asked::Definition,
+                            false,
+                            &[function.as_bytes()],
+                        ))
+                        .is_ok();
                     if !free || !matches!(definition.kind, "function" | "method") {
                         return None;
                     }

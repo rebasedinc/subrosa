@@ -60,8 +60,9 @@ rust-analyzer can still [format with `sr fmt`](rsc-fmt.md#keep-rust-analyzer). I
 - Go to definition omits a dependency location if the source file is missing or the name no longer matches.
 - Other navigation and the hints of parameter names come from the last saved check. Until the next save, a name that an
   unsaved edit of an open file can change declines and gives its reason, and its hint goes away.
-  Most new statements, imports and items change no other name. An edit of a macro, a module, a glob import or an
-  attribute such as `derive` declines each name of the open files.
+  Most new statements, imports and items change no other name. A macro, module, glob import or attribute can affect each name.
+  An application edit preserves library hovers and definitions when the build plan proves the library does not use the application.
+  The reverse edit can change answers in the application.
 - References, callers and implementations leave out a package that no check covered since its last change.
 - Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
   of dependencies.

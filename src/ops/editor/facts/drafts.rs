@@ -372,7 +372,7 @@ fn serve(code: &Code, (root, store): (&Path, &Path), questions: &mut mpsc::Recei
 
 impl Facts {
     /// The units whose crate has a module in `file`. The facts of a crate also name files of other crates.
-    fn owners(&self, file: &Path) -> impl Iterator<Item = usize> {
+    pub(super) fn owners(&self, file: &Path) -> impl Iterator<Item = usize> {
         let holders = self.files.get(file).into_iter().flatten();
         let own = holders.filter(|&&(unit, index)| {
             let module = |held: Definition<'_>| {
@@ -405,7 +405,7 @@ impl Facts {
     /// its last check.
     fn exact(&self, document: (&Path, &str)) -> bool {
         let own = |unit| self.owners(document.0).any(|own| own == unit);
-        let mut others = self.changing(document, true, &[]);
+        let mut others = self.changing(document, Asked::Type, true, &[]);
         others.all(|path| self.owners(path).any(own))
     }
 
@@ -752,7 +752,9 @@ impl Facts {
         let found = match found {
             Some(found) => found,
             None => {
-                let position = self.position(runtime, open, (file, at), &mut changes).await?;
+                let position = self
+                    .position(runtime, open, (file, at), Asked::Type, &mut changes)
+                    .await?;
                 let edit::Position::Saved { at, inside } = position else {
                     return Ok(Vec::new());
                 };

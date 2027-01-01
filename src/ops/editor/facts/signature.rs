@@ -175,7 +175,10 @@ impl Facts {
         } else {
             let known = match &callee {
                 Some(callee) => self.known(&callee.path, CALLABLE),
-                None => match self.position(runtime, open, (file, name.start), &mut changes).await {
+                None => match self
+                    .position(runtime, open, (file, name.start), Asked::Definition, &mut changes)
+                    .await
+                {
                     Ok(Position::Saved { at, inside }) => {
                         let edit = edit_of(&changes, file);
                         let found = self

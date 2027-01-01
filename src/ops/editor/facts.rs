@@ -25,7 +25,7 @@ use crate::{
         collected::{self, Collected, Definition, Place, Target},
     },
     exec::Retained,
-    model::hash::FastMap,
+    model::{BitSet, Id, hash::FastMap},
     ops::query::{Request, machine_of},
     plan::{self, Lowered, Plan},
     project::{self, Edition, config},
@@ -259,6 +259,8 @@ pub(crate) struct Facts {
     /// The engine verifies the saved file of each one, so they hold until the next read of the results. They hold at
     /// most the names of the open documents of one connection.
     reach: BTreeMap<PathBuf, (u64, Reach)>,
+    /// All inputs of the crates that compile the last queried file. A new plan invalidates the unit IDs.
+    inputs: Option<(PathBuf, BitSet<plan::Unit>)>,
     /// Removed names depend on the complete set of definitions in this plan.
     removed: Option<names::Removed>,
     /// The type engine for the open text.
@@ -510,6 +512,7 @@ impl Facts {
         self.root = root.dir.to_path_buf();
         self.files.clear();
         self.reach.clear();
+        self.inputs = None;
         self.removed = None;
         if let Some(thread) = &mut self.thread {
             thread.unit = None;
@@ -587,6 +590,7 @@ impl Facts {
             key: None,
             charge,
             reach: BTreeMap::new(),
+            inputs: None,
             removed: None,
             thread,
             ahead: None,
@@ -753,7 +757,7 @@ impl Facts {
             ));
         }
         let mut changes = Changes::new();
-        let position = self.position(runtime, open, (file, at), &mut changes).await?;
+        let position = self.position(runtime, open, (file, at), asked, &mut changes).await?;
         let edit = edit_of(&changes, file);
         let (at, inside) = match (position, edit) {
             (Position::Saved { at, inside }, _) => (at, inside),
@@ -801,6 +805,21 @@ impl Facts {
             .chain([file])
             .collect();
         self.changes(runtime, open, &new, changes).await;
+        // The saved results already needed this plan. If it is unavailable, keep every edit in scope.
+        if self.inputs.as_ref().is_none_or(|(path, _)| path != file)
+            && self
+                .reach
+                .iter()
+                .any(|(path, (_, reach))| path != file && !matches!(reach, Reach::Same | Reach::Bodies))
+            && let Some((root, request, _)) = &self.key
+            && let Ok(plan) = self
+                .engine
+                .get::<Plan>(runtime, &Plan::key(root, request, Mode::Check))
+                .await
+        {
+            let inputs = plan.needed(self.owners(file).filter_map(Id::from_index));
+            self.inputs = Some((file.to_owned(), inputs));
+        }
     }
 
     /// How the name that holds byte `at` of `file` answers, among the documents `open`. Gives `changes` the changes of
@@ -814,6 +833,7 @@ impl Facts {
         runtime: &rt::Context,
         open: &[Open<'_>],
         (file, at): (&Path, usize),
+        asked: Asked,
         changes: &mut Changes,
     ) -> Result<Position, Diagnostic> {
         self.refresh(runtime, open, file, changes).await;
@@ -830,14 +850,20 @@ impl Facts {
             let names: Vec<&[u8]> = (name.into_iter())
                 .chain(path.iter().map(|segment| segment.as_bytes()))
                 .collect();
-            self.others((file, text), dotted == Some(true), &names)?;
+            self.others((file, text), asked, dotted == Some(true), &names)?;
         }
         Ok(position)
     }
 
     /// The other open documents whose edits can change a name of `file`, whose open text is `text`: a name with a spelling
     /// of `names`, and with `typed` each name that can take its meaning from a type.
-    fn changing(&self, (file, text): (&Path, &str), typed: bool, names: &[&[u8]]) -> impl Iterator<Item = &Path> {
+    fn changing(
+        &self,
+        (file, text): (&Path, &str),
+        asked: Asked,
+        typed: bool,
+        names: &[&[u8]],
+    ) -> impl Iterator<Item = &Path> {
         let edition = project::syntax(self.edition(file));
         let holds = move |added: &BTreeSet<Vec<u8>>| {
             rsc_syntax::lex(text.as_bytes(), edition)
@@ -849,13 +875,31 @@ impl Facts {
             Reach::Names(changed) => typed || names.iter().any(|name| changed.contains(*name)),
             Reach::All => true,
         };
-        let others = (self.reach.iter()).filter(move |(path, (_, reach))| *path != file && reaches(reach));
+        // A consumer cannot change the definition or type in a library. It can change references and callers.
+        // Missing evidence for either file keeps the edit in scope.
+        let inputs = self.inputs.as_ref().filter(|(path, inputs)| {
+            matches!(
+                asked,
+                Asked::Definition | Asked::Type | Asked::Hover | Asked::Highlights
+            ) && path == file
+                && !inputs.is_empty()
+        });
+        let relevant = move |path: &Path| {
+            let Some((_, inputs)) = inputs else { return true };
+            self.files.get(path).is_none_or(|holders| {
+                holders
+                    .iter()
+                    .any(|&(unit, _)| Id::from_index(unit).is_none_or(|id| inputs.contains(id)))
+            })
+        };
+        let others =
+            (self.reach.iter()).filter(move |(path, (_, reach))| *path != file && relevant(path) && reaches(reach));
         others.map(|(path, _)| path.as_path())
     }
 
     /// Declines a name of `document` that the edits of another open document can change ([`Self::changing`]).
-    fn others(&self, document: (&Path, &str), typed: bool, names: &[&[u8]]) -> Result<(), Diagnostic> {
-        match self.changing(document, typed, names).next() {
+    fn others(&self, document: (&Path, &str), asked: Asked, typed: bool, names: &[&[u8]]) -> Result<(), Diagnostic> {
+        match self.changing(document, asked, typed, names).next() {
             Some(path) => {
                 let shown = path.strip_prefix(&self.root).unwrap_or(path).display();
                 Err(declined(&format!("an edit of {shown} can change this name"))
@@ -963,7 +1007,7 @@ impl Facts {
             Target::Binding(_) => None,
             Target::Definition(index) => Some(collected.definitions().at(index).name.as_bytes()),
         };
-        self.others((file, text), hover && name.is_none(), name.as_slice())?;
+        self.others((file, text), asked, hover && name.is_none(), name.as_slice())?;
         Ok(found)
     }
 

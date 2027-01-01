@@ -3074,6 +3074,18 @@ impl Exec<'_> {
             mut env,
             ..
         } = resolved;
+        // rustc records the physical working directory even when the store has an alias.
+        let u = &self.units.units[unit];
+        if !run
+            && crate::toolchain::lower::base(u) == Symbol::Store
+            && let Ok(real) = crate::sys::fs::real(&dir)
+            && real != dir
+        {
+            let mut remap = OsString::from("--remap-path-prefix=");
+            remap.push(real);
+            remap.push(format!("={}-{}", names.text(u.package), self.lowering.version(unit)));
+            args.push(remap);
+        }
         let skipped = relative_out.map(|path| self.root.join(path));
         #[cfg(target_os = "macos")]
         let linker = self.mac_linker(index, miss, &names, &mut env);

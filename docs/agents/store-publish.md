@@ -9,7 +9,8 @@ Publish signed build records only from an authorized signing job after a protect
 3. Give each protected build a private `SUBROSA_REMOTE_STAGE` directory. Require a locked compiler and enforced input restrictions.
    Share eligible native `lib` or `rlib` units on macOS Arm64, GNU/Linux x64 or Arm64, or Windows x64 MSVC.
    Linux producers need Landlock ABI 3 or later.
-   Use an explicit `-Ctarget-cpu` model for both jobs. Other `rustflags`, including `target-cpu=native`, keep the unit local.
+   Omit `rustflags` or select the same explicit `-Ctarget-cpu` model in both jobs.
+   Subrosa rejects `target-cpu=native` in the project with `SR1008`. Other accepted flags keep the unit local.
    Each machine runs build scripts and expands procedural macros locally. The key includes script directives and the output tree.
    A compile can share a literal script value. Unverified native search paths, incremental state and custom backends prevent sharing.
    On macOS Arm64, the producer can also share executables and procedural macro libraries without debug information.

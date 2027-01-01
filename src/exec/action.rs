@@ -2499,13 +2499,13 @@ impl Exec<'_> {
                 return Ok(false);
             }
         }
-        if !seen {
-            return Ok(false);
-        }
-        // Only a final link names files by their key. Here the tree covers the bytes of every file.
-        // An unreadable tree cannot prove reuse.
+        Ok(seen && self.intact(cx.runtime(), recorded).await)
+    }
+
+    /// Checks every output byte before reuse under another invocation. An unreadable tree gives no proof.
+    async fn intact(&self, runtime: &rt::Context, recorded: &Recorded) -> bool {
         let (store, dir) = (self.store.clone(), recorded.dir.clone());
-        Ok(cx.runtime().blocking(0, move || store.tree(&dir).ok()).await == Some(recorded.tree))
+        runtime.blocking(0, move || store.tree(&dir).ok()).await == Some(recorded.tree)
     }
 
     /// The earlier result of `key` for action `index`, when its record validates and its output directory lists. A

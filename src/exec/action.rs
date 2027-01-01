@@ -388,6 +388,8 @@ pub(super) enum Access {
 enum Files<'a> {
     /// Key each direct library and the closure of its dependencies.
     Current,
+    /// Reconstruct the private invocation from the saved plan and its current libraries.
+    Proposed,
     /// Record each file separately for the result of a run.
     Consumed(&'a RefCell<Vec<(u32, B3)>>),
     /// Keep each argument and file name. Omit file digests only for the context of a possible independent lookup.
@@ -1015,7 +1017,14 @@ impl Exec<'_> {
         }
         let start = cx.runtime().trace().map(|trace| trace.now());
         let save = recall.as_ref().filter(|_| access != Access::Read);
-        let looked = self.looked(cx, (index, invocation), access, save).await;
+        let mut looked = self.looked(cx, (index, invocation), access, save).await;
+        if access == Access::Build
+            && let Ok(Err(miss)) = &looked
+            && let Some(inputs) = self.proposed(cx, index)
+            && let Some(hit) = self.accepted(cx, index, miss, inputs).await?
+        {
+            looked = Ok(Ok(hit));
+        }
         if let (Some(trace), Some(start)) = (cx.runtime().trace(), start) {
             let (unit, run) = self.lowering.unit(index);
             let names = self.names.read();
@@ -1028,6 +1037,83 @@ impl Exec<'_> {
             });
         }
         looked
+    }
+
+    /// Only the saved check during acceptance can consult its proposal. Recompute the complete invocation,
+    /// including the private scope, with the saved compiler, flags and dependencies. No draft reads a saved result.
+    fn proposed(&self, cx: &mut Cx<'_>, index: usize) -> Option<(B3, B3)> {
+        let done = cx.lent::<super::Accepted>()?.0.actions.get(index)?.as_ref()?;
+        let (unit, run) = self.lowering.unit(index);
+        let u = &self.units.units[unit];
+        if run
+            || self.candidate.is_some()
+            || self.team.is_some()
+            || self.lowering.mode != Mode::Check
+            || !self.lowering.checks(unit)
+            || !u.member()
+            || u.kind != CrateKind::Lib
+            || u.harness
+            || !u.inputs.iter().all(|input| matches!(input, Input::Link { .. }))
+            || !self.units.codegen[u.codegen.index()].rustflags.is_empty()
+            || self.lowering.processes(self.units, &self.names.read(), index)
+            || done.unit != u.id
+            || done.run
+            || done.impure.is_some()
+            || done.rejected
+        {
+            return None;
+        }
+        (self.encode(index, Files::Proposed) == done.invocation).then_some((done.invocation, done.observed))
+    }
+
+    /// Recheck the observations in the saved workspace. Only a portable success can supply the saved result.
+    /// Register its sealed tree under the saved invocation so later evidence queries can find the producer.
+    async fn accepted(
+        &mut self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        miss: &Keyed,
+        (private, observed): (B3, B3),
+    ) -> Result<Option<Reused>, Failure> {
+        let key = store::key(&private, &observed);
+        let store = self.store.clone();
+        let Some((owner, record)) = cx
+            .runtime()
+            .blocking(0, move || store.read_with_owner(&key).ok().flatten())
+            .await
+        else {
+            return Ok(None);
+        };
+        if owner != private
+            || record.purity != Purity::Tracked
+            || record.dir.is_empty()
+            || record.publication_key(&private, &self.workspace) != Some(key)
+            || record.diagnostics.iter().any(Reported::is_error)
+        {
+            return Ok(None);
+        }
+        let set = record.observed.path_set();
+        if self.now(cx, index, &set).await? != record.observed || !self.intact(cx.runtime(), &record).await {
+            return Ok(None);
+        }
+        let invocation = miss.invocation;
+        let key = store::key(&invocation, &observed);
+        let operation = self.begun(cx).await?;
+        let (store, lines, sets) = (self.store.clone(), self.text(index), miss.sets.clone());
+        let publish = move || {
+            let path = operation.observe(&store, &invocation, (sets, set), &lines)?;
+            let (_, result) = operation.record(&store, (&key, &invocation), record)?;
+            Ok::<_, std::io::Error>((path, result))
+        };
+        let (path, result) = cx
+            .runtime()
+            .blocking(0, publish)
+            .await
+            .map_err(|error| vec![store_error(&error)])?;
+        self.written.extend(path);
+        self.written.push(result);
+        self.reuse(cx, index, (invocation, observed), key, Access::Build, None)
+            .await
     }
 
     /// Looks up the result in the store. Saves each read of a successful lookup under `recall`.
@@ -1834,7 +1920,8 @@ impl Exec<'_> {
         let closures = |library: u32, metadata: bool| {
             self.closure_digest(&names, library as usize, metadata || test == Some(library as usize))
         };
-        let closures = matches!(files, Files::Current).then_some(&closures as &dyn Fn(u32, bool) -> B3);
+        let closures =
+            matches!(files, Files::Current | Files::Proposed).then_some(&closures as &dyn Fn(u32, bool) -> B3);
         let outputs = (!matches!(files, Files::Names)).then_some(&outputs as &dyn Fn(u32, &str) -> B3);
         let mut key = self
             .lowering
@@ -1862,7 +1949,9 @@ impl Exec<'_> {
         }
         self.lowering.lower_with(self.units, &names, index, test, &mut key);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut key);
-        if let Some(view) = self.candidate.as_ref().filter(|view| view.rename.is_none()) {
+        if matches!(files, Files::Proposed) {
+            key.candidate(&self.root, None);
+        } else if let Some(view) = self.candidate.as_ref().filter(|view| view.rename.is_none()) {
             key.candidate(&view.saved, view.document.as_ref().map(|(_, path)| path.as_path()));
         }
         for library in self.loaded(index) {

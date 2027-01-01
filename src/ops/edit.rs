@@ -1034,6 +1034,16 @@ async fn evaluated(
         refused: Vec::new(),
     };
     if purpose == Purpose::Accept && candidate.passed {
+        // The saved build can use the private check only after it verifies the same inputs at their saved paths.
+        let source = |file: &Captured| {
+            file.old.is_some() && file.bytes.is_some() && file.relative.extension().is_some_and(|ext| ext == "rs")
+        };
+        if mode == Mode::Check
+            && captured.iter().all(source)
+            && let Ok(outcome) = &build.outcome
+        {
+            session.engine.lend(crate::exec::Accepted(outcome.clone()));
+        }
         let mut changes: Vec<_> = captured
             .into_iter()
             .map(|file| {

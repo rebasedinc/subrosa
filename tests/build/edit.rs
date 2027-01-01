@@ -302,6 +302,74 @@ fn a_candidate_answers_as_the_workspace_that_holds_its_edits() {
     assert_eq!(stdout.lines().last(), Some(build), "{stdout}");
 }
 
+/// Acceptance validates the saved library against the check of the proposed source. Catch a second compile of
+/// identical inputs and a false pass when the new source requires the longer path of the private copy.
+#[test]
+fn an_accepted_check_reuses_only_the_same_library_inputs() {
+    let scratch = Scratch::new("accept-library");
+    let name = "util/src/lib.rs";
+    let path = scratch.0.join(name);
+    let edits = scratch.0.parent().unwrap().join("edits.jsonl");
+    let accept = |source: &str| {
+        let before = fs::read(&path).unwrap();
+        fs::write(&edits, edit_line(name, Some(&before), Some(source))).unwrap();
+        scratch.sr(&[
+            "check",
+            "-p",
+            "util",
+            "--edits",
+            edits.to_str().unwrap(),
+            "--accept",
+            "--format",
+            "json",
+        ])
+    };
+    let edited = "pub fn greet() -> &'static str { \"hello\" }\n";
+    let accepted = accept(edited);
+    let stdout = String::from_utf8(accepted.stdout).unwrap();
+    assert_eq!(accepted.status.code(), Some(0), "{stdout}");
+    assert_eq!(
+        Json::parse(records(&stdout, "candidate")[0]).get("accepted"),
+        &Json::Bool(true)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    let why = scratch.sr(&["why", "rebuild", "util", "--format", "json"]);
+    let saved = String::from_utf8(why.stdout).unwrap();
+    assert_eq!(
+        Json::parse(records(&saved, "rebuild")[0]).get("end").text(),
+        "reused",
+        "{saved}"
+    );
+
+    let evidence = scratch.sr(&[
+        "query",
+        "evidence",
+        "-p",
+        "util",
+        "--fact",
+        "unused-externs",
+        "--format",
+        "json",
+    ]);
+    let facts = String::from_utf8(evidence.stdout).unwrap();
+    assert!(
+        facts.contains(r#""kind":"unused-externs","coverage":"complete""#),
+        "{facts}"
+    );
+
+    let len = fs::canonicalize(scratch.0.join("util"))
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .len();
+    let local = format!("const _: () = assert!(env!(\"CARGO_MANIFEST_DIR\").len() > {len});\n{edited}");
+    let rejected = accept(&local);
+    let stdout = String::from_utf8(rejected.stdout).unwrap();
+    assert_eq!(rejected.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("\"code\":\"SR5037\""), "{stdout}");
+    assert_eq!(fs::read_to_string(path).unwrap(), edited);
+}
+
 /// Contract: an edit set names only files of the workspace, each once,
 /// each on its base, before any other work. A path with `..`, an absolute path outside the root, and a path through a
 /// link below the root are SR1025. An absolute path through a link above the root names a file of the workspace, as a

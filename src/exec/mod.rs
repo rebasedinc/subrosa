@@ -93,6 +93,9 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct Built;
 
+/// The private check whose inputs the saved workspace must validate during acceptance.
+pub(crate) struct Accepted(pub(crate) crate::engine::Value<Outcome>);
+
 /// How the work of one root unit of a build ended, for the coverage of a shard of `sr ci`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Covered {

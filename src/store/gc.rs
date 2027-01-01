@@ -1372,12 +1372,15 @@ fn visit_files(path: &Path, visit: &mut impl FnMut(&Path, fs::Metadata) -> io::R
     loop {
         if let Some(current) = next.take() {
             match crate::sys::fs::vanished(fs::symlink_metadata(&current)) {
-                Ok(stat) if stat.is_dir() => {
-                    if let Some(reader) = read_directory(&current)? {
-                        directories.push((current, reader));
+                Ok(stat) => {
+                    if stat.is_dir() {
+                        if let Some(reader) = read_directory(&current)? {
+                            directories.push((current, reader));
+                        }
+                    } else {
+                        visit(&current, stat)?;
                     }
                 }
-                Ok(stat) => visit(&current, stat)?,
                 // A concurrent publisher, collector, or flush can remove an entry between listing and stat.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error).at(&current),

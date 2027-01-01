@@ -616,8 +616,8 @@ fn one_save_gives_the_facts(scratch: &Path, project: &Path) {
 /// source of the standard library from `RUSTUP_TOOLCHAIN` finds it, as the tests of rust-analyzer ask it. A build
 /// script whose rustc finds no standard library of a target that the view lacks (E0463), as a nested `cargo build
 /// --target` of wasmtime `test-programs-artifacts` does, fails with SR5009, whose help gives the line of `[toolchain]
-/// std` with the target added to those that it names. Catches a declared component that the view leaves out. Oracle: the
-/// help by hand from the rules, and a dist that the test writes from the files of the pinned toolchain.
+/// std` with the target added to those that it names. A second host view would invalidate the first compiler's file stamps.
+/// The distribution renames Clippy and supplies one host compiler with its target-independent sources.
 #[cfg(unix)]
 #[test]
 fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key() {
@@ -627,7 +627,8 @@ fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key()
     let project = scratch.join("parts");
     fs::create_dir_all(project.join("src")).unwrap();
     let manifest = format!(
-        "[package]\nname = \"parts\"\n\n[toolchain]\nchannel = \"{pin}\"\nstd = [\"{host}\"]\ncomponents = [\"rust-src\"]\n"
+        "[package]\nname = \"parts\"\n\n[toolchain]\nchannel = \"{pin}\"\nstd = [\"{host}\"]\n\
+         components = [\"clippy\", \"rust-src\"]\n"
     );
     fs::write(project.join("subrosa.toml"), manifest).unwrap();
     fs::write(project.join("src/lib.rs"), "").unwrap();
@@ -657,6 +658,12 @@ fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key()
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let views = fs::read_dir(scratch.join("store/toolchains-v1/sysroots")).unwrap();
+    let compilers = views
+        .map(|entry| entry.unwrap().path())
+        .filter(|view| view.join("bin/rustc").is_file());
+    let sources = compilers.map(|view| view.join("lib/rustlib/src/rust/library/core/src/lib.rs").is_file());
+    assert_eq!(sources.collect::<Vec<_>>(), [true]);
     a_plan_acquires_only_its_targets_and_a_check_embeds_a_complete_module(&scratch, &host);
 }
 

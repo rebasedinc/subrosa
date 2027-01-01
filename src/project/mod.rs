@@ -2043,6 +2043,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<toolchain::ArtifactName>(),
     Kind::of::<toolchain::Sysroot>(),
     Kind::of::<toolchain::Install>(),
+    Kind::of::<toolchain::Requested>(),
     Kind::of::<toolchain::Unpublished>(),
     Kind::of::<cargo::Dependency>(),
     Kind::of::<ProgramProfile>(),

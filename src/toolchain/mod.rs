@@ -525,16 +525,16 @@ async fn extras<'a>(
         found.push(library.ok_or_else(|| vec![install::lacks(name, component, target)])?);
     }
     for component in components {
-        // Each component has two slots. Prefer its host archive and consume both.
-        let host_archive = published.next().flatten();
-        let untargeted = published.next().flatten();
-        found.push(
-            host_archive
-                .or(untargeted)
-                .ok_or_else(|| vec![install::lacks(name, component, host)])?,
-        );
+        found.push(host_archive(&mut published).ok_or_else(|| vec![install::lacks(name, component, host)])?);
     }
     Ok(found)
+}
+
+/// Consume both entries of a requested tool. Prefer the host archive over a target-independent one.
+fn host_archive(parts: &mut impl Iterator<Item = Option<Component>>) -> Option<Component> {
+    let host = parts.next().flatten();
+    let untargeted = parts.next().flatten();
+    host.or(untargeted)
 }
 
 /// The note and the help of a failed run whose standard error `stderr` shows that rustc found no standard library of a
@@ -619,9 +619,7 @@ pub(crate) async fn acquire(
 #[derive(Debug)]
 pub(crate) struct Installing(pub(crate) Option<rt::Receiver<()>>);
 
-/// Installs `components` of the channel manifest of its SHA-256 from `dist` into `store` alongside planning. Probes toolchain identity and host
-/// facts, recording outputs in the store. `Find` and `Target` then reuse the stored outputs. On macOS, the new
-/// compiler's first run overlaps planning.
+/// Install the default components alongside planning. Probe the compiler early when these components complete the view.
 ///
 /// # Errors
 ///
@@ -629,9 +627,25 @@ pub(crate) struct Installing(pub(crate) Option<rt::Receiver<()>>);
 pub(crate) async fn prepare(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
-    (manifest, components): (Sha256, &[Component]),
+    (manifest, components): (Option<Sha256>, &[Component]),
     counts: &crate::engine::Counts,
 ) -> Result<(), Failure> {
+    // Let the default downloads establish the link rate before choosing the archives of additional tools.
+    // Find builds and verifies the complete view once. A speculative view would also verify every source file twice.
+    let Some(manifest) = manifest else {
+        let parent = store.toolchains("components");
+        let missing: Vec<_> = components
+            .iter()
+            .filter(|part| !parent.join(part.id()).is_file())
+            .collect();
+        let jobs = missing
+            .iter()
+            .map(|part| install::install(runtime, (net, store, dist), (part, missing.len()), counts));
+        for result in rt::all(jobs.collect()).await {
+            result.map_err(|error| vec![error])?;
+        }
+        return Ok(());
+    };
     let (view, _) = install::view(runtime, (net, store, dist), (None, Some(manifest), components), counts).await?;
     let rustc = view.join("bin").join(discover::RUSTC);
     let noted = crate::sys::fs::metadata(&rustc)

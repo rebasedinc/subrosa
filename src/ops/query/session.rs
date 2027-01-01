@@ -27,12 +27,11 @@ type Options = (RunOptions, Arc<crate::exec::Shared>);
 /// `--fail-fast`, the reader of the events, and what `sr test` asks of the run units.
 pub(super) type RunOptions = (bool, Option<Arc<crate::exec::Feed>>, Option<crate::exec::Tests>);
 
-/// The install of the components of a toolchain that the store lacks, which an operation that builds runs beside its
-/// plan: the dist, the SHA-256 of the channel manifest and the components, and the sender whose drop at the end
-/// of the install ends the wait of `Find`.
+/// Install the default tools beside planning. Supply the manifest digest only if these tools complete the host view.
+/// Dropping the sender ends the wait of `Find`.
 type Install = (
     crate::source::Location,
-    (crate::digest::Sha256, Vec<crate::toolchain::Component>),
+    (Option<crate::digest::Sha256>, Vec<crate::toolchain::Component>),
     rt::Sender<()>,
 );
 
@@ -873,14 +872,27 @@ impl Session {
         let (Some(dist), components) = (*install).clone()? else {
             return None;
         };
-        // `Install` gives components only for a selection with a pin.
         let manifest = selection.pin.as_ref()?.manifest;
         if crate::toolchain::held(store, (None, Some(manifest), &components)).is_dir() {
             return None;
         }
+        let parts = if selection.components.is_empty() {
+            (Some(manifest), components)
+        } else {
+            let base = crate::toolchain::Selection {
+                pin: selection.pin.clone(),
+                ..Default::default()
+            };
+            let defaults = self
+                .engine
+                .get::<crate::toolchain::Requested>(runtime, &base)
+                .await
+                .ok()?;
+            ((*defaults == components).then_some(manifest), (*defaults).clone())
+        };
         let (ended, waits) = rt::channel();
         self.engine.lend(crate::toolchain::Installing(Some(waits)));
-        Some((dist, (manifest, components), ended))
+        Some((dist, parts, ended))
     }
 
     /// The run of the run units of the bundle that `tests` holds in the project at `root`, with the store at `store`

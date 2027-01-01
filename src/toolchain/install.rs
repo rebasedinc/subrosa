@@ -291,10 +291,9 @@ pub(crate) fn held_by(store: &Store, views: &[PathBuf]) -> Vec<PathBuf> {
 /// the channel manifest offers each.
 pub(super) const COMPONENTS: [&str; 5] = ["rustc", "rust-std", "cargo", "rustfmt", "clippy"];
 
-/// Components installed for a selection, sorted by ID: those of [`COMPONENTS`], or the one of a custom toolchain. With
-/// them the dist, except in an engine that installs nothing. Each view of a build holds the three tools, so a build script
-/// or a test that runs one of them runs that of the lock, as under rustup. `None` when the lock records no toolchain, a
-/// machine key names a local toolchain for the selection, or rustup holds it.
+/// The distribution and the host components of a selection in ID order. A custom toolchain has one component.
+/// Include declared tools in the first view. A second set of hard links would invalidate the first view's file stamps.
+/// The plan selects additional target libraries. A local compiler or a missing pin needs no installation.
 #[derive(Debug)]
 pub(crate) struct Install;
 
@@ -311,7 +310,7 @@ impl Query for Install {
             return Ok(None);
         }
         let set = match &selection.pin {
-            Some(pin) => components(cx, pin, &[], &[]).await?,
+            Some(pin) => base(cx, pin, &selection.components).await?,
             None => vec![whole(selection)?],
         };
         let (_, place) = installer(cx).await?;
@@ -319,29 +318,31 @@ impl Query for Install {
     }
 }
 
-/// Resolve the host compiler, standard library, default tools and requested components before installation.
-async fn components(
-    cx: &mut Cx<'_>,
-    pin: &lock::Toolchain,
-    targets: &[String],
-    requested: &[String],
-) -> Result<Vec<Component>, Failure> {
+/// Include every available host tool in the initial view. Only the installed compiler can name its
+/// actual host. The plan checks required tools against that host in [`super::declared`].
+async fn base(cx: &mut Cx<'_>, pin: &lock::Toolchain, requested: &[String]) -> Result<Vec<Component>, Failure> {
     let name = discover::named(pin);
     let Some(host) = host() else {
         let message = format!("subrosa installs no toolchain on this host, and `subrosa.lock` records `{name}`");
         return Err(vec![Diagnostic::error("SR2001", message)]);
     };
-    let wanted = COMPONENTS.map(|component| (component, host.as_str()));
-    let published = published(cx, pin, &wanted).await?;
-    let [rustc, std, tools @ ..] = <[_; 5]>::try_from(published).unwrap_or_default();
-    let Some(rustc) = rustc else {
-        return Err(vec![lacks(&name, "rustc", &host)]);
-    };
-    let Some(std) = std else {
-        return Err(vec![lacks(&name, "rust-std", &host)]);
-    };
-    let mut set: Vec<Component> = [rustc, std].into_iter().chain(tools.into_iter().flatten()).collect();
-    set.extend(super::extras(cx, pin, &name, &host, targets.iter().map(String::as_str), requested).await?);
+    let mut wanted = Vec::with_capacity(COMPONENTS.len() + requested.len() * 2);
+    wanted.extend(COMPONENTS.map(|component| (component, host.as_str())));
+    for tool in requested {
+        wanted.extend([(tool.as_str(), host.as_str()), (tool.as_str(), "*")]);
+    }
+    let mut parts = published(cx, pin, &wanted).await?.into_iter();
+    let mut set = Vec::with_capacity(COMPONENTS.len() + requested.len());
+    for component in COMPONENTS {
+        if let Some(part) = parts.next().flatten() {
+            set.push(part);
+        } else if matches!(component, "rustc" | "rust-std") {
+            return Err(vec![lacks(&name, component, &host)]);
+        }
+    }
+    for _ in requested {
+        set.extend(super::host_archive(&mut parts));
+    }
     set.sort_by_cached_key(Component::id);
     set.dedup();
     Ok(set)
@@ -1323,7 +1324,22 @@ impl Query for Requested {
                 "the project has no Rust distribution record",
             )]);
         };
-        components(cx, pin, &selection.std, &selection.components).await
+        let mut set = base(cx, pin, &[]).await?;
+        let host = host().ok_or_else(|| vec![Diagnostic::error("SR2001", "no distribution for this host")])?;
+        set.extend(
+            super::extras(
+                cx,
+                pin,
+                &discover::named(pin),
+                &host,
+                selection.std.iter().map(String::as_str),
+                &selection.components,
+            )
+            .await?,
+        );
+        set.sort_by_cached_key(Component::id);
+        set.dedup();
+        Ok(set)
     }
 }
 

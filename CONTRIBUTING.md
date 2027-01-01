@@ -33,7 +33,8 @@ cargo xtask tools-check             # verify the toolchain and tools without ins
 cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
 cargo xtask update [--check]        # the only command that changes lockfiles
 cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
-cargo xtask update NAME --precise VERSION # select a native package version and keep standalone Cargo locks
+cargo xtask update NAME --precise VERSION # select a native package version or Git revision and keep standalone Cargo locks
+cargo xtask update --manifest-path MANIFEST NAME --precise VERSION # select only fuzz/Cargo.toml or tools/resolve-compare/Cargo.toml
 cargo xtask fuzz --all --seconds 120 # new inputs for each parser, as the pre-release runs them
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store

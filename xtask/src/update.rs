@@ -1,9 +1,10 @@
-//! `cargo xtask update [--check | --workspace | PACKAGE --precise VERSION]`: the only command that changes lockfiles.
+//! `cargo xtask update` is the only command that changes lockfiles.
 //!
 //! `sr update` takes the newest versions that the native manifests of the main workspace allow, and `sr export` writes
 //! its Cargo files from them. `cargo update` updates the `Cargo.lock` of each standalone Cargo workspace to the newest
 //! versions that its manifest allows. `--check` reports whether a standalone lockfile would change. The native
 //! `sr update` command has no such check. `--workspace` keeps compatible locked dependencies after a manifest edit.
+//! With `--precise`, `--manifest-path` selects one standalone Cargo workspace instead of the native workspace.
 //! Review the lockfile diff, then run `cargo xtask gate`.
 
 use crate::{
@@ -18,8 +19,22 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         [package, flag, version] if flag == "--precise" && !package.starts_with('-') => {
             update(&["update", package, flag, version], None)
         }
+        [path, manifest, package, flag, version]
+            if path == "--manifest-path"
+                && manifests().skip(1).any(|known| known == manifest)
+                && flag == "--precise"
+                && !package.starts_with('-') =>
+        {
+            step(
+                &format!("update {manifest}"),
+                &mut cargo(&["update", path, manifest, "-p", package, flag, version]),
+            )
+        }
         [flag] if flag == "--check" => check(),
-        _ => Err("usage: cargo xtask update [--check | --workspace | PACKAGE --precise VERSION]".to_owned()),
+        _ => Err(
+            "usage: cargo xtask update [--check | --workspace | [--manifest-path MANIFEST] PACKAGE --precise VERSION]"
+                .to_owned(),
+        ),
     }
 }
 

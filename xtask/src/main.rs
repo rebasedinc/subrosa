@@ -45,6 +45,8 @@ Commands
                       Update every lockfile. --workspace keeps compatible locked dependencies after manifest edits.
   update PACKAGE --precise VERSION
                       Move one native package and its required dependencies. Keep standalone Cargo locks.
+  update --manifest-path MANIFEST PACKAGE --precise VERSION
+                      Update one standalone lockfile. Use fuzz/Cargo.toml or tools/resolve-compare/Cargo.toml.
   dist build [TARGET] Build the release archive for the host or its static Linux target
   release [--override] [NOTES]
                       Check the signed archives of the newest commit of main. Publish them when NOTES names the release

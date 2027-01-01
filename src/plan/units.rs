@@ -1321,6 +1321,34 @@ fn disagree(error: Diagnostic) -> Diagnostic {
 #[derive(Debug)]
 pub(crate) struct DomainFeatures;
 
+impl DomainFeatures {
+    /// The walk that determines the features of third-party packages in this scope.
+    async fn walk(
+        cx: &mut Cx<'_>,
+        root: &Root,
+        (domain, dev, defaults): (usize, bool, bool),
+        triple: &str,
+    ) -> Result<Walk, Failure> {
+        // No edge leaves the scope of its node, so the sets of a scope come from its roots alone. A build reads no
+        // tree of a test, an example, or a bench. The walk downloads each tree that the store lacks.
+        let selection = cx.get::<Selected>(root).await?;
+        let mut walk = Walk::new(cx, root, (&selection, (Some(triple), None), None), true).await?;
+        let mut trees = Trees::new(cx, root).await;
+        if defaults {
+            // A test run seeds its packages from the set of each member.
+            let outline = cx.get::<Load>(root).await?;
+            walk.floor = outline.settings.domain_features().then(FastMap::default);
+            let defaults = outline.settings.default_members.as_deref();
+            walk.domain(cx, (domain, dev), defaults).await?;
+        } else {
+            walk.domain(cx, (domain, dev), None).await?;
+        }
+        walk.fetch(cx, trees.as_mut()).await?;
+        walk.finish()?;
+        Ok(walk)
+    }
+}
+
 impl Query for DomainFeatures {
     const NAME: &'static str = "DomainFeatures";
     type Key = (Root, (usize, bool, bool), String);
@@ -1330,22 +1358,7 @@ impl Query for DomainFeatures {
         cx: &mut Cx<'_>,
         (root, (domain, dev, defaults), triple): &(Root, (usize, bool, bool), String),
     ) -> Result<DomainSets, Failure> {
-        // No edge leaves the scope of its node, so the sets of a scope come from its roots alone. A build reads no
-        // tree of a test, an example, or a bench. The walk downloads each tree that the store lacks.
-        let selection = cx.get::<Selected>(root).await?;
-        let mut walk = Walk::new(cx, root, (&selection, (Some(triple), None), None), true).await?;
-        let mut trees = Trees::new(cx, root).await;
-        if *defaults {
-            // A test run seeds its packages from the set of each member.
-            let outline = cx.get::<Load>(root).await?;
-            walk.floor = outline.settings.domain_features().then(FastMap::default);
-            let defaults = outline.settings.default_members.as_deref();
-            walk.domain(cx, (*domain, *dev), defaults).await?;
-        } else {
-            walk.domain(cx, (*domain, *dev), None).await?;
-        }
-        walk.fetch(cx, trees.as_mut()).await?;
-        walk.finish()?;
+        let walk = Self::walk(cx, root, (*domain, *dev, *defaults), triple).await?;
         // A program that the domain takes as a file brings nodes of its own domain and scope into the walk.
         let mut sets: Vec<DomainSet> = (walk.nodes.iter())
             .filter(|node| (node.domain, node.dev) == (*domain, *dev) && walk.pkgs[node.package].domain.is_none())

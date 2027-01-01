@@ -373,8 +373,10 @@ async fn linker(cx: &mut Cx<'_>, bin: &Path) -> Result<Option<Vec<PathBuf>>, Fai
         ]
         .map(|file| system.join(file)),
     );
-    if cfg!(target_arch = "x86_64") {
-        inputs.push(system.join("libmvec.so.1"));
+    // The libm linker script can also name the vector library on either host architecture.
+    let vector = system.join("libmvec.so.1");
+    if cx.get::<Digest>(&vector).await?.is_some() {
+        inputs.push(vector);
     }
     Ok(Some(inputs))
 }
@@ -1311,7 +1313,11 @@ pub(super) async fn compile(
         Ok(result) => messages
             .iter()
             .find_map(|(_, item)| match item {
-                crate::format::rustc::Message::Diagnostic(d) if d.is_error() => Some(d.message()),
+                crate::format::rustc::Message::Diagnostic(d) if d.is_error() => {
+                    // The linker reports the missing input in a note below the exit status.
+                    let detail = crate::cli::render::uncolored(d.rendered().trim_end());
+                    Some(if detail.is_empty() { d.message() } else { detail })
+                }
                 crate::format::rustc::Message::Text(line) if !line.trim().is_empty() => Some(line.clone()),
                 _ => None,
             })

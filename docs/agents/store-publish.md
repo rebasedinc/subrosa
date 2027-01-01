@@ -20,6 +20,8 @@ Publish signed build records only from an authorized signing job after a protect
    Use macOS Arm64 without debug information or GNU/Linux with the supported GCC driver and Rust LLD.
    Verify [test passes](test.md), lint results and [format checks](fmt.md) separately. A shared binary alone proves no pass.
    Inspect each `SR5080` for local exclusions. Report the counts by reason.
+   When a restricted compile fails, check the compiler notes in `SR5080` for missing inputs.
+   A local compile can succeed without a record for the signer.
 4. Transfer that handoff to the signer. Set the same endpoint, verifier and stage contents.
    Use the same Subrosa build for all three jobs. The `team-v3` namespace starts empty after an upgrade.
    Create a fresh handoff. The signer rejects an older record with `SR5080`.

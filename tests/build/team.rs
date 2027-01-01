@@ -381,6 +381,7 @@ fn oci_conflicts_verify_the_referenced_layer() {
 }
 /// A fresh store restores the exact library and object time. Missing or untrusted data can never become a local hit.
 /// Two empty stores must produce the same action and tree. A source outside the package must stay local.
+/// The producer must show the compiler context for the rejected read.
 /// A root `[env]` that no code reads keeps the library shared, also with a path of the checkout. Another value of an entry
 /// takes no record, because rustc reads some variables, such as `RUSTC_BOOTSTRAP`, with no word about it.
 #[test]
@@ -565,7 +566,10 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         protected(&mut build(&outside, &setting)).env("SUBROSA_REMOTE_STAGE", outside.0.join("handoff")),
         0,
     );
-    assert!(fallback.contains("Building the unit locally"), "{fallback}");
+    assert!(
+        fallback.contains("Building the unit locally") && fallback.contains("include_bytes!"),
+        "{fallback}"
+    );
     assert_eq!(staged_library(&outside), None);
 }
 

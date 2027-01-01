@@ -1365,6 +1365,7 @@ fn kind(fact: &super::encode::Fact, first: &super::validate::Subject) -> &'stati
         (Fact::Newest(_), _) => "newest",
         (Fact::Together(..), _) => "together",
         (Fact::FeaturePolicy, _) => "feature policy",
+        (Fact::Cycle(_), _) => "active cycle",
     }
 }
 

@@ -394,7 +394,7 @@ const REQUESTS: usize = 128;
 /// The work on index files that waits for a CPU token ([`admitted`]). The reads in flight bound it.
 type Waiting = rt::Mutex<VecDeque<Box<dyn FnOnce() + Send>>>;
 
-/// Keep successful reads from a native solve until its Cargo projection. A path can have
+/// Keep successful reads for another solve of this domain or its Cargo projection. A path can have
 /// different member dependencies in each workspace. Never share answers across domains.
 #[derive(Default)]
 pub(crate) struct ImportReads(FastMap<usize, FastMap<Key, Answer>>);

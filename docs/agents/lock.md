@@ -14,7 +14,8 @@ Locked versions, staged versions, exact first-party requirements, exceptions and
 On `SR6001`, check the registry publication timestamps.
 
 For a new selection, the resolver can prefer an older compatible version to avoid a cycle of required library dependencies.
-An optional or development dependency does not cause this preference. Planning checks the actual build units for cycles.
+An optional or development dependency does not cause this preference.
+A lock can include inactive edges. [Build planning](build-inputs.md) checks which edges the request uses.
 
 ## Read a resolution
 

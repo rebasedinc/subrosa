@@ -473,6 +473,9 @@ pub(crate) async fn plan_since(
     Session::found(runtime, request, async |session, root| {
         // Keep proposed domain edits in this session. A preview cannot publish a project lock.
         session.engine.lend(crate::resolve::UpdateEdits::default());
+        if !request.locked && plan.tool.is_none() {
+            session.engine.lend(crate::resolve::PlanLocks::default());
+        }
         session.lend_resolves(request.locked);
         let root = session
             .lower(runtime, (request.start, request.locked), root.clone())

@@ -377,6 +377,7 @@ impl<I: Index> Render<'_, I> {
         let terms = &incompatibility.terms;
         Ok(match &self.conflict.facts[fact as usize] {
             Fact::Root => "the project resolves".to_owned(),
+            Fact::Cycle(_) => "these versions and bindings form an active build cycle".to_owned(),
             Fact::Requirement(index) => {
                 let requirement = &self.request.requirements[*index as usize];
                 self.owned(Owned::Requirement(*index));

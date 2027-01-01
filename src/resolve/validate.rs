@@ -30,6 +30,8 @@
 //!     both under one name. Two that only a test crate links together ([`tested`]) and that match no common bucket bind
 //!     a package each, as in Cargo: each other crate of the member builds, and the plan refuses that test crate (SR4029).
 //!
+//! 11. The selected versions and bindings cannot repeat a cycle that this plan already found.
+//!
 //! A dev edge never applies. An edge to a package of the workspace binds nothing here.
 
 use std::sync::Arc;
@@ -484,6 +486,13 @@ impl<'a, I: Index> Validator<'a, I> {
     ///
     /// SR9001 when the solution breaks a rule, or the failure of the index.
     pub(super) fn solution(mut self, decided: &[(Subject, u32)]) -> Result<Solution, Stop> {
+        for cycle in &*self.prefer.cycles {
+            if let Some(conditions) = self.cycle(cycle)?
+                && conditions.iter().all(|term| decided.contains(term))
+            {
+                return Err(broken("a solution repeats an active unit cycle"));
+            }
+        }
         let packages = (decided.iter()).filter(|(subject, _)| matches!(subject, Subject::Package(_)));
         let mut held = Vec::with_capacity(packages.count());
         let mut choices = FastMap::default();
@@ -538,6 +547,30 @@ impl<'a, I: Index> Validator<'a, I> {
         }
         check.settle()?;
         check.finish(&requirements)
+    }
+
+    /// Derives the exact decisions of a failed plan from the filtered index. A version that
+    /// has left the index cannot form the same cycle.
+    fn cycle(&mut self, cycle: &super::Cycle) -> Result<Option<Vec<(Subject, u32)>>, Stop> {
+        let mut decisions = Vec::with_capacity(cycle.versions.len());
+        for (package, version) in &cycle.versions {
+            let (candidates, versions) = self.versions(package)?;
+            let Some(index) = versions.iter().position(|&at| candidates[at].version == *version) else {
+                return Ok(None);
+            };
+            decisions.push((Subject::Package(package.clone()), narrow(index)));
+        }
+        for ((parent, source, name, requirement), selected) in &cycle.bindings {
+            let buckets = self.buckets(source, *name, requirement.as_ref())?;
+            let Some(index) = buckets.iter().position(|bucket| bucket == selected) else {
+                return Ok(None);
+            };
+            if buckets.len() > 1 {
+                let choice = Subject::Choice(parent.clone(), source.clone(), *name, requirement.clone());
+                decisions.push((choice, narrow(index)));
+            }
+        }
+        Ok(Some(decisions))
     }
 
     /// Checks each step of `conflict`'s derivation tree. The final incompatibility must always hold. Each fact must
@@ -663,6 +696,17 @@ impl<'a, I: Index> Validator<'a, I> {
                 }
                 _ => false,
             },
+            (Fact::Cycle(index), _) => {
+                let Some(cycle) = self.prefer.cycles.get(*index as usize) else {
+                    return Ok(false);
+                };
+                self.cycle(cycle)?.is_some_and(|expected| {
+                    expected.len() == terms.len()
+                        && terms.iter().zip(expected).all(|(term, (subject, index))| {
+                            *of(term) == subject && only(&term.set) == Some(index as usize)
+                        })
+                })
+            }
             (Fact::Newest(facts), _) => self.newest(subjects, facts, terms)?,
             (Fact::Together(first, second), _) => self.together(subjects, (*first, *second), terms)?,
             (Fact::Duplicate(name), [first, second]) => match (of(first), of(second)) {

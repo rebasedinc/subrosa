@@ -59,6 +59,79 @@ pub(super) fn registry_tree(name: &str, digit: char) -> String {
     format!("store/src-v1/{name}-1.0.0-{}", digit.to_string().repeat(32))
 }
 
+/// An unlocked build must select a compatible release before it publishes a lock. Only the feature
+/// `back` closes the cycle through `stem`. A package ban would also reject the valid newer release.
+#[test]
+fn an_active_cycle_changes_only_an_unlocked_build() {
+    let scratch = Scratch::new("cycle");
+    scratch.root(&["util"], "");
+    let manifest = |version: &str| {
+        scratch.write(
+            "util/subrosa.toml",
+            &format!(
+                "[package]\nname = \"util\"\n[features]\nloopback = [\"twig/back\"]\n[deps]\ntwig = \"{version}\"\n"
+            ),
+        );
+    };
+    manifest("1");
+    scratch.write("registry/config.json", r#"{"dl":"http://127.0.0.1:1/"}"#);
+    let twig = r#"{"name":"twig","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    let stem = r#"{"name":"stem","req":"^1","features":[],"optional":true,"default_features":true,"target":null,"kind":"normal"}"#;
+    let old = registry_line("twig", "", '2').replace("\"features\":{}", r#""features":{"back":[]}"#);
+    let new = registry_line("twig", stem, '3')
+        .replace("1.0.0", "1.1.0")
+        .replace("\"features\":{}", r#""features":{"back":["dep:stem"]}"#);
+    scratch.write("registry/tw/ig/twig", &(old + &new));
+    scratch.write("registry/st/em/stem", &registry_line("stem", twig, '1'));
+    for (name, version, digit, tables) in [
+        ("stem", "1.0.0", '1', "[dependencies]\ntwig = \"1\""),
+        ("twig", "1.0.0", '2', "[features]\nback = []"),
+        (
+            "twig",
+            "1.1.0",
+            '3',
+            "[features]\nback = [\"dep:stem\"]\n[dependencies]\nstem = { version = \"1\", optional = true }",
+        ),
+    ] {
+        let tree = registry_tree(name, digit).replace("1.0.0", version);
+        scratch.write(
+            &format!("{tree}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2024\"\n{tables}\n"),
+        );
+        scratch.write(&format!("{tree}/src/lib.rs"), "");
+    }
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let build = |args: &[&str]| scratch.sr(&[&["build", "--offline", "--set", &index][..], args].concat());
+    let lock = scratch.0.join("subrosa.lock");
+    let read = || fs::read_to_string(&lock).unwrap();
+    let active = ["--features", "util/loopback"];
+    let cycle = |result: std::process::Output| {
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(error.contains("SR4002") && error.contains("`twig` → `stem`"), "{error}");
+    };
+    assert_eq!(build(&[]).status.code(), Some(0));
+    let newest = read();
+    assert!(newest.contains("[package.\"twig 1\"]\nversion = \"1.1.0\""), "{newest}");
+    cycle(build(&["--locked", "--features", "util/loopback"]));
+    assert_eq!(read(), newest);
+    assert_eq!(build(&active).status.code(), Some(0));
+    let compatible = read();
+    assert!(
+        compatible.contains("[package.\"twig 1\"]\nversion = \"1.0.0\""),
+        "{compatible}"
+    );
+    manifest("=1.1.0");
+    cycle(build(&active));
+    assert_eq!(read(), compatible);
+    fs::remove_file(&lock).unwrap();
+    cycle(build(&active));
+    assert!(!lock.try_exists().unwrap());
+    manifest("1");
+    assert_eq!(build(&active).status.code(), Some(0));
+    assert_eq!(read(), compatible);
+}
+
 /// A build script can enumerate its environment without opening a file.
 /// The directory names select opposite compiler outcomes in two workspaces with identical sources.
 /// The fixture compares each path's first byte in a compiler assertion. Incorrect reuse hides E0080 in one

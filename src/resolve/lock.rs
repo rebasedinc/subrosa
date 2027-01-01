@@ -468,6 +468,8 @@ enum Settle<'u> {
     Lock,
     /// The lock that a plan reads ([`Replayed`]).
     Plan,
+    /// Another selection for this plan. The original diagnostic gives the path if no selection works.
+    Reconsider(&'u Arc<[super::Cycle]>, &'u Failure, &'u Lock),
     /// The lock that the audit reads ([`Audited`]).
     Audit,
     /// `sr why lock`, which writes nothing.
@@ -513,9 +515,13 @@ async fn settled(
         _ => None,
     };
     let (update, draft) = match how {
-        Settle::Lock | Settle::Plan | Settle::Audit | Settle::Minimum(_) | Settle::Nightly | Settle::Sources => {
-            (None, false)
-        }
+        Settle::Lock
+        | Settle::Plan
+        | Settle::Reconsider(..)
+        | Settle::Audit
+        | Settle::Minimum(_)
+        | Settle::Nightly
+        | Settle::Sources => (None, false),
         Settle::Draft => (None, true),
         Settle::Update(update, _) => (Some(update), false),
         Settle::Add(_) => (relaxed.as_ref(), true),
@@ -574,6 +580,22 @@ async fn settled(
         Some(key.finish())
     };
     let (mut read, seen) = read_bound(cx, &path, &file, &request).await?;
+    if let Settle::Reconsider(_, _, old) = how {
+        let prior = cx
+            .lent::<PlanLocks>()
+            .and_then(|locks| locks.pending.get(&file).map(|change| change.seen));
+        let unchanged = match prior {
+            Some(base) => base == seen,
+            None if cx.lent::<UpdateEdits>().is_some() => true,
+            None => matches!(&read, Some(Read::One(lock)) if lock == old),
+        };
+        if !unchanged {
+            return Err(vec![unwritten(
+                &file,
+                &io::Error::other("the lock changed during planning"),
+            )]);
+        }
+    }
     let order = order(cx, root, (&outline, domain), &request).await?;
     let mut inputs = inputs(&request, &cx.names().read(), &order);
     let mut tools = Vec::new();
@@ -635,7 +657,10 @@ async fn settled(
     let store = cx.store().map(|store| crate::store::Store::new(store.to_path_buf()));
     let planned = matches!(how, Settle::Plan | Settle::Minimum(_) | Settle::Nightly);
     let mut forbidden = Vec::new();
-    if current && let Some(Read::One(lock)) = &mut read {
+    if current
+        && !matches!(how, Settle::Reconsider(..))
+        && let Some(Read::One(lock)) = &mut read
+    {
         let checked = matches!(how, Settle::Audit)
             || (store.as_ref().zip(seen))
                 .is_some_and(|(store, seen)| store.checked(&proof_key(seen, (proof, bound_by.as_ref()))));
@@ -664,6 +689,11 @@ async fn settled(
     let default = bounded(&request, release.as_ref());
     let application = update.filter(|change| !change.tool);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
+    if matches!(how, Settle::Reconsider(..))
+        && let Some(locks) = cx.lent::<PlanLocks>()
+    {
+        locks.reads.reuse(domain, &mut metadata);
+    }
     metadata.trusts = answered.filter(|_| matches!(&read, Some(Read::One(cargo)) if translated(cargo)));
     let offline = cx.lent::<Origins>().is_some_and(|origins| origins.net.offline());
     // A named tool update leaves all other preferences in force. Only the same selection can use this proof.
@@ -721,6 +751,9 @@ async fn settled(
         _ => read.as_ref(),
     };
     let mut prefer = preferences(previous, cx.names(), application, Some(&default)).map_err(resource)?;
+    if let Settle::Reconsider(cycles, ..) = how {
+        prefer.cycles = Arc::clone(cycles);
+    }
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let lowest = cx.lent::<Origins>().map(|origins| origins.lowest.clone());
     for (registry, name) in lowest.unwrap_or_default() {
@@ -921,7 +954,9 @@ async fn settled(
         (file, warnings, stats, changed),
     )
     .await?;
-    if outline.domains[domain].root.is_none()
+    if let Some(locks) = cx.lent::<PlanLocks>() {
+        locks.reads.keep(domain, &mut metadata);
+    } else if outline.domains[domain].root.is_none()
         && let Some(reads) = cx.lent::<crate::source::ImportReads>()
     {
         reads.keep(domain, &mut metadata);
@@ -1042,6 +1077,9 @@ async fn solve_default<'e>(
     let solution = match outcome {
         Ok(solution) => solution,
         Err(conflict) => {
+            if let Settle::Reconsider(_, errors, _) = how {
+                return Err(errors.clone());
+            }
             let explanation = explain(cx, metadata, request, Arc::clone(prefer), now, conflict).await?;
             let error = metadata
                 .beside(cx.runtime(), conflicted(cx, root, file, explanation))
@@ -1307,7 +1345,62 @@ async fn write<'e>(
         checked: store.cloned().map(|store| (store, proof_key(digest, (proof, release)))),
         note,
     };
+    if cx.lent::<PlanLocks>().is_some() {
+        // A failed walk leaves the old file in place. The next revision must check it again.
+        cx.get::<Drift>(&change.path).await?;
+        if let Some(locks) = cx.lent::<PlanLocks>() {
+            locks.pending.insert(file.to_owned(), change);
+            return Ok(());
+        }
+    }
     metadata.beside(runtime, change.publish(cx, root, file)).await
+}
+
+/// Lock replacements of an unlocked build. Only an acyclic plan publishes them.
+#[derive(Default)]
+pub(crate) struct PlanLocks {
+    pending: BTreeMap<String, Publication>,
+    reads: crate::source::ImportReads,
+}
+
+impl PlanLocks {
+    pub(crate) async fn publish(cx: &mut Cx<'_>, root: &Root, files: &[String]) -> Result<(), Failure> {
+        let Some(locks) = cx.lent::<Self>() else { return Ok(()) };
+        locks.reads = crate::source::ImportReads::default();
+        for file in files {
+            if let Some(change) = cx.lent::<Self>().and_then(|locks| locks.pending.remove(file)) {
+                change.publish(cx, root, file).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replace only the rejected domain. Readers of its earlier bindings must walk the new graph.
+pub(crate) async fn reconsider(
+    cx: &mut Cx<'_>,
+    (root, domain, file): (&Root, usize, &str),
+    cycles: &Arc<[super::Cycle]>,
+    errors: &Failure,
+) -> Result<(), Failure> {
+    if let Some(edits) = cx.lent::<UpdateEdits>() {
+        let path = root.native().join(file);
+        edits.0.retain(|edit| edit.path != path);
+    }
+    let previous = cx.lent::<Report>().and_then(|report| {
+        let at = report.resolved.iter().rposition(|record| record.file == file)?;
+        Some(report.resolved.remove(at).stats)
+    });
+    let old = cx.get::<Replayed>(&(root.clone(), domain)).await?;
+    let since = cx.mark();
+    let new = settled(cx, root, domain, Settle::Reconsider(cycles, errors, &old), None).await?;
+    if let Some(more) = previous
+        && let Some(last) = cx.lent::<Report>().and_then(|report| report.resolved.last_mut())
+        && last.file == file
+    {
+        last.stats += more;
+    }
+    cx.replace::<Replayed>(&(root.clone(), domain), new, since).await
 }
 
 /// The bytes of one settled lock and the evidence for that exact replacement.

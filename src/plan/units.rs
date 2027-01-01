@@ -1175,6 +1175,11 @@ impl Query for Plan {
         let mut locks = Vec::new();
         for &domain in &domains {
             let key = (root.clone(), domain);
+            if cx.lent::<resolve::PlanLocks>().is_some() {
+                // A deleted lock can resolve to the same graph. Its plan must still publish the replacement.
+                cx.check::<crate::engine::inputs::Written>(&root.native().join(&walk.files[domain]))
+                    .await?;
+            }
             if complete {
                 locks.push(cx.get::<resolve::Replayed>(&key).await?);
             } else {
@@ -1191,6 +1196,8 @@ impl Query for Plan {
             .lent::<resolve::Report>()
             .is_some_and(|report| report.locked.is_some());
         let mut resolved = false;
+        // The same target, roles and feature request apply to every walk. A different plan starts empty.
+        let mut cycles = FastMap::<usize, Vec<resolve::Cycle>>::default();
         // Walks do not wait for individual downloads. Missing trees download concurrently, and dependent nodes
         // settle on arrival.
         let mut trees = Trees::new(cx, root).await;
@@ -1256,7 +1263,40 @@ impl Query for Plan {
                     }
                     let own = &walk.compiler_of(walk.context(walk.requested)).profile;
                     let profile = own.as_deref().unwrap_or(&request.profile);
-                    let units = walk.units(cx, profile, &targets, &roots, initial.as_deref())?;
+                    let mut cycle = Vec::new();
+                    let units = match walk.units(cx, profile, &targets, &roots, initial.as_deref(), &mut cycle) {
+                        Ok(units) => units,
+                        Err(errors) => {
+                            if locked
+                                || request.tool.is_some()
+                                || msrv.is_some()
+                                || walk.partial
+                                || cx.lent::<resolve::PlanLocks>().is_none()
+                            {
+                                return Err(errors);
+                            }
+                            let Some((domain, conflict)) = walk.cycle(cx, &cycle).await? else {
+                                return Err(errors);
+                            };
+                            let failed = cycles.entry(domain).or_default();
+                            // Every iteration excludes another selection in the finite input graph.
+                            if failed.contains(&conflict) {
+                                return Err(errors);
+                            }
+                            failed.push(conflict);
+                            let key = (root, domain, walk.files[domain].as_str());
+                            resolve::reconsider(cx, key, &Arc::from(failed.as_slice()), &errors).await?;
+                            if complete {
+                                locks[domain] = cx.get::<resolve::Replayed>(&(root.clone(), domain)).await?;
+                                resolve::unmatched(&outline.settings, locks.iter().map(|lock| &**lock))?;
+                            }
+                            walk = Walk::new(cx, root, (&selection, (target, request.sanitizer), msrv), true).await?;
+                            continue;
+                        }
+                    };
+                    if !request.fixtures {
+                        resolve::PlanLocks::publish(cx, root, &walk.files).await?;
+                    }
                     return Ok(match mode {
                         _ if request.deps => units.third_party(),
                         Mode::Check => walk.lints(units, outline.settings.clippy),
@@ -1280,7 +1320,7 @@ impl Query for Plan {
                     if repaired != read {
                         moved = true;
                         // A preview leaves the old lock on disk. Share the repair with every domain walk.
-                        if cx.lent::<resolve::UpdateEdits>().is_some() {
+                        if cx.lent::<resolve::UpdateEdits>().is_some() || cx.lent::<resolve::PlanLocks>().is_some() {
                             cx.replace::<resolve::Replayed>(&key, (*repaired).clone(), since)
                                 .await?;
                         }
@@ -3772,6 +3812,113 @@ impl Walk {
         conflicts
     }
 
+    /// Keep the actual bindings into the cycle and their incoming paths. An earlier release on
+    /// such a path can disable an optional edge without changing either endpoint of the cycle.
+    async fn cycle(&self, cx: &mut Cx<'_>, nodes: &[usize]) -> Result<Option<(usize, resolve::Cycle)>, Failure> {
+        let Some(&first) = nodes.first() else { return Ok(None) };
+        let domain = self.nodes[first].domain;
+        if nodes.iter().any(|&node| self.nodes[node].domain != domain) {
+            return Ok(None);
+        }
+        let mut cycle = resolve::Cycle::default();
+        let pending = nodes.iter().map(|&node| self.nodes[node].package).collect();
+        let Some(affected) = self.conditions(domain, pending, &mut cycle) else {
+            return Ok(None);
+        };
+        if cycle.versions.is_empty() {
+            return Ok(None);
+        }
+        // An unselected member can enable an edge. Only on failure, recover the incoming
+        // bindings of the shared feature set from its own walk, including the host role.
+        if let Some(floor) = &self.floor {
+            let mut scopes: Vec<_> = floor.keys().copied().filter(|scope| scope.0 == domain).collect();
+            scopes.sort_unstable();
+            let triple = &self.facts[Target::REQUESTED.facts].1.target;
+            for scope in scopes {
+                let seeded: FastSet<_> = self
+                    .nodes
+                    .iter()
+                    .filter(|node| {
+                        affected[node.package]
+                            && node.domain == domain
+                            && (node.dev || self.fixtures) == scope.1
+                            && node
+                                .features
+                                .iter()
+                                .any(|(_, cause)| matches!(cause, Cause::Domain { .. }))
+                    })
+                    .map(|node| {
+                        let pkg = &self.pkgs[node.package];
+                        (pkg.dir, pkg.place)
+                    })
+                    .collect();
+                if seeded.is_empty() {
+                    continue;
+                }
+                let walk = DomainFeatures::walk(cx, &self.root, scope, triple).await?;
+                let pending = walk
+                    .pkgs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, pkg)| seeded.contains(&(pkg.dir, pkg.place)).then_some(at))
+                    .collect();
+                if walk.conditions(domain, pending, &mut cycle).is_none() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some((domain, cycle)))
+    }
+
+    /// Trace incoming edges to fixed workspace requirements. Each package enters the queue
+    /// through a cycle node or through a distinct binding of this walk.
+    fn conditions(&self, domain: usize, mut pending: Vec<usize>, cycle: &mut resolve::Cycle) -> Option<Vec<bool>> {
+        let mut incoming = vec![Vec::new(); self.pkgs.len()];
+        for (&(from, scope, dep), &to) in &self.bound {
+            if let Some(to) = to
+                && scope == domain
+            {
+                incoming[to].push((from, dep));
+            }
+        }
+        let names = self.names.read();
+        let identity = |index: usize| {
+            let pkg = &self.pkgs[index];
+            let (_, bucket, source) = resolve::identity_of(&pkg.identity(&names))?;
+            Some((source, pkg.package.name, bucket))
+        };
+        let mut seen = vec![false; self.pkgs.len()];
+        while let Some(to) = pending.pop() {
+            let pkg = &self.pkgs[to];
+            if pkg.domain.is_some() || std::mem::replace(&mut seen[to], true) {
+                continue;
+            }
+            let key = identity(to)?;
+            let version = (key.clone(), pkg.package.version.as_deref()?.clone());
+            if !cycle.versions.contains(&version) {
+                cycle.versions.push(version);
+            }
+            incoming[to].sort_unstable();
+            for &(from, index) in &incoming[to] {
+                let parent = &self.pkgs[from];
+                let DepTarget::External(dep) = &parent.package.deps[index].target else {
+                    continue;
+                };
+                let owner = if parent.domain.is_some() {
+                    None
+                } else {
+                    pending.push(from);
+                    Some(identity(from)?)
+                };
+                let binding = ((owner, key.0.clone(), key.1, dep.version.clone()), key.2);
+                if !cycle.bindings.contains(&binding) {
+                    cycle.bindings.push(binding);
+                }
+            }
+        }
+        Some(seen)
+    }
+
     /// The unit graph: each crate of each node, each after its inputs, with the settings of its class on its target, then
     /// those of its package in the profile. `targets` holds the profile on each target, in the order of the facts of the
     /// walk. The graph also holds the doctests of `roots`.
@@ -3782,6 +3929,7 @@ impl Walk {
         targets: &[OnTarget],
         (roots, doctests): &Roots,
         initial: Option<&Units>,
+        failed: &mut Vec<usize>,
     ) -> Result<Units, Failure> {
         let profile = cx.intern(profile)?;
         // Tests, benches, test harnesses, and all their linked crates unwind. libtest requires unwinding, and
@@ -3928,6 +4076,7 @@ impl Walk {
             super::dependency_order(inputs.len(), |at| &inputs[at], |&(_, input)| input).map_err(|cycle| {
                 // Only a build with several targets names them. There, an entry that holds for each target is the reason.
                 let mixed = triples.iter().any(|&triple| triple != triples[0]);
+                failed.extend(cycle.iter().map(|&index| slots[variants[index].0].0));
                 let units: Vec<String> = (cycle.iter())
                     .map(|&index| {
                         let (node, krate, _) = slots[variants[index].0];

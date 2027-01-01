@@ -85,6 +85,8 @@ pub(super) enum Fact {
     Newest(Box<[Fact; 2]>),
     /// Two requirements of one member that apply together (rule 10), by their indices in the request.
     Together(u32, u32),
+    /// The active cycle at this position in the constraints of the plan.
+    Cycle(u32),
 }
 
 /// The versions of one package from one source.
@@ -222,6 +224,8 @@ pub(super) struct Encoding<'a, I> {
     siblings: BTreeMap<(u32, u32, u32), Vec<Sibling>>,
     /// The fact of each cause, by its index.
     pub(super) facts: Vec<Fact>,
+    /// Each cycle waits for its last package or bucket choice. No cycle starts an index read.
+    cycles: Vec<bool>,
     /// The warnings of the filters.
     pub(super) warnings: Vec<Diagnostic>,
 }
@@ -257,6 +261,7 @@ impl<'a, I: Index> Encoding<'a, I> {
             rules: Vec::new(),
             siblings: BTreeMap::new(),
             facts: Vec::new(),
+            cycles: vec![false; prefer.cycles.len()],
             warnings: Vec::new(),
         };
         encoding.var(Key::Root, (0, 0));
@@ -300,7 +305,67 @@ impl<'a, I: Index> Encoding<'a, I> {
             }
             _ => {}
         }
+        if !self.cycles.is_empty() && matches!(self.vars[var as usize].key, Key::Package(..) | Key::Choice(..)) {
+            for at in 0..self.cycles.len() {
+                if !self.cycles[at]
+                    && let Some(terms) = self.cycle(&self.prefer.cycles[at])
+                {
+                    self.cycles[at] = true;
+                    let cause = self.fact(Fact::Cycle(narrow(at)));
+                    self.rules.push(Incompatibility { terms, cause });
+                }
+            }
+        }
         var
+    }
+
+    /// Wait until all variables of the failed selection exist. A binding with only one matching
+    /// bucket needs no choice term. Its package term already fixes the version.
+    fn cycle(&self, cycle: &super::Cycle) -> Option<Vec<Term>> {
+        let variable = |(source, name, bucket): &validate::Package| {
+            let package = self.known(source, *name)?;
+            self.lookup.get(&Key::Package(package, *bucket)).copied()
+        };
+        let mut terms = Vec::with_capacity(cycle.versions.len());
+        for (package, version) in &cycle.versions {
+            let var = variable(package)?;
+            let set = self.matching(var, |held| held.version == *version);
+            if set.is_empty() {
+                return None;
+            }
+            terms.push(Term { var, set });
+        }
+        for ((from, source, name, requirement), bucket) in &cycle.bindings {
+            let parent = match from {
+                Some(package) => variable(package)?,
+                None => 0,
+            };
+            let package = self.known(source, *name)?;
+            let key = Key::Choice(parent, package, requirement.clone());
+            if let Some(&var) = self.lookup.get(&key) {
+                let index = self.list(var).iter().position(|&to| self.bucket(to).1 == *bucket)?;
+                terms.push(Term {
+                    var,
+                    set: self.one(var, index),
+                });
+            } else {
+                let entry = &self.packages[package as usize];
+                for &(other, (start, end)) in &entry.buckets {
+                    if other != *bucket
+                        && self.lists[start as usize..end as usize].iter().any(|&at| {
+                            self.prefer.takes(
+                                (source, *name),
+                                requirement.as_ref(),
+                                &entry.candidates[at as usize].version,
+                            )
+                        })
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(terms)
     }
 
     /// Keeps the candidates of the new package variable `var` of `package` that the request prefers, and whether it goes

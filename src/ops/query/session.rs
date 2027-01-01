@@ -313,6 +313,9 @@ impl Session {
         };
         let key = (root.clone(), ahead, (mode, store.clone()));
         self.engine.lend(crate::plan::Ahead(Some((key, report))));
+        if !request.locked && plan.tool.is_none() && self.engine.lent::<crate::resolve::UpdateEdits>().is_none() {
+            self.engine.lend(crate::resolve::PlanLocks::default());
+        }
         let mut with_fixtures = None;
         // The root `[test]` configures each run of `sr test`. A campaign of `sr fuzz` takes
         // none of it, because its budget bounds it.

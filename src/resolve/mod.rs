@@ -34,7 +34,7 @@ pub(crate) use lock::{
     duplicates, gone, identity, identity_of, keeps_cargo_lock, needs_each_lock, pinned,
     published as published_toolchain, span, translate, unbound, unmatched,
 };
-pub(crate) use lock::{UpdateEdits, Withdrawal, YankRequest, YankStatus};
+pub(crate) use lock::{PlanLocks, UpdateEdits, Withdrawal, YankRequest, YankStatus, reconsider};
 pub use policy::{Exclusion, Filter, Filtered};
 pub(crate) use policy::{consolidate, duplicated};
 pub use request::Request;
@@ -332,11 +332,21 @@ pub struct Prefer {
     revisions: FastMap<Source, Revision>,
     /// Each edge that a read lock binds, with each bucket that it binds for the edge.
     edges: FastMap<Edge, Vec<Bucket>>,
+    /// Active unit cycles that this plan already found in this domain.
+    cycles: Arc<[Cycle]>,
 }
 
 /// An edge of a lock: its dependent, the package that it names, and its requirement. The dependent is a record with no
 /// requirement, because a lock holds one edge of a record to a package, or `None` for the members.
 type Edge = (Option<validate::Package>, Source, Sym, Option<VersionReq>);
+
+/// The selected versions and edge bindings that enable one active cycle. Only the walk that
+/// observed it can supply it. That walk keeps the same roots, target facts and feature request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cycle {
+    pub(crate) versions: Vec<(validate::Package, Version)>,
+    pub(crate) bindings: Vec<(Edge, Bucket)>,
+}
 
 impl Prefer {
     /// The advisory and the installed versions it affects, for its public registry package alone.

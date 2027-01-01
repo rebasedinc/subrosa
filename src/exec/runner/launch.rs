@@ -635,8 +635,8 @@ impl<'r> Launch<'r> {
         let compiler = (exec.tests.get(test)).map_or(&exec.lowering.compilers[0], |test| {
             exec.lowering.compiler(&exec.units.units[test.unit()])
         });
-        let share = reusing && tests.seed.is_none() && identified.is_some() && run.runner.is_none() && !doctest;
-        let unit = exec.tests.get(test).filter(|_| share).map(|test| test.unit());
+        let share = reusing && tests.seed.is_none() && (identified.is_some() || doctest) && run.runner.is_none();
+        let unit = exec.tests.get(test).filter(|_| share).copied();
         let environment = reuse::Environment::new(exec, unit);
         if identified.is_some() && run.runner.is_none() {
             spec.name = environment.argument(&spec);
@@ -1077,7 +1077,7 @@ impl<'r> Launch<'r> {
             .check(self.runtime, &self.store, vec![check], (false, false, false))
             .await
             .pop()?;
-        if !matches!(verdict, Verdict::Reuse(_)) {
+        if !matches!(verdict, Verdict::Reuse(..)) {
             return None;
         }
         noted_cases(names)
@@ -1467,7 +1467,7 @@ impl<'r> Launch<'r> {
             checked.verified = vec![None; cases.len()];
         }
         // A run that starts again gives the line of each reused case then.
-        if (verdicts.iter()).any(|(_, verdict)| !matches!(verdict, Verdict::Reuse(_))) {
+        if (verdicts.iter()).any(|(_, verdict)| !matches!(verdict, Verdict::Reuse(..))) {
             self.linked()?;
         }
         let mut running = Vec::new();
@@ -1478,7 +1478,8 @@ impl<'r> Launch<'r> {
             }
             let seed = checked.records[at].and_then(|line| line.seed);
             match verdict {
-                Verdict::Reuse(origin) => {
+                Verdict::Reuse(origin, _) => {
+                    self.adopted |= origin.team && checked.records[at].is_none();
                     self.tested.cases[at].1 = Case::Passed;
                     self.tested.reused.push((at, origin, seed));
                     if let Some(feed) = &self.feed {
@@ -1608,8 +1609,9 @@ impl<'r> Launch<'r> {
             timeout: limit.map(|(seconds, _)| each_of(names.len(), seconds)),
         };
         let mode = (self.verifying, self.affected, given.is_some());
-        let (decision, verdict) = self
-            .inputs()
+        let mut inputs = self.inputs();
+        inputs.cases = Some(&self.tested.cases);
+        let (decision, verdict) = inputs
             .candidates(self.runtime, &self.store, vec![check], mode)
             .await
             .map_err(|error| {
@@ -1653,31 +1655,55 @@ impl<'r> Launch<'r> {
                 };
                 Ok((answer.map(|traced| (traced, first, given.or(seed))), Some(verifying)))
             }
-            Verdict::Reuse(origin) => {
-                if self.tested.cases.is_empty() {
+            Verdict::Reuse(origin, inventory) => {
+                let imported = inventory.is_some();
+                if let Some(cases) = inventory {
+                    let signed = cases.iter().map(|(name, _)| unmarked(name));
+                    if !listed.unlisted && !signed.eq(names.iter().map(|name| unmarked(name))) {
+                        self.tested.status = Err(Diagnostic::error(
+                            "SR5080",
+                            "the signed test inventory differs from the selected cases",
+                        ));
+                        return Err(Done);
+                    }
+                    self.tested.cases = cases
+                        .into_iter()
+                        .map(|(name, ignored)| (name, if ignored { Case::Ignored } else { Case::Passed }))
+                        .collect();
+                    chosen.chosen = (0..self.tested.cases.len()).collect();
+                    self.adopted = true;
+                } else if self.tested.cases.is_empty() {
                     self.tested.cases = names.into_iter().map(|name| (name, Case::Filtered)).collect();
                     chosen.chosen = (0..self.tested.cases.len()).collect();
                 }
-                self.tested.tree = (Some(origin.key), entropy(step.and_then(|step| step.seed)));
+                self.tested.tree = (
+                    Some(origin.key),
+                    if imported {
+                        None
+                    } else {
+                        entropy(step.and_then(|step| step.seed))
+                    },
+                );
                 for &at in &chosen.chosen {
-                    let Some(line) = lines.get(unmarked(&self.tested.cases[at].0)) else {
-                        continue;
+                    let seed = if imported {
+                        None
+                    } else {
+                        let Some(line) = lines.get(unmarked(&self.tested.cases[at].0)) else {
+                            continue;
+                        };
+                        self.tested.cases[at] = (line.name.clone(), line.outcome);
+                        line.seed
                     };
-                    self.tested.cases[at] = (line.name.clone(), line.outcome);
-                    self.tested.tree = (Some(origin.key), entropy(line.seed));
-                    if line.outcome == Case::Passed {
-                        self.tested.reused.push((at, origin, line.seed));
-                    }
+                    self.tested.tree = (Some(origin.key), entropy(seed));
+                    let (name, outcome) = &self.tested.cases[at];
+                    let status = if *outcome == Case::Passed {
+                        self.tested.reused.push((at, origin, seed));
+                        "reused"
+                    } else {
+                        outcome.as_str()
+                    };
                     if let Some(feed) = &self.feed {
-                        feed.ended(
-                            || self.tested.suite(),
-                            &self.tested.cases[at].0,
-                            match line.outcome {
-                                Case::Passed => "reused",
-                                outcome => outcome.as_str(),
-                            },
-                            None,
-                        );
+                        feed.ended(|| self.tested.suite(), name, status, None);
                     }
                 }
                 Err(self.reused(earlier, started).await)
@@ -1906,8 +1932,9 @@ impl<'r> Launch<'r> {
                 self.tested.leaked,
                 verifying.as_ref().map(|check| check.origin.key),
             );
-            let (tree, why, observed, kept) =
-                (tree.end((self.runtime, &self.store, self.inputs()), ran, finished)).await;
+            let mut inputs = self.inputs();
+            inputs.cases = Some(&self.tested.cases);
+            let (tree, why, observed, kept) = tree.end((self.runtime, &self.store, inputs), ran, finished).await;
             if passed && tree.0.is_none() {
                 self.tested.decision.launch = launch;
             }

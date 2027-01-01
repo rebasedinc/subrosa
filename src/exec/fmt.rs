@@ -161,12 +161,13 @@ impl Query for Formatted {
             }
             if hit.is_none()
                 && let Some(team) = &remote
-                && let Some((inputs, _, measured)) = team
+                && let Some((effects, _, measured)) = team
                     .pass(cx.runtime(), &invocation)
                     .await
                     .map_err(super::team::failed)?
             {
-                if !inputs.env.is_empty() {
+                let inputs = effects.inputs;
+                if effects.cases.is_some() || !inputs.env.is_empty() {
                     return Err(super::team::failed(crate::format::team::invalid()));
                 }
                 if observed_paths(cx, (&real, root), &inputs.path_set()).await? == inputs {
@@ -333,7 +334,7 @@ async fn check(
                     let team = Arc::clone(team);
                     let inputs = observed.clone();
                     runtime
-                        .blocking(0, move || team.stage_pass(invocation, &inputs, 0))
+                        .blocking(0, move || team.stage_pass(invocation, &inputs, 0, None))
                         .await
                         .map_err(super::team::failed)?;
                 }

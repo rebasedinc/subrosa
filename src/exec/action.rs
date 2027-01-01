@@ -1522,16 +1522,25 @@ impl Exec<'_> {
                 )
             })
         };
+        // A shell variable can bind a result to its host. Both sides of a fresh team build must give OUT_DIR
+        // the same name. The local claim and the checks of each observed input stay independent of this name.
+        let shared = declared
+            .is_empty()
+            .then(|| self.shared_invocation(index, invocation))
+            .flatten();
+        let prediction = match shared {
+            Some(key) if checked.is_empty() => self.bound_key(index, key),
+            _ => prediction,
+        };
         let store = self.store.clone();
         let dir = cx
             .runtime()
             .blocking(0, move || store.create_out(&prediction, run))
             .await
             .map_err(|error| vec![store_error(&error)])?;
-        // A result that holds a variable of the shell stays local.
-        let team = match declared.is_empty() {
-            true => self.team_build(cx, index, invocation, &operation, &dir).await,
-            false => Ok(None),
+        let team = match shared {
+            Some(key) => self.team_build(cx, index, key, &operation, &dir).await,
+            None => Ok(None),
         };
         let team = match team {
             Ok(Some(Ok(done))) => return Ok(Ok(done)),
@@ -1840,7 +1849,7 @@ impl Exec<'_> {
     /// consumed file and its digest, then each linked library's closure digest. A proc macro holds its own
     /// dependencies, so its digest ends at its own file. The build keeps each digest whose libraries all have
     /// results, so a key costs its direct libraries, not its closure.
-    fn closure_digest(&self, names: &Interner, library: usize, metadata: bool) -> B3 {
+    pub(super) fn closure_digest(&self, names: &Interner, library: usize, metadata: bool) -> B3 {
         let slot = usize::from(metadata);
         let mut kept = self.closures.borrow_mut();
         if let Some(digest) = kept[library][slot] {

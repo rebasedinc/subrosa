@@ -1154,6 +1154,8 @@ async fn scope<'p>(
             }
         }
     }
+    // A store inside the checkout must use the same physical prefix as the project in rustdoc arguments.
+    let store = Store::new(action::resolved(store));
     let lent = cx.lent::<Report>().and_then(|report| report.operation.clone());
     let mut dylibs: Vec<_> = units
         .units
@@ -1174,7 +1176,7 @@ async fn scope<'p>(
         lowering,
         dependencies: crate::plan::Dependencies::new(lowering, units),
         names: Arc::clone(cx.names()),
-        store: Store::new(store.to_path_buf()),
+        store: store.clone(),
         result_index: Arc::default(),
         target: target_dir(&root.out_of(&real), request.target.as_deref(), &profile),
         root: real,
@@ -1218,7 +1220,7 @@ async fn scope<'p>(
         before: FastMap::default(),
         places: FastMap::default(),
         ends: lent.is_none(),
-        shared: lent.unwrap_or_else(|| Arc::new(Shared::new(Store::new(store.to_path_buf())))),
+        shared: lent.unwrap_or_else(|| Arc::new(Shared::new(store))),
         workspace: store::workspace(&root.dir).into(),
         test_workspace: std::cell::OnceCell::new(),
         test_cpu: std::cell::OnceCell::new(),

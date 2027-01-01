@@ -709,7 +709,7 @@ pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
     assert!(error.contains("util::number!(41) == 42"), "{error}");
 }
 
-/// A signed pass must identify its source. A changed variable must run the case and expose the failure.
+/// A fresh checkout must restore the passed and ignored doctests. A changed variable must expose the failing case.
 #[cfg(target_os = "macos")]
 #[test]
 fn team_passes_recheck_the_environment_in_a_fresh_checkout() {
@@ -720,7 +720,14 @@ fn team_passes_recheck_the_environment_in_a_fresh_checkout() {
         s.write("util/subrosa.toml", "[package]\nname='util'\n");
         s.write(
             "util/src/lib.rs",
-            r#"#[test] fn ready() { assert_eq!(std::env::var("FLAG").as_deref(), Ok("ready")); }"#,
+            r#"/// ```
+/// assert_eq!(util::answer(), 42);
+/// ```
+/// ```ignore
+/// panic!();
+/// ```
+pub fn answer() -> u8 { 42 }
+#[test] fn ready() { assert_eq!(std::env::var("FLAG").as_deref(), Ok("ready")); }"#,
         );
         s
     };
@@ -730,7 +737,19 @@ fn team_passes_recheck_the_environment_in_a_fresh_checkout() {
     let compiler = format!("toolchains.{}={}", super::pinned::channel(), super::pinned::sysroot());
     let test = |s: &Scratch, value: &str| {
         let mut cmd = s.command(&["--set", &compiler, "--format", "json", "test", "--release", "--locked"]);
-        cmd.env("SUBROSA_REMOTE", &remote).env("FLAG", value);
+        // Rustdoc searches PATH for its linker and sees the complete test environment.
+        cmd.env("SUBROSA_REMOTE", &remote)
+            .env("FLAG", value)
+            .env("PATH", "/usr/bin:/bin");
+        for name in [
+            "SUBROSA_REMOTE_STAGE",
+            "GITHUB_ACTIONS",
+            "GITHUB_REF",
+            "GITHUB_REF_PROTECTED",
+            "GITHUB_EVENT_NAME",
+        ] {
+            cmd.args(["--unset-env", name]);
+        }
         cmd
     };
     output(
@@ -740,7 +759,9 @@ fn team_passes_recheck_the_environment_in_a_fresh_checkout() {
     output(&mut signer(&producer, &remote), 0);
     let hit = output(&mut test(&checkout("pass-consumer"), "ready"), 0);
     assert!(
-        hit.contains(r#""origin":"team store""#) && hit.contains(r#""reused":1,"executed":0"#),
+        hit.matches(r#""origin":"team store""#).count() == 2
+            && hit.contains(r#""passed":2,"failed":0,"ignored":1"#)
+            && hit.contains(r#""reused":2,"executed":0"#),
         "{hit}"
     );
     let changed = output(&mut test(&checkout("pass-changed"), "changed"), 1);

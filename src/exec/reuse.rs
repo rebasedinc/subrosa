@@ -10,7 +10,11 @@ use std::{
     sync::Arc,
 };
 
-use super::{action::Exec, trace};
+use super::{
+    action::Exec,
+    runner::{Case, RunUnit},
+    trace,
+};
 use crate::{
     digest::{B3, Domain, Encoder},
     engine::{
@@ -244,7 +248,7 @@ pub(super) struct Check {
 
 /// The work remaining after checking history and the observed inputs.
 pub(super) enum Verdict {
-    Reuse(Origin),
+    Reuse(Origin, Option<crate::format::team::Cases>),
     Verify(Origin, Observed),
     Trace,
     Run,
@@ -412,7 +416,7 @@ pub(super) struct Environment {
 type Variables = FastMap<String, Option<B3>>;
 
 impl Environment {
-    pub(super) fn new(exec: &Exec<'_>, unit: Option<usize>) -> Self {
+    pub(super) fn new(exec: &Exec<'_>, unit: Option<RunUnit>) -> Self {
         let top = exec.checkout.get().and_then(Option::as_ref);
         Self {
             root: exec.root.clone(),
@@ -424,7 +428,7 @@ impl Environment {
             named: RefCell::default(),
             team: unit.and_then(|unit| {
                 let policy = exec.team.as_ref().filter(|policy| !policy.offline)?;
-                let scope = exec.team_key(unit, &B3::of(b"test pass"))?;
+                let scope = exec.test_scope(unit)?;
                 Some((Arc::clone(&policy.remote), scope, Arc::clone(exec.operation.as_ref()?)))
             }),
         }
@@ -496,6 +500,7 @@ impl Environment {
         Inputs {
             environment: self,
             env: &spec.env,
+            cases: None,
         }
     }
 }
@@ -505,6 +510,7 @@ impl Environment {
 pub(super) struct Inputs<'i> {
     env: &'i [(OsString, OsString)],
     environment: &'i Environment,
+    pub(super) cases: Option<&'i [(String, Case)]>,
 }
 
 impl Inputs<'_> {
@@ -528,9 +534,13 @@ impl Inputs<'_> {
                         return Ok(None);
                     }
                     let signed = store::key(scope, &check.first);
-                    let Some((observed, micros, measured)) = team.pass(runtime, &signed).await? else {
+                    let Some((effects, micros, measured)) = team.pass(runtime, &signed).await? else {
                         return Ok(None);
                     };
+                    if self.cases.is_some() != effects.cases.is_some() {
+                        return Err(crate::format::team::invalid());
+                    }
+                    let observed = effects.inputs;
                     let key = store::key(&signed, &observed.digest());
                     let (held, op) = (store.clone(), Arc::clone(operation));
                     runtime
@@ -539,19 +549,20 @@ impl Inputs<'_> {
                             op.record(&held, (&key, &signed), record)
                         })
                         .await?;
-                    Ok::<_, io::Error>(Some((key, measured)))
+                    Ok::<_, io::Error>(Some((key, measured, effects.cases)))
                 });
                 for (at, result) in rt::all(reads.collect()).await.into_iter().enumerate() {
-                    if let Some((key, measured)) = result? {
+                    if let Some((key, measured, cases)) = result? {
                         group[at].history = Ok(Key::Saved(key));
-                        remote.push((part * 4 + at, measured));
+                        remote.push((part * 4 + at, measured, cases));
                     }
                 }
             }
         }
-        let results = self.check(runtime, store, checks, mode).await;
-        for (at, measured) in remote {
-            if matches!(results[at].1, Verdict::Reuse(_)) {
+        let mut results = self.check(runtime, store, checks, mode).await;
+        for (at, measured, cases) in remote {
+            if let Verdict::Reuse(_, inventory) = &mut results[at].1 {
+                *inventory = cases;
                 *team.passes.lock() += measured;
             }
         }
@@ -881,7 +892,7 @@ impl Inputs<'_> {
                 } else if affected {
                     (Reason::Affected, Verdict::Trace)
                 } else {
-                    (Reason::Reused, Verdict::Reuse(origin))
+                    (Reason::Reused, Verdict::Reuse(origin, None))
                 };
                 let result = if execution == Reason::Reused {
                     Reason::Eligible
@@ -988,10 +999,24 @@ impl Inputs<'_> {
             .team
             .as_ref()
             .filter(|(team, _, _)| team.stage.is_some() && purity == Purity::Tracked)
-            .map(|(team, scope, _)| (Arc::clone(team), store::key(scope, &first)));
+            .and_then(|(team, scope, _)| {
+                let cases = match self.cases {
+                    None => None,
+                    Some(cases) => Some(
+                        cases
+                            .iter()
+                            .map(|(name, case)| match case {
+                                Case::Passed | Case::Ignored => Some((name.clone(), *case == Case::Ignored)),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?,
+                    ),
+                };
+                Some((Arc::clone(team), store::key(scope, &first), cases))
+            });
         let write = move || {
-            if let Some((team, signed)) = team {
-                team.stage_pass(signed, &observed, micros)?;
+            if let Some((team, signed, cases)) = team {
+                team.stage_pass(signed, &observed, micros, cases)?;
             }
             if let Some((key, bytes)) = note {
                 store.write_note(store::Notes::Environment, &key, &bytes);

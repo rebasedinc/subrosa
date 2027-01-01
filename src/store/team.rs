@@ -160,16 +160,16 @@ impl Team {
         &self,
         runtime: &rt::Context,
         key: &B3,
-    ) -> io::Result<Option<(super::Observed, u64, Measurement)>> {
+    ) -> io::Result<Option<(team::Effects, u64, Measurement)>> {
         if !self.available() {
             return Ok(None);
         }
         match self.lookup(runtime, key).await {
             Ok(Some((manifest, mut measured))) => {
                 let micros = manifest.pass.ok_or_else(invalid)?;
-                let inputs = manifest.effects.ok_or_else(invalid)?.inputs;
+                let effects = *manifest.effects.ok_or_else(invalid)?;
                 measured.hits = 1;
-                Ok(Some((inputs, micros, measured)))
+                Ok(Some((effects, micros, measured)))
             }
             Err(error) if !self.required && error.kind() != io::ErrorKind::InvalidData => {
                 if self.unavailable() {
@@ -186,7 +186,13 @@ impl Team {
     }
 
     /// Only a complete, portable trace of a pass can go to the signing job.
-    pub(crate) fn stage_pass(&self, key: B3, inputs: &super::Observed, micros: u64) -> io::Result<()> {
+    pub(crate) fn stage_pass(
+        &self,
+        key: B3,
+        inputs: &super::Observed,
+        micros: u64,
+        cases: Option<team::Cases>,
+    ) -> io::Result<()> {
         let Some(dir) = &self.stage else { return Ok(()) };
         let inputs = portable_names(inputs);
         if !team::portable_pass(&inputs) {
@@ -197,7 +203,11 @@ impl Team {
             tree: team::empty_tree(),
             files: Vec::new(),
             dirs: Vec::new(),
-            effects: Some(Box::new(team::Effects { inputs, script: None })),
+            effects: Some(Box::new(team::Effects {
+                inputs,
+                script: None,
+                cases,
+            })),
             pass: Some(micros),
         };
         let Ok(body) = manifest.text(self.namespace()) else {
@@ -425,6 +435,7 @@ pub(crate) fn stage(
         }
         let effects = team::Effects {
             inputs,
+            cases: None,
             script: record.found.as_ref().map(|found| team::Script {
                 found: found.clone(),
                 link: source.cloned(),

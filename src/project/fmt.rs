@@ -223,9 +223,9 @@ impl Query for Natively {
         }
         let shared = shared(cx, &roots).await?;
         if let Some((team, key, _)) = &shared
-            && let Some((inputs, _, measured)) = team.pass(cx.runtime(), key).await.map_err(team::failed)?
+            && let Some((effects, _, measured)) = team.pass(cx.runtime(), key).await.map_err(team::failed)?
         {
-            if inputs != Observed::default() {
+            if effects.cases.is_some() || effects.inputs != Observed::default() {
                 return Err(team::failed(crate::format::team::invalid()));
             }
             if let Some(report) = cx.lent::<Report>() {
@@ -248,7 +248,7 @@ impl Query for Natively {
             })
         {
             cx.runtime()
-                .blocking(0, move || team.stage_pass(key, &Observed::default(), 0))
+                .blocking(0, move || team.stage_pass(key, &Observed::default(), 0, None))
                 .await
                 .map_err(team::failed)?;
         }

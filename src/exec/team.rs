@@ -585,6 +585,31 @@ impl Exec<'_> {
         Some(shared.finish())
     }
 
+    /// Rustdoc builds its own test programs. Its invocation needs every linked library, including dev dependencies.
+    pub(super) fn test_scope(&self, run: super::runner::RunUnit) -> Option<B3> {
+        let mut base = Encoder::new(Domain::Fingerprint);
+        base.str("test pass");
+        if let super::runner::RunUnit::Doctests { lib, .. } = run {
+            let policy = self.team.as_ref()?;
+            let names = self.names.read();
+            let unit = &self.units.units[lib];
+            if names.text(unit.triple) != self.compiler(lib).host
+                || self.units.codegen[unit.codegen.index()].linker.is_some()
+            {
+                return None;
+            }
+            base.digest(&policy.link.as_ref()?.0);
+            for need in run.needs(self.units) {
+                let at = need.action as usize;
+                if policy.unverified[at] || self.done[at].as_ref()?.impure.is_some() {
+                    return None;
+                }
+                base.digest(&self.closure_digest(&names, at, false));
+            }
+        }
+        self.team_key(run.unit(), &base.finish())
+    }
+
     /// Whether this build shares its results. Its enforced compiler builds each of them, so each has the key of the store.
     pub(super) fn produces(&self) -> bool {
         self.team.as_ref().is_some_and(|team| team.remote.stage.is_some())
@@ -715,21 +740,27 @@ impl Exec<'_> {
         })
     }
 
+    /// A producer already used the team key for its invocation. A reader also checks its local store.
+    pub(super) fn shared_invocation(&self, index: usize, invocation: B3) -> Option<B3> {
+        match self.produces() {
+            true => self
+                .team_host(self.team.as_ref()?, &self.names.read(), index)
+                .ok()
+                .map(|_| invocation),
+            false => self.team_key(index, &invocation),
+        }
+    }
+
     pub(super) async fn team_build(
         &mut self,
         cx: &mut Cx<'_>,
         index: usize,
-        invocation: B3,
+        shared: B3,
         operation: &Arc<Operation>,
         dir: &str,
     ) -> Result<Option<Result<Done, Build>>, Failed> {
         let Some(policy) = &self.team else { return Ok(None) };
         let (remote, sample) = (Arc::clone(&policy.remote), policy.sample);
-        let shared = match self.produces() {
-            true => (self.team_host(policy, &self.names.read(), index).is_ok()).then_some(invocation),
-            false => self.team_key(index, &invocation),
-        };
-        let Some(shared) = shared else { return Ok(None) };
         let (unit, run) = self.lowering.unit(index);
         let label = {
             let names = self.names.read();

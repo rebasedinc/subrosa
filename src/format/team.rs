@@ -44,14 +44,18 @@ pub struct Manifest {
     pub(crate) pass: Option<u64>,
 }
 
+/// The names and ignore flags of the cases that ran in one process. A single isolated case keys its own name.
+pub(crate) type Cases = Vec<(String, bool)>;
+
 /// A traced action supplies its inputs. Only the run of a build script can issue directives.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Effects {
     pub(crate) inputs: Observed,
     pub(crate) script: Option<Script>,
+    pub(crate) cases: Option<Cases>,
 }
 
-state::persist!(Effects { inputs, script });
+state::persist!(Effects { inputs, script, cases });
 
 /// The package link has a path and the digest of its relative target. Only the consumer's plan supplies the target.
 #[derive(Debug, PartialEq, Eq)]
@@ -179,7 +183,7 @@ fn portable_inputs(inputs: &Observed) -> bool {
     inputs.paths.iter().all(|(name, look, _)| {
         let Some(name) = name.to_str() else { return false };
         match look {
-            Look::Kind if name == "/etc/malloc.conf" => true,
+            Look::Kind if matches!(name, "." | "/etc/malloc.conf") => true,
             Look::Metadata(_) if name == "/usr" => true,
             Look::Metadata(crate::format::trace::Call::Link) if matches!(name, "/tmp" | "/var") => true,
             Look::Kind | Look::Metadata(_) if PREFERENCES.contains(&name) => true,
@@ -271,15 +275,23 @@ impl Manifest {
             return self.files.is_empty()
                 && self.dirs.is_empty()
                 && self.tree == empty_tree()
-                && self
-                    .effects
-                    .as_ref()
-                    .is_some_and(|effects| effects.script.is_none() && portable_pass(&effects.inputs));
+                && self.effects.as_ref().is_some_and(|effects| {
+                    effects.script.is_none()
+                        && portable_pass(&effects.inputs)
+                        && effects.cases.as_ref().is_none_or(|cases| {
+                            cases
+                                .iter()
+                                .all(|(name, _)| !name.is_empty() && !name.chars().any(char::is_control))
+                        })
+                });
         }
         self.files.len() + self.dirs.len() <= FILES
             && self.files.windows(2).all(|pair| pair[0].name < pair[1].name)
             && self.dirs.windows(2).all(|pair| pair[0] < pair[1])
-            && self.effects.as_ref().is_none_or(|effects| portable(&effects.inputs))
+            && self
+                .effects
+                .as_ref()
+                .is_none_or(|effects| effects.cases.is_none() && portable(&effects.inputs))
             && match self.script() {
                 Some(script) => {
                     !self.files.iter().any(|file| file.artifact)

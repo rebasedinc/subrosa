@@ -1,4 +1,7 @@
-![Subrosa](assets/subrosa-banner.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/subrosa-github-dark.svg">
+  <img src="assets/subrosa-github-light.svg" alt="Subrosa">
+</picture>
 
 **Subrosa (`sr`) builds, checks and tests Rust projects.**
 Reuse compiled crates and passing test results across terminals, Git worktrees, and projects.

@@ -1299,33 +1299,64 @@ async fn write<'e>(
         });
         return Ok(());
     }
-    let state = cx
-        .store()
-        .map(|store| store.join("state").join(crate::store::workspace(&root.dir)));
-    // The commit can wait for the lock of the workspace, so it runs on a file worker.
-    let intent = cx
-        .lent::<crate::ops::edit::FixLocks>()
-        .map(|round| round.intent(&path, seen, digest))
-        .transpose()
-        .map_err(|error| vec![unwritten(file, &error)])?
-        .flatten();
-    let written = runtime.blocking(usize::MAX, move || {
-        if let Some((store, (completion, indexes, warnings))) = note {
-            completion.save(&store, indexes, (text.as_bytes(), digest), warnings);
-        }
-        commit(path, seen, text, state.as_deref(), intent)
-    });
-    let path = metadata.beside(runtime, written).await;
-    let path = path.map_err(|error| vec![unwritten(file, &error)])?;
-    if let Some(round) = cx.lent::<crate::ops::edit::FixLocks>() {
-        round.wrote(&path, digest);
-    }
-    if let Some(store) = store {
-        store.check(&proof_key(digest, (proof, release)));
-    }
-    metadata.beside(runtime, cx.renew::<Written>(&path)).await?;
+    let change = Publication {
+        path,
+        seen,
+        text,
+        digest,
+        checked: store.cloned().map(|store| (store, proof_key(digest, (proof, release)))),
+        note,
+    };
+    metadata.beside(runtime, change.publish(cx, root, file)).await
+}
 
-    Ok(())
+/// The bytes of one settled lock and the evidence for that exact replacement.
+struct Publication {
+    path: PathBuf,
+    seen: Option<B3>,
+    text: String,
+    digest: B3,
+    checked: Option<(Store, B3)>,
+    note: Option<(Store, Completed)>,
+}
+
+impl Publication {
+    async fn publish(self, cx: &mut Cx<'_>, root: &Root, file: &str) -> Result<(), Failure> {
+        let Self {
+            path,
+            seen,
+            text,
+            digest,
+            checked,
+            note,
+        } = self;
+        let runtime = cx.runtime();
+        let state = cx
+            .store()
+            .map(|store| store.join("state").join(crate::store::workspace(&root.dir)));
+        // The commit can wait for the lock of the workspace, so it runs on a file worker.
+        let intent = cx
+            .lent::<crate::ops::edit::FixLocks>()
+            .map(|round| round.intent(&path, seen, digest))
+            .transpose()
+            .map_err(|error| vec![unwritten(file, &error)])?
+            .flatten();
+        let written = runtime.blocking(usize::MAX, move || {
+            if let Some((store, (completion, indexes, warnings))) = note {
+                completion.save(&store, indexes, (text.as_bytes(), digest), warnings);
+            }
+            commit(path, seen, text, state.as_deref(), intent)
+        });
+        let path = written.await.map_err(|error| vec![unwritten(file, &error)])?;
+        if let Some(round) = cx.lent::<crate::ops::edit::FixLocks>() {
+            round.wrote(&path, digest);
+        }
+        if let Some((store, key)) = checked {
+            store.check(&key);
+        }
+        cx.renew::<Written>(&path).await?;
+        Ok(())
+    }
 }
 
 /// Adds the [`Resolved`] of the settle to the lent [`Report`].

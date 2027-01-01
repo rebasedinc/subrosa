@@ -2286,6 +2286,7 @@ fn main() {{
 #[test]
 fn a_rename_check_keeps_the_facts_of_a_project_that_holds_its_sr() {
     let root = Scratch::new("lsp-rename-own-sr");
+    root.root(&["util", "app"], "\n[profile.dev.host]\ndebug = \"full\"\n");
     // The short name of a temporary directory does not name the project, so the program takes its real path.
     let real = fs::canonicalize(&root.0).unwrap();
     let own = Path::new(real.to_str().unwrap().trim_start_matches(r"\\?\")).join(r"target\debug\sr.exe");

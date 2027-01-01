@@ -1010,7 +1010,7 @@ fn a_case_whose_socket_reaches_past_its_tree_is_never_reused() {
 /// result. A unit with no saved record stays unverified, and it fails nothing. Catches a name of the output directory
 /// or of a compiler session that counts as a difference, a reused unit that the answer leaves out, a second run that
 /// replaces a saved result, and a missing record that reads as a match. Oracle: the units of the fixture, by hand. On
-/// Windows a PDB names the root of its worktree, so a linked file stays unverified in the second one.
+/// Windows only the application keeps a PDB that names its worktree. Both host tools must match across worktrees.
 /// A second run must preserve each output link. It used to leave a link to its private slot.
 /// The Linux profile disables debug information, so neither run needs a link.
 #[test]
@@ -1080,10 +1080,11 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
         units.sort();
         (units, super::summary(&run(dir, args)))
     };
-    let built = |linked: &str, other: &str| {
-        let linked = ["app", "build-script-build", "mac"].map(|krate| format!("{krate} {linked}"));
-        let other = ["run of build-script-build", "util"].map(|unit| format!("{unit} {other}"));
-        [linked.as_slice(), &other].concat()
+    let built = |app: &str, other: &str| {
+        let rest = ["build-script-build", "mac", "run of build-script-build", "util"];
+        std::iter::once(format!("app {app}"))
+            .chain(rest.map(|unit| format!("{unit} {other}")))
+            .collect::<Vec<_>>()
     };
     let reused = "profile=dev · 0 compiled, 5 reused\n".to_owned();
     fs::create_dir_all(scratch.0.join("target")).unwrap();

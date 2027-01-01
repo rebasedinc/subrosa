@@ -15,6 +15,8 @@ Publish signed build records only from an authorized signing job after a protect
    For Rust libraries, match the lock domain and package sources. This includes guest libraries and libraries built from Rust sources.
    A workspace or dependency script can share directives, generated files and native objects.
    The consumer verifies the executable, tools, headers, library inputs, observed reads and variables before transfer.
+   On Windows, expect a local link for the script. A different executable prevents reuse of the script result.
+   The managed MSVC linker omits the program database for build scripts and procedural macros when no linked code needs debug information.
    A macro expansion also requires matching inputs at the call site and a complete compiler trace.
    For host programs, test binaries and procedural macros, match the linker, SDK and runtime.
    Use macOS Arm64 without debug information or GNU/Linux with the supported GCC driver and Rust LLD.

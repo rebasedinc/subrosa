@@ -181,10 +181,14 @@ pub(crate) fn portable(inputs: &Observed) -> bool {
 }
 
 fn portable_inputs(inputs: &Observed) -> bool {
+    let files = crate::sys::process::compatibility_files();
+    let compatibility = |name: &str| files.iter().flatten().any(|file| file == std::path::Path::new(name));
     let plain = |s: &str| !s.chars().any(char::is_control);
     inputs.paths.iter().all(|(name, look, _)| {
         let Some(name) = name.to_str() else { return false };
         match look {
+            // Windows records these files even on a cache hit. The consumer checks each digest again.
+            Look::Content if compatibility(name) => true,
             Look::Kind if matches!(name, "." | "/etc/malloc.conf") => true,
             Look::Metadata(_) if name == "/usr" => true,
             Look::Metadata(crate::format::trace::Call::Link) if matches!(name, "/tmp" | "/var") => true,

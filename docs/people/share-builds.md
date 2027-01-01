@@ -21,6 +21,7 @@ Linux producers also need Landlock ABI 3 or later to restrict file access.
 
 Subrosa checks the inputs of each result. A matching locked compiler can reuse signed version and host information.
 A script can supply generated files and C or C++ objects.
+On Windows, a fresh job can compile a registry build script locally and reuse its signed output without running the script.
 A macro expansion needs matching inputs at the call site. A linked program needs a matching linker, SDK and runtime.
 The [signing contract](../agents/store-publish.md) lists the requirements for guest libraries, lint results and format checks.
 

@@ -844,6 +844,10 @@ impl Lowering {
             if self.msvc_link(units, names, unit, |run| out.sink.found(run)) {
                 out.arg_at(&["linker="], Symbol::Cargo, &[]);
                 out.option("-C", &["link-arg=", crate::exec::MSVC_ROLE]);
+                // Even with debuginfo=0, rustc requests a PDB. Its identifier binds the tool to this checkout.
+                if u.role == Role::Host && !u.harness && codegen.debug == "none" && !self.debugged[self.twin(unit)] {
+                    out.option("-C", &["link-arg=/DEBUG:NONE"]);
+                }
             } else {
                 out.arg_at(
                     &["linker="],

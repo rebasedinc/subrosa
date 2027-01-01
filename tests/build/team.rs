@@ -802,7 +802,7 @@ pub fn answer() -> u8 { 42 }
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
     use super::sources::{registry_line, registry_tree, util_lock};
-    let (url, _, _) = bucket();
+    let (url, _, requests) = bucket();
     let checkout = |name| {
         let s = Scratch::new(name);
         s.root(
@@ -936,7 +936,8 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
     let hit = output(&mut build(&fresh), 0);
     assert!(
         hit.contains(&format!("\"compiled\":{},\"reused\":{records}", 5 - records)),
-        "{hit}"
+        "{hit}\n{:?}",
+        requests.lock().unwrap()
     );
     // The path of a generated file contributes to the crate hash and each dependent library.
     let control = checkout("team-registry-local");

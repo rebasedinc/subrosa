@@ -1479,7 +1479,7 @@ impl<'r> Launch<'r> {
             let seed = checked.records[at].and_then(|line| line.seed);
             match verdict {
                 Verdict::Reuse(origin, _) => {
-                    self.adopted |= origin.team && checked.records[at].is_none();
+                    self.adopted |= origin.team && checked.records[at].is_none_or(|line| !line.serves());
                     self.tested.cases[at].1 = Case::Passed;
                     self.tested.reused.push((at, origin, seed));
                     if let Some(feed) = &self.feed {

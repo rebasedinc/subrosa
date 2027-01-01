@@ -2254,6 +2254,7 @@ impl Exec<'_> {
     ) -> Resolved<'e> {
         Resolved {
             exec: self,
+            store: &self.store,
             names,
             unit,
             out,
@@ -2801,7 +2802,7 @@ impl Exec<'_> {
     /// `copy` names.
     pub(super) fn package_at(&self, names: &Interner, unit: usize, copy: Option<Symbol>, out: &Path) -> PathBuf {
         let (place, below) = crate::toolchain::lower::package_dir(names, &self.units.units[unit], copy);
-        PathBuf::from(self.path((names, unit), place, out, None, &below.concat()))
+        PathBuf::from(self.path((names, unit), place, (&self.store, out), None, &below.concat()))
     }
 
     /// A local documentation step can need a new render even when the store has its record.
@@ -4441,7 +4442,7 @@ impl Exec<'_> {
         &self,
         (names, unit): (&Interner, usize),
         symbol: Symbol,
-        out: &Path,
+        (store, out): (&Store, &Path),
         slot: Option<&Slot>,
         after: &str,
     ) -> OsString {
@@ -4454,7 +4455,7 @@ impl Exec<'_> {
                 let package = after.strip_prefix(std::path::MAIN_SEPARATOR).unwrap_or(&after);
                 return crate::sys::fs::normal(&self.root.join(package)).into_os_string();
             }
-            Symbol::Store => self.store.root().as_os_str().to_owned(),
+            Symbol::Store => store.root().as_os_str().to_owned(),
             Symbol::Out => out.as_os_str().to_owned(),
             Symbol::Proof => out.join(PROOF).into_os_string(),
             Symbol::SlotLinker => slot
@@ -4470,7 +4471,7 @@ impl Exec<'_> {
             }
             Symbol::Link(_) if let Some(libraries) = libraries => libraries.as_os_str().to_owned(),
             Symbol::Output(action) | Symbol::Link(action) | Symbol::Taken(action) => (self.dir(action as usize))
-                .map(|dir| self.store.path(dir).into_os_string())
+                .map(|dir| store.path(dir).into_os_string())
                 .unwrap_or_default(),
             // `Resolved::arg` gives each directory of the closure its own argument.
             Symbol::Closure(_) => OsString::new(),
@@ -4601,7 +4602,10 @@ impl Exec<'_> {
     pub(super) fn doctest(&self, at: usize) -> ProcessSpec {
         let names = self.names.read();
         let (lib, inputs) = &self.units.doctests[at];
+        // Use the physical checkout prefix in rustdoc arguments even when the store has an alias.
+        let store = Store::new(resolved(self.store.root()));
         let mut resolved = self.resolved((&names, lib.index()), (Path::new(""), None), Vec::new());
+        resolved.store = &store;
         self.lowering
             .doctest(self.units, &names, (lib.index(), inputs), &mut resolved);
         let u = &self.units.units[lib.index()];
@@ -4885,6 +4889,7 @@ pub(super) fn dep_info(path: &Path) -> Result<depinfo::DepInfo, Failed> {
 /// A sink that gives each symbol its path on this machine: the invocation that runs.
 struct Resolved<'e> {
     exec: &'e Exec<'e>,
+    store: &'e Store,
     names: &'e Interner,
     unit: usize,
     out: &'e Path,
@@ -4901,7 +4906,10 @@ impl Resolved<'_> {
             Arg::Text(text) => OsString::from(text),
             Arg::At { before, at, after } => {
                 let mut text = OsString::from(before);
-                text.push(self.exec.path((self.names, self.unit), at, self.out, self.slot, after));
+                text.push(
+                    self.exec
+                        .path((self.names, self.unit), at, (self.store, self.out), self.slot, after),
+                );
                 text
             }
         }
@@ -4958,7 +4966,7 @@ impl Sink for Resolved<'_> {
                 self.args
                     .push(option.map(|at| self.args[at].clone()).unwrap_or_default());
             }
-            self.args.push(argument(&self.exec.store.path(dir)));
+            self.args.push(argument(&self.store.path(dir)));
         }
     }
 

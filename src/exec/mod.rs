@@ -1154,8 +1154,7 @@ async fn scope<'p>(
             }
         }
     }
-    // A store inside the checkout must use the same physical prefix as the project in rustdoc arguments.
-    let store = Store::new(action::resolved(store));
+    let store = Store::new(store.to_path_buf());
     let lent = cx.lent::<Report>().and_then(|report| report.operation.clone());
     let mut dylibs: Vec<_> = units
         .units

@@ -709,7 +709,8 @@ pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
     assert!(error.contains("util::number!(41) == 42"), "{error}");
 }
 
-/// A fresh checkout must restore the passed and ignored doctests. A changed variable must expose the failing case.
+/// A fresh checkout and its next run must keep individual passes and the doctest outcomes separate.
+/// A changed variable must expose the failing case.
 #[cfg(target_os = "macos")]
 #[test]
 fn team_passes_recheck_the_environment_in_a_fresh_checkout() {
@@ -757,13 +758,16 @@ pub fn answer() -> u8 { 42 }
         0,
     );
     output(&mut signer(&producer, &remote), 0);
-    let hit = output(&mut test(&checkout("pass-consumer"), "ready"), 0);
+    let consumer = checkout("pass-consumer");
+    let hit = output(&mut test(&consumer, "ready"), 0);
     assert!(
         hit.matches(r#""origin":"team store""#).count() == 2
             && hit.contains(r#""passed":2,"failed":0,"ignored":1"#)
             && hit.contains(r#""reused":2,"executed":0"#),
         "{hit}"
     );
+    let warm = output(&mut test(&consumer, "ready"), 0);
+    assert!(warm.contains(r#""reused":2,"executed":0"#), "{warm}");
     let changed = output(&mut test(&checkout("pass-changed"), "changed"), 1);
     assert!(changed.contains(r#""name":"ready","outcome":"failed""#), "{changed}");
 }

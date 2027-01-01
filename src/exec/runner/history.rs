@@ -283,7 +283,7 @@ fn evidence(key: Option<B3>, decision: &Decision, earlier: Option<Key>) -> Optio
 }
 
 impl History {
-    /// Update the earlier note with the cases that ran. A reused case keeps its earlier line.
+    /// A reused case keeps its earlier line for the same key. An imported pass supplies its own key.
     /// A shared process gives its key and seed to each case and to its step.
     /// Only a retry or different outcomes for one full result key can mark a case flaky.
     /// An untraced pass keeps the evidence that justified the skip. A failure clears that evidence.
@@ -307,11 +307,21 @@ impl History {
             evidence(tested.tree.0, &tested.decision, before())
         };
         let cases = Self::cases(reports, earlier, |(at, report, alone), recorded, before| {
-            if let Some(before) = before.filter(|_| report.origin.is_some()) {
+            if let Some(origin) = report.origin {
+                let key = Some(Key::Saved(origin.key));
+                if let Some(before) = before.filter(|line| line.key == key) {
+                    return Recorded {
+                        name: recorded.name,
+                        key,
+                        ..*before
+                    };
+                }
+                // A signed pass has no local process. Keep its isolation and time without charging a local grant.
                 return Recorded {
-                    name: recorded.name,
-                    key: before.key.clone(),
-                    ..*before
+                    key,
+                    own: each.then_some(false),
+                    micros: each.then_some(origin.micros),
+                    ..recorded
                 };
             }
             let alone = alone.filter(|_| each);
@@ -362,9 +372,9 @@ impl History {
             peak: last.map_or(tested.peak, |last| last.peak),
             cpu: last.map_or(tested.cpu, |last| last.cpu),
             step: match last {
-                Some(_) => previous,
+                Some(_) if tested.tree.0.is_none() => previous,
                 None if !each && !tested.failed() && tested.decision.execution == Reason::Untraced => previous,
-                None => tree.map(step),
+                _ => tree.map(step),
             },
             cases,
         }

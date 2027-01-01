@@ -995,8 +995,10 @@ impl Session {
         // The lint severity and the lowering of the plan have this one key.
         let lowered = (root.clone(), plan.clone(), mode);
         // The plan gives its errors here. A warm no-op does not decode it.
-        let planned = self.engine.encoded::<crate::plan::Plan>(runtime, &key).await;
-        planned?;
+        self.engine.encoded::<crate::plan::Plan>(runtime, &key).await?;
+        if let Some(locks) = self.engine.reclaim::<crate::resolve::PlanLocks>() {
+            locks.publish(runtime, &mut self.engine).await?;
+        }
         let ignored = self.judged(runtime, request, root, (plan, tests.is_some())).await?;
         let severity = self.engine.get::<crate::exec::Severity>(runtime, &lowered).await?;
         let testing = tests.as_ref().is_some_and(|tests| !tests.no_run);

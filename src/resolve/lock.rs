@@ -1348,7 +1348,8 @@ async fn write<'e>(
         checked: store.cloned().map(|store| (store, proof_key(digest, (proof, release)))),
         note,
     };
-    if cx.lent::<PlanLocks>().is_some() {
+    // A Cargo trial keeps its first solution in its private output even if a later fetch fails.
+    if root.trial.is_none() && cx.lent::<PlanLocks>().is_some() {
         // A failed walk leaves the old file in place. The next revision must check it again.
         cx.get::<Drift>(&change.path).await?;
         if let Some(locks) = cx.lent::<PlanLocks>() {
@@ -1367,13 +1368,16 @@ pub(crate) struct PlanLocks {
 }
 
 impl PlanLocks {
-    pub(crate) async fn publish(cx: &mut Cx<'_>, files: &[String]) -> Result<(), Failure> {
-        let Some(locks) = cx.lent::<Self>() else { return Ok(()) };
-        locks.reads = crate::source::ImportReads::default();
-        for file in files {
-            if let Some(change) = cx.lent::<Self>().and_then(|locks| locks.pending.remove(file)) {
-                change.publish(cx, file).await?;
-            }
+    /// The build accepts the selected locks after the plan verifies, even when the engine reuses its units.
+    pub(crate) async fn publish(
+        self,
+        runtime: &crate::sys::rt::Context,
+        engine: &mut crate::engine::Engine,
+    ) -> Result<(), Failure> {
+        drop(self.reads);
+        for (file, change) in self.pending {
+            let path = change.write(runtime, engine.lent_mut(), &file).await?;
+            engine.renew::<Written>(runtime, &path).await?;
         }
         Ok(())
     }

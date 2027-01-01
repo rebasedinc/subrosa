@@ -1175,11 +1175,6 @@ impl Query for Plan {
         let mut locks = Vec::new();
         for &domain in &domains {
             let key = (root.clone(), domain);
-            if cx.lent::<resolve::PlanLocks>().is_some() {
-                // A deleted lock can resolve to the same graph. Its plan must still publish the replacement.
-                cx.check::<crate::engine::inputs::Written>(&root.native().join(&walk.files[domain]))
-                    .await?;
-            }
             if complete {
                 locks.push(cx.get::<resolve::Replayed>(&key).await?);
             } else {
@@ -1294,9 +1289,6 @@ impl Query for Plan {
                             continue;
                         }
                     };
-                    if !request.fixtures {
-                        resolve::PlanLocks::publish(cx, &walk.files).await?;
-                    }
                     return Ok(match mode {
                         _ if request.deps => units.third_party(),
                         Mode::Check => walk.lints(units, outline.settings.clippy),

@@ -1258,6 +1258,13 @@ impl Engine {
         self.fetch::<Q>(runtime, id, key).await
     }
 
+    /// Refresh an input that the command wrote after a query returned.
+    pub(crate) async fn renew<Q: Query>(&mut self, runtime: &rt::Context, key: &Q::Key) -> Result<(), Failure> {
+        let id = self.node::<Q>(runtime, key)?;
+        self.renew_at::<Q>(runtime, id, key).await?;
+        Ok(())
+    }
+
     /// Refresh the input after a write. Any earlier reader must check its result again.
     async fn renew_at<Q: Query>(
         &mut self,

@@ -24,12 +24,13 @@ Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, 
 `--locked` prevents lock changes but can still require downloads. `--offline` requires local inputs.
 
 An unlocked build can select other compatible versions if the active units form a cycle in one domain.
-It checks the new plan before it writes the lock. Inactive dependencies alone do not cause a change.
+It checks the plan before it writes the project lock. Inactive dependencies alone do not cause a change.
 A preview with `--plan` writes no lock. With `--locked`, expect `SR4002` and the cycle path.
 If no compatible selection works, remove an edge on that path or change the feature request.
 
 Native commands can write under `target/` and use the machine store.
 Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
+An unlocked trial keeps its first solution in its private output directory even if a later download fails.
 Programs and the build scripts of the workspace can write elsewhere. Treat their output as data.
 The build script of a registry or git package writes only its package, `OUT_DIR` and its temporary directory.
 When it keeps a cache below `HOME`, it gets a `HOME` of its own in the store. That cache and each file that it downloads serve each checkout of the machine.

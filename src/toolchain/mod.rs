@@ -1031,6 +1031,71 @@ impl Query for CargoDefaults {
     }
 }
 
+/// Share only a locked distribution's version and built-in host facts. A compiler that changes in place
+/// cannot take the signed answers of its predecessor, even when the channel and wrapper stay the same.
+async fn compiler_answer(
+    cx: &mut Cx<'_>,
+    selection: &Selection,
+    program: &Path,
+    args: Vec<std::ffi::OsString>,
+) -> Result<String, Failure> {
+    let query = (program.to_path_buf(), args);
+    let local = async |cx: &mut Cx<'_>| cx.get::<Probe>(&query).await.map(|s| (*s).clone());
+    let (Some(pin), Some(root), Some(store)) = (
+        &selection.pin,
+        program.parent().and_then(Path::parent),
+        cx.store().map(|s| Store::new(s.to_path_buf())),
+    ) else {
+        return local(cx).await;
+    };
+    let Some((remote, false)) = crate::exec::team::connection(cx).await? else {
+        return local(cx).await;
+    };
+    let manifest = root.join("lib/rustlib").join(MANIFEST);
+    let (Some(host), Some(dist), Some(binary)) = (
+        host(),
+        *cx.get::<Digest>(&manifest).await?,
+        *cx.get::<Digest>(&query.0).await?,
+    ) else {
+        return local(cx).await;
+    };
+    if remote.stage.is_none()
+        && let Ok(meta) = crate::sys::fs::metadata(program)
+        && let Some(answer) =
+            crate::sys::fs::probed(&store.path(crate::sys::fs::PROBE_NOTES), program, &query.1, meta.tuple)
+    {
+        return Ok(answer);
+    }
+    let Some(libs) = compiler_libraries(cx, root).await? else {
+        return local(cx).await;
+    };
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str("subrosa team compiler v3");
+    key.u64(crate::format::trace::OBSERVATION);
+    key.str(&remote.verifier().to_string());
+    key.str(&host);
+    key.bytes(pin.manifest.as_bytes());
+    key.digest(&dist);
+    key.digest(&binary);
+    key.digest(&libs);
+    key.seq(&query.1, |e, arg| e.bytes(&native::bytes(arg)));
+    let key = key.finish();
+    let failed = |e: std::io::Error| vec![Diagnostic::error("SR5080", e.to_string())];
+    if remote.stage.is_none()
+        && let Some(answer) = remote.compiler(cx.runtime(), &store, &key).await.map_err(failed)?
+    {
+        return Ok(answer);
+    }
+    let value = local(cx).await?;
+    if let Some(dir) = &remote.stage
+        && (query.1.len() != 1
+            || field(&value, "commit-hash") == Some(&pin.commit) && field(&value, "host") == Some(&host))
+    {
+        remote.stage_compiler(dir, key, value.clone()).map_err(failed)?;
+    }
+    Ok(value)
+}
+
 /// The toolchain of a selection.
 #[derive(Debug)]
 pub struct Find;
@@ -1060,7 +1125,7 @@ impl Query for Find {
                 }
             },
         };
-        let verbose = (*cx.get::<Probe>(&(located.rustc.clone(), vec!["-vV".into()])).await?).clone();
+        let verbose = compiler_answer(cx, selection, &located.rustc, vec!["-vV".into()]).await?;
         let rustlib = located.sysroot.join("lib").join("rustlib");
         let components = match located.components {
             true => cx.take(&rustlib.join("components")).await?,

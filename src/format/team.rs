@@ -37,11 +37,13 @@ pub(crate) struct Output {
 pub struct Manifest {
     pub(crate) action: B3,
     pub(crate) tree: B3,
-    pub(crate) files: Vec<Output>,
-    pub(crate) dirs: Vec<String>,
+    pub(crate) files: Box<[Output]>,
+    pub(crate) dirs: Box<[String]>,
     pub(crate) effects: Option<Box<Effects>>,
     /// Only a successful check without outputs has a duration in microseconds.
     pub(crate) pass: Option<u64>,
+    /// A locked compiler's version or target facts. Only the corresponding query can take this answer.
+    pub(crate) probe: Option<Box<str>>,
 }
 
 /// The names and ignore flags of the cases that ran in one process. A single isolated case keys its own name.
@@ -271,6 +273,16 @@ impl Manifest {
     }
 
     fn valid(&self) -> bool {
+        if let Some(answer) = &self.probe {
+            return self.pass.is_none()
+                && self.effects.is_none()
+                && self.files.is_empty()
+                && self.dirs.is_empty()
+                && self.tree == empty_tree()
+                && !answer.is_empty()
+                && answer.len() <= 64 * 1024
+                && !answer.contains('\0');
+        }
         if self.pass.is_some() {
             return self.files.is_empty()
                 && self.dirs.is_empty()
@@ -328,6 +340,9 @@ impl Manifest {
             "subrosa-team-v3 {OBSERVATION} {namespace}\n{} {}\n",
             self.action, self.tree
         );
+        if let Some(answer) = &self.probe {
+            writeln!(text, "probe {}", base64::encode(answer.as_bytes())).expect("writing a String succeeds");
+        }
         if let Some(micros) = self.pass {
             writeln!(text, "pass {micros}").expect("writing a String succeeds");
         }
@@ -370,6 +385,13 @@ impl Manifest {
             return Err(invalid());
         }
         let mut lines = lines.peekable();
+        let probe = lines
+            .next_if(|line| line.starts_with("probe "))
+            .map(|line| {
+                let data = base64::decode(line.strip_prefix("probe ").ok_or_else(invalid)?).ok_or_else(invalid)?;
+                String::from_utf8(data).map_err(|_| invalid())
+            })
+            .transpose()?;
         let pass = lines
             .next_if(|line| line.starts_with("pass "))
             .map(|line| {
@@ -430,10 +452,11 @@ impl Manifest {
         let record = Self {
             action,
             tree,
-            files,
-            dirs,
+            files: files.into(),
+            dirs: dirs.into(),
             effects,
             pass,
+            probe: probe.map(String::into_boxed_str),
         };
         if record.text(namespace)? != text {
             return Err(invalid());

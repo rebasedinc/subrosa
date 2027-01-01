@@ -874,6 +874,7 @@ impl Exec<'_> {
                 Err(error) => Err(error),
                 Ok(Some((mut manifest, mut measured))) => {
                     if manifest.pass.is_some()
+                        || manifest.probe.is_some()
                         || manifest.effects.is_some() != traced
                         || manifest.script().is_some() != run
                         || manifest.script().and_then(|script| script.link.as_ref()) != source.as_ref()

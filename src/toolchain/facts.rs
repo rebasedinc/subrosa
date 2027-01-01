@@ -185,10 +185,18 @@ pub(crate) async fn probed(
     target: &str,
     sanitizer: Option<Sanitizer>,
 ) -> Result<Facts, Failure> {
-    let rustc = cx.get::<Find>(selection).await?.rustc.clone();
+    let compiler = cx.get::<Find>(selection).await?;
+    let rustc = compiler.rustc.clone();
     let mut args = arguments(target);
     args.extend(sanitizer.map(|sanitizer| format!("-Zsanitizer={}", sanitizer.as_str()).into()));
-    let output = match (cx.get::<Probe>(&(rustc.clone(), args.clone())).await, sanitizer) {
+    let answer = if compiler.manifest.is_some() && target == compiler.host && sanitizer.is_none() {
+        super::compiler_answer(cx, selection, &rustc, args.clone()).await
+    } else {
+        cx.get::<Probe>(&(rustc.clone(), args.clone()))
+            .await
+            .map(|s| (*s).clone())
+    };
+    let output = match (answer, sanitizer) {
         (Err(errors), Some(sanitizer)) => return Err(refused(sanitizer, target, &errors)),
         (output, _) => output?,
     };

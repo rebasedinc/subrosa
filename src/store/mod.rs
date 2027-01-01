@@ -1232,6 +1232,8 @@ pub(crate) enum Notes {
     RawFetch,
     /// The notes of each checksum log: the latest accepted checkpoint, a lookup by byte digest, or a proven-entry mark.
     Log,
+    /// The signed answers of a locked compiler. The verifier and complete probe inputs determine the key.
+    Compiler,
     /// The list of each test binary.
     List,
     History,
@@ -1249,6 +1251,7 @@ impl Notes {
             Self::CargoLock => ("locks-v1", 64 << 20),
             Self::Fetch | Self::RawFetch => (FETCH_NOTES, usize::MAX),
             Self::Log => (LOG_NOTES, usize::MAX),
+            Self::Compiler => (crate::sys::fs::PROBE_NOTES, crate::format::team::NOTE),
             Self::List => (LIST_NOTES, crate::format::MAX_BYTES),
             Self::History => (HISTORY_NOTES, HISTORY_BOUND),
             Self::Launch => (LAUNCH_NOTES, HISTORY_BOUND),
@@ -1262,6 +1265,7 @@ impl Notes {
             Self::Fetch => format!("index-v{} {key}", INDEX.1).into(),
             Self::RawFetch => format!("index-v1 {key}").into(),
             Self::Program => format!("program {key}").into(),
+            Self::Compiler => format!("compiler {key}").into(),
             Self::CargoLock | Self::Log | Self::List | Self::History | Self::Launch | Self::Environment => key.into(),
         }
     }

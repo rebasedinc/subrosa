@@ -155,6 +155,52 @@ impl Team {
         )))
     }
 
+    /// Keep the signed bytes. Each read checks the selected verifier, even in a restored local store.
+    pub(crate) async fn compiler(&self, runtime: &rt::Context, store: &Store, key: &B3) -> io::Result<Option<String>> {
+        let name = key.hex();
+        let name = name.digits(64);
+        let local = store.note(super::Notes::Compiler, name);
+        let note = match &local {
+            Some(bytes) => std::str::from_utf8(bytes).map_err(|_| invalid())?.to_owned(),
+            None => match self.records.note(runtime, &self.object("results", key)).await {
+                Ok(Some(note)) => note,
+                Ok(None) => return Ok(None),
+                Err(error) if !self.required && error.kind() != io::ErrorKind::InvalidData => {
+                    runtime.notices().write(&crate::diagnostic::Diagnostic::warning(
+                        "SR5080",
+                        format!("{} is unavailable. Checking locally: {error}", self.endpoint()),
+                    ));
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        let trusted = self.verifier.open(&note).map_err(|_| invalid())?;
+        let answer = Manifest::parse(trusted, self.namespace(), key)?
+            .probe
+            .ok_or_else(invalid)?;
+        if local.is_none() {
+            store.write_note(super::Notes::Compiler, name, note.as_bytes());
+        }
+        Ok(Some(answer.into_string()))
+    }
+
+    /// Seal the small answer inline, without a second object or a transfer directory.
+    pub(crate) fn stage_compiler(&self, dir: &Path, key: B3, answer: String) -> io::Result<()> {
+        let manifest = Manifest {
+            action: key,
+            tree: team::empty_tree(),
+            files: Box::default(),
+            dirs: Box::default(),
+            effects: None,
+            pass: None,
+            probe: Some(answer.into_boxed_str()),
+        };
+        let body = manifest.text(self.namespace())?;
+        fs::create_dir_all(dir.join("blobs"))?;
+        receipt(dir, self.namespace(), &manifest, &body)
+    }
+
     /// A verified pass supplies observations for the normal local validator. It grants no file access.
     pub(crate) async fn pass(
         &self,
@@ -201,14 +247,15 @@ impl Team {
         let manifest = Manifest {
             action: key,
             tree: team::empty_tree(),
-            files: Vec::new(),
-            dirs: Vec::new(),
+            files: Box::default(),
+            dirs: Box::default(),
             effects: Some(Box::new(team::Effects {
                 inputs,
                 script: None,
                 cases,
             })),
             pass: Some(micros),
+            probe: None,
         };
         let Ok(body) = manifest.text(self.namespace()) else {
             return Ok(());
@@ -381,6 +428,7 @@ pub(crate) enum Lookup {
 // The tree binds names, lengths, modes and contents. Its first publication preserves the producer's object times.
 fn same_result(a: &Manifest, b: &Manifest) -> bool {
     a.tree == b.tree
+        && a.probe == b.probe
         && a.effects == b.effects
         && a.pass.is_some() == b.pass.is_some()
         && a.files
@@ -517,10 +565,11 @@ pub(crate) fn stage(
     let manifest = Manifest {
         action: key,
         tree: record.tree,
-        files,
-        dirs,
+        files: files.into(),
+        dirs: dirs.into(),
         effects,
         pass: None,
+        probe: None,
     };
     let Ok(body) = manifest.text(namespace) else {
         return Ok(Some("the sealed output has no portable team record"));

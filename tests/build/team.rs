@@ -402,12 +402,27 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
             0,
         );
         assert!(text.contains("\"compiled\":1,\"reused\":0"), "{text}");
+        staged_library(s).unwrap()
+    }
+    fn staged_library(s: &Scratch) -> Option<Vec<String>> {
         let records: Vec<_> = fs::read_dir(s.0.join("handoff/results"))
-            .unwrap_or_else(|e| panic!("{e}: {text}"))
+            .unwrap()
             .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
             .collect();
-        assert_eq!(records.len(), 1);
-        records[0].lines().map(str::to_owned).collect()
+        let mut probes: Vec<_> = records
+            .iter()
+            .filter_map(|record| {
+                let encoded = record.lines().nth(2)?.strip_prefix("probe ")?;
+                let answer = String::from_utf8(subrosa::format::base64::decode(encoded).unwrap()).unwrap();
+                Some((answer.contains("commit-hash: "), answer.contains("target_arch=")))
+            })
+            .collect();
+        probes.sort_unstable();
+        assert_eq!(probes, [(false, true), (true, false)]);
+        let mut builds = records.iter().filter(|record| !record.contains("\nprobe "));
+        let library = builds.next()?;
+        assert_eq!(builds.next(), None);
+        Some(library.lines().map(str::to_owned).collect())
     }
     let first = project("team-first");
     let (url, objects, log) = bucket();
@@ -435,7 +450,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     assert!(checked.contains("\"compiled\":1,\"reused\":0"), "{checked}");
     assert_eq!(
         output(&mut signer(&sample, &setting), 0).trim(),
-        "Published 1 team build records"
+        "Published 3 team build records"
     );
     let consumer = project("team-consumer");
     let hit = output(&mut build(&consumer, &setting), 0);
@@ -468,7 +483,10 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     assert!(output(&mut build(&consumer, &setting), 0).contains("\"compiled\":0,\"reused\":1"));
     assert_eq!(log.lock().unwrap().len(), requests);
     let mut all = objects.lock().unwrap();
-    let key = all.keys().find(|k| k.contains("/results/")).unwrap().clone();
+    let key = format!(
+        "/team-v3/ci/results/{}",
+        a[1].split_whitespace().next().unwrap().strip_prefix("b3:").unwrap()
+    );
     let blob = all.keys().find(|k| k.contains("/blobs/")).unwrap().clone();
     let signed = all[&key].clone();
     let unsigned = signed
@@ -533,7 +551,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         0,
     );
     assert!(local.contains("an output contains a physical path"), "{local}");
-    assert!(!physical.0.join("handoff/results").exists());
+    assert_eq!(staged_library(&physical), None);
     let outside = project("team-outside");
     outside.write("private", "local only");
     outside.write(
@@ -548,7 +566,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         0,
     );
     assert!(fallback.contains("Building the unit locally"), "{fallback}");
-    assert!(!outside.0.join("handoff/results").exists());
+    assert_eq!(staged_library(&outside), None);
 }
 
 /// The team key covers the selected CPU and script directives. A fresh store must reuse the library,
@@ -676,7 +694,7 @@ pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
     );
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
-        "Published 2 team build records",
+        "Published 4 team build records",
         "{built}"
     );
     let fresh = checkout("team-macro-fresh", "42");
@@ -907,7 +925,7 @@ const _: () = assert!(include_str!(concat!(env!("OUT_DIR"), "/nested/answer")).a
     let records = if cfg!(unix) { 5 } else { 4 };
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
-        format!("Published {records} team build records"),
+        format!("Published {} team build records", records + 2),
         "{built}"
     );
     let fresh = checkout("team-registry-fresh");
@@ -1003,7 +1021,7 @@ fn a_local_result_serves_a_build_with_the_team_store_and_without_it() {
     let consumer = checkout("team-switch-consumer");
     let signed = output(&mut signer(&producer, &setting), 0);
     if cfg!(unix) {
-        assert_eq!(signed.trim(), "Published 2 team build records", "{staged}");
+        assert_eq!(signed.trim(), "Published 4 team build records", "{staged}");
         let hit = output(&mut build(&consumer, &setting), 0);
         assert!(hit.contains(reused) && !hit.contains("\"event\":\"start\""), "{hit}");
         assert_eq!(
@@ -1015,7 +1033,7 @@ fn a_local_result_serves_a_build_with_the_team_store_and_without_it() {
         let summary = "the team store leaves out 1 of 2 units";
         assert_eq!(staged.matches(summary).count(), 1, "{staged}");
         assert!(staged.contains("1 with no verified host linker"), "{staged}");
-        assert_eq!(signed.trim(), "Published 1 team build records");
+        assert_eq!(signed.trim(), "Published 3 team build records");
         counts(&consumer, &setting, "\"compiled\":1,\"reused\":1");
         counts(&consumer, "", "\"compiled\":1,\"reused\":1");
     }
@@ -1066,7 +1084,7 @@ fn a_large_tool_checks_the_signed_artifact_before_launch() {
     assert!(built.contains("probe 37"), "{built}");
     assert_eq!(
         output(&mut signer(&first, &setting), 0).trim(),
-        "Published 1 team build records",
+        "Published 3 team build records",
         "{built}"
     );
     let fresh = checkout("team-tool-new");

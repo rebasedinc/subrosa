@@ -12,7 +12,7 @@ mod blake3;
 
 /// These files and the Rust sources under `tracer/src` determine what a run observes and records.
 /// Include each reader that converts records to observed sets. Exclude unrelated changes such as lock handling.
-const SOURCES: [&str; 49] = [
+const SOURCES: [&str; 51] = [
     "build.rs",
     "src/digest.rs",
     "src/exec/action.rs",
@@ -58,7 +58,9 @@ const SOURCES: [&str; 49] = [
     "src/sys/rt/tokens/children.rs",
     "src/sys/tracer.rs",
     "src/toolchain/backend.rs",
+    "src/toolchain/facts.rs",
     "src/toolchain/lower.rs",
+    "src/toolchain/mod.rs",
     // A failed Cargo query can leave no input for a later check.
     "src/view/cargo.rs",
     "src/view/mod.rs",

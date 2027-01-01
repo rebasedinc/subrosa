@@ -544,6 +544,23 @@ pub(crate) fn running(process: &mut Detached) -> io::Result<bool> {
     }
 }
 
+/// Windows checks these files on a miss of its application compatibility cache.
+/// The loader can map `apphelp.dll`. The two databases supply the merged `AppPatch\<stamp>.sysmain.sdb`.
+pub(crate) fn compatibility_files() -> Option<[PathBuf; 3]> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("SystemRoot")?);
+    Some(
+        [
+            r"System32\apphelp.dll",
+            r"AppPatch\sysmain.sdb",
+            r"AppPatch\MergeSdbFilesSource\sysMerge.sdb",
+        ]
+        .map(|file| root.join(file)),
+    )
+}
+
 /// A process variable has a nonempty name, separate from its value.
 pub(crate) fn variable_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0'])

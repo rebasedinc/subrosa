@@ -2281,7 +2281,8 @@ impl Seen {
             ));
         }
         let (mut paths, mut found) = (BTreeSet::new(), <[FastSet<OsString>; 3]>::default());
-        let compatibility = compatibility();
+        // Windows can read the merged database on a cache miss. Always key its two inputs and the loader library.
+        let compatibility = crate::sys::process::compatibility_files().map(|files| files.map(|path| normal(&path)));
         let merged = |path: &[u8]| {
             let [_, database, _] = compatibility.as_ref()?;
             let name = case::strip_prefix(path, database.parent()?.to_str()?.as_bytes())?;
@@ -2889,26 +2890,6 @@ pub(super) fn path(root: &Path, name: &OsStr) -> PathBuf {
 /// Windows, such a name thus takes the form `\\?\`, which keeps each character. It is absolute, also below the root.
 fn exact(name: &OsStr) -> PathBuf {
     normal(Path::new(name))
-}
-
-/// The files that the application compatibility check of Windows reads when a process starts a program that the shim
-/// cache of the host lacks. CreateProcess runs the check in the process that starts the program, and the loader can
-/// map `apphelp.dll` into the program that starts. A record holds these reads only on a miss of the cache, which is
-/// state of the host. So each observed set holds the files, in this spelling, and a change of the database keys each
-/// run again (lead, 2026-12-24). A record that spells them otherwise names the same files: the rule of `case` compares
-/// them. Windows merges the two databases into `AppPatch\<stamp>.sysmain.sdb`, and a miss then reads that file. No set
-/// holds it, because each one holds its parts. `None` on another host, and with no `SystemRoot`.
-fn compatibility() -> Option<[PathBuf; 3]> {
-    let root = std::env::var_os("SystemRoot").filter(|_| cfg!(windows))?;
-    let root = Path::new(&root);
-    Some(
-        [
-            r"System32\apphelp.dll",
-            r"AppPatch\sysmain.sdb",
-            r"AppPatch\MergeSdbFilesSource\sysMerge.sdb",
-        ]
-        .map(|file| normal(&root.join(file))),
-    )
 }
 
 /// Each variable that names the temporary directory, with the directory `dir`.

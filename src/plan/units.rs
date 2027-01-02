@@ -3831,7 +3831,7 @@ impl Walk {
                     .nodes
                     .iter()
                     .filter(|node| {
-                        affected[node.package]
+                        affected[node.package].is_some()
                             && node.domain == domain
                             && (node.dev || self.fixtures) == scope.1
                             && node
@@ -3864,7 +3864,12 @@ impl Walk {
 
     /// Trace incoming edges to fixed workspace requirements. Each package enters the queue
     /// through a cycle node or through a distinct binding of this walk.
-    fn conditions(&self, domain: usize, mut pending: Vec<usize>, cycle: &mut resolve::Cycle) -> Option<Vec<bool>> {
+    fn conditions(
+        &self,
+        domain: usize,
+        mut pending: Vec<usize>,
+        cycle: &mut resolve::Cycle,
+    ) -> Option<Vec<Option<usize>>> {
         let mut incoming = vec![Vec::new(); self.pkgs.len()];
         for (&(from, scope, dep), &to) in &self.bound {
             if let Some(to) = to
@@ -3879,17 +3884,15 @@ impl Walk {
             let (_, bucket, source) = resolve::identity_of(&pkg.identity(&names))?;
             Some((source, pkg.package.name, bucket))
         };
-        let mut seen = vec![false; self.pkgs.len()];
+        let mut seen = vec![None; self.pkgs.len()];
         while let Some(to) = pending.pop() {
             let pkg = &self.pkgs[to];
-            if pkg.domain.is_some() || std::mem::replace(&mut seen[to], true) {
+            if pkg.domain.is_some() || seen[to].is_some() {
                 continue;
             }
             let key = identity(to)?;
             let version = (key.clone(), pkg.package.version.as_deref()?.clone());
-            if !cycle.versions.contains(&version) {
-                cycle.versions.push(version);
-            }
+            seen[to] = Some(distinct(&mut cycle.versions, version).index());
             incoming[to].sort_unstable();
             for &(from, index) in &incoming[to] {
                 let parent = &self.pkgs[from];

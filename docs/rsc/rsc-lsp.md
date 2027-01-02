@@ -38,6 +38,7 @@ Your editor updates the extension. Run `sr self update` to update the server.
 
 ## Use Save All
 
+You can save again while `sr` collects names for completion. Compiler diagnostics can arrive before completion is ready.
 Pending saves across workspace members can share one compiler check. Each separate project gets its own check, even inside another project.
 After a change to the lint policy, wait for the new check before you request a compiler quick fix.
 

@@ -3,8 +3,9 @@
 
 use std::{
     borrow::Cow,
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     io::{self, Write},
+    path::PathBuf,
     time::Instant,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -16,7 +17,7 @@ use super::{
 use crate::{
     diagnostic::Diagnostic,
     format::json::{self, Writer},
-    ops::editor,
+    ops::editor::{self, facts::Names},
 };
 
 type Incoming = Result<Call, Fault>;
@@ -264,20 +265,33 @@ enum Phase {
     Shutdown,
 }
 
-/// How a fetch of a fact collector ended.
-type Fetched = Result<(), Vec<Diagnostic>>;
+/// One connection can request one collector and one group of public names at a time.
+enum Fetch {
+    Collector(Value<Toolchain>, bool),
+    Names(Names),
+}
 
-/// Gives the store the fact collector of each toolchain that `asked` gives, with progress for a client that shows it, and
-/// sends each end. The log gets each new reason of a failure one time. This work runs beside the messages, so no check
-/// and no answer waits for it. It stops with the connection.
+enum Fetched {
+    Collector(Result<(), Vec<Diagnostic>>),
+    Names(BTreeSet<PathBuf>),
+}
+
+/// Run beside the messages until the connection ends. Log each new reason for a failed collector once.
 async fn fetches(
     (runtime, request): (&rt::Context, &Request<'_>),
     writer: mpsc::Sender<Output>,
-    mut asked: rt::Receiver<(Value<Toolchain>, bool)>,
+    mut asked: rt::Receiver<Fetch>,
     ended: rt::Sender<Fetched>,
 ) {
     let (mut work, mut logged) = (0_u32, String::new());
-    while let Some((toolchain, shows)) = asked.next().await {
+    while let Some(fetch) = asked.next().await {
+        let (toolchain, shows) = match fetch {
+            Fetch::Collector(toolchain, shows) => (toolchain, shows),
+            Fetch::Names(names) => {
+                ended.send(Fetched::Names(names.collect(runtime, &request.env.vars).await));
+                continue;
+            }
+        };
         work = work.wrapping_add(1);
         // A stalled client also stops the messages, which report it.
         let shown = async |begin| {
@@ -291,7 +305,7 @@ async fn fetches(
         let end = Box::pin(editor::collect(runtime, request, &toolchain, shown)).await;
         let reason = end.as_ref().err().and_then(|errors| errors.first().map(super::logged));
         // A request that follows the log gets the same reason.
-        ended.send(end);
+        ended.send(Fetched::Collector(end));
         if let Some(reason) = reason.filter(|reason| *reason != logged) {
             drop(send(&writer, log(&reason)).await);
             logged = reason;
@@ -302,18 +316,27 @@ async fn fetches(
 async fn run(
     client: &mut Client<'_>,
     (mut inbox, writer): (Inbox, mpsc::Sender<Output>),
-    (asks, mut ended): (rt::Sender<(Value<Toolchain>, bool)>, rt::Receiver<Fetched>),
+    (asks, mut ended): (rt::Sender<Fetch>, rt::Receiver<Fetched>),
 ) -> io::Result<()> {
     let mut phase = Phase::Start;
     let mut check: Option<Saved<'_>> = None;
+    let mut indexing: Option<PathBuf> = None;
     // The progress of the saved checks: its number, and whether the client shows it now.
     let (mut work, mut shown) = (0_u32, false);
     // Whether the client watches the project files when the server asks.
     let mut watches = false;
+    // A check gives new hints and tests once the public names of its plan are ready.
+    let refresh = async |client: &Client<'_>| {
+        for &text in &client.refreshes {
+            send(&writer, text.to_owned()).await?;
+        }
+        Ok::<_, io::Error>(())
+    };
     loop {
         // One progress covers each check that waits. Its end tells the client that the last result is complete.
-        if client.progress && shown != check.is_some() {
-            shown = check.is_some();
+        let busy = check.is_some() || indexing.is_some();
+        if client.progress && shown != busy {
+            shown = busy;
             work = work.wrapping_add(u32::from(shown));
             for text in progress("sr check", work, shown) {
                 send(&writer, text).await?;
@@ -323,11 +346,26 @@ async fn run(
         let packet = match &mut check {
             None => match rt::until(ended.next(), inbox.next()).await {
                 Ok(packet) => packet?,
-                Err(end) => {
-                    client.fetched(end.unwrap_or(Ok(())));
+                Err(Some(Fetched::Collector(end))) => {
+                    client.fetched(end);
                     check = client.check();
                     continue;
                 }
+                Err(Some(Fetched::Names(ready))) => {
+                    if let Some(file) = indexing.take()
+                        && let Some(facts) = &mut client.facts
+                    {
+                        facts.publish(client.runtime, &file, &ready).await;
+                        if let Some(names) = facts.missing_names() {
+                            indexing = Some(file);
+                            asks.send(Fetch::Names(names));
+                            continue;
+                        }
+                        refresh(client).await?;
+                    }
+                    continue;
+                }
+                Err(None) => break,
             },
             Some(saved) => match rt::until(saved.next(), inbox.next()).await {
                 Ok(packet) => packet?,
@@ -342,18 +380,19 @@ async fn run(
                         facts.checked();
                     }
                     // The progress of the check also covers the public names that completion reads.
-                    client.publish(&saved.start).await;
+                    if let Some(names) = client.publish(&saved.start, &mut indexing).await {
+                        asks.send(Fetch::Names(names));
+                    }
                     if let Some(toolchain) = client.lacking() {
-                        asks.send((toolchain, client.progress));
+                        asks.send(Fetch::Collector(toolchain, client.progress));
                     }
                     let texts = client.checked(outcome);
                     check = client.check();
                     for text in texts {
                         send(&writer, text).await?;
                     }
-                    // The new facts give new hints and new tests for the same text.
-                    for &text in &client.refreshes {
-                        send(&writer, text.to_owned()).await?;
+                    if indexing.is_none() {
+                        refresh(client).await?;
                     }
                     continue;
                 }
@@ -475,6 +514,7 @@ async fn run(
             (Phase::Ready, "shutdown") => {
                 phase = Phase::Shutdown;
                 check = None;
+                indexing = None;
                 client.saved.clear();
                 client.shown.clear();
                 client.open.clear();

@@ -489,22 +489,22 @@ impl<'s> Client<'s> {
             .map(|doc| doc.path.as_path())
     }
 
-    /// Give completion the public names of this check and the types of the saved crate.
-    async fn publish(&mut self, start: &Path) {
+    /// Keep one compile of public names in flight. A new save replaces only its reader.
+    async fn publish(&mut self, start: &Path, pending: &mut Option<PathBuf>) -> Option<facts::Names> {
         let mut held = self.facts.take();
-        let Some(file) = self.saving().find(|file| file.parent() == Some(start)) else {
-            return;
-        };
+        let file = self.saving().find(|file| file.parent() == Some(start))?;
         let others = dirs(&self.open);
-        let read = Facts::read(&mut held, self.runtime, &self.request, (file, &others)).await;
-        if let Ok(mut facts) = read {
-            let ready = match facts.missing_names() {
-                Some(names) => names.collect(self.runtime, &self.request.env.vars).await,
-                None => BTreeSet::new(),
-            };
-            facts.publish(self.runtime, file, &ready).await;
-            self.facts = Some(facts);
+        let mut facts = Facts::read(&mut held, self.runtime, &self.request, (file, &others))
+            .await
+            .ok()?;
+        let names = if pending.is_none() { facts.missing_names() } else { None };
+        if names.is_some() || pending.is_some() {
+            *pending = Some(file.to_owned());
+        } else {
+            facts.publish(self.runtime, file, &BTreeSet::new()).await;
         }
+        self.facts = Some(facts);
+        names
     }
 
     /// The toolchain whose fact collector a fetch must give after a check without it. `None` while a fetch runs.

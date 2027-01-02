@@ -3524,7 +3524,8 @@ fn completion_forgets_the_uses_of_a_removed_module() {
 }
 
 /// Two servers share the compiler's names of the sysroot. A draft can name a dependency item that no saved file names.
-/// Catches a compiler process per dependency, a lost definition after a function body and a second sysroot compile.
+/// A pending sysroot compile must not delay the verdict of this save or the next one.
+/// Catches a blocked verdict, a compile per dependency, a lost definition after a function body and a second sysroot compile.
 /// The fixture defines `new` at UTF-16 columns 15 to 18 on line 14. Only the sysroot needs a metadata read.
 #[test]
 fn servers_share_the_sysroot_and_find_draft_names_in_library_sources() {
@@ -3550,27 +3551,29 @@ fn servers_share_the_sysroot_and_find_draft_names_in_library_sources() {
         server.notify("textDocument/didOpen", &opened(&main, app));
         server
     });
-    for server in &mut servers {
-        let saved = format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#);
-        server.notify("textDocument/didSave", &saved);
-    }
-    // Start both readers while another process owns the lock. It exits without a result.
-    for server in &mut servers {
-        while server.works.0 == 0 {
-            if let Some(body) = server.message(120) {
-                server.pushed.push_back(body);
+    let saved = format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#);
+    // A peer holds the names while both clients save the same bytes again.
+    for version in [1, 2] {
+        for server in &mut servers {
+            if version == 2 {
+                server.notify("textDocument/didChange", &changed(&main, version, app));
             }
+            server.notify("textDocument/didSave", &saved);
+        }
+        let clean = format!(r#"{{"uri":"{main}","version":{version},"diagnostics":[]}}"#);
+        for server in &mut servers {
+            assert_eq!(server.pushed(PUBLISH), Json::parse(&clean));
         }
     }
     drop(peer);
     for mut server in servers {
         server.ended(1);
-        let listed = completed(&mut server, &main, 2, (app, "println!", "std::coll"));
+        let listed = completed(&mut server, &main, 3, (app, "println!", "std::coll"));
         assert_eq!(listed, (vec![("collections".to_owned(), 9)], false));
         let site = typed(
             &mut server,
             &main,
-            3,
+            4,
             (app, "println!", "let _ = leaf::inner::Thing::new"),
         );
         let defined = server.call("textDocument/definition", &site);

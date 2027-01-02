@@ -807,7 +807,7 @@ pub(super) fn contents(
         tokens: known.tokens,
         settled: Vec::new(),
     };
-    walk.dir(dir, to, 16)?;
+    walk.dir(dir, to, 16, None)?;
     Ok((walk.hash.finish(), limit - walk.remaining, walk.settled))
 }
 
@@ -836,7 +836,7 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// Adds the directory `dir`, at most `depth` levels deep, and copies it to `to`.
-    fn dir(&mut self, dir: &Path, to: Option<&Path>, depth: u8) -> io::Result<()> {
+    fn dir(&mut self, dir: &Path, to: Option<&Path>, depth: u8, donor: Option<&Path>) -> io::Result<()> {
         if depth == 0 || !metadata(dir)?.is_dir() {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -863,7 +863,19 @@ impl Walk<'_> {
         let mut entries = Vec::with_capacity(names.len());
         for name in names {
             source.push(&name);
-            entries.push((metadata(&source)?, name));
+            let file = metadata(&source)?;
+            // Inspect the private clone before replacing a disposable name. The digest reads the protected input.
+            if let Some(donor) = donor
+                && file.is_file()
+                && cache_input(&source)
+            {
+                let input = donor.join(&name);
+                let original = metadata(&input)?;
+                if original.is_file() && crate::sys::fs::links(&input, &original)? == 1 {
+                    relink(&input, &source, false)?;
+                }
+            }
+            entries.push((file, name));
             source.pop();
         }
         if let Some(target) = to {
@@ -871,7 +883,6 @@ impl Walk<'_> {
             // A volume without directory clones still supports the file copy below.
             #[cfg(target_os = "macos")]
             if self.pins.is_none()
-                && !matches!(self.kind, WalkKind::Seed(_, SlotStart::Borrow))
                 && entries.len() > 1
                 && entries.iter().all(|(file, _)| file.is_file())
                 && entries
@@ -881,7 +892,8 @@ impl Walk<'_> {
                 && crate::sys::fs::clone_dir(dir, target).is_ok()
             {
                 self.entries += entries.len();
-                return self.dir(target, None, depth);
+                let donor = matches!(self.kind, WalkKind::Seed(_, SlotStart::Borrow)).then_some(dir);
+                return self.dir(target, None, depth, donor);
             }
             fs::create_dir(target)?;
             // Let new files inherit the rule. A later grant rewrites the access list of each child.
@@ -907,7 +919,7 @@ impl Walk<'_> {
             }
             if metadata.is_dir() {
                 self.hash.tag(1);
-                self.dir(&source, target.as_deref(), depth - 1)?;
+                self.dir(&source, target.as_deref(), depth - 1, None)?;
             } else if metadata.is_file() {
                 let size = metadata.len();
                 self.remaining = self.remaining.checked_sub(size).ok_or(io::ErrorKind::StorageFull)?;
@@ -1146,19 +1158,18 @@ impl Walk<'_> {
     }
 }
 
+/// Rustc can discard these names. Objects and metadata can reach the next session by hard link.
+fn cache_input(source: &Path) -> bool {
+    matches!(
+        source.file_name().and_then(OsStr::to_str),
+        Some("dep-graph.bin" | "query-cache.bin" | "work-products.bin")
+    )
+}
+
 /// Returns the destination stamp and the digest. Read a pinned debug link or a clone directly.
 /// Otherwise fill the private file and hash its bytes in one pass.
 fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool, borrow: bool) -> io::Result<Settled> {
-    // rustc reads these inputs from its old session and writes new files in the next one.
-    // It can invalidate each old name. Objects and metadata can reach the next session by hard link.
-    if borrow
-        && cfg!(target_os = "macos")
-        && crate::sys::fs::links(source, metadata)? == 1
-        && matches!(
-            source.file_name().and_then(OsStr::to_str),
-            Some("dep-graph.bin" | "query-cache.bin" | "work-products.bin")
-        )
-    {
+    if borrow && cfg!(target_os = "macos") && cache_input(source) && crate::sys::fs::links(source, metadata)? == 1 {
         relink(source, target, true)?;
         return hash_file(fs::File::open(target)?, metadata.len(), None);
     }

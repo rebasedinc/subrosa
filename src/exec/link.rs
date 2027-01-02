@@ -353,6 +353,21 @@ fn output_path(argument: &OsStr, from: &[u8], to: &[u8]) -> OsString {
     OsString::from_vec(replaced)
 }
 
+/// Read the two large inputs of the default Mac link while rustc generates code.
+/// The trace determines the actual inputs. Each lookup still checks the file's stat tuple.
+pub(super) async fn read_ahead(runtime: &crate::sys::rt::Context, clang: PathBuf, notes: PathBuf) {
+    let read = async |path: PathBuf| {
+        if let (path, Ok(stat)) = runtime.metadata(path).await
+            && stat.kind == crate::sys::fs::EntryKind::File
+            && stat.tuple.2 >= crate::engine::inputs::NOTED
+        {
+            // A failed read supplies no digest. The observation reports any error for an actual input.
+            drop(runtime.digest(path, Some(stat.tuple), Some(notes.clone())).await);
+        }
+    };
+    crate::sys::rt::both(read(clang.with_file_name("../lib/libLTO.dylib")), read(clang)).await;
+}
+
 impl Exec<'_> {
     /// The job that gives the objects of the incremental Rust archive of action `index` in `out` stable names. The
     /// caller runs it after compiler cleanup and before the seal. A failure is SR5016 and names the package.
@@ -423,7 +438,7 @@ impl Exec<'_> {
     }
 
     /// Gives a default Mac link the Xcode Clang that loads the tracer. Rustc resolves a project-selected linker itself.
-    pub(super) fn linker(&self, index: usize, names: &Interner, args: &mut Vec<OsString>) {
+    pub(super) fn linker(&self, index: usize, names: &Interner, args: &mut Vec<OsString>) -> Option<&Path> {
         let link = self.lowering.listing(self.units, index) == Some(Listing::Traced);
         let (unit, _) = self.lowering.unit(index);
         if let Some(xcode) = &self.xcode
@@ -432,12 +447,14 @@ impl Exec<'_> {
         {
             let codegen = &self.units.codegen[self.units.units[unit].codegen.index()];
             if codegen.linker.is_some() || crate::project::selects_linker(codegen.flags(names)) {
-                return;
+                return None;
             }
             let mut option = OsString::from("linker=");
             option.push(&xcode.clang);
             args.splice(0..0, ["-C".into(), option]);
+            return Some(&xcode.clang);
         }
+        None
     }
 
     /// The variables of the tools of Xcode for action `index` on a macOS host, each with the value that

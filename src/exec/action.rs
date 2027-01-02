@@ -97,6 +97,8 @@ pub(super) struct Exec<'p> {
     pub(super) foreign: Option<String>,
     /// The tools of Xcode on a macOS host, with the SDK of `SDKROOT` when the user names one.
     pub(super) xcode: Option<Xcode>,
+    /// Only the first test harness with the default Mac linker starts reads for the link.
+    pub(super) reading_linker: Cell<bool>,
     /// Whether a user variable read by a build script names each tool kind: `CC`, `CXX`, or `AR`. subrosa supplies no tool
     /// of a named kind.
     pub(super) named: [bool; 3],
@@ -3288,7 +3290,26 @@ impl Exec<'_> {
             } else {
                 None
             };
-        self.linker(index, &names, &mut args);
+        let clang = self.linker(index, &names, &mut args);
+        let (mut metadata, ahead) = clang
+            .filter(|_| traced && u.harness && self.lowering.tests && !self.reading_linker.replace(true))
+            .and_then(|clang| {
+                // Rustc reports unused externs even on a type error. It emits the empty metadata of a test
+                // binary after type checking. Rustc also needs permission to create a directory beside it.
+                let file = miss.operation.temporary().join(format!("{index}.rmeta"));
+                let path = file.to_str()?.to_owned();
+                // A comma starts another output in --emit.
+                if path.contains(',') {
+                    return None;
+                }
+                args.push(format!("--emit=metadata={path}").into());
+                let (send, receive) = rt::channel();
+                Some((
+                    (send, path),
+                    (receive, clang.to_owned(), self.store.root().join(fs::DIGEST_NOTES)),
+                ))
+            })
+            .unzip();
         env.extend(tools.filter_map(|(name, path)| Some((name.into(), path?.into_os_string()))));
         env.extend(["CARGO_MAKEFLAGS", "MAKEFLAGS"].map(|name| (name.into(), OsString::from(makeflags))));
         // The copy stays with the result, because its program can read a file by the path of `env!("OUT_DIR")`.
@@ -3627,24 +3648,41 @@ impl Exec<'_> {
                     Some(source) => source.prepare(runtime, stop.wait()).await,
                     None => None,
                 };
-                let result = process::run_holding_output(
+                let process = process::run_holding_output(
                     runtime,
                     &spec,
                     &token,
                     stop.wait(),
-                    |line| {
+                    move |line| {
                         if !run
                             && !(observe_loader && crate::format::trace::loader::diagnostic(line))
                             && let Some(message) = message(line)
                         {
+                            if let Message::Artifact(path) = &message
+                                && let Some((send, _)) = metadata.take_if(|(_, file)| path == file)
+                            {
+                                assert!(send.send(()));
+                                return;
+                            }
                             heard.borrow_mut().push((index, message));
                         }
                     },
                     output,
                     #[cfg(windows)]
                     projection,
-                )
-                .await;
+                );
+                let result = match ahead {
+                    Some((mut receive, clang, notes)) => {
+                        let read = async {
+                            // An early error drops the only sender when the compiler ends.
+                            if receive.next().await.is_some() {
+                                super::link::read_ahead(runtime, clang, notes).await;
+                            }
+                        };
+                        rt::both(process, read).await.0
+                    }
+                    None => process.await,
+                };
                 #[cfg(target_os = "macos")]
                 if let Some(path) = bundle_info {
                     runtime

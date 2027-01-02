@@ -1193,6 +1193,7 @@ async fn scope<'p>(
         native_doc_index: false,
         foreign: None,
         xcode,
+        reading_linker: Default::default(),
         named,
         jobs: if lowering.runs.is_empty() {
             jobs(cx)

@@ -52,9 +52,8 @@ pub(crate) fn keep_fetched(notes: &Path, key: &str, payload: &[u8]) -> io::Resul
     Ok(name)
 }
 
-/// The digest of the file at `path`, whose stat gave `tuple`: from its note in `notes` when the note holds `path` and
-/// `tuple`, else from a read. A read adds a note only when the stat stays `tuple` across the read and its last change
-/// is older than [`RACY_NS`], so no edit can keep the tuple.
+/// Take the digest from a note that matches the path and its stat tuple. On macOS the real path can share that note.
+/// A read adds a note only when the stat stays `tuple` across the read and the last change is older than [`RACY_NS`].
 pub(crate) fn noted(path: &Path, notes: &Path, tuple: Tuple) -> io::Result<B3> {
     match note_of(path, notes, tuple) {
         Some(digest) => Ok(digest),
@@ -69,6 +68,22 @@ pub(crate) fn note_of(path: &Path, notes: &Path, tuple: Tuple) -> Option<B3> {
 }
 
 pub(crate) fn noting(path: &Path, notes: &Path, tuple: Tuple) -> io::Result<B3> {
+    // The Mac linker opens the same library through symlinks and several paths with `..`.
+    // Share only the note. The trace keeps each path and a read still opens that path.
+    #[cfg(target_os = "macos")]
+    if tuple.1 != 0
+        && let Ok(real) = super::real(path)
+        && real != path
+        && metadata(&real).is_ok_and(|stat| stat.tuple == tuple)
+    {
+        if let Some(digest) = note_of(&real, notes, tuple)
+            && Metadata::of_file(&fs::File::open(path)?)?.tuple == tuple
+        {
+            return Ok(digest);
+        }
+        let (name, body) = digest_note(&real, tuple);
+        return read_digest(path, notes, tuple, name, body);
+    }
     let (name, body) = digest_note(path, tuple);
     read_digest(path, notes, tuple, name, body)
 }

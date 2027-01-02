@@ -557,13 +557,16 @@ fn a_read_goes_on_from_the_file_that_it_opened() {
 /// Contract: during the inline turn, a read of a file of at most 64 KiB runs on the root,
 /// and a digest of a larger file streams on a worker. After the turn, a digest on a worker takes the note that holds
 /// its path and stat, with no read. Catches small reads on workers, large digests on the
-/// root, and worker digests that skip their note. Oracle: the thread name of the lane of each job in the trace, and a
+/// root, and worker digests that skip their note. On macOS, a second linker path must share the note only
+/// while it names the same file. Oracle: the thread name of the lane of each job in the trace, and a
 /// note in the format of the store whose digest is of bytes that the file does not hold.
 #[test]
 fn file_effects_run_where_their_size_and_notes_say() {
     use crate::{digest::B3, sys::fs::metadata};
     let dir = std::env::temp_dir().join(format!("sr-rt-effects-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(target_os = "macos")]
+    let dir = dir.canonicalize().unwrap();
     let (small, large, notes, trace) = (
         dir.join("small"),
         dir.join("large"),
@@ -602,6 +605,17 @@ fn file_effects_run_where_their_size_and_notes_say() {
         context.blocking(0, || thread::sleep(INLINE)).await;
         let noted = context.digest(small.clone(), Some(tuple), Some(notes.clone())).await;
         assert!(context.end_trace().is_none());
+        #[cfg(target_os = "macos")]
+        {
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&small, &alias).unwrap();
+            let first = context.digest(alias.clone(), Some(tuple), Some(notes.clone())).await;
+            assert_eq!(first.unwrap(), B3::of(b"noted"));
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(&large, &alias).unwrap();
+            let next = context.digest(alias, Some(large_tuple), Some(notes.clone())).await;
+            assert_eq!(next.unwrap(), B3::of(&bytes));
+        }
         noted.unwrap()
     });
     assert_eq!(noted, B3::of(b"noted"));

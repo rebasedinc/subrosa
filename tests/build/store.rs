@@ -1883,6 +1883,35 @@ fn a_ci_sweep_removes_a_test_program_whose_passes_stand() {
     assert_eq!(test(None), reused);
 }
 
+/// `sr test --no-run` builds the selected binary even when a CI sweep kept its passes.
+/// A pass alone leaves the caller without a program. The fixture declares only the case `reads`.
+#[test]
+fn no_run_rebuilds_the_test_program_after_a_ci_sweep() {
+    let scratch = Scratch::new("ci-no-run");
+    scratch.write("app/src/main.rs", "fn main() {}\n#[test] fn reads() {}\n");
+    age(&scratch.0);
+    assert_eq!(scratch.sr(&["test", "-p", "app"]).status.code(), Some(0));
+    let name = deps(&scratch.0)
+        .into_iter()
+        .find(|name| name.starts_with("app-") && name.ends_with(std::env::consts::EXE_SUFFIX))
+        .unwrap();
+    let program = || {
+        scratch
+            .outputs()
+            .into_iter()
+            .map(|dir| dir.join(&name))
+            .find(|path| path.is_file())
+    };
+    ci_sweep(&scratch);
+    assert_eq!(program(), None);
+    let built = scratch.sr(&["test", "--offline", "-p", "app", "--no-run"]);
+    assert_eq!(built.status.code(), Some(0));
+    assert_eq!(summary(&built), "profile=test · 1 compiled, 1 reused\n");
+    let listed = super::bounded(Command::new(program().unwrap()).arg("--list"));
+    assert_eq!(listed.status.code(), Some(0));
+    assert_eq!(listed.stdout, b"reads: test\n\n1 test, 0 benchmarks\n");
+}
+
 /// Contract: `sr store gc --ci` returns after the flush of each command before it, so nothing changes the store while the
 /// job saves it. Catches a sweep that returns first: the flush then removes its mark, and `tar` fails on a file that is
 /// gone. Oracle: the test holds the lock of an operation that ended, as its flush does, and then removes its mark.

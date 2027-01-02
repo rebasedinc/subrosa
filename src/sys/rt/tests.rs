@@ -654,8 +654,9 @@ pub(crate) fn past_change(path: &std::path::Path) {
 /// note, when the clock that stamps changes passed the last change of the file before the read. A change of the file
 /// after that read gives it a new tuple, so the next digest reads it again. Catches each case of a test that hashes
 /// again a binary that the same command linked, which no note serves for 2 s, and a remembered digest that outlives a
-/// change of its file. Oracle: the count of `digest` jobs
-/// in the trace, and the BLAKE3 of the bytes that the test wrote.
+/// change of its file. On macOS, simultaneous reads through two SDK names must also share the read.
+/// A link that no longer reaches the file must report its own error.
+/// Oracle: the digest jobs in the trace and the BLAKE3 of the bytes that the test wrote.
 #[test]
 fn a_command_reads_an_unchanged_file_for_its_digest_once() {
     use crate::{digest::B3, sys::fs::metadata};
@@ -667,6 +668,22 @@ fn a_command_reads_an_unchanged_file_for_its_digest_once() {
     past_change(&large);
     let digests = Runtime::new().unwrap().run(async |context| {
         context.start_trace(&trace).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&large, &alias).unwrap();
+            let tuple = metadata(&alias).unwrap().tuple;
+            let (file, link) = super::both(
+                context.digest(large.clone(), Some(tuple), None),
+                context.digest(alias.clone(), Some(tuple), None),
+            )
+            .await;
+            assert_eq!(file.unwrap(), B3::of(&old));
+            assert_eq!(link.unwrap(), B3::of(&old));
+            std::fs::remove_file(&alias).unwrap();
+            let missing = context.digest(alias, Some(tuple), None).await.unwrap_err();
+            assert_eq!(missing.kind(), ErrorKind::NotFound);
+        }
         let mut digests = Vec::new();
         for bytes in [&old, &old, &old, &new] {
             if bytes == &new {

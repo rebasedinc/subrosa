@@ -15,10 +15,22 @@ use crate::{
     sys::fs::{self, Metadata, Started, Tuple, Unsorted},
 };
 
-/// The digest of each file that a root read, by its path, with the stat tuple that it had. It lives for one root, so
-/// for one command, and holds at most one entry for each path that the command digested: a new tuple replaces the
-/// entry. An entry stands for a read only while the file has that tuple ([`Context::digest`]).
+/// One command keeps the last stable digest for each path.
+#[cfg(not(target_os = "macos"))]
 pub(super) type Digests = std::sync::Arc<Mutex<FastMap<PathBuf, (Tuple, B3)>>>;
+
+/// SDK paths can name the same file. Only one reader per device and inode needs to hash it.
+/// Keep the original path to check access through any other name.
+#[cfg(target_os = "macos")]
+pub(super) type Digests = std::sync::Arc<Mutex<FastMap<(u64, u64), FileDigest>>>;
+
+#[cfg(target_os = "macos")]
+type FileDigest = std::sync::Arc<tokio::sync::Mutex<Option<(Tuple, PathBuf, B3)>>>;
+
+#[cfg(target_os = "macos")]
+fn file_digest(digests: &Digests, tuple: Tuple) -> Option<FileDigest> {
+    (tuple.1 != 0).then(|| digests.lock().entry((tuple.0, tuple.1)).or_default().clone())
+}
 
 /// What reading a path found: its metadata, then its contents when it is a file.
 pub(crate) type Read = io::Result<(Metadata, Option<Bytes>)>;
@@ -89,7 +101,7 @@ impl Context {
     /// can run inline. The read runs inline only when `tuple` gives at most [`INLINE_BYTES`]: a larger file, or one
     /// of no known size, streams on a file worker.
     ///
-    /// An earlier read of the command with the same path and `tuple` also replaces the read ([`Digests`]). A note waits
+    /// An earlier read of the same file and `tuple` also replaces the read ([`Digests`]). A note waits
     /// [`fs::RACY_NS`] after the last change of its file, so the cases of a test that each read a binary that the same
     /// command linked would each read it again. A read keeps its digest only when the change stamp of `tuple` is earlier
     /// than [`fs::changes_from`] before the read, and the file has `tuple` after the read. A later change then has a
@@ -103,11 +115,46 @@ impl Context {
         if interrupt::arrived() {
             yield_now().await;
         }
-        let read = tuple.and_then(|tuple| Some((tuple, *self.digests.lock().get(path.borrow())?)));
-        if let Some((tuple, (known, digest))) = read
+        #[cfg(not(target_os = "macos"))]
+        if let Some(tuple) = tuple
+            && let Some(&(known, digest)) = self.digests.lock().get(path.borrow())
             && known == tuple
         {
             return Ok(digest);
+        }
+        #[cfg(target_os = "macos")]
+        let mut held = match tuple.and_then(|stamp| file_digest(&self.digests, stamp)) {
+            Some(file) => {
+                // Wait for a concurrent read without occupying a worker. A slow reader costs another read.
+                match file.clone().try_lock_owned() {
+                    Ok(lock) => Some(lock),
+                    Err(_) => tokio::time::timeout(std::time::Duration::from_secs(5), file.lock_owned())
+                        .await
+                        .ok(),
+                }
+            }
+            None => None,
+        };
+        #[cfg(target_os = "macos")]
+        if let Some((known, original, digest)) = held.as_deref().and_then(Option::as_ref)
+            && Some(*known) == tuple
+        {
+            let digest = *digest;
+            if original == path.borrow() {
+                return Ok(digest);
+            }
+            drop(held);
+            return self
+                .submit(&self.slots, "digest alias", false, move || {
+                    let mut file = std::fs::File::open(path.borrow())?;
+                    if Some(Metadata::of_file(&file)?.tuple) == tuple {
+                        Ok(digest)
+                    } else {
+                        // The link changed between the caller's stat and this open.
+                        B3::read(&mut file)
+                    }
+                })
+                .await;
         }
         let mut looked = false;
         if let (Some(notes), Some(tuple), true) = (&noted, tuple, self.inline_lasts()) {
@@ -133,6 +180,11 @@ impl Context {
             })
             .await;
         if let (Ok(digest), Some(tuple)) = (&digest, kept) {
+            #[cfg(target_os = "macos")]
+            if let Some(entry) = held.as_mut() {
+                **entry = Some((tuple, path.borrow().to_path_buf(), *digest));
+            }
+            #[cfg(not(target_os = "macos"))]
             self.digests
                 .lock()
                 .insert(path.borrow().to_path_buf(), (tuple, *digest));
@@ -171,17 +223,35 @@ impl Context {
             let mark = fs::changes_from();
             let batch = self
                 .start_batch("digest", per_job, &mut jobs.into_iter(), move |(path, _space)| {
-                    if let Ok(Metadata {
+                    let Ok(Metadata {
                         kind: fs::EntryKind::File,
                         tuple,
                     }) = fs::metadata(&path)
-                        && tuple.3.max(tuple.4) < mark
-                        && let Ok(digest) = match &notes {
-                            Some(notes) if tuple.2 >= noted => fs::noted(&path, notes, tuple),
-                            _ => fs::digest(&path),
-                        }
-                        && fs::metadata(&path).is_ok_and(|after| after.tuple == tuple)
+                    else {
+                        return;
+                    };
+                    if tuple.3.max(tuple.4) >= mark {
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    let Some(mut held) = file_digest(&digests, tuple).and_then(|file| file.try_lock_owned().ok())
+                    else {
+                        return;
+                    };
+                    #[cfg(target_os = "macos")]
+                    if held.as_ref().is_some_and(|(known, ..)| *known == tuple) {
+                        return;
+                    }
+                    if let Ok(digest) = match &notes {
+                        Some(notes) if tuple.2 >= noted => fs::noted(&path, notes, tuple),
+                        _ => fs::digest(&path),
+                    } && fs::metadata(&path).is_ok_and(|after| after.tuple == tuple)
                     {
+                        #[cfg(target_os = "macos")]
+                        {
+                            *held = Some((tuple, path, digest));
+                        }
+                        #[cfg(not(target_os = "macos"))]
                         digests.lock().insert(path, (tuple, digest));
                     }
                 })

@@ -212,6 +212,25 @@ pub(crate) struct Import {
     pub(crate) edits: Vec<((usize, usize, usize), String)>,
 }
 
+/// The missing public names of one plan. A later save can use the same files.
+pub(crate) struct Names {
+    jobs: Vec<(usize, api::Job)>,
+    compilers: Vec<(Value<Toolchain>, Option<PathBuf>)>,
+}
+
+impl Names {
+    /// Each directory identifies the collector and the exact metadata that it reads.
+    pub(crate) async fn collect(self, runtime: &rt::Context, env: &FastMap<String, String>) -> BTreeSet<PathBuf> {
+        let dirs = self.jobs.iter().map(|(_, job)| job.dir().to_owned()).collect();
+        let jobs = self.jobs.into_iter().filter_map(|(compiler, job)| {
+            let (toolchain, collector) = &self.compilers[compiler];
+            Some(((&*toolchain.rustc, collector.as_deref()?), job))
+        });
+        api::run(runtime, env, jobs).await;
+        dirs
+    }
+}
+
 /// The facts of the saved check of one project, and the engine that verifies their inputs.
 pub(crate) struct Facts {
     engine: Engine,
@@ -597,17 +616,22 @@ impl Facts {
         })
     }
 
-    /// Collects missing public names with the variables `env` after a save or before a rename.
-    /// A file that exceeds the buffers of the runtime stays out. Then the type engine reads the crate of `file`.
-    pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>, file: &Path) {
-        let jobs = std::mem::take(&mut self.jobs);
-        if !jobs.is_empty() {
-            let dirs: Vec<PathBuf> = jobs.iter().map(|(_, job)| job.dir().to_owned()).collect();
-            let jobs = jobs.into_iter().filter_map(|(compiler, job)| {
-                let (toolchain, collector) = &self.compilers[compiler];
-                Some(((&*toolchain.rustc, collector.as_deref()?), job))
-            });
-            api::run(runtime, env, jobs).await;
+    /// The work that a save can run beside later checks, or that a rename needs before its proof.
+    pub(crate) fn missing_names(&self) -> Option<Names> {
+        (!self.jobs.is_empty()).then(|| Names {
+            jobs: self.jobs.clone(),
+            compilers: self.compilers.clone(),
+        })
+    }
+
+    /// Keep only the results that the current plan still needs. A file that exceeds the buffers stays out.
+    pub(crate) async fn publish(&mut self, runtime: &rt::Context, file: &Path, ready: &BTreeSet<PathBuf>) {
+        if !ready.is_empty() {
+            let dirs: Vec<_> = self
+                .jobs
+                .extract_if(.., |(_, job)| ready.contains(job.dir()))
+                .map(|(_, job)| job.dir().to_owned())
+                .collect();
             let read = move || {
                 let opened = (dirs.into_iter()).filter_map(|dir| Some((Arc::new(api::open(&dir)?), dir)));
                 opened.collect::<Vec<_>>()
@@ -619,7 +643,9 @@ impl Facts {
                 }
             }
         }
-        self.thread(runtime, file, false).await;
+        if self.jobs.is_empty() {
+            self.thread(runtime, file, false).await;
+        }
     }
 
     /// The toolchain of the package of the file, when its checks load no fact collector and [`super::collect`] can give

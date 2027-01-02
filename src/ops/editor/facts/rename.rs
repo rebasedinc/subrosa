@@ -10,7 +10,7 @@
 //! its value or its binding. The file of a module moves with its name.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -269,7 +269,11 @@ impl Facts {
             self.widen(runtime, definition, proof).await?;
         }
         if proof {
-            self.publish(runtime, &request.env.vars, file).await;
+            let ready = match self.missing_names() {
+                Some(names) => names.collect(runtime, &request.env.vars).await,
+                None => BTreeSet::new(),
+            };
+            self.publish(runtime, file, &ready).await;
         }
         Ok(self)
     }

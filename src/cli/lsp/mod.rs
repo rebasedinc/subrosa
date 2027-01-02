@@ -498,7 +498,11 @@ impl<'s> Client<'s> {
         let others = dirs(&self.open);
         let read = Facts::read(&mut held, self.runtime, &self.request, (file, &others)).await;
         if let Ok(mut facts) = read {
-            facts.publish(self.runtime, &self.request.env.vars, file).await;
+            let ready = match facts.missing_names() {
+                Some(names) => names.collect(self.runtime, &self.request.env.vars).await,
+                None => BTreeSet::new(),
+            };
+            facts.publish(self.runtime, file, &ready).await;
             self.facts = Some(facts);
         }
     }

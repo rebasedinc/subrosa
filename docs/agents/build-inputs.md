@@ -24,6 +24,7 @@ Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, 
 `--locked` prevents lock changes but can still require downloads. `--offline` requires local inputs.
 
 An unlocked build can select other compatible versions if the active units form a cycle in one domain.
+The resolver first tries releases that remove a dependency from that cycle. The planner checks each new selection.
 It checks the plan before it writes the project lock. Inactive dependencies alone do not cause a change.
 A preview with `--plan` writes no lock. With `--locked`, expect `SR4002` and the cycle path.
 If no compatible selection works, remove an edge on that path or change the feature request.

@@ -215,8 +215,8 @@ pub(super) struct Encoding<'a, I> {
     preferred: FastMap<u32, Set>,
     /// Each package variable that takes its lowest version ([`Prefer::lowest`]).
     lowest: FastSet<u32>,
-    /// The place in `Prefer::place` of each variable that goes first: each package variable of a package that
-    /// `sr update` names, and each of its choices where `Prefer::chooses_first` holds.
+    /// Decision order for named updates and their requested bucket choices. During a plan
+    /// repair, decide packages that can break the observed cycle before other lock preferences.
     first: FastMap<u32, u32>,
     /// The rules of each new package variable with the others, which the next facts give.
     rules: Vec<Incompatibility>,
@@ -377,6 +377,31 @@ impl<'a, I: Index> Encoding<'a, I> {
         }
         if self.prefer.lowest.contains(&(package.source.clone(), package.name)) {
             self.lowest.insert(var);
+        }
+        // First try a release that drops an edge of the failed unit path. Ancestors can
+        // enable optional edges, but changing them first can repeat the same cycle many times.
+        for cycle in self.prefer.cycles.iter().rev() {
+            for &(from, to) in &cycle.path {
+                let (origin, parent, bucket) = &cycle.versions[from].0;
+                if *parent != package.name || *bucket != self.bucket(var).1 || *origin != package.source {
+                    continue;
+                }
+                let ((source, name, _), version) = &cycle.versions[to];
+                let alternatives = self.matching(var, |candidate| {
+                    !candidate
+                        .deps
+                        .iter()
+                        .filter_map(validate::want)
+                        .any(|(origin, dep, req, ..)| {
+                            dep == *name && origin == source && self.prefer.takes((source, *name), req, version)
+                        })
+                });
+                if !alternatives.is_empty() && alternatives.len() < self.size(var) {
+                    self.first.insert(var, 0);
+                    self.preferred.insert(var, alternatives);
+                    return;
+                }
+            }
         }
         let locked = self.prefer.versions(&package.source, package.name);
         if locked.is_empty() {
@@ -1226,8 +1251,7 @@ impl<I: Index> Problem for Encoding<'_, I> {
                     .is_some_and(Option::is_some)
             })
         };
-        // A package that `sr update` names goes first, in the order of the command, then a preferred version that is
-        // left.
+        // An explicit update or a repair goes first, then a preferred version that is left.
         let first = self.first.get(&var).copied();
         let locked = self.preferred.get(&var).is_some_and(|set| !set.is_disjoint(left));
         let class = match (first.is_some(), locked, count, choice, self.vars[var as usize].direct) {

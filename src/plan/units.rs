@@ -3820,6 +3820,12 @@ impl Walk {
         if cycle.versions.is_empty() {
             return Ok(None);
         }
+        let version = |at: usize| affected[self.nodes[at].package];
+        for (&from, &to) in nodes.iter().zip(nodes.iter().cycle().skip(1)) {
+            if let (Some(parent), Some(child)) = (version(from), version(to)) {
+                cycle.path.push((parent, child));
+            }
+        }
         // An unselected member can enable an edge. Only on failure, recover the incoming
         // bindings of the shared feature set from its own walk, including the host role.
         if let Some(floor) = &self.floor {

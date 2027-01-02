@@ -81,7 +81,9 @@ fn an_active_cycle_changes_only_an_unlocked_build() {
     let new = registry_line("twig", stem, '3')
         .replace("1.0.0", "1.1.0")
         .replace("\"features\":{}", r#""features":{"back":["dep:stem"]}"#);
-    scratch.write("registry/tw/ig/twig", &(old + &new));
+    // The store lacks 1.0.1. Its index entry repeats the same edge to stem.
+    let middle = new.replace("1.1.0", "1.0.1").replace(&"3".repeat(64), &"4".repeat(64));
+    scratch.write("registry/tw/ig/twig", &(old + &middle + &new));
     scratch.write("registry/st/em/stem", &registry_line("stem", twig, '1'));
     for (name, version, digit, tables) in [
         ("stem", "1.0.0", '1', "[dependencies]\ntwig = \"1\""),

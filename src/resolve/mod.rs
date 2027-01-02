@@ -346,6 +346,8 @@ type Edge = (Option<validate::Package>, Source, Sym, Option<VersionReq>);
 pub(crate) struct Cycle {
     pub(crate) versions: Vec<(validate::Package, Version)>,
     pub(crate) bindings: Vec<(Edge, Bucket)>,
+    /// Indices into `versions` for the actual unit edges. They guide preference only.
+    pub(crate) path: Vec<(usize, usize)>,
 }
 
 impl Prefer {

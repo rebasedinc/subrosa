@@ -1440,16 +1440,33 @@ const PARENT: &str = "SUBROSA_PROCESS_TEST_PARENT";
 /// Contract (`ProcessResult::cpu`): tree CPU includes descendants waited on by the child. Process trace spans record
 /// that time in microseconds. A child that sleeps has little. Catches a time without the descendants of the child, a
 /// time that is the wall time or zero, and a span without it. Oracle: the busy child runs a loop in a descendant,
-/// then writes the CPU time that the system counted for the descendant. The tree holds at least that. Load changes
-/// the wall time of the loop, not its CPU time. A sleep uses almost none of its wall time.
+/// then writes the CPU time that the system counted for the descendant. The tree holds at least that.
+/// Stop the loop on CPU time. A fixed amount of shell work can exceed the deadline under load.
 #[test]
-fn the_cpu_time_of_a_tree_holds_its_descendants() {
-    let scratch = crate::scratch::Scratch::new("process-cpu").unwrap();
+fn own_machine_the_cpu_time_of_a_tree_holds_its_descendants() {
     #[cfg(unix)]
-    let (busy, idle) = (
-        shell("(i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done); times"),
-        spec("/bin/sleep", &["1"]),
-    );
+    let (busy, idle) = {
+        const ROLE: &str = "SUBROSA_PROCESS_CPU_CHILD";
+        if std::env::var_os(ROLE).is_some() {
+            let started = Instant::now();
+            loop {
+                let mut cpu = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                // SAFETY: The process clock writes to a live timespec.
+                #[expect(unsafe_code, reason = "the Unix process CPU clock")]
+                let status = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut cpu) };
+                assert_eq!(status, 0);
+                if cpu.tv_sec > 0 || cpu.tv_nsec >= 150_000_000 {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(10));
+            }
+        }
+        let mut child = shell(r#""$0" --exact "$1" > /dev/null && times"#);
+        child.args.push(std::env::current_exe().unwrap().into_os_string());
+        child.args.push(std::thread::current().name().unwrap().into());
+        child.env.push((ROLE.into(), "1".into()));
+        (child, spec("/bin/sleep", &["1"]))
+    };
     #[cfg(windows)]
     let (busy, idle) = (
         shell(&format!(
@@ -1462,6 +1479,7 @@ fn the_cpu_time_of_a_tree_holds_its_descendants() {
         )),
         spec(&system("PING.EXE"), &["-n", "2", "127.0.0.1"]),
     );
+    let scratch = crate::scratch::Scratch::new("process-cpu").unwrap();
     // The observer control keeps passive CPU for both clients, including their waited-for descendants.
     let workload = super::measure(&[busy.clone(), busy.clone()], false).unwrap();
     let mut minimum = Duration::ZERO;
